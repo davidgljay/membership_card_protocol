@@ -17,7 +17,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { ml_dsa44 } from "@noble/post-quantum/ml-dsa.js";
 import { simulator } from "@membership-card-protocol/notary-attestation";
 import { notaryStage5Hook, verifyGenesis, verifyNotarization, b64uDecode, b64uEncode, canonicalNotary, cidOfBytes, withoutFields, H, GENESIS_MAX_AGE_HOLDER_MS } from "@membership-card-protocol/verifier/notary";
-import { verifyNotaryJob, submitNotaryInputWithRetry, watchNotaryJobsOnce, requestDerivedCard, checkInclusion, sealInput } from "@membership-card-protocol/wallet-sdk/notary";
+import { verifyNotaryJob, submitNotaryInputWithRetry, watchNotaryJobsOnce, requestDerivedCard, derivedTargetPeriod, checkInclusion, sealInput } from "@membership-card-protocol/wallet-sdk/notary";
 import type { StoredNotaryInput } from "@membership-card-protocol/wallet-sdk/notary";
 import { canonicalize, CardVerifier } from "@membership-card-protocol/verifier";
 import { keccak_256 } from "@noble/hashes/sha3";
@@ -237,9 +237,11 @@ globalThis.Date = MovedDate as unknown as DateConstructor;
 
 
 /**
- * Derived cards are issued per UTC day, and the phases move the clock forward by hours. A phase that would carry the moved clock
- * across UTC midnight while cards are in flight fails (the cause of the time-of-day failures): so before such a phase the clock
- * is moved once, with nothing in flight, to just past the coming midnight.
+ * Derived cards here are issued per UTC day (P1D) and expire at its end, and the phases move the clock forward by hours. A
+ * phase whose checks would run after its own cards expired at UTC midnight would fail for that reason alone, so before such a
+ * phase the clock is moved once, with nothing in flight, to just past the coming midnight. (The time-of-day failures seen in
+ * Phase 7 were a runtime bug, now fixed: a card requested in a period's last batch window was offered the boundary that
+ * ends its period and then dropped. The wallet now asks for the next period there: `derivedTargetPeriod`.)
  */
 async function clearOfMidnight(spanMs: number) {
   const DAY = 86_400_000;
@@ -307,7 +309,7 @@ async function derive() {
   const a = ann as { job_public_key: string; epoch: number };
 
   // three holders ask for a card and countersign the offer
-  const period = Math.floor(Date.now() / PERIOD);
+  const period = derivedTargetPeriod(Date.now(), PERIOD, 3_600_000); // DERIVE_PARAMS.issuance_batch_interval
   const expiresAt = new Date((period + 1) * PERIOD).toISOString();
   const held: { derivedAddress: string; derivedPublicKey: string; offerHash: string; issuedAtBoundary: string; i: number }[] = [];
   for (let i = 0; i < 3; i++) {
@@ -641,7 +643,7 @@ async function expiry() {
   if (!v.valid) return;
   const a = ann as { job_public_key: string; epoch: number };
 
-  const period = Math.floor(Date.now() / PERIOD);
+  const period = derivedTargetPeriod(Date.now(), PERIOD, 3_600_000); // DERIVE_PARAMS.issuance_batch_interval
   const expiresAt = new Date((period + 1) * PERIOD).toISOString();
   const held: { derivedAddress: string; derivedPublicKey: string; issuedAtBoundary: string; i: number }[] = [];
   for (const i of [3, 4, 5]) {

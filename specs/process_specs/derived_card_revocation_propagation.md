@@ -145,13 +145,14 @@ The host must never learn which source card is presented, and must never learn w
 
    | # | Check | Code |
    |---|---|---|
-   | D1 | `target_period` is the current period, or the next one when inside `renewal_window` | `DERIVE_PERIOD_INVALID` |
+   | D1 | `target_period` is the current period, or the next one when inside `renewal_window`. *(Amended 2026-11-23, for David's review: once the next `issuance_batch_interval` boundary is at or past the current period's end, only the next period is admitted, whatever `renewal_window` is. See the note after this table.)* | `DERIVE_PERIOD_INVALID` |
    | D2 | `D_pub` has never appeared in any input this notary accepted | `DERIVE_KEY_REUSED` |
    | D3 | `dup_tag` for (root source key, `source_policy`, `target_period`) has not been issued | `DERIVE_DUPLICATE` |
    | D4 | The `derive` program, run on the source card's fields named in `parameters.projected_fields`, returns output that passes the output checks | `OUTPUT_SCHEMA_VIOLATION` |
    | D5 | *(Added 2026-11-21, 6.5a.)* Every field in `parameters.projected_fields` is `derivable` at the source policy's **current head** (`notary_lifecycle.md` A.7, step R6, cached at most 10 minutes). An empty list always passes. Renewals are inputs, so they run D5 too. Cards already pooled or released are not recalled. | `DERIVE_FIELD_NOT_DERIVABLE` |
 
    - *Threat note:* the host learns nothing about which source card was checked (§2).
+   - *Amended 2026-11-23 (Phase 7 review), for David's review: the last batch window.* As first written, a card for the current period requested after its last boundary was offered `issued_at` = the boundary that **ends** the period, with `expires_at` equal to it, and step 10 then dropped it at that boundary without a word: every request in the final `issuance_batch_interval` of a period was lost (all of them when the interval equals the period). So in that window D1 refuses the current period and admits the next, even outside `renewal_window`, and its card is released at the boundary that starts the next period, valid for a full period. Step 8 likewise refuses to re-offer a stale card the boundary that ends its period (`DERIVE_PERIOD_INVALID`); the wallet asks for the next period instead. The wallet picks the period with `derivedTargetPeriod` (`wallet_sdk.md §7b.7`). No anonymity property changes: the request is judged on the attested clock like any other, and the card joins the next period's groups.
 4. **Enclave.** Builds the derived card offer (`protocol-objects.md §2.2`):
    - `policy_id = T`;
    - `issuer_card` = `press_card` = the notary card;

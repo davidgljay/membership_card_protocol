@@ -582,7 +582,7 @@ function requestDerivedCard(options: {
 3. **Check the offer** returned in the validation receipt: `projected` matches the source card, and the fields match what was consented to.
 4. **Countersign** without a new prompt, and send the `NotaryCountersign` the same way.
 5. **Wait** for `keccak256(D_pub)` to appear in the registry. A re-offer (a new boundary) is countersigned automatically.
-6. **Renew.** `renewDerivedCards()` runs during each card's `renewal_window`.
+6. **Renew.** `renewDerivedCards()` runs during each card's `renewal_window`. *(Amended 2026-11-23, for David's review: it also runs in the card's period's last `issuance_batch_interval` window when given `batchIntervalMs`, and `derivedTargetPeriod(nowMs, periodMs, batchIntervalMs)` returns the period to request: the current one, or the next once no batch boundary of the current one is left (propagation §3, D1 amendment).)*
 
 ### 7b.8 Error codes
 

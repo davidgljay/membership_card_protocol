@@ -370,6 +370,71 @@ fn the_period_is_the_current_one_or_the_next_inside_the_renewal_window() {
     assert_eq!(w.request(&Holder::new(2), p)["status"], "accepted");
 }
 
+/// D1, last batch window (found in the Phase 7 review): once the next boundary is the period's end, a card for the current
+/// period could only be offered at that boundary and would be dropped there (§3 step 10), so only the next period is
+/// admitted, and its cards are released at the boundary that starts it.
+#[test]
+fn in_the_last_batch_window_only_the_next_period_is_admitted_and_it_is_released() {
+    let mut w = World::new();
+    let p = w.period();
+    let end = (p as i64 + 1) * PERIOD;
+    // control: one second before the last window, the current period is still admitted
+    w.net.advance(end - BATCH - 1000 - w.net.now, 600_000);
+    assert_eq!(w.request(&Holder::new(7), p)["status"], "accepted", "a boundary of period p is still ahead");
+    w.net.advance(10 * 60_000, 60_000);
+    assert_eq!(w.period(), p);
+    assert_eq!(w.request(&Holder::new(8), p)["reject_reason"], "DERIVE_PERIOD_INVALID", "no boundary of period p is left");
+    let hs: Vec<Holder> = (1..=4).map(Holder::new).collect();
+    let mut offers = vec![];
+    for h in &hs {
+        offers.push(w.obtain(h, p + 1)["derived_offer"].clone());
+    }
+    assert_eq!(offers[0]["issued_at"], formats::format_timestamp(end).as_str());
+    assert_eq!(offers[0]["expires_at"], formats::format_timestamp(end + PERIOD).as_str(), "a full period of validity");
+    w.net.advance(end - w.net.now + 1000, 300_000);
+    for h in &hs {
+        assert!(registered(&w, h).is_some(), "released at the boundary that starts period p + 1");
+    }
+}
+
+/// The same with no renewal window at all: the next period is still admitted in the last batch window, so there's no gap.
+#[test]
+fn the_last_batch_window_admits_the_next_period_even_without_a_renewal_window() {
+    let mut t = template(json!({}));
+    t.1["derived_card"]["renewal_window"] = json!("PT0S");
+    let mut w = World::with(t, &["level"], |_| {});
+    let p = w.period();
+    let end = (p as i64 + 1) * PERIOD;
+    w.net.advance(end - 2 * BATCH - w.net.now, 600_000);
+    assert_eq!(w.request(&Holder::new(7), p + 1)["reject_reason"], "DERIVE_PERIOD_INVALID", "control: not before the last window");
+    w.net.advance(BATCH + 60_000, 600_000);
+    let hs: Vec<Holder> = (1..=4).map(Holder::new).collect();
+    for h in &hs {
+        w.obtain(h, p + 1);
+    }
+    w.net.advance(end - w.net.now + 1000, 300_000);
+    assert!(hs.iter().all(|h| registered(&w, h).is_some()));
+}
+
+/// A card whose offered boundary passed unreleased is re-offered the next boundary, but not once that boundary would be
+/// the period's end: the wallet asks for the next period instead.
+#[test]
+fn a_stale_card_is_not_re_offered_the_boundary_that_ends_its_period() {
+    let mut w = World::new();
+    let p = w.period();
+    let end = (p as i64 + 1) * PERIOD;
+    let early = Holder::new(1);
+    // one card alone never makes a batch of two
+    w.net.advance(end - 3 * BATCH + 60_000 - w.net.now, 600_000);
+    w.obtain(&early, p);
+    w.net.advance(BATCH, 600_000);
+    let again = w.request(&early, p);
+    assert_eq!(again["status"], "accepted", "control: re-offered while a boundary of p is ahead: {again}");
+    assert_eq!(again["derived_offer"]["issued_at"], formats::format_timestamp(end - BATCH).as_str());
+    w.net.advance(BATCH, 600_000);
+    assert_eq!(w.request(&early, p)["reject_reason"], "DERIVE_PERIOD_INVALID", "the next boundary is the period's end");
+}
+
 /// D2: a derived key that has appeared in any accepted input is never accepted again, for another source card.
 #[test]
 fn a_derived_key_cannot_be_reused() {

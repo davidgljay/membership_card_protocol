@@ -100,6 +100,11 @@ impl DeriveParams {
     pub fn boundary_at(&self, ms: i64) -> i64 {
         ms.div_euclid(self.batch_ms) * self.batch_ms
     }
+    /// D1: no batch boundary of the current period is left after `ms` (the next one is at or past the period's end), so a
+    /// card for the current period could never be released: it would be dropped at the period's end (§3 step 10).
+    pub fn in_last_batch_window(&self, ms: i64) -> bool {
+        self.next_boundary(ms) >= self.period_end_ms(self.period_of(ms))
+    }
 
     pub fn to_json(&self) -> Value {
         json!({ "batch_ms": self.batch_ms, "min_anon": self.min_anon, "min_batch": self.min_batch, "period_ms": self.period_ms, "renewal_ms": self.renewal_ms })
@@ -404,10 +409,12 @@ impl Broker {
         let d_pub = text_field(&payload, "derived_recipient_pubkey").and_then(|k| b64u::decode_len(k, notary_crypto::MLDSA44_PUBLIC_KEY_LEN).ok()).ok_or("INPUT_SCHEMA_INVALID")?;
         let target = payload.get("target_period").and_then(Value::as_u64).ok_or("INPUT_SCHEMA_INVALID")?;
         let p = &dj.params;
-        // D1: the current period, or the next one inside the renewal window
+        // D1: the current period, or the next one inside the renewal window. Once the current period has no batch boundary
+        // left, only the next period is admitted, whatever the renewal window (a current-period card would be dropped).
         let pc = p.period_of(now);
+        let last = p.in_last_batch_window(now);
         let in_window = now >= p.period_end_ms(pc) - p.renewal_ms;
-        if !(target == pc || (target == pc + 1 && in_window)) {
+        if !((target == pc && !last) || (target == pc + 1 && (in_window || last))) {
             return Err("DERIVE_PERIOD_INVALID");
         }
         // the presented card is of the job's source policy, and carries every projected field
@@ -471,7 +478,8 @@ impl Broker {
         if rec.state == RecState::Released {
             return Ok(rec.offer);
         }
-        if params.period_end_ms(rec.period) <= now {
+        // the period ended, or no boundary of it is left to offer (D1): the wallet asks for the next period instead
+        if params.period_end_ms(rec.period) <= params.next_boundary(now) {
             return Err("DERIVE_PERIOD_INVALID");
         }
         if rec.boundary_ms > now && matches!(rec.state, RecState::Offered | RecState::Pooled { .. }) {

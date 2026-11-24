@@ -10,7 +10,7 @@ import { XWing } from "@hpke/hybridkem-x-wing";
 import { keccak256, mlDsa44Verify } from "@membership-card-protocol/app-sdk";
 import { b64uDecode, b64uEncode, canonicalNotary, H } from "@membership-card-protocol/verifier/notary";
 import { sealReceipt, sealedInputInfoAad } from "../../src/notary/submit.js";
-import { advanceDerivedCard, checkDerivedOffer, NOT_ISSUED_MESSAGE, renewDerivedCards, requestDerivedCard, type DerivedConsent, type DerivedKeypair } from "../../src/notary/derived.js";
+import { advanceDerivedCard, checkDerivedOffer, derivedTargetPeriod, NOT_ISSUED_MESSAGE, renewDerivedCards, requestDerivedCard, type DerivedConsent, type DerivedKeypair } from "../../src/notary/derived.js";
 import type { HostReceipt, NotaryCountersign, NotaryInput, SealedInput, ValidationReceipt } from "../../src/notary/types.js";
 
 const VEC = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..", "..", "notary", "vectors");
@@ -198,5 +198,32 @@ describe("renewDerivedCards (§1)", () => {
     expect((await ask(exp - W)).length).toBe(1);
     expect((await ask(exp - W - 1)).length).toBe(0);
     expect((await ask(exp)).length).toBe(0);
+  });
+});
+
+describe("the last batch window of a period (D1)", () => {
+  const P = 86_400_000, B = 3_600_000;
+  it("asks for the current period while a boundary of it is ahead, and the next one after", () => {
+    const end = 5 * P; // the end of period 4
+    expect(derivedTargetPeriod(4 * P, P, B)).toBe(4);
+    expect(derivedTargetPeriod(end - B - 1, P, B)).toBe(4); // the next boundary is end - B
+    expect(derivedTargetPeriod(end - B, P, B)).toBe(5); // the next boundary is the period's end
+    expect(derivedTargetPeriod(end - 1, P, B)).toBe(5);
+    expect(derivedTargetPeriod(end, P, B)).toBe(5);
+  });
+  it("a batch interval that does not divide the period: a boundary past the end counts as none left", () => {
+    const B5 = 5 * 3_600_000, end = P; // boundaries at 0, 5 h, ... 20 h, 25 h
+    expect(derivedTargetPeriod(20 * 3_600_000 - 1, P, B5)).toBe(0);
+    expect(derivedTargetPeriod(20 * 3_600_000, P, B5)).toBe(1);
+    expect(end).toBe(P);
+  });
+  it("renewal also runs in the last batch window when the renewal window is shorter, only if the interval is given", async () => {
+    const exp = 5 * P;
+    const card = { id: "c", expiresAtMs: exp, renewalStarted: false };
+    const ask = (batchIntervalMs?: number) => renewDerivedCards({ nowMs: exp - B / 2, periodMs: P, renewalWindowMs: 0, batchIntervalMs, cards: [card], request: async () => ({ pending: false, code: "X", reason: "" }) });
+    expect((await ask(B)).map((o) => o.targetPeriod)).toEqual([5]);
+    expect((await ask()).length).toBe(0);
+    const early = await renewDerivedCards({ nowMs: exp - B - 1, periodMs: P, renewalWindowMs: 0, batchIntervalMs: B, cards: [card], request: async () => ({ pending: false, code: "X", reason: "" }) });
+    expect(early.length).toBe(0);
   });
 });

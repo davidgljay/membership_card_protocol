@@ -195,9 +195,25 @@ export interface RenewDerivedCardsOptions {
   periodMs: number;
   /** `renewal_window`, in milliseconds. */
   renewalWindowMs: number;
+  /**
+   * `issuance_batch_interval`, in milliseconds. When given, a card is also renewed in its period's last batch window,
+   * where the enclave admits only the next period whatever the renewal window (D1).
+   */
+  batchIntervalMs?: number;
   cards: HeldDerivedCard[];
   /** Requests a fresh card for `targetPeriod` (a new key, a new tag): calls `requestDerivedCard`. */
   request(card: HeldDerivedCard, targetPeriod: number): Promise<DerivedRequestResult>;
+}
+
+/**
+ * The period to ask for now (propagation §1 and D1): the current one, unless no batch boundary of it is left (the next
+ * boundary is at or past its end), when only the next period can be issued. Uses the template's `nullifier_period` and
+ * `issuance_batch_interval`, in milliseconds. Boundaries are aligned to the Unix epoch.
+ */
+export function derivedTargetPeriod(nowMs: number, periodMs: number, batchIntervalMs: number): number {
+  const p = Math.floor(nowMs / periodMs);
+  const nextBoundary = (Math.floor(nowMs / batchIntervalMs) + 1) * batchIntervalMs;
+  return nextBoundary >= (p + 1) * periodMs ? p + 1 : p;
 }
 
 export type RenewalOutcome = { id: string; targetPeriod: number; result: DerivedRequestResult };
@@ -209,7 +225,8 @@ export type RenewalOutcome = { id: string; targetPeriod: number; result: Derived
 export async function renewDerivedCards(o: RenewDerivedCardsOptions): Promise<RenewalOutcome[]> {
   const out: RenewalOutcome[] = [];
   for (const c of o.cards) {
-    if (c.renewalStarted || o.nowMs >= c.expiresAtMs || o.nowMs < c.expiresAtMs - o.renewalWindowMs) continue;
+    const lastBatch = o.batchIntervalMs !== undefined && (Math.floor(o.nowMs / o.batchIntervalMs) + 1) * o.batchIntervalMs >= c.expiresAtMs;
+    if (c.renewalStarted || o.nowMs >= c.expiresAtMs || (o.nowMs < c.expiresAtMs - o.renewalWindowMs && !lastBatch)) continue;
     const targetPeriod = Math.round(c.expiresAtMs / o.periodMs);
     out.push({ id: c.id, targetPeriod, result: await o.request(c, targetPeriod) });
   }
