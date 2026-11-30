@@ -19,5 +19,5 @@ bucket_name = "ux-sessions"
 binding = "DB"
 database_name = "ux_harness"
 # Not a secret: the database's ID from the Cloudflare dashboard (D1 → ux_harness).
-database_id = "REPLACE_WITH_D1_DATABASE_ID"
+database_id = "b5000c21-dddd-4805-8a90-6fca6f744ac9"
 migrations_dir = "migrations"
