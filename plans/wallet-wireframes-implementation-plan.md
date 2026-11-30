@@ -12,7 +12,7 @@ Companion: [wallet-wireframes-strategic-plan.md](wallet-wireframes-strategic-pla
 | Use-case inventory (Brief 02) | `design_briefs/02_use_cases.md` + `.csv` + `02_use_cases_build.py` (coverage check). David reviews and clusters in the Sheet [Wallet Use Cases (D4–D5)](https://claude.ai/artifact/AP7rndcmYH1mHpzvdux1z1); Claude syncs results back to the repo. |
 | Role ladder, vocabulary, IA (Brief 03) | `design_briefs/03_roles_vocabulary_and_ia.md` |
 | Hero-flow spec | `design_briefs/04_hero_flow.md` *(replaces the planned "04 Visual direction", which is deferred)* |
-| Clickable prototype | `wallet-prototype/` (Expo / React Native + react-native-web, exported as a static web build) |
+| Clickable prototype | `wallet-prototype/` in the `mcard_ux` repo (github.com/davidgljay/mcard_ux) (Expo / React Native + react-native-web, exported as a static web build; moved out of this repo 2026-11-30) |
 | Test notes | `design_briefs/research/hero-flow-tests.md` |
 | Partner materials and feedback | `design_briefs/partner_review/` |
 | Spec gaps found during design | `design_briefs/spec_gaps.md` (logged, **not** fixed in specs; see checkpoints) |

@@ -6,7 +6,7 @@ Names used below. Keep them as written, since the code expects them:
 
 | Thing | Name |
 |---|---|
-| Pages project | `ux-harness` (root directory `ux-harness` in the card_protocol repo) |
+| Pages project | `ux-harness`, built from the `mcard_ux` repo (root directory `ux-harness`) |
 | R2 bucket | `ux-sessions` |
 | D1 database | `ux_harness` |
 | Site address | `ux.membershipcard.io` |
@@ -47,12 +47,12 @@ Go to **Storage & Databases → D1 → Create database**, name it `ux_harness`, 
 ## 4. Pages project
 
 1. Go to **Workers & Pages → Create → Pages**.
-2. Pick **Connect to Git** and choose the `card_protocol` repo. If that repo shouldn't be connected, pick **Direct upload** instead and Claude will deploy with `wrangler`.
+2. Pick **Connect to Git** and choose the **`mcard_ux`** repo only (when GitHub asks which repositories the Cloudflare app may see, pick "Only select repositories" → `mcard_ux`).
 3. Project name: `ux-harness`. Production branch: `main`. Build settings:
    - Root directory: `ux-harness`
    - Build command: `npm ci && ./build.sh`
    - Build output directory: `public`
-4. **No bindings to add by hand.** The repo's `ux-harness/wrangler.toml` connects the R2 bucket and the database, so the dashboard shows them as managed by that file. Claude needs one thing from you: the **D1 database ID**. Find it under D1 → `ux_harness`; it looks like `1a2b3c4d-…`. It isn't a secret, so you can paste it in chat. If you used direct upload instead of Git, tell Claude and it will deploy with `wrangler`.
+4. **No bindings to add by hand.** `mcard_ux`'s `ux-harness/wrangler.toml` connects the R2 bucket and the database, so the dashboard shows them as managed by that file. Claude needs one thing from you: the **D1 database ID**. Find it under D1 → `ux_harness`; it looks like `1a2b3c4d-…`. It isn't a secret, so you can paste it in chat. If you used direct upload instead of Git, tell Claude and it will deploy with `wrangler`.
 
 ## 5. Custom domain
 

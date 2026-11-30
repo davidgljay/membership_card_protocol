@@ -26,7 +26,7 @@ D1 database ux_harness: participants(token, name, email, community, note, create
 ```
 
 **Working assumptions:**
-- The code lives in a new `card_protocol/ux-harness/` folder, next to `wallet-prototype/`, so one build step can pull in the test-mode prototype.
+- The code lives in the `mcard_ux` repo (github.com/davidgljay/mcard_ux), in `ux-harness/` next to `wallet-prototype/`, so one build step can pull in the test-mode prototype. (Moved there from card_protocol on 2026-11-30 so the Cloudflare deployment is tied only to that repo.)
 - One participant link can be opened more than once. Each visit is a separate session tied to that person.
 - Emails go out only when someone presses Done and submits the survey. Unfinished sessions show in the admin list as "not finished", with no email.
 - Participants are adults (the wireframes plan already assumes that).

@@ -1,6 +1,6 @@
 # Design Brief 04 — Hero Flow
 
-**Status:** v1 wireframes built 2026-11-29 for David's review (D9). Prototype: `wallet-prototype/` (open `#index` for every screen).
+**Status:** v1 wireframes built 2026-11-29 for David's review (D9). Prototype: `wallet-prototype/` in the `mcard_ux` repo (github.com/davidgljay/mcard_ux) (open `#index` for every screen).
 **Decisions this rests on:** Brief 01 §4 (T1, T3, T4, T5, T9, T12 and the design calls), Brief 03 (roles, vocabulary, IA), `plans/card-login-strategic-plan.md` (login router, `preferred_services`).
 
 ## The flow

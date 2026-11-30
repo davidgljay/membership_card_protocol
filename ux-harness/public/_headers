@@ -1,9 +1,0 @@
-/*
-  X-Content-Type-Options: nosniff
-  Referrer-Policy: no-referrer
-  X-Robots-Tag: noindex, nofollow
-/t/*
-  Permissions-Policy: camera=(self), microphone=(self)
-  Cache-Control: no-store
-/admin/*
-  Cache-Control: no-store

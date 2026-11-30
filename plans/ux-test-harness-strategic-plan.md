@@ -59,11 +59,11 @@ Every click and pointer movement is recorded with timing, along with the optiona
 - **Replay recording:** an open-source session recorder (rrweb) rather than a custom logger. It captures pointer movement, clicks and screen changes with timing, and replays them exactly. The prototype also reports its own screen IDs (J1, J4, L1…) so sessions can be read as flows.
 - **Camera and voice:** the browser's own camera, microphone and recording features, sent in ~5-second chunks. A small self-view preview shows while recording.
 - **Prototype changes, behind a test-mode flag:** start from the text-message screen; make shift sign-up on the Volunteer shifts page work and end in a success screen; add the colored **Done** button (the only color on screen); and send screen events to the harness.
-- **Where it lives:** the landing-page project (`mcard_landing`) hosts the harness pages, or a separate site sits on the `ux.` subdomain. The prototype is built from `card_protocol/wallet-prototype` in test mode and copied in.
+- **Where it lives:** its own site on the `ux.` subdomain, deployed from the `mcard_ux` repo (github.com/davidgljay/mcard_ux), which holds the harness and the prototype side by side; the build exports the prototype in test mode and copies it in. Plans and briefs stay in this repo.
 
 ## Decisions (David, 2026-11-29)
 
-1. **Hosting:** David controls hosting and DNS. The harness runs on **Cloudflare Pages** at `ux.membershipcard.io`, with Pages Functions as the server side. The landing site (`mcard_landing`, on GitHub Pages) is untouched.
+1. **Hosting:** David controls hosting and DNS. The harness runs on **Cloudflare Pages** at `ux.membershipcard.io`, with Pages Functions as the server side, built from the separate `mcard_ux` repo (decided 2026-11-30, so the deployment isn't tied to the protocol repo). The landing site (`mcard_landing`, on GitHub Pages) is untouched.
 2. **Storage:** Cloudflare: R2 for recordings and replays, D1 for participants, sessions and answers. Claude writes setup instructions.
 3. **Email:** a notification to David for each finished session, and a thank-you to the participant with David cc'd. Sent through Resend (free plan: 100 emails a day, 3,000 a month; a cc counts as a separate email).
 4. **Retention:** recordings are kept no more than 90 days. David deletes them when the UX work is done; an R2 lifecycle rule deletes anything older than 90 days as a backstop.
