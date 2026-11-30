@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex"><title>Session · UX tests</title>
+<link rel="stylesheet" href="/vendor/rrweb-player.css"><link rel="stylesheet" href="/admin/admin.css"></head>
+<body><div class="wrap">
+  <header class="top"><img src="/img/logo.png" alt=""><h1 id="who">Session</h1><nav><a href="/admin/">← All sessions</a></nav></header>
+  <p id="meta" class="small muted"></p>
+  <div class="review">
+    <div><div id="player"><p class="muted">Loading the replay…</p></div></div>
+    <div class="side">
+      <video id="cam" playsinline controls hidden></video>
+      <p id="camnote" class="small muted"></p>
+      <h2>Timeline</h2>
+      <ul class="timeline" id="timeline"></ul>
+    </div>
+  </div>
+  <h2>Answers</h2>
+  <dl class="answers" id="answers"></dl>
+  <h2>Delete</h2>
+  <p class="small">Removes this session’s replay, recording and answers for good.</p>
+  <button class="btn btn--outline danger sm" id="del" type="button">Delete this session</button>
+</div>
+<script src="/vendor/rrweb-player.min.js"></script>
+<script src="/admin/admin.js"></script>
+<script>Admin.session();</script>
+</body></html>

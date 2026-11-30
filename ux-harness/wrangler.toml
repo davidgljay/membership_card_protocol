@@ -1,0 +1,23 @@
+# Cloudflare Pages project for the UX test harness (ux.membershipcard.io).
+# Bindings live here, so the dashboard shows them as managed by this file.
+# No secrets in this file: RESEND_API_KEY is set as a secret in the Cloudflare dashboard.
+name = "ux-harness"
+compatibility_date = "2026-11-01"
+pages_build_output_dir = "public"
+
+[vars]
+# "test" sends every email to NOTIFY_EMAIL only (participant emails are redirected and labeled).
+# Switch to "live" only after David approves real email (checkpoint C, task D21).
+EMAIL_MODE = "test"
+SITE_URL = "https://ux.membershipcard.io"
+
+[[r2_buckets]]
+binding = "SESSIONS"
+bucket_name = "ux-sessions"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "ux_harness"
+# Not a secret: the database's ID from the Cloudflare dashboard (D1 → ux_harness).
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
+migrations_dir = "migrations"

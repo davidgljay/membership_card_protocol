@@ -1,0 +1,17 @@
+{
+  "name": "ux-harness",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "devDependencies": {
+    "rrweb": "^2.0.0-alpha.20",
+    "rrweb-player": "^2.0.0-alpha.20",
+    "wrangler": "^4.169.1"
+  }
+}

@@ -1,0 +1,8 @@
+node_modules/
+.wrangler/
+.dev.vars
+public/prototype/
+public/vendor/
+public/copy.json
+lib/copy.json
+.proto-dist/
