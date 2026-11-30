@@ -6,7 +6,7 @@ Names used below. Keep them as written, since the code expects them:
 
 | Thing | Name |
 |---|---|
-| Pages project | `ux-harness`, built from the `mcard_ux` repo (root directory `ux-harness`) |
+| Worker | `ux-harness`, built from the `mcard_ux` repo (root directory `ux-harness`) |
 | R2 bucket | `ux-sessions` |
 | D1 database | `ux_harness` |
 | Site address | `ux.membershipcard.io` |
@@ -44,19 +44,23 @@ Sign up at dash.cloudflare.com, or use your existing account. Turn on two-factor
 
 Go to **Storage & Databases → D1 → Create database**, name it `ux_harness`, and leave the location on automatic. Don't add tables. Claude's schema file creates them.
 
-## 4. Pages project
+## 4. The app (a Worker, built from GitHub)
 
-1. Go to **Workers & Pages → Create → Pages**.
-2. Pick **Connect to Git** and choose the **`mcard_ux`** repo only (when GitHub asks which repositories the Cloudflare app may see, pick "Only select repositories" → `mcard_ux`).
-3. Project name: `ux-harness`. Production branch: `main`. Build settings:
+Cloudflare now creates new projects as Workers (Pages is being folded in). The harness is set up as a Worker with static files.
+
+1. Go to **Workers & Pages → Create application → Import a repository** and connect GitHub. When GitHub asks which repositories Cloudflare may see, choose **Only select repositories → `mcard_ux`**.
+2. Settings:
+   - Project name: **`ux-harness`** (must match `name` in `wrangler.toml`)
+   - Production branch: `main`
    - Root directory: `ux-harness`
    - Build command: `npm ci && ./build.sh`
-   - Build output directory: `public`
-4. **No bindings to add by hand.** `mcard_ux`'s `ux-harness/wrangler.toml` connects the R2 bucket and the database, so the dashboard shows them as managed by that file. Claude needs one thing from you: the **D1 database ID**. Find it under D1 → `ux_harness`; it looks like `1a2b3c4d-…`. It isn't a secret, so you can paste it in chat. If you used direct upload instead of Git, tell Claude and it will deploy with `wrangler`.
+   - Deploy command: `npx wrangler deploy`
+3. **No bindings to add by hand.** `mcard_ux`'s `ux-harness/wrangler.toml` connects the R2 bucket and the database.
+4. Create the tables once: **D1 → `ux_harness` → Console**, paste the contents of `ux-harness/migrations/0001_init.sql`, and run it.
 
 ## 5. Custom domain
 
-In the Pages project, go to **Custom domains → Set up a domain**, enter `ux.membershipcard.io`, and confirm. With DNS on Cloudflare, the CNAME is added for you. Make sure it's **Proxied** (orange cloud), because Access needs that.
+In the Worker: **Settings → Domains & Routes → Add → Custom domain**, enter `ux.membershipcard.io`. Cloudflare creates the DNS record and certificate (the domain must be Active on Cloudflare first).
 
 ## 6. Lock the admin pages (Cloudflare Access)
 
@@ -68,7 +72,7 @@ In the Pages project, go to **Custom domains → Set up a domain**, enter `ux.me
    - Add a second hostname row: `ux.membershipcard.io`, path `api/admin`
    - Policy: name `David only`, action **Allow**, include **Emails** → your email address
    - Session duration: 24 hours
-4. Save. Then add a second application the same way for `ux-harness.pages.dev`, paths `admin` and `api/admin`. This covers the project's built-in address, which would otherwise bypass the lock.
+4. Save. Then turn off the Worker's built-in address so it can't bypass the lock: in the Worker, **Settings → Domains & Routes**, disable the `workers.dev` route and preview URLs.
 5. In a private browser window, open `https://ux.membershipcard.io/admin`. You should get a Cloudflare login page asking for your email. (Until Claude deploys, you'll see a not-found page behind it, which is fine.)
 
 ## 7. Resend (email)
@@ -76,7 +80,7 @@ In the Pages project, go to **Custom domains → Set up a domain**, enter `ux.me
 1. Sign up at resend.com. The free plan allows 100 emails a day and 3,000 a month, and each cc counts as one. One test session sends 3 emails (your notice, plus the thank-you and its cc to you), so that's plenty.
 2. Go to **Domains → Add domain**. Use `mail.membershipcard.io`; a subdomain keeps this separate from any email you use on the main domain. Resend shows a few DNS records (SPF, DKIM, and optionally DMARC). Add them in Cloudflare DNS as **DNS only**, then press **Verify** in Resend.
 3. Go to **API Keys → Create API key**: name `ux-harness`, permission **Sending access**, restricted to `mail.membershipcard.io`. Copy it once.
-4. Back in the Cloudflare Pages project, go to **Settings → Variables and Secrets** and add, for Production and Preview:
+4. Back in the `ux-harness` Worker, go to **Settings → Variables and Secrets** and add, for Production and Preview:
    - `RESEND_API_KEY` (type **Secret**): the key you just copied
    - `NOTIFY_EMAIL` (text): the address where you want session notices
    - `FROM_EMAIL` (text): e.g. `Membership Card UX <ux@mail.membershipcard.io>`
