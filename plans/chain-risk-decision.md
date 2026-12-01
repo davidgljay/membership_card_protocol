@@ -1,0 +1,182 @@
+# Decision Record (draft): Chain and Contract-Runtime Risk
+
+Status: **Proposed. Nothing here is decided.** · Drafted 2026-11-30 · Chain readings taken 2026-12-01 UTC · Code references are to branch `notary`
+
+## Decision needed
+
+How should the registry reduce its dependence on Arbitrum's ability to change what we can deploy?
+
+## Recommendation
+
+1. **Renew the six deployed contracts now** (keepalive). It is cheap and removes the 2027 expiry deadline for a year.
+2. **Prototype an all-Solidity registry in December**, kept portable across EVM chains with the P-256 precompile.
+3. **Decide by 2027-01-31.** Port unless a binding vote on reopening is scheduled and the approval terms are acceptable.
+4. **Stay on Arbitrum for now.** The problem observed is specific to Stylus. Choosing another chain is a separate decision that a portable contract keeps open.
+
+Mainnet has no recorded activity, and the owner confirmed (2026-11-30) that no one else currently relies on it. Moving to a new storage address is about as cheap now as it will ever be.
+
+## What happened
+
+- 2026-10-02: the Arbitrum Security Council set the Stylus activation gas to the 64-bit maximum on One and Nova, citing AI-assisted attacks using hand-crafted WASM ([post][sc]). Sepolia reads the same value; I found no explanation for that.
+- 2026-10-23: a [proposal][aip] to reopen activations: each build gets a limited audit and an Arbitrum Foundation activation signature. Reactivating an expired or version-outdated program goes the same way. Processing has no fixed schedule; no audit fee is stated.
+- 2026-11-18: the proposers said they were still integrating feedback. I found no binding vote or date.
+- Offchain Labs commented that gated activation is likely the long-term path, not a stopgap.
+
+The proposal is not in effect and may change.
+
+## Our exposure
+
+| Item | Finding | How known |
+|---|---|---|
+| Can we ship a contract change? | No. Steps 6.4a and 6.4b (plan 8.3) are blocked, and so would a security fix be | Deploy attempt; `activationGas` |
+| Does the design need Stylus today? | No. The verifier only wraps the P-256 precompile. Stylus is kept for later on-chain ML-DSA-44 (ADR-012) | `verifier-module`, `specs/ARCHITECTURE.md` |
+| Can the storage contract be replaced? | No. Its address identifies the protocol. Only the logic address it trusts can change | `storage-contract` |
+| Mainnet usage | The current logic contract has emitted **no events** from block 496,600,000 (before its initialization) to 529,021,952 | Log scan |
+| Sepolia usage | 42 events since block 299,978,845 (about 2026-08-20): cards, policies, presses, sub-cards, domains | Log scan |
+| Carried-over logic state | Protocol version reads "0.1" on both chains. The verifier address and any pending verifier upgrade also live in the logic contract | Getter; code |
+
+### Expiry
+
+Stylus programs expire 365 days after activation or renewal. The Arbitrum docs say expired code must be reactivated, which the pause blocks.
+
+| Contract | Expires about | Renewal fee (simulated minimum) |
+|---|---|---|
+| Sepolia verifier | 2027-06-21 | 0.000070 ETH |
+| Sepolia storage | 2027-07-20 | 0.000133 ETH |
+| Sepolia logic | 2027-08-08 | 0.000259 ETH |
+| Mainnet, all three | 2027-08-20 | 0.000462 ETH in total |
+
+- `codehashKeepalive` **simulates successfully for all six during the pause** (`eth_call` only; nothing sent). A program must be at least 31 days old; ours are.
+- Whether a fee above the minimum is refunded was not checked. Confirm before sending.
+- Renewal does **not** protect against a Stylus version change. All six are on version 3, the current one. An ArbOS upgrade that raises it could leave them needing reactivation.
+
+To renew one contract (run it yourself; it uses your key):
+
+```bash
+cast send 0x0000000000000000000000000000000000000071 'codehashKeepalive(bytes32)' $(cast codehash <CONTRACT> --rpc-url <RPC>) --value <FEE>ether --rpc-url <RPC> --private-key "$PRIVATE_KEY"
+```
+
+## Options
+
+| Option | Removes | Keeps | Main cost |
+|---|---|---|---|
+| **A. Wait** | Nothing | All of it | Timing and approval outside our control |
+| **B. Solidity logic, existing Stylus storage** | Stylus gate on logic upgrades | Stylus storage: expiry, version risk | Port and audit |
+| **C. All Solidity on Arbitrum** (recommended) | Stylus entirely | Arbitrum admin risk | Port, audit, new addresses |
+| **D. C on another EVM chain** | Arbitrum-specific risk | That chain's admin risk | C plus deployment and client changes |
+| **E. Non-EVM chain** | Not assessed | Not assessed | Largest rewrite; P-256 and attestation support unchecked |
+
+### B in detail
+
+It looks feasible: storage checks only that the caller is the current logic address, and calls use the standard Ethereum ABI. The swap would use the normal 7-day timelock. **Untested.**
+
+- The new logic contract must implement the upgrade functions correctly. If it does not, storage can never be repointed.
+- Storage's interface takes `uint8[]` where Solidity would use `bytes`, so each byte costs a 32-byte word.
+- Mainnet being empty removes the main reason to prefer B over C.
+
+## What a Solidity port involves
+
+- **Size.** The Rust sources are about 7,000 lines: logic 4,272, storage 1,089, verifier 175, shared types 1,410.
+- **Code size limit.** The test mock `MockLogic.sol` compiles to 25,987 bytes, over the 24,576-byte limit (EIP-170), with only 27 of the logic contract's 44 public functions. Storage accepts one caller, so the logic needs one entry contract that delegates to modules. That adds security surface.
+- **Head start is limited.** The mocks were last changed in June, before the 6.4a and 6.4b payload binding. Treat them as test code.
+- **JSON on chain.** Payload parsing and calldata binding must be reproduced exactly. This is the main unknown for gas and correctness.
+- **Clients.** Changing `uint8[]` to `bytes`, or any address, touches the press, wallet service, SDKs, dev tests and configuration.
+- **Effort (my rough judgment, not measured):** 1 to 2 weeks to prototype; 4 to 8 weeks to port with tests; audit time and cost extra.
+
+### The prototype should answer
+
+1. Gas for `registerCard` and one governance operation, including payload binding.
+2. Module layout under the size limit.
+3. Whether the existing test suites and spec error codes carry over.
+4. Whether to move to `bytes` and calldata arguments in place of JSON lookup.
+
+## Cost per transaction
+
+**A Solidity port would probably cost less per transaction. Only the Stylus side is measured.**
+
+Gas used by real Sepolia transactions on the current deployed logic (before 6.4a and 6.4b):
+
+| Operation | Samples | Median gas | Calldata | Arbitrum One cost |
+|---|---|---|---|---|
+| `registerCard` | 28 | 601,812 | 14,852 B | $0.0205 |
+| `registerPolicy` | 5 | 574,558 | 10,404 B | $0.0196 |
+| `registerSubCard` | 2 | 778,592 | 21,860 B | $0.0264 |
+| `authorizePress` | 4 | 742,064 | 20,164 B | $0.0252 |
+| `registerDomain` | 1 | 849,147 | 21,988 B | $0.0288 |
+| `setPolicyAddress` | 1 | 499,946 | 8,804 B | $0.0169 |
+
+- Costs use 0.020 gwei, ETH at $1,687.72, and include the mainnet L1 data component estimated by `NodeInterface` (about 2,600 to 5,200 gas, under 1%).
+- `updateCardHead`, the likely frequent operation, has no sample.
+- `contracts/plans/gas-costs.md` gives 155,113 gas for `registerCard`, from the Solidity mock. Real use is about four times that.
+
+**Why Stylus calls are this large.** The interface takes `uint8[]`, so every byte is sent as a 32-byte word. The transaction base charge plus calldata is 87,176 of the 601,812 gas for `registerCard`; with `bytes` it would be about 31,000. The same arrays are also decoded and passed between contracts. I infer this is a large part of the rest but did not trace it. Stylus with a `bytes` interface would also be cheaper, so the saving is not purely a Solidity advantage.
+
+**Solidity estimate for `registerCard`: 200,000 to 350,000 gas (unmeasured).** The June mock uses 155,000 to 180,000 gas for successful calls, without transaction base cost, calldata, JSON parsing, payload binding and, in most tests, signature verification. The upper bound is my allowance for parsing and binding. The prototype must replace this with a measurement.
+
+| `registerCard` | Gas | Cost |
+|---|---|---|
+| Stylus today (measured) | about 606,000 | $0.021 |
+| Solidity on Arbitrum | 200,000 to 350,000 | $0.007 to $0.012 |
+| Solidity on Ethereum (0.319 gwei) | 200,000 to 350,000 | $0.11 to $0.19 |
+| Solidity on Base (0.006 gwei) | 200,000 to 350,000 | $0.002 to $0.004, plus L1 data fee |
+| Solidity on OP Mainnet (0.001 gwei) | 200,000 to 350,000 | under $0.001, plus L1 data fee |
+
+- On Arbitrum the estimated saving is about 1 cent per card, or roughly $9,000 to $14,000 per million at these prices. All figures scale with gas and ETH prices.
+- All are under the spec's target of $0.10 per write, except Ethereum.
+- Option B keeps the `uint8[]` calls to Stylus storage, so it would save much less.
+- Costs of porting, audit and (under option A) per-build audits are separate.
+
+## Moving to another chain
+
+| Chain | P-256 precompile at `0x100` | Code found at an attestation service (EAS) address |
+|---|---|---|
+| Arbitrum One | Works | Yes |
+| Ethereum | Works | Yes |
+| Base | Works | Yes |
+| OP Mainnet | Works | Yes |
+| Polygon | Works | Yes |
+
+- Precompile test: a freshly signed message returned 1 and a tampered one returned empty, on each chain.
+- Gas prices and cost estimates are in the section above. Polygon was not priced.
+- `specs/ARCHITECTURE.md` says Ethereum has no P-256 precompile and costs $3 to $5 per create. Both are out of date.
+- `block.number` differs between chains (on Arbitrum it tracks the L1 block). `deadline_block` (E-25) needs review in any move.
+- Chain references are hard-coded in places, for example `wallet-service/src/chain/subcard-registry.ts` and the press chain clients.
+- **Not verified:** each chain's upgrade and emergency powers. Secondary sources disagreed. Check L2BEAT directly before choosing.
+
+## Post-quantum path
+
+C and D give up the plan to add ML-DSA-44 on chain through Stylus. Reported Solidity verifiers cost about 0.85 to 8.1 million gas, some using non-standard variants. The proposed precompile ([EIP-8051][e8051]) is a draft, and I found nothing scheduling it.
+
+Keep verification behind the replaceable verifier module. ADR-012 already puts urgency on off-chain content signatures, since on-chain keys can be rotated. Revisiting ADR-012 and ADR-001's chain comparison is part of accepting this record.
+
+## Dates and triggers
+
+| When | Action or trigger |
+|---|---|
+| December 2026 | Renew contracts; run the prototype |
+| 2027-01-31 | **Decision.** Port unless a binding reopening vote is scheduled and terms are acceptable |
+| 2027-03-31 | If we chose to wait and activations are still unavailable, port |
+| Any time | A proposed Stylus version change: review at once |
+| Any time | A second unplanned restriction on deployment or execution: reopen the choice of chain |
+| Before real users | The chosen runtime is live; migration after this is far costlier |
+
+The daily scheduled check `stylus-activation-pause-check` watches the activation value and the proposal thread.
+
+## Open questions for the owner
+
+1. What audit budget applies, under either path?
+2. How much Foundation approval is acceptable for a protocol that aims to have no central owner?
+3. Is cost or independence from administrators more important if the chain is reconsidered?
+
+## Sources
+
+- [Security Council emergency action][sc]
+- [Stylus activation contract proposal][aip]
+- [Arbitrum docs: activation and expiry](https://docs.arbitrum.io/stylus/concepts/activation)
+- [EIP-8051][e8051]
+- [ETHDILITHIUM](https://github.com/ZKNoxHQ/ETHDILITHIUM)
+- [Post-quantum authentication cost paper](https://arxiv.org/html/2611.08108)
+
+[sc]: https://forum.arbitrum.foundation/t/security-council-emergency-action-2-10-2026/31530
+[aip]: https://forum.arbitrum.foundation/t/constitutional-aip-stylus-activation-contract/31605
+[e8051]: https://eips.ethereum.org/EIPS/eip-8051
