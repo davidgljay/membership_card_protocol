@@ -84,3 +84,9 @@ A site that fails its `.well-known` check never appears as an icon (spec), so it
     - L1: "They'll see" lists "Your name: Lena Ortiz" with a "Choose another" link when the site asks for it; the link opens the name choices in place ("Only this site sees it").
     - C11: other people's cards say "Name chosen by them" in the fine print; names never carry the Verified mark.
 
+
+### Round 3 (David, 2026-12-01)
+
+- **Main buttons pinned to the bottom** of J1, J4, J5 and L1, so they're visible without scrolling on a phone.
+- **After joining, land on My Cards**, not the community's site. J5N (notification ask) now leads to C1; the site is reached through the card (C2 → site icon → L1). J6 stays in the prototype for invites that carry a redirect.
+- **Giving a card (new, for the user test's part 2).** Lena is an Organizer at the Eastside Tenants Union. Her card (C2T) shows "Give someone a card" and the cards she's given. G1 picks the card type (Member; Organizer is board-only), who it's for (a private label) and how: send a link or show a QR code. G2 shows the link with the phone's share menu, G2Q the QR code, and G3 confirms the offer as "waiting to accept", with "Turn off this offer". This maps to an open offer (one holder, an end date) claimed with ClaimOpenOffer; turning an offer off is spec gap SG-2.
