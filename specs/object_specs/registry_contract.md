@@ -18,13 +18,15 @@ push real calls past devnet tx-size limits. This brings `RegisterSubCard` in
 line with `RegisterCard`/`UpdateCardHead`/`ClaimOpenOffer`, none of which
 carry a holder/issuer ML-DSA-44 signature on-chain either — the press's own
 secp256r1 `press_sig_payload`/`press_signature` is the only signature pair
-ever verified on-chain, in any of these operations. See also v0.5→v0.6: DNS admin card secp256r1 on-chain signing added. New storage table `DnsAdminCardKeys` (§3.11) maps DNS admin card addresses to secp256r1 public keys. `RegisterDomain` (§4.17) accepts and stores the admin's secp256r1 public key. `DeregisterDomain` (§4.18) clears it. `RegisterSubCard` (§4.3) gains two new parameters and an on-chain RIP-7212 verification step triggered when the master card is a DNS admin card; a compromised press can no longer register fraudulent sub-cards of domain admin cards without the admin's secp256r1 private key. Error code E-47 added. See also v0.4→v0.5: DNS authorization model hardened. `SetPolicyAddress` (§4.19) gains explicit domain-card binding check: `admin_card_address` must match `DomainRegistrations[domain].admin_card_address`; optional `sub_card_address` must be a registered direct sub-card of that admin card (`SubCardRegistrations` one-hop check). Governance-quorum write path split into dedicated `GovernanceSetPolicyAddress` (§4.23) for rollback and fraud remediation. `SetDnsGovernancePolicyAddress` (§4.24) added, making `DnsGovernancePolicyAddress` mutable via `DnsGovernanceBody` quorum rather than write-once. `PolicyAddressSet` event gains `sub_card_address` field. Two new events: `PolicyAddressGovernanceSet` and `DnsGovernancePolicyAddressUpdated`. Error codes E-45–E-46 added. See also v0.3→v0.4: DNS resolution support added. `DnsGovernanceBody` added to `GovernanceBodyId` enum (§3.6). New storage tables `DomainRegistrations` (§3.8), `PolicyAddresses` (§3.9), and global variable `DnsGovernancePolicyAddress` (§3.10). Six new write operations §4.17–4.22. Two new read operations in §5. Six new events in §7. Error codes E-37–E-44 in §8. See also `specs/dns_resolution.md` for the full DNS resolution protocol spec. See also v0.2→v0.3: three-contract architecture adopted (storage / logic / verifier). Logic contract is upgradeable via 7-day timelock `UpgradeLogic` (RootPolicyBody). Storage contract is immutable and enforces unconditional audit-trail invariants. §3.7, §4.14, §6.3 added/rewritten; events, error codes, and read operations updated. See also v0.1→v0.2: on-chain verification changed from ML-DSA-44 to secp256r1/RIP-7212 per ADR-012.
+ever verified on-chain, in any of these operations. See also v0.5→v0.6: DNS admin card secp256r1 on-chain signing added. New storage table `DnsAdminCardKeys` (§3.11) maps DNS admin card addresses to secp256r1 public keys. `RegisterDomain` (§4.17) accepts and stores the admin's secp256r1 public key. `DeregisterDomain` (§4.18) clears it. `RegisterSubCard` (§4.3) gains two new parameters and an on-chain RIP-7212 verification step triggered when the primary card is a DNS admin card; a compromised press can no longer register fraudulent sub-cards of domain admin cards without the admin's secp256r1 private key. Error code E-47 added. See also v0.4→v0.5: DNS authorization model hardened. `SetPolicyAddress` (§4.19) gains explicit domain-card binding check: `admin_card_address` must match `DomainRegistrations[domain].admin_card_address`; optional `sub_card_address` must be a registered direct sub-card of that admin card (`SubCardRegistrations` one-hop check). Governance-quorum write path split into dedicated `GovernanceSetPolicyAddress` (§4.23) for rollback and fraud remediation. `SetDnsGovernancePolicyAddress` (§4.24) added, making `DnsGovernancePolicyAddress` mutable via `DnsGovernanceBody` quorum rather than write-once. `PolicyAddressSet` event gains `sub_card_address` field. Two new events: `PolicyAddressGovernanceSet` and `DnsGovernancePolicyAddressUpdated`. Error codes E-45–E-46 added. See also v0.3→v0.4: DNS resolution support added. `DnsGovernanceBody` added to `GovernanceBodyId` enum (§3.6). New storage tables `DomainRegistrations` (§3.8), `PolicyAddresses` (§3.9), and global variable `DnsGovernancePolicyAddress` (§3.10). Six new write operations §4.17–4.22. Two new read operations in §5. Six new events in §7. Error codes E-37–E-44 in §8. See also `specs/dns_resolution.md` for the full DNS resolution protocol spec. See also v0.2→v0.3: three-contract architecture adopted (storage / logic / verifier). Logic contract is upgradeable via 7-day timelock `UpgradeLogic` (RootPolicyBody). Storage contract is immutable and enforces unconditional audit-trail invariants. §3.7, §4.14, §6.3 added/rewritten; events, error codes, and read operations updated. See also v0.1→v0.2: on-chain verification changed from ML-DSA-44 to secp256r1/RIP-7212 per ADR-012.
+
+**Changelog (2026-11-11, notaries, ADR-013):** §6.1 makes the write-gate calldata binding (the previously known gap) a **requirement**: step 8 lists the fields each operation's payload must match. It is required before notary derived cards ship. The contract change itself is a CP7 item in the notary implementation plan. No storage change; logic contract only.
 
 **Changelog (spec-consistency Phase 1):** §2's `CardEntry` field count corrected from "4-field" to "5-field" (Fix #1); §3.1 gains a clarifying note on currently-supported vs. reserved CID hash algorithms (Fix #6). See `plans/spec-consistency/inconsistencies/phase-1-consolidated-fixes.md`.
 
 **Changelog (spec-consistency Phase 3, Tier 1 items 2–3):** documented two already-implemented, previously-undocumented behaviors — §4.25 `SetProtocolVersion` (write op, §5 read op, `ProtocolVersionUpdated` event) and §4.3's new precondition 2a / error `E-48 SUB_CARD_ADDRESS_RETIRED` (a deregistered sub-card address can never be re-registered). See `plans/spec-consistency/inconsistencies/phase-3-consolidated-fixes.md`.
 
-**Changelog (spec-consistency Phase 2, Step C):** §4.4 `DeregisterSubCard`'s off-chain (press-verified) authorization now accepts a valid signature from any of three signers — the master card holder key, the requesting app's own card key, or the sub-card's own key — as independent, sufficient paths, applicable to both suspected-compromise (810) and benign (811) removal scenarios; the master-key path remains available as a recovery fallback (Decision (b), resolved). §8's `E-22` description updated to match. See `plans/spec-consistency/inconsistencies/phase-2-consolidated-fixes.md`.
+**Changelog (spec-consistency Phase 2, Step C):** §4.4 `DeregisterSubCard`'s off-chain (press-verified) authorization now accepts a valid signature from any of three signers — the primary card holder key, the requesting app's own card key, or the sub-card's own key — as independent, sufficient paths, applicable to both suspected-compromise (810) and benign (811) removal scenarios; the primary-card-key path remains available as a recovery fallback (Decision (b), resolved). §8's `E-22` description updated to match. See `plans/spec-consistency/inconsistencies/phase-2-consolidated-fixes.md`.
 
 ---
 
@@ -51,6 +53,7 @@ ever verified on-chain, in any of these operations. See also v0.5→v0.6: DNS ad
    - 4.4 [DeregisterSubCard](#44-deregistersubcard)
    - 4.5 [ClaimOpenOffer](#45-claimopenoffer)
    - 4.6 [RegisterPolicy](#46-registerpolicy)
+   - 4.6a [DeregisterPolicy](#46a-deregisterpolicy)
    - 4.7 [AuthorizePress](#47-authorizepress)
    - 4.8 [RevokePress](#48-revokepress)
    - 4.9 [RotateAuthorizerKey](#49-rotateauthorizerkey)
@@ -59,6 +62,7 @@ ever verified on-chain, in any of these operations. See also v0.5→v0.6: DNS ad
    - 4.12 [Gas Payment and Rate Limiting](#412-gas-payment-and-rate-limiting)
    - 4.13 [RegisterAddressForward](#413-registeraddressforward)
    - 4.14 [UpgradeLogic](#414-upgradelogic)
+   - 4.14a [UpgradeVerifier](#414a-upgradeverifier)
    - 4.15 [BatchUpdateCardHeads](#415-batchupdatecardheads)
    - 4.16 [DisablePolicyDeletePermanently](#416-disablepolicydeletepermanently)
    - 4.17 [RegisterDomain](#417-registerdomain)
@@ -87,7 +91,7 @@ The Card Protocol registry contract is the single Arbitrum One contract that tra
 - **Card state:** the current log head CID for each card (the pointer verifiers follow to read a card's full history on IPFS).
 - **Card provenance:** the policy under which each card was issued and the press that last wrote to it.
 - **Press authorization:** which presses are permitted to write to cards under which policies.
-- **Sub-card bindings:** the master card for each registered sub-card, enabling device delegation.
+- **Sub-card bindings:** the primary card for each registered sub-card, enabling device delegation.
 - **Open offer tracking:** acceptance counts for rate-limited open offers.
 
 The contract is the protocol's **write gatekeeper** — it enforces press authorization on every card write before accepting state changes. It does not store card content; all content lives on IPFS. The contract stores only pointers and authorization tables.
@@ -233,23 +237,23 @@ PressAuthEntry {
 
 ### 3.4 SubCardRegistrations
 
-Maps a sub-card's registry address to its master card's registry address and the log head CID of the master card at sub-card registration time.
+Maps a sub-card's registry address to its primary card's registry address and the log head CID of the primary card at sub-card registration time.
 
 ```
 SubCardRegistrations: mapping (bytes32 → SubCardEntry)
 
 SubCardEntry {
-    master_card_address     bytes32   — Registry address of the master card (the holder's
-                                        primary card). The on-chain entry identifies the master
+    master_card_address     bytes32   — Registry address of the primary card (the holder's
+                                        primary card). The on-chain entry identifies the primary card
                                         but does not store the app card address; the app card
                                         address and app signature live in the IPFS SubCardDocument
                                         (see §16 of protocol-objects.md) pointed to by
                                         sub_card_doc_cid below.
 
-    registration_log_head   bytes     — Log head CID of the master card at the time this
+    registration_log_head   bytes     — Log head CID of the primary card at the time this
                                         sub-card was registered. Used for scope-attenuation
                                         verification: the sub-card cannot have been granted
-                                        authority the master did not hold at registration time.
+                                        authority the primary card did not hold at registration time.
 
     sub_card_doc_cid        bytes     — CID of the SubCardDocument stored on IPFS. This is the
                                         authoritative off-chain record containing the app card
@@ -409,7 +413,7 @@ value: secp256r1_pubkey (bytes[64]) — secp256r1 public key (uncompressed x||y,
 
 **Written by:** `RegisterDomain` (§4.17) — stores the key when a domain admin card is registered. `DeregisterDomain` (§4.18) — clears the entry (sets to zero) when a domain is deregistered.
 
-**Read by:** `RegisterSubCard` (§4.3) — if `DnsAdminCardKeys[master_card_address]` is non-zero, the sub-card registration requires an additional secp256r1 signature from the admin card holder, verified on-chain via RIP-7212. If zero, the standard ML-DSA-44 press-side check applies (unchanged behavior for non-DNS-admin master cards).
+**Read by:** `RegisterSubCard` (§4.3) — if `DnsAdminCardKeys[master_card_address]` is non-zero, the sub-card registration requires an additional secp256r1 signature from the admin card holder, verified on-chain via RIP-7212. If zero, the standard ML-DSA-44 press-side check applies (unchanged behavior for non-DNS-admin primary cards).
 
 **Key management.** The secp256r1 keypair is separate from the admin card holder's ML-DSA-44 IPFS identity key. It is generated specifically for DNS admin on-chain operations. The private key must be held by the domain admin card holder — compromise of this key allows an attacker (if they also control a press) to authorize fraudulent sub-card registrations. Key rotation requires re-registration: the governance authority calls `DeregisterDomain` then `RegisterDomain` with the new secp256r1 key.
 
@@ -611,30 +615,30 @@ UpdateCardHead(
 ### 4.3 RegisterSubCard
 
 **Called by:** Press (authorized for the card's policy), on behalf of the sub-card holder. Gas is paid from the requesting app's pre-funded gas account with the press (see §4.12). The press verifies the holder's authorization off-chain before submitting. No holder signature is carried in calldata — `sub_card_doc_cid` (a content-addressed CID of the full `SubCardDocument`, which contains `holder_signature`) is itself a tamper-evident on-chain commitment to it; see this section's v0.7 changelog entry above for why an additional on-chain copy was removed.  
-**Purpose:** Register a new sub-card (device key delegation) under a master card.
+**Purpose:** Register a new sub-card (device key delegation) under a primary card.
 
 ```
 RegisterSubCard(
     sub_card_address       bytes32,    — Registry address of the new sub-card
-    master_card_address    bytes32,    — Registry address of the master card (holder's primary card).
+    master_card_address    bytes32,    — Registry address of the primary card (holder's primary card).
                                          The app card address is NOT stored on-chain; it lives in the
                                          IPFS SubCardDocument pointed to by sub_card_doc_cid.
-    registration_log_head  bytes,      — Current log_head_cid of master card (snapshot for scope check)
+    registration_log_head  bytes,      — Current log_head_cid of primary card (snapshot for scope check)
     sub_card_doc_cid       bytes,      — CID of the SubCardDocument on IPFS, which contains the
                                          app card address (app_card), app card pubkey, app signature,
                                          and holder countersignature. Maximum 64 bytes.
     admin_secp_payload     bytes,      — Canonical RFC 8785 JSON of AdminAuthorizeSubCardPayload (see below).
                                          Required (non-empty) when DnsAdminCardKeys[master_card_address]
-                                         is non-zero (master is a DNS admin card). Empty bytes otherwise.
+                                         is non-zero (primary card is a DNS admin card). Empty bytes otherwise.
     admin_secp_signature   bytes[64]   — secp256r1 signature (r||s) over keccak256(admin_secp_payload),
                                          verified on-chain via RIP-7212 against
                                          DnsAdminCardKeys[master_card_address].
-                                         Required (non-zero) when master is a DNS admin card.
-                                         Must be bytes[64](0) when master is not a DNS admin card.
+                                         Required (non-zero) when primary card is a DNS admin card.
+                                         Must be bytes[64](0) when primary card is not a DNS admin card.
 ) → void
 ```
 
-**`AdminAuthorizeSubCardPayload` (admin card secp256r1-signed; required only when master is a DNS admin card):**
+**`AdminAuthorizeSubCardPayload` (admin card secp256r1-signed; required only when primary card is a DNS admin card):**
 
 ```json
 {
@@ -654,18 +658,18 @@ The `sub_card_address` and `sub_card_doc_cid` fields in `AdminAuthorizeSubCardPa
 2. `sub_card_address` does not already exist in `SubCardRegistrations` with `active == true`. Error: `SUB_CARD_ALREADY_ACTIVE` (E-11).
 2a. **If `sub_card_address` exists in `SubCardRegistrations` with `deregistered_at != 0` (previously registered, since deregistered), this call is rejected with `SUB_CARD_ADDRESS_RETIRED` (E-48)** — a deregistered sub-card address can never be re-registered, matching the `deregistered_at` write-once-non-zero storage invariant (§3.7). Added 2026-07-16, Phase 3 Tier 1 item 3.
 3. `registration_log_head` matches `CardEntries[master_card_address].log_head_cid` at call time.
-4. Press authorization checks (§6.1) pass for the master card's policy.
-5. **Admin card secp256r1 check (conditional on master card type):**
-   - If `DnsAdminCardKeys[master_card_address] != bytes[64](0)` (master is a DNS admin card):
+4. Press authorization checks (§6.1) pass for the primary card's policy.
+5. **Admin card secp256r1 check (conditional on primary card type):**
+   - If `DnsAdminCardKeys[master_card_address] != bytes[64](0)` (primary card is a DNS admin card):
      - `admin_secp_signature` must be non-zero. Error: E-47.
      - `admin_secp_payload` must encode `sub_card_address` and `sub_card_doc_cid` matching the calldata values. Error: E-47.
      - `admin_secp_signature` must verify via RIP-7212 against `DnsAdminCardKeys[master_card_address]` over `keccak256(admin_secp_payload)`. Error: E-47.
-   - If `DnsAdminCardKeys[master_card_address] == bytes[64](0)` (master is not a DNS admin card):
+   - If `DnsAdminCardKeys[master_card_address] == bytes[64](0)` (primary card is not a DNS admin card):
      - `admin_secp_signature` must be `bytes[64](0)` and `admin_secp_payload` must be empty. Error: E-47 if either is non-zero/non-empty (prevents spurious signatures).
 
-> **Master ML-DSA-44 signature is press-side only.** The press verifies `holder_signature` (ML-DSA-44, part of the `SubCardDocument` at `sub_card_doc_cid`) off-chain against the holder public key from the card's `CardDocument` (fetched from IPFS) before submitting. The contract does not verify this signature, and — as of v0.7 — does not carry a copy of it in calldata either; `sub_card_doc_cid`'s content-addressing already makes it independently verifiable off-chain. A press submitting without a valid ML-DSA-44 holder signature is a press policy violation (press-side error E-22).
+> **Primary card ML-DSA-44 signature is press-side only.** The press verifies `holder_signature` (ML-DSA-44, part of the `SubCardDocument` at `sub_card_doc_cid`) off-chain against the holder public key from the card's `CardDocument` (fetched from IPFS) before submitting. The contract does not verify this signature, and — as of v0.7 — does not carry a copy of it in calldata either; `sub_card_doc_cid`'s content-addressing already makes it independently verifiable off-chain. A press submitting without a valid ML-DSA-44 holder signature is a press policy violation (press-side error E-22).
 
-> **Admin secp256r1 signature is on-chain verified.** For DNS admin master cards, the admin card holder's secp256r1 signature is verified by the contract via RIP-7212. A compromised press cannot register a fraudulent sub-card of a domain admin card without possession of the admin holder's secp256r1 private key, regardless of whether it skips the ML-DSA-44 press-side check.
+> **Admin secp256r1 signature is on-chain verified.** For DNS admin primary cards, the admin card holder's secp256r1 signature is verified by the contract via RIP-7212. A compromised press cannot register a fraudulent sub-card of a domain admin card without possession of the admin holder's secp256r1 private key, regardless of whether it skips the ML-DSA-44 press-side check.
 
 > **App-chain verification is press-side only.** Before submitting `RegisterSubCard`, the press reads the `SubCardDocument` at `sub_card_doc_cid` from IPFS, verifies `app_signature`, and walks the `app_card` chain using `app_card_pubkey` to confirm it reaches the governance authority's app-certification policy root (applying the keccak256 binding check: `keccak256(app_card_pubkey)` must equal the `app_card` pointer address, and each subsequent hop uses the app card's own `ancestry_pubkeys`). The contract stores only the CID pointer to this document; it does not perform any app-chain verification. Runtime verifiers rely on the press having completed this check at registration time — they do not re-walk the app-certification chain independently (see `protocol-objects.md §16` Verifier chain walk).
 
@@ -675,12 +679,12 @@ The `sub_card_address` and `sub_card_doc_cid` fields in `AdminAuthorizeSubCardPa
 
 **Acceptance criteria (DNS admin card path):**
 
-- [ ] `RegisterSubCard` with a DNS admin master and a valid `AdminAuthorizeSubCardPayload` signed by the correct secp256r1 key succeeds (all other preconditions passing).
-- [ ] Returns E-47 if master is a DNS admin card and `admin_secp_signature` is `bytes[64](0)`.
+- [ ] `RegisterSubCard` with a DNS admin primary card and a valid `AdminAuthorizeSubCardPayload` signed by the correct secp256r1 key succeeds (all other preconditions passing).
+- [ ] Returns E-47 if primary card is a DNS admin card and `admin_secp_signature` is `bytes[64](0)`.
 - [ ] Returns E-47 if `admin_secp_payload` encodes `sub_card_address` or `sub_card_doc_cid` that differ from the calldata values.
 - [ ] Returns E-47 if secp256r1 signature verification against `DnsAdminCardKeys[master_card_address]` fails.
-- [ ] Returns E-47 if master is not a DNS admin card (`DnsAdminCardKeys` entry is zero) but `admin_secp_signature` is non-zero.
-- [ ] `RegisterSubCard` with a non-DNS-admin master and `admin_secp_signature == bytes[64](0)` behaves identically to the pre-v0.6 behavior (no regression).
+- [ ] Returns E-47 if primary card is not a DNS admin card (`DnsAdminCardKeys` entry is zero) but `admin_secp_signature` is non-zero.
+- [ ] `RegisterSubCard` with a non-DNS-admin primary card and `admin_secp_signature == bytes[64](0)` behaves identically to the pre-v0.6 behavior (no regression).
 
 ---
 
@@ -701,17 +705,17 @@ DeregisterSubCard(
 **Preconditions checked by contract:**
 
 1. `sub_card_address` exists in `SubCardRegistrations` with `active == true`.
-2. Press authorization checks (§6.1) pass for the master card's policy.
+2. Press authorization checks (§6.1) pass for the primary card's policy.
 
 > **Signature authorization is press-side only, with three independent valid signer paths (Decision (b), `plans/spec-consistency/inconsistencies/phase-2-consolidated-fixes.md`).** The press verifies `signature` over `sig_payload` against **any one** of the following ML-DSA-44 keys — any single valid signature from any one of the three is sufficient; the contract does not re-verify the signature or care which path was used:
 >
-> - **(a) the master card's holder key** — resolved from the master card's `CardDocument` on IPFS (the `holder_primary_card_pubkey`/`recipient_pubkey` of the master card itself, per §4 note below);
+> - **(a) the primary card's holder key** — resolved from the primary card's `CardDocument` on IPFS (the `holder_primary_card_pubkey`/`recipient_pubkey` of the primary card itself, per §4 note below);
 > - **(b) the requesting app's own card key** — resolved from the `SubCardDocument`'s `app_card_pubkey` at `sub_card_doc_cid`; or
 > - **(c) the sub-card's own key** — resolved from the `SubCardDocument`'s `recipient_pubkey` at `sub_card_doc_cid`.
 >
 > This applies uniformly regardless of whether the deregistration is triggered by a suspected key compromise (code 810) or a benign/cooperative removal such as app uninstall or device retirement (code 811) — both scenarios are valid triggers for any of the three signers (`subcard_creation_policy.md`/`wallet_sdk.md §6.4`).
 >
-> **The master-key path remains available as a recovery fallback.** Paths (b) and (c) exist so the app or the sub-card itself can cooperatively self-deregister without requiring the holder's primary key to be online. The master-key path (a) stays available independently of app/device cooperation — e.g. if the app is uninstalled or unreachable and the holder needs to force-deregister a sub-card the app itself can no longer cooperate on. If the primary card key has been lost and not yet recovered, and neither the app nor the sub-card key is available either, the holder must complete key recovery before deregistering that sub-card.
+> **The primary-card-key path remains available as a recovery fallback.** Paths (b) and (c) exist so the app or the sub-card itself can cooperatively self-deregister without requiring the holder's primary key to be online. The primary-card-key path (a) stays available independently of app/device cooperation — e.g. if the app is uninstalled or unreachable and the holder needs to force-deregister a sub-card the app itself can no longer cooperate on. If the primary card key has been lost and not yet recovered, and neither the app nor the sub-card key is available either, the holder must complete key recovery before deregistering that sub-card.
 
 After recovery from a key compromise, all sub-cards should be deregistered and re-issued.
 
@@ -746,6 +750,27 @@ ClaimOpenOffer(
 1. `expires_at == 0 OR block.timestamp < expires_at`.
 2. `max_acceptances == type(uint64).max OR OpenOfferUseCounts[offer_id] < max_acceptances`.
 3. Press authorization checks (same as §4.1 steps 2–4).
+
+> **Known gap, 2026-11-15 (notary step 6.4a, `plans/notary-questions-6.4a.md` W4), for David's review.** The press payload for `ClaimOpenOffer` carries `offer_id`, `card_address`, `initial_log_cid`, `policy_address` and `press_address`, which step 8 (§6.1) binds. It does not carry `max_acceptances` or `expires_at`, so a submitter holding a valid signature can pass `max_acceptances = type(uint64).max` and `expires_at = 0` and claim past the offer's limits. The proposed fix adds both to the signed payload and to step 8.
+
+> *Amended 2026-11-20 (notary step 6.4b), decided by David (`plans/notary-questions-6.4b.md`).* W4 is closed. The press signs both limits, and step 8 binds them. `ClaimOpenOfferPayload`:
+>
+> ```json
+> {
+>   "op":              "claim_open_offer",
+>   "offer_id":        "<base64url — bytes32>",
+>   "max_acceptances": <uint64, or null when unconstrained>,
+>   "expires_at":      <uint64 Unix seconds, or null when unconstrained>,
+>   "card_address":    "<base64url — bytes32>",
+>   "initial_log_cid": "<base64url — CID bytes>",
+>   "policy_address":  "<base64url — bytes32>",
+>   "press_address":   "<base64url — bytes32>",
+>   "sequence":        <uint64>,
+>   "timestamp":       "<ISO 8601>"
+> }
+> ```
+>
+> `null` means the offer document's `null`: it equals the calldata sentinel (`type(uint64).max` for `max_acceptances`, 0 for `expires_at`) and nothing else. A number must equal the calldata, must not be the sentinel, and must not exceed 2^53−1, so that every value a JavaScript press writes is exact. A calldata value above 2^53−1 other than the sentinel therefore can't be signed, and is refused with E-49.
 
 > **Issuer signature verification is press-side only.** The press verifies the ML-DSA-44 issuer signature on the `OpenCardOffer` document before submitting `ClaimOpenOffer`. The contract does not receive or re-verify the issuer signature. A press submitting a claim for an offer with an invalid issuer signature is detectable by observers and constitutes a press policy violation (press-side error E-14).
 
@@ -793,6 +818,45 @@ RegisterPolicy(
 **State changes:**
 
 - Creates `PolicyAuthorizerKeys[policy_address] = authorizer_pubkey`.
+
+---
+
+### 4.6a DeregisterPolicy
+
+*Amended 2026-11-20 (notary step 6.4b), decided by David (`plans/notary-questions-6.4b.md`).* The operation was implemented and confirmed as intended (§9 OQ-20) but had no section.
+
+**Called by:** Root Policy Governance Body (quorum required)
+**Purpose:** Remove a policy from `PolicyAuthorizerKeys`. Every press authorized under it loses write authority, and every card under it becomes permanently non-writable. There is no re-registration path, so governance needs a migration plan for affected cards first.
+
+```
+DeregisterPolicy(
+    policy_address      bytes32,
+    governance_payload  bytes,
+    governance_sigs     bytes[]    — RootPolicyBody quorum
+) → void
+```
+
+**`DeregisterPolicyPayload`:**
+
+```json
+{
+  "op":                 "deregister_policy",
+  "policy_address":     "<base64url — bytes32>",
+  "governance_version": <uint32>,
+  "nonce":              "<base64url>",
+  "timestamp":          "<ISO 8601>"
+}
+```
+
+**Preconditions:**
+
+1. `PolicyDeleteDisabled == false` (§4.16).
+2. `policy_address` exists in `PolicyAuthorizerKeys`.
+3. Quorum signature check (§6.2, `RootPolicyBody` keyset).
+
+**State changes:**
+
+- Deletes `PolicyAuthorizerKeys[policy_address]`.
 
 ---
 
@@ -856,6 +920,19 @@ RevokePress(
 ) → void
 ```
 
+**`RevokePressPayload`** (*Amended 2026-11-20 (notary step 6.4b), decided by David (`plans/notary-questions-6.4b.md`).*):
+
+```json
+{
+  "op":                 "revoke_press",
+  "policy_address":     "<base64url>",
+  "press_address":      "<base64url>",
+  "governance_version": <uint32>,
+  "nonce":              "<base64url>",
+  "timestamp":          "<ISO 8601>"
+}
+```
+
 **Preconditions:**
 
 1. `PressAuthorizations[policy_address][press_address]` exists and `active == true`.
@@ -915,15 +992,34 @@ RotateAuthorizerKey(
 
 ```
 RotateGovernanceKeys(
-    body_id            GovernanceBodyId,
-    new_keys           bytes[64][],   — secp256r1 public keys (x||y, 64 bytes each);
-                                        bytes[1312][] after on-chain key scheme upgrade
+    body_id            uint8,         — GovernanceBodyId: 0 Root, 1 PressRegistry, 2 Dns
+    new_keys_flat      bytes,         — new_key_count secp256r1 public keys (x||y, 64 bytes each),
+                                        concatenated; 1312 bytes each after the key scheme upgrade
+    new_key_count      uint8,
     new_quorum         uint8,
     governance_payload bytes,
     governance_sigs    bytes[]        — secp256r1 signatures (r||s, 64 bytes each) from existing
                                         keyset, not the new one
 ) → void
 ```
+
+*Amended 2026-11-20 (notary step 6.4b), decided by David (`plans/notary-questions-6.4b.md`).* The signature above now matches the deployed ABI (it showed `new_keys bytes[64][]`). `new_keys` below means `new_keys_flat` split into `new_key_count` keys.
+
+**`RotateGovernanceKeysPayload`:**
+
+```json
+{
+  "op":                 "rotate_governance_keys",
+  "body_id":            <uint8>,
+  "new_keys":           ["<base64url — 64 bytes>", "..."],
+  "new_quorum":         <uint8>,
+  "governance_version": <uint32>,
+  "nonce":              "<base64url>",
+  "timestamp":          "<ISO 8601>"
+}
+```
+
+`body_id` names the body being rotated; it is the one operation whose `op` doesn't imply the body. `new_keys` must have exactly `new_key_count` elements, in calldata order. The payload has no `key_scheme`: the contract writes 0 (Phase 1 note below), and Phase 2 will add the field.
 
 **Preconditions:**
 
@@ -1038,7 +1134,7 @@ The per-app-card limit guards against a single app exhausting press capacity or 
 
 ## 4.13 RegisterAddressForward
 
-Records an address-level forward on the old card's `CardEntry` when a holder rotates their master key and the card's on-chain address changes. This is a companion to the card-level `successor` link (written to the IPFS log as a 1xx entry) and provides a registry-level redirect that survives IPFS content loss.
+Records an address-level forward on the old card's `CardEntry` when a holder rotates their primary card key and the card's on-chain address changes. This is a companion to the card-level `successor` link (written to the IPFS log as a 1xx entry) and provides a registry-level redirect that survives IPFS content loss.
 
 ```
 RegisterAddressForward(
@@ -1086,7 +1182,7 @@ Note: `secp256r1_sig` signs over `keccak256(holder_sig_payload)`. There is only 
 - Sets `CardEntries[old_address].forward_to = new_address`.
 - Emits `AddressTransition(old_address, new_address, timestamp)`.
 
-**Called by:** Any currently-authorized press under the old card's policy, on behalf of the card holder, as part of the master key rotation flow (see `key_rotation.md §2.4` step 4a). Gas is paid by the issuing organization's press.
+**Called by:** Any currently-authorized press under the old card's policy, on behalf of the card holder, as part of the primary card key rotation flow (see `key_rotation.md §2.4` step 4a). Gas is paid by the issuing organization's press.
 
 **Acceptance criteria:**
 
@@ -1208,10 +1304,25 @@ CancelLogicUpgrade(
 ) → void
 ```
 
+**`CancelLogicUpgradePayload`** (*Amended 2026-11-20 (notary step 6.4b), decided by David (`plans/notary-questions-6.4b.md`).*):
+
+```json
+{
+  "op":                     "cancel_logic_upgrade",
+  "proposed_logic_address": "<base64url — 20 bytes, EVM address>",
+  "governance_version":     <uint32>,
+  "nonce":                  "<base64url>",
+  "timestamp":              "<ISO 8601>"
+}
+```
+
+`proposed_logic_address` names the proposal being cancelled. Without it, a signed cancellation that was never submitted would cancel whatever proposal was pending when it was finally used.
+
 **Preconditions:**
 
 1. `PendingLogicUpgrade.proposed_address != address(0)` (a proposal exists).
-2. Quorum signature check (`RootPolicyBody` keyset).
+2. `proposed_logic_address` in the payload equals `PendingLogicUpgrade.proposed_address`. Error: E-49.
+3. Quorum signature check (`RootPolicyBody` keyset).
 
 **State changes:**
 
@@ -1231,6 +1342,42 @@ CancelLogicUpgrade(
 - [ ] After a logic upgrade, the storage contract's setter access control rejects calls from the old logic contract address.
 - [ ] `CancelLogicUpgrade` clears `PendingLogicUpgrade` and emits `LogicUpgradeCancelled`.
 - [ ] All storage invariants (§3.7) are enforced after a logic upgrade — the new logic contract cannot bypass them.
+
+---
+
+### 4.14a UpgradeVerifier
+
+*Amended 2026-11-20 (notary step 6.4b), decided by David (`plans/notary-questions-6.4b.md`).* This documents the verifier upgrade as built (`upgrade_ops.rs`), which §6.3 named but no section defined. It is the logic upgrade's two-step shape with a **48-hour** timelock. The verifier address lives in the logic contract, so confirmation takes effect immediately.
+
+```
+ProposeVerifierUpgrade(new_verifier_address address, governance_payload bytes, governance_sigs bytes[]) → void
+ConfirmVerifierUpgrade(proposed_verifier_address address, governance_payload bytes, governance_sigs bytes[]) → void
+CancelVerifierUpgrade(governance_payload bytes, governance_sigs bytes[]) → void
+```
+
+All three require a `RootPolicyBody` quorum (§6.2). Payload action fields:
+
+| Operation | `op` | Action field (base64url, 20 bytes) |
+|---|---|---|
+| `ProposeVerifierUpgrade` | `propose_verifier_upgrade` | `new_verifier_address` |
+| `ConfirmVerifierUpgrade` | `confirm_verifier_upgrade` | `proposed_verifier_address` |
+| `CancelVerifierUpgrade` | `cancel_verifier_upgrade` | `proposed_verifier_address` (the pending proposal) |
+
+Each payload also carries `governance_version`, `nonce` and `timestamp`, as in §4.14.
+
+**Preconditions and errors (as §4.14):**
+
+- **Propose:** no verifier proposal pending (E-30). The new address is non-zero and differs from the current verifier (`INVALID_PAYLOAD`).
+- **Confirm:**
+  - a proposal is pending (`NO_UPGRADE_PENDING`);
+  - the address equals it (E-32);
+  - 48 hours have elapsed (E-31);
+  - the `RootPolicyBody` version is unchanged since the proposal (E-15).
+- **Cancel:** a proposal is pending, and the payload's `proposed_verifier_address` equals it (E-49).
+
+**State changes:**
+- **Confirm** sets `VerifierModule` to the proposed address and clears the pending proposal.
+- **Cancel** clears the pending proposal.
 
 ---
 
@@ -1334,6 +1481,17 @@ DisablePolicyDeletePermanently(
     governance_payload  bytes,
     governance_sigs     bytes[]   — RootPolicyBody quorum
 ) → void
+```
+
+**`DisablePolicyDeletePermanentlyPayload`** (*Amended 2026-11-20 (notary step 6.4b), decided by David (`plans/notary-questions-6.4b.md`).*). There is no calldata to bind, so `op` is the binding:
+
+```json
+{
+  "op":                 "disable_policy_delete_permanently",
+  "governance_version": <uint32>,
+  "nonce":              "<base64url>",
+  "timestamp":          "<ISO 8601>"
+}
 ```
 
 **Preconditions:**
@@ -1467,7 +1625,7 @@ DeregisterDomain(
 - [ ] `DeregisterDomain` does not clear `fraud_risk` or `suspension_expires_at`.
 - [ ] `DeregisterDomain` does not clear `exists`.
 - [ ] After `DeregisterDomain`, `GetDnsAdminCardKey(old_admin_card_address)` returns `bytes[64](0)`.
-- [ ] After `DeregisterDomain`, a `RegisterSubCard` call with the old admin card as master no longer requires `admin_secp_signature` (key is zero, check is skipped).
+- [ ] After `DeregisterDomain`, a `RegisterSubCard` call with the old admin card as primary card no longer requires `admin_secp_signature` (key is zero, check is skipped).
 - [ ] After `DeregisterDomain`, a subsequent `RegisterDomain` for the same domain succeeds (the `admin_card_address == bytes32(0)` precondition is met).
 
 ---
@@ -1481,6 +1639,7 @@ DeregisterDomain(
 SetPolicyAddress(
     domain               string,    — Lowercase domain string.
     path                 string,    — Path string (no leading slash; case-sensitive). Maximum 512 bytes.
+                                      Must not contain `"` (0x22), `\` (0x5C) or a control character (0x00–0x1F), else E-43 (§ 6.1 step 8 note; amended 2026-11-19, W6, David; implemented in notary step 6.4b).
     policy_card_address  bytes32,   — On-chain registry address of the policy card to register at this
                                       domain/path. Must exist in CardEntries.
     admin_card_address   bytes32,   — On-chain registry address of the registered domain admin card.
@@ -1582,15 +1741,44 @@ RemovePolicyAddress(
 
 **Authorization paths (exactly one must be satisfied):**
 
+**`RemovePolicyAddressPayload` (signed by press; path A only):**
+
+> *Amended 2026-11-15 (notary step 6.4a); approved by David 2026-11-19 (`plans/notary-questions-6.4a.md` W5).* The section named `press_sig_payload` but defined no payload. Write-gate step 8 (§6.1) binds these fields to the calldata.
+
+```json
+{
+  "op":            "remove_policy_address",
+  "domain":        "<domain string>",
+  "path":          "<path string>",
+  "card_address":  "<base64url — bytes32; the domain admin card authorizing the removal>",
+  "press_address": "<base64url — bytes32>",
+  "sequence":      <uint64 — must equal PressAuthorizations[DnsGovernancePolicyAddress][press_address].next_sequence>,
+  "timestamp":     "<ISO 8601>"
+}
+```
+
 **Path A — Press-authorized removal (card holder initiated):**
 - Verifies press is authorized under `DnsGovernancePolicyAddress` (same checks as §4.19 preconditions 4–8).
 - Verifies `card_address` is active and issued under `DnsGovernancePolicyAddress` (preconditions 7–8).
 - `governance_sigs` must be an empty array.
 
 **Path B — Governance-authorized removal (DNS governance body initiated, e.g., fraud response):**
-- `DnsGovernanceBody` quorum signature check (§6.2) over `governance_payload`.
+- `DnsGovernanceBody` quorum signature check (§6.2) over `governance_payload`, a `GovernanceRemovePolicyAddressPayload` (below).
 - `card_address` is ignored (set to `bytes32(0)` by convention); `press_sig_payload` and `press_signature` are ignored.
 - `press_signature` must be `bytes[64](0)`.
+
+**`GovernanceRemovePolicyAddressPayload` (path B)** (*Amended 2026-11-20 (notary step 6.4b), decided by David (`plans/notary-questions-6.4b.md`).*). Its `op` differs from path A's, so no signed payload can satisfy both paths. `domain` and `path` are compared byte for byte (§6.1 encoding):
+
+```json
+{
+  "op":                 "governance_remove_policy_address",
+  "domain":             "<domain string>",
+  "path":               "<path string>",
+  "governance_version": <uint32>,
+  "nonce":              "<base64url>",
+  "timestamp":          "<ISO 8601>"
+}
+```
 
 **Shared preconditions (both paths):**
 
@@ -1749,7 +1937,9 @@ Unlike `SetPolicyAddress` (§4.19), this operation:
 ```
 GovernanceSetPolicyAddress(
     domain               string,
-    path                 string,
+    path                 string,    — Same character rule as §4.19 when writing a non-zero value;
+                                      a clearing write (bytes32(0)) accepts any path, so entries written
+                                      before the rule can still be removed.
     policy_card_address  bytes32,   — Target value to write. bytes32(0) clears the entry
                                       (same effect as RemovePolicyAddress governance path).
                                       If non-zero, must exist in CardEntries.
@@ -1868,6 +2058,18 @@ SetProtocolVersion(
 ) → void
 ```
 
+**`SetProtocolVersionPayload`** (*Amended 2026-11-20 (notary step 6.4b), decided by David (`plans/notary-questions-6.4b.md`).*). `new_version` is compared byte for byte, written without escapes:
+
+```json
+{
+  "op":                 "set_protocol_version",
+  "new_version":        "<string>",
+  "governance_version": <uint32>,
+  "nonce":              "<base64url>",
+  "timestamp":          "<ISO 8601>"
+}
+```
+
 **Preconditions:**
 
 1. `new_version` is non-empty. Error: `INVALID_PAYLOAD`.
@@ -1899,7 +2101,7 @@ These are view functions — no state change, no fee beyond RPC costs.
 | `GetCardEntry(card_address bytes32)` | `CardEntry` | Full entry including `log_head_cid`, `policy_address`, `last_press_address`, `forward_to`, `exists` |
 | `GetPressAuthorization(policy_address, press_address bytes32)` | `PressAuthEntry` | Key, active flag, timestamps |
 | `GetPolicyAuthorizer(policy_address bytes32)` | `bytes[64]` | Authorizer secp256r1 public key (x||y) for the policy |
-| `GetSubCardEntry(sub_card_address bytes32)` | `SubCardEntry` | Master card address, log head snapshot, `sub_card_doc_cid` (CID of the IPFS SubCardDocument), active flag. The app card address and app signature are in the SubCardDocument at that CID, not stored on-chain. |
+| `GetSubCardEntry(sub_card_address bytes32)` | `SubCardEntry` | Primary card address, log head snapshot, `sub_card_doc_cid` (CID of the IPFS SubCardDocument), active flag. The app card address and app signature are in the SubCardDocument at that CID, not stored on-chain. |
 | `GetOpenOfferCount(offer_id bytes32)` | `uint64` | Current acceptance count |
 | `GetGovernanceKeyset(body_id GovernanceBodyId)` | `GovernanceKeyset` | Active keys, quorum, version |
 | `IsPressActive(policy_address, press_address bytes32)` | `bool` | Quick check for verifiers |
@@ -1909,7 +2111,7 @@ These are view functions — no state change, no fee beyond RPC costs.
 | `GetVerifierModule()` | `address` | Address of the current verifier module (stored in logic contract, not storage contract) |
 | `LookupPolicyAddress(domain string, path string)` | `bytes32` | Returns `PolicyAddresses[keccak256(domain_bytes \|\| 0x00 \|\| path_bytes)]`. Returns `bytes32(0)` if no entry is registered at this domain/path. The domain is lowercased by the contract before key derivation. |
 | `GetDomainRegistration(domain string)` | `DomainEntry` | Full domain entry including `admin_card_address`, `registered_at`, `fraud_risk`, `suspension_expires_at`, `exists`. Returns zero-value `DomainEntry` (exists = false) if the domain is not registered. |
-| `GetDnsAdminCardKey(card_address bytes32)` | `bytes[64]` | Returns the secp256r1 public key registered for a DNS admin card via `RegisterDomain`. Returns `bytes[64](0)` if `card_address` is not a registered DNS admin card or if its domain has been deregistered. Used by presses to confirm whether a master card requires `admin_secp_signature` before submitting `RegisterSubCard`. |
+| `GetDnsAdminCardKey(card_address bytes32)` | `bytes[64]` | Returns the secp256r1 public key registered for a DNS admin card via `RegisterDomain`. Returns `bytes[64](0)` if `card_address` is not a registered DNS admin card or if its domain has been deregistered. Used by presses to confirm whether a primary card requires `admin_secp_signature` before submitting `RegisterSubCard`. |
 | `GetProtocolVersion()` | `string` | The current protocol version (§4.25), e.g. `"0.1"`. Read by presses before assembling each `CardDocument` and by message senders populating `SignedMessageEnvelope.payload.protocol_version`. Returns `"0.1"` if `SetProtocolVersion` has never been called (added 2026-07-16, Phase 3 Tier 1 item 2). |
 
 ---
@@ -1947,15 +2149,59 @@ The following check is applied on every call to `RegisterCard`, `UpdateCardHead`
 7. (UpdateCardHead only) Confirm prev_log_cid matches current
    CardEntries[card_address].log_head_cid.
    → Error: STALE_PREV_CID
+
+8. (Required 2026-11-11, see note below) Confirm every operation-specific field in
+   press_sig_payload equals the corresponding calldata parameter:
+   - RegisterCard:         card_address, initial_log_cid, policy_address, press_address
+   - UpdateCardHead:       card_address, prev_log_cid, new_log_cid, press_address
+   - BatchUpdateCardHeads: policy_address, press_address, and the updates array
+                           (same length, same order, every field equal)
+   - ClaimOpenOffer, RegisterSubCard, DeregisterSubCard, RegisterAddressForward,
+     and the DNS operations: every payload field that names a written value
+   → Error: PAYLOAD_CALLDATA_MISMATCH (E-49)
 ```
 
-> **Known gap, confirmed 2026-07-16 (spec-consistency Phase 3, Tier 3 item (a)) — pending resolution, not yet fixed.** The write-gate implementation (`contracts/logic-contract/src/write_gate.rs`) verifies the press's signature over the signed payload and checks only `op` and `sequence` from that payload against contract state — it does not cross-check any other signed field (`card_address`, CIDs, `policy_address`, the `updates` array in batch operations, `domain`/`path` in DNS operations) against the actual calldata parameters being written. A valid signature+payload pair does not currently bind the signer to specific written content. The DNS-admin `AdminAuthorizeSubCardPayload` check (§4.3) has the same shape of gap: it confirms `sub_card_address`/`sub_card_doc_cid` are *present* in the payload but not that they *equal* the calldata values, despite this section's error `E-47` being intended to enforce that equality. The intended fix is a real field-by-field equality check — confirming the press is authorized to write the specific card/policy/domain named in the calldata, not just that *some* valid signature with the right sequence number exists — to be designed and implemented as a follow-up, not folded silently into this consistency pass. See `plans/spec-consistency/inconsistencies/phase-3-consolidated-fixes.md` Tier 3 item (a).
+> *Amended 2026-11-15 (notary step 6.4a): how step 8 compares, as implemented in `protocol_types::calldata_binding`.*
+>
+> - **Fields per operation.**
+>   - `RegisterCard`: `card_address`, `initial_log_cid`, `policy_address`, `press_address`.
+>   - `UpdateCardHead`: `card_address`, `prev_log_cid`, `new_log_cid`, `press_address`.
+>   - `ClaimOpenOffer`: `offer_id`, `max_acceptances` and `expires_at` (`null` for the sentinel, §4.5), plus the `RegisterCard` fields. *Limits added 2026-11-20 (6.4b, W4).*
+>   - `BatchUpdateCardHeads`: `policy_address`, `press_address`, and `updates` (same length, same order, each item's `card_address`, `prev_log_cid` and `new_log_cid`).
+>   - `RegisterSubCard`: `sub_card_address`, `master_card_address`, `registration_log_head`, `sub_card_doc_cid`, `press_address`.
+>   - `DeregisterSubCard`: `sub_card_address`, `press_address`.
+>   - `RegisterAddressForward`: `old_address`, `new_address` in the holder payload the press co-signs.
+>   - `SetPolicyAddress`: `domain`, `path`, `policy_card_address`, `admin_card_address`, `sub_card_address`, `press_address`.
+>   - `RemovePolicyAddress` (path A): `domain`, `path`, `card_address`, `press_address` (§4.20).
+> - **Encoding.** `bytes32` values and CIDs are unpadded base64url strings. The contract encodes the calldata and compares, so exactly one string matches. DNS `domain` and `path` are JSON strings compared byte for byte, and must be written without escape sequences. *Amended 2026-11-19 (W6, David):* a path may not contain the characters JSON escapes (`"`, `\`, 0x00–0x1F). `SetPolicyAddress` and a non-clearing `GovernanceSetPolicyAddress` refuse such a path with E-43 before step 8, so the error names the cause. Removal (`RemovePolicyAddress`, `ClearDomainEntries`, a clearing `GovernanceSetPolicyAddress`) does not apply the rule, so an entry written before it can be removed. Domains are already limited by `validate_domain`. Implemented in notary step 6.4b; until then such a path is refused with E-49.
+> - **Top-level fields only** (for David's review, W2). Fields are read from the top level of the payload object. A key-shaped sequence inside a string or a nested value never counts, a repeated key or trailing bytes make the payload invalid, `op` must be a string and `sequence` a number. Before this, the parser took the first `"name":` anywhere in the bytes, so caller-chosen string content (a DNS `path`, for example) could shadow a later field.
+> - **Order.** Step 8 runs after steps 1–7. A refused call reverts, so it consumes no sequence number.
+
+> **Status 2026-11-11: step 8 above is now required** (notaries, ADR-013, decision D5 in `plans/notary-design-decisions.md`). A notary's on-chain key lives inside an enclave, but its host relays every payload the enclave signs. Without step 8, the host could resubmit a signed payload with different calldata, for example to point a derived card's head at a junk CID. Step 8 must be implemented, as a logic-contract upgrade, before derived cards ship. Until it is, the gap described next remains.
+>
+> **Status 2026-11-15: step 8 is implemented** in the logic contract (notary step 6.4a, approved by David at CP7 for the local devnode), together with the E-47 equality check below. It is deployed only to the local `nitro-devnode` in the integration stack. The Sepolia and mainnet logic contracts still have the gap until they are upgraded, which needs a separate CP7 approval (`plans/notary-questions-6.4a.md` W8).
+>
+> **Known gap, confirmed 2026-07-16 (spec-consistency Phase 3, Tier 3 item (a)) — pending resolution, not yet fixed.** The write-gate implementation (`contracts/logic-contract/src/write_gate.rs`) verifies the press's signature over the signed payload and checks only `op` and `sequence` from that payload against contract state — it does not cross-check any other signed field (`card_address`, CIDs, `policy_address`, the `updates` array in batch operations, `domain`/`path` in DNS operations) against the actual calldata parameters being written. A valid signature+payload pair does not currently bind the signer to specific written content. The DNS-admin `AdminAuthorizeSubCardPayload` check (§4.3) has the same shape of gap: it confirms `sub_card_address`/`sub_card_doc_cid` are *present* in the payload but not that they *equal* the calldata values, despite this section's error `E-47` being intended to enforce that equality. The intended fix is a real field-by-field equality check — confirming the press is authorized to write the specific card/policy/domain named in the calldata, not just that *some* valid signature with the right sequence number exists — to be designed and implemented as a follow-up, not folded silently into this consistency pass. See `plans/spec-consistency/inconsistencies/phase-3-consolidated-fixes.md` Tier 3 item (a). *Resolved 2026-11-15 in the logic contract (step 8, and E-47 now checks equality, `master_card_address` and `op = "admin_authorize_sub_card"`); deployed only to the local devnode so far.*
 
 ### 6.2 Governance Quorum Verification
 
-Applied on every governance operation (§4.6–4.10). The signed `governance_payload` includes the operation name, all action parameters, a `governance_version` equal to the current keyset version, and a replay-prevention nonce.
+Applied on every governance operation (§4.6–4.10, §4.14–4.14a, §4.16–4.25). The signed `governance_payload` includes the operation name, all action parameters, a `governance_version` equal to the current keyset version, and a replay-prevention nonce.
+
+> **Known gap, found 2026-11-15 (notary step 6.4a, `plans/notary-questions-6.4a.md` W1), reported to David, not fixed.** The implementation (`write_gate.rs::verify_governance_quorum`) checks `governance_version`, the nonce and the signatures. It checks neither `op` nor any action parameter against the calldata. A quorum-signed payload can therefore be submitted once with any calldata, for any quorum-gated operation of the same body. This is the governance counterpart of the gap §6.1 step 8 closes. The deployed contracts have it. *Closed 2026-11-20 by step 0 above (notary step 6.4b), deployed only to the local devnode. The Sepolia and mainnet contracts keep the gap until the W8 upgrade.*
 
 ```
+0. (Added 2026-11-20, notary step 6.4b, decided by David.) Confirm the payload binds the call:
+   - "op" equals the operation's op name (its payload definition in §4);
+   - every action field of that payload is present once at the top level and equals the
+     calldata, encoded as in §6.1 step 8: bytes32 values, EVM addresses, keys and CIDs as
+     unpadded base64url; integers as JSON numbers in shortest decimal form; domain, path
+     and other strings byte for byte, without escapes; arrays element by element, with
+     the same length and order;
+   - for CancelLogicUpgrade and CancelVerifierUpgrade, the payload's proposed address
+     equals the pending proposal.
+   timestamp is signed but not checked. Other fields are ignored.
+   → Error: PAYLOAD_CALLDATA_MISMATCH (E-49)
+
 1. Confirm governance_version in payload matches GovernanceKeysets[body_id].version.
    → Error: GOVERNANCE_VERSION_MISMATCH
 
@@ -2213,7 +2459,7 @@ ProtocolVersionUpdated(
 )
 ```
 
-**`AddressTransition` purpose (DNS resolution spec).** This event is the on-chain archive of address changes resulting from master key rotations. Off-chain indexers can build an `old_address → new_address` lookup table from these events, enabling resolution of old addresses even when the old card's IPFS content is no longer pinned and the IPFS-level `successor` field is unreachable. See `key_rotation.md §2.3`.
+**`AddressTransition` purpose (DNS resolution spec).** This event is the on-chain archive of address changes resulting from primary card key rotations. Off-chain indexers can build an `old_address → new_address` lookup table from these events, enabling resolution of old addresses even when the old card's IPFS content is no longer pinned and the IPFS-level `successor` field is unreachable. See `key_rotation.md §2.3`.
 
 **Note:** Events do not include the new governance keys or press public keys in plaintext — these are available from the call data on the same transaction. Emitting 1,312-byte public keys in events would significantly increase log storage costs.
 
@@ -2247,7 +2493,7 @@ ProtocolVersionUpdated(
 | E-19 | `QUORUM_TOO_LOW` | `RotateGovernanceKeys` proposes `new_quorum <= len(new_keys)/2` |
 | E-20 | `KEYSET_TOO_SMALL` | `RotateGovernanceKeys` proposes fewer than 3 keys |
 | E-21 | `LOG_CID_TOO_LONG` | CID bytes exceed 64-byte maximum |
-| E-22 | `INVALID_MASTER_SIGNATURE` | **Press-side rejection** — press detected an invalid ML-DSA-44 signature before submitting `RegisterSubCard` (master card holder signature only) or `DeregisterSubCard` (master card holder signature, requesting app card signature, or sub-card's own signature — see §4.4, Decision (b)). Not an on-chain revert; the press refuses to submit. |
+| E-22 | `INVALID_MASTER_SIGNATURE` | **Press-side rejection** — press detected an invalid ML-DSA-44 signature before submitting `RegisterSubCard` (primary card holder signature only) or `DeregisterSubCard` (primary card holder signature, requesting app card signature, or sub-card's own signature — see §4.4, Decision (b)). Not an on-chain revert; the press refuses to submit. |
 | E-23 | `KEY_SCHEME_ALREADY_UPGRADED` | `RotateOnChainKeyScheme` called for a press already on ML-DSA-44 (`key_scheme == 1`) |
 | E-24 | `SCHEME_UPGRADE_NOT_AVAILABLE` | `RotateOnChainKeyScheme` called while contract is still in Phase 1 (`key_scheme_phase == 0`) |
 | E-25 | `ROTATION_PAYLOAD_EXPIRED` | `RotateOnChainKeyScheme` `deadline_block` has passed |
@@ -2268,12 +2514,13 @@ ProtocolVersionUpdated(
 | E-40 | `CARD_NOT_DNS_GOVERNANCE_POLICY` | The `card_address` supplied to `SetPolicyAddress` or `RemovePolicyAddress` was not issued under `DnsGovernancePolicyAddress` (`CardEntries[card_address].policy_address != DnsGovernancePolicyAddress`), or `DnsGovernancePolicyAddress` is `bytes32(0)` (DNS governance not yet initialized). |
 | E-41 | `POLICY_CARD_NOT_FOUND` | The `policy_card_address` supplied to `SetPolicyAddress` does not exist in `CardEntries` (`CardEntries[policy_card_address].exists == false`). |
 | E-42 | `DOMAIN_PATH_ENTRY_NOT_FOUND` | `RemovePolicyAddress` called for a domain/path pair whose `PolicyAddresses` entry is already zero (not registered or already removed). |
-| E-43 | `INVALID_DNS_PARAMETER` | A parameter to a DNS write operation failed validation: domain string is empty or exceeds 255 bytes (`RegisterDomain`, `DeregisterDomain`); `fraud_risk` value is > 2 or inconsistent with `suspension_expires_at` (`FlagDomainFraudRisk`). |
+| E-43 | `INVALID_DNS_PARAMETER` | A parameter to a DNS write operation failed validation: domain string is empty or exceeds 255 bytes (`RegisterDomain`, `DeregisterDomain`); path contains `"`, `\` or a control character (`SetPolicyAddress`, non-clearing `GovernanceSetPolicyAddress`; added 2026-11-19, W6); `fraud_risk` value is > 2 or inconsistent with `suspension_expires_at` (`FlagDomainFraudRisk`). |
 | E-44 | `DOMAIN_PATH_SCOPE_VIOLATION` | **Press-side rejection only.** The domain admin sub-card's `dns_path_scope` regex (from its IPFS card document) does not match the `path` argument in the `SetPolicyAddress` submission. The press refuses to submit the on-chain transaction. This is not an on-chain revert code. |
 | E-45 | `SUB_CARD_NOT_DOMAIN_ADMIN_SUBCARD` | `sub_card_address` in `SetPolicyAddress` is non-zero but fails the on-chain binding check: either `SubCardRegistrations[sub_card_address]` does not exist, `active == false`, or `master_card_address != admin_card_address`. Sub-sub-cards (depth > 1 from the domain admin) also trigger this error since the one-hop check fails. |
 | E-46 | `ADMIN_CARD_MISMATCH` | `admin_card_address` in `SetPolicyAddress` does not match `DomainRegistrations[domain].admin_card_address`. The caller supplied an admin card that is not the registered admin for this domain. |
-| E-47 | `INVALID_ADMIN_CARD_SIGNATURE` | `RegisterSubCard` failed the admin card secp256r1 check (§4.3 precondition 5). Covers: missing signature when master is a DNS admin card; payload field mismatch (`sub_card_address` or `sub_card_doc_cid` inconsistent with calldata); RIP-7212 signature verification failure; and spurious non-zero signature when master is not a DNS admin card. |
+| E-47 | `INVALID_ADMIN_CARD_SIGNATURE` | `RegisterSubCard` failed the admin card secp256r1 check (§4.3 precondition 5). Covers: missing signature when primary card is a DNS admin card; payload field mismatch (`sub_card_address` or `sub_card_doc_cid` inconsistent with calldata); RIP-7212 signature verification failure; and spurious non-zero signature when primary card is not a DNS admin card. |
 | E-48 | `SUB_CARD_ADDRESS_RETIRED` | `RegisterSubCard` called for a `sub_card_address` that was previously registered and later deregistered (`SubCardRegistrations[sub_card_address].deregistered_at != 0`). Deregistered sub-card addresses can never be reused — `deregistered_at` is write-once-non-zero (§3.7), so a fresh registration attempt (which would write `deregistered_at = 0`) is rejected by the storage contract's invariant check before it can silently resurrect a retired entry. Added 2026-07-16, Phase 3 Tier 1 item 3 — this behavior was already implemented and intentional (audit-trail preserving); this error code was previously undocumented. |
+| E-49 | `PAYLOAD_CALLDATA_MISMATCH` | A signed payload's `op` or operation-specific fields don't equal the calldata: a press payload (§6.1 step 8) or, from 2026-11-20, a governance payload (§6.2 step 0, notary step 6.4b). Added 2026-11-11 as required (notaries, ADR-013). Implemented 2026-11-15 (notary step 6.4a); deployed only to the local devnode. |
 
 ---
 
@@ -2285,7 +2532,7 @@ The following questions must be resolved before the contract is deployed or befo
 |---|---|---|---|
 | ~~**OQ-2**~~ | Engineering | ~~**ML-DSA-44 Stylus gas cost.**~~ **Resolved 2026-06-14.** On-chain write authorization switched to secp256r1 / RIP-7212 precompile. ML-DSA-44 is no longer used for on-chain verification in Phase 1. Estimated write cost ~$0.05–0.10 (calldata dominated by secp256r1 at 64-byte sig + 64-byte pubkey vs. ML-DSA-44's 2,420 + 1,312 bytes). ML-DSA-44 Stylus verifier is deferred to Phase 3 of the on-chain key upgrade path (ADR-012). | ~~Critical / Blocking~~ |
 | ~~**OQ-15**~~ | Governance | ~~**Bootstrap: who sets the initial governance keysets?**~~ **Resolved 2026-06-14.** Deploy with 1-of-1 governance keyset (single deployer key). `RotateGovernanceKeys` expands the keyset as governance members are added; quorum required to add/remove members once multiple members exist. Implemented in §3.6. | ~~Critical / Blocking~~ |
-| ~~**OQ-16**~~ | Engineering | ~~**SubCard holder key verification.**~~ **Resolved 2026-06-15 (INC-22).** Press mediates all sub-card registration and verifies the ML-DSA-44 master signature off-chain before submitting. Holder signature retained in calldata for auditability. Contract checks only press authorization (§6.1 write gate). Press-side E-22 if invalid. | ~~High~~ |
+| ~~**OQ-16**~~ | Engineering | ~~**SubCard holder key verification.**~~ **Resolved 2026-06-15 (INC-22).** Press mediates all sub-card registration and verifies the ML-DSA-44 primary card signature off-chain before submitting. Holder signature retained in calldata for auditability. Contract checks only press authorization (§6.1 write gate). Press-side E-22 if invalid. | ~~High~~ |
 | ~~**OQ-4**~~ | Engineering | ~~**Recipient-initiated writes.**~~ **Resolved 2026-06-14.** All writes go through a press. Holder-initiated `UpdateCardHead` (self-revocation, key rotation) is submitted through a press; gas is paid by the issuing organization's press. Holders do not hold or spend ETH directly. | ~~High~~ |
 | ~~**OQ-17**~~ | Engineering | ~~**Nonce storage and pruning.**~~ **Resolved 2026-06-14.** Per-press sequence numbers: `PressAuthEntry` has `next_sequence: uint64`; press-signed payloads include `"sequence": <uint64>`; contract checks `sequence == next_sequence` and increments on success. No nonce table or pruning required. Governance payloads retain timestamp-scoped random nonces. Implemented in §3.3. | ~~High~~ |
 | ~~**OQ-18**~~ | Engineering | ~~**Contract upgradeability.**~~ **Resolved 2026-06-14.** Modular verifier architecture adopted (option c): immutable storage contract + upgradeable verifier module (§6.3). The verifier module starts as a thin RIP-7212 wrapper (Phase 1) and is upgraded to a ML-DSA-44 Stylus WASM verifier via `UpgradeVerifier` governance operation with 48-hour timelock when the key scheme upgrade occurs. | ~~High~~ |

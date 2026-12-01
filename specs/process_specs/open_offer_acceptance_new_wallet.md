@@ -3,6 +3,7 @@
 **Version:** 0.2 (draft)  
 **Date:** 2026-07-04  
 **Status:** Draft  
+**Amended 2026-11-08 (card login):** step 22a registers the wallet with the login router on the way to `redirect_url`.
 **Changes from v0.1:** Corrected wallet creation (Step 7) and the keyring error path to describe the wallet service's keyring storage and federation replication, replacing an earlier IPFS-based description.
 
 > **Terminology note.** This spec now uses "card" as the canonical term per the Naming Convention.
@@ -71,27 +72,27 @@ For recipients who already have a wallet, see `open_offer_acceptance_existing_wa
    - The wallet service generates a `service_secret` — a random value retained by the service.
    - The **keyring decryption key** is derived as: `KDF(passkey_output, service_secret)`. Neither alone is sufficient to decrypt the keyring.
 
-7. The client generates the recipient's **master card keypair** (ML-DSA-44):
+7. The client generates the recipient's **primary card keypair** (ML-DSA-44):
    - The private key is stored in the keyring encrypted with the keyring decryption key.
    - The keyring blob (append-only encrypted store) is sent to the wallet service, which stores it and replicates it to every other wallet service in the federation (see `wallet_backup_and_recovery.md §Keyring Storage and Replication`).
-   - The master private key is never stored in plaintext outside secure storage.
+   - The primary card private key is never stored in plaintext outside secure storage.
 
 8. The client generates a **device sub-card keypair**:
    - The sub-card private key is stored in secure device storage (Secure Enclave on Apple devices, TPM on others), scoped to this application.
-   - The master card key signs a sub-card registration, binding the sub-card to the master.
+   - The primary card key signs a sub-card registration, binding the sub-card to the primary card.
    - The sub-card registration is posted on Arbitrum One.
 
 9. The wallet service prompts the recipient to optionally set up a YubiKey backup (see `wallet_backup_and_recovery.md`). This step is strongly recommended but may be deferred.
 
 10. Wallet creation is complete. The recipient now has:
-    - A master card keypair (private key in the keyring, stored with the wallet service and replicated across the wallet service federation).
+    - A primary card keypair (private key in the keyring, stored with the wallet service and replicated across the wallet service federation).
     - A device sub-card keypair (private key in secure device storage).
     - A passkey for re-deriving the keyring decryption key.
 
 ### Phase 3: Claim Submission
 
 11. The client generates a fresh ML-DSA-44 keypair specifically for this new card:
-    - **Do not reuse** the master or sub-card keys for issued card ownership.
+    - **Do not reuse** the primary card or sub-card keys for issued card ownership.
     - The private key is stored in the keyring before proceeding (ensuring recoverability).
 
 12. The client assembles the `claim_payload`:
@@ -142,14 +143,17 @@ For recipients who already have a wallet, see `open_offer_acceptance_existing_wa
 
 22. The wallet service displays the `redirect_url` to the recipient before navigating, and warns against known phishing domains.
 
-23. The wallet service redirects the recipient to `redirect_url`.
+22a. **Login router registration** *(added 2026-11-08)*. This is the wallet's first card, so the wallet routes the redirect in step 23 through the login router: it navigates to `https://<router>/register#token=<wallet registration token>&next=<redirect_url>` (`object_specs/login_router.md §4`). The router stores the wallet (add-only) and forwards to `redirect_url` with no visible page and no consent screen. If registration fails, the router still forwards.
+
+23. The wallet service redirects the recipient to `redirect_url` (through the router, per step 22a).
 
 ---
 
 ## Postconditions
 
-- The recipient holds a complete wallet: master keypair in the encrypted keyring, device sub-card for routine signing.
+- The recipient holds a complete wallet: primary card keypair in the encrypted keyring, device sub-card for routine signing.
 - The recipient holds the private key for the new card in their keyring.
+- The wallet is registered with the login router in this browser, unless storage was unavailable (`process_specs/card_login.md §Router Registration`).
 - The card is pinned on IPFS and registered on Arbitrum One.
 - The on-chain acceptance counter for the offer has been atomically incremented.
 - A `PressIssuanceRecord` for the issuance has been delivered to the policy's auditors, the issuer, and the policy card's holder.
