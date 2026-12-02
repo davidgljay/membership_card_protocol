@@ -13,6 +13,8 @@ How should the registry reduce its dependence on Arbitrum's ability to change wh
 3. **Decide by 2027-01-31.** Port unless a binding vote on reopening is scheduled and the approval terms are acceptable.
 4. **Stay on Arbitrum for now.** The problem observed is specific to Stylus. Choosing another chain is a separate decision that a portable contract keeps open.
 
+**Preferred direction (owner, 2026-11-30; not yet a decision):** option C, designed so that logic updates are not gated, verification has a backup that keeps governance working, and a post-quantum signature scheme can still be added. See [Preferred design](#preferred-design).
+
 Mainnet has no recorded activity, and the owner confirmed (2026-11-30) that no one else currently relies on it. Moving to a new storage address is about as cheap now as it will ever be.
 
 ## What happened
@@ -34,6 +36,7 @@ The proposal is not in effect and may change.
 | Mainnet usage | The current logic contract has emitted **no events** from block 496,600,000 (before its initialization) to 529,021,952 | Log scan |
 | Sepolia usage | 42 events since block 299,978,845 (about 2026-08-20): cards, policies, presses, sub-cards, domains | Log scan |
 | Carried-over logic state | Protocol version reads "0.1" on both chains. The verifier address and any pending verifier upgrade also live in the logic contract | Getter; code |
+| Can a failed verifier be replaced? | **No.** Every signature check goes through it, including those approving a new verifier or new logic | `write_gate.rs`, `upgrade_ops.rs` |
 
 ### Expiry
 
@@ -48,6 +51,7 @@ Stylus programs expire 365 days after activation or renewal. The Arbitrum docs s
 
 - `codehashKeepalive` **simulates successfully for all six during the pause** (`eth_call` only; nothing sent). A program must be at least 31 days old; ours are.
 - Whether a fee above the minimum is refunded was not checked. Confirm before sending.
+- **Do not let a verifier expire.** Without it, no governance operation can be verified, so neither the verifier nor the logic contract could be replaced, and storage accepts only the current logic. Unless the verifier could be reactivated, that deployment would be permanently stuck. On Sepolia it expires first, so renew it first.
 - Renewal does **not** protect against a Stylus version change. All six are on version 3, the current one. An ArbOS upgrade that raises it could leave them needing reactivation.
 
 To renew one contract (run it yourself; it uses your key):
@@ -62,7 +66,7 @@ cast send 0x0000000000000000000000000000000000000071 'codehashKeepalive(bytes32)
 |---|---|---|---|
 | **A. Wait** | Nothing | All of it | Timing and approval outside our control |
 | **B. Solidity logic, existing Stylus storage** | Stylus gate on logic upgrades | Stylus storage: expiry, version risk | Port and audit |
-| **C. All Solidity on Arbitrum** (recommended) | Stylus entirely | Arbitrum admin risk | Port, audit, new addresses |
+| **C. All Solidity on Arbitrum** (recommended) | Dependence on Stylus (a Stylus verifier stays an optional later addition) | Arbitrum admin risk | Port, audit, new addresses |
 | **D. C on another EVM chain** | Arbitrum-specific risk | That chain's admin risk | C plus deployment and client changes |
 | **E. Non-EVM chain** | Not assessed | Not assessed | Largest rewrite; P-256 and attestation support unchecked |
 
@@ -73,6 +77,56 @@ It looks feasible: storage checks only that the caller is the current logic addr
 - The new logic contract must implement the upgrade functions correctly. If it does not, storage can never be repointed.
 - Storage's interface takes `uint8[]` where Solidity would use `bytes`, so each byte costs a 32-byte word.
 - Mainnet being empty removes the main reason to prefer B over C.
+
+## Preferred design
+
+Option C, with the following. None of it is built or tested.
+
+### Logic updates
+
+The registry's logic and storage are Solidity, so shipping them needs no Stylus activation. The chain's own administrators and the code size limit still apply.
+
+### Verifier and backup
+
+The problem to avoid: today the replaceable verifier checks the signatures that replace it. If it stops working, nothing can be fixed. If it wrongly accepts signatures, anyone could forge governance approvals, including a key rotation, which takes effect at once.
+
+| Signatures | Checked by | If the replaceable verifier fails |
+|---|---|---|
+| All governance operations, including key rotation and both kinds of upgrade | The logic contract, calling the chain's P-256 precompile itself | Unaffected |
+| Press writes and other card operations | The replaceable verifier for the signer's key scheme | Stop, or can be forged, until governance replaces it |
+
+- **One verifier per key scheme.** Adding ML-DSA-44 adds an entry; the P-256 verifier is not replaced.
+- **Check before switching.** Confirming a new verifier should require it to accept a supplied valid signature and reject a tampered one.
+- **Limit.** A verifier that wrongly accepts signatures could be used for forged writes during the 48-hour replacement delay. Whether governance also needs an immediate pause is open.
+- **Cost of the backup.** Moving governance to post-quantum signatures takes a logic upgrade.
+
+### Post-quantum options
+
+| Verifier option | How it works | Catch |
+|---|---|---|
+| Precompile (preferred if available) | The chain verifies natively | [EIP-8051][e8051] is a draft; I found nothing scheduling it |
+| Stylus (next) | Solidity logic calls a Rust verifier | Needs activation approval while the gate applies; expiry and version risk for that piece; Arbitrum only |
+| Solidity (fallback) | Works on any EVM chain | Reported costs about 0.85 to 8.1 million gas per signature, some using non-standard variants |
+| Zero-knowledge proof | Verify off chain, check a proof on chain | Not researched. From general knowledge, cheap proof systems are not quantum-safe |
+
+- No choice is needed now. ADR-012 puts the urgency on off-chain content signatures, since on-chain keys can be rotated.
+- **The backup has an end date.** A built-in P-256 check stops protecting governance once quantum attacks on P-256 are realistic. Before then, a logic upgrade must move governance to a quantum-safe check that has been proven in use, and decide what backs it up.
+- Rejected by the architecture spec: checking signatures only off chain, since anyone could then spam writes.
+
+### Storage must accept larger keys
+
+The new storage contract cannot be replaced once deployed, so it must not assume P-256 sizes. The current one does (an ML-DSA-44 public key is 1,312 bytes):
+
+| Current code | Assumption |
+|---|---|
+| `set_governance_keyset` | Keys total exactly 64 bytes each |
+| `set_policy_authorizer_key` | Exactly 64 bytes |
+| `set_dns_admin_card_key` | 64 bytes or empty |
+| `is_press_active`; logic write gate | A press is valid only with a 64-byte key |
+| `rotate_on_chain_key_scheme` (logic) | Always reverts. Never calls an ML-DSA verifier; would store 64 zero bytes as the key |
+| Keyset rotation (logic) | Writes `key_scheme` 0 regardless of the request |
+
+So the existing storage, and therefore option B, cannot hold most post-quantum keys as designed. A possible workaround is to store key fingerprints and pass the full key in calldata (untested). In the new contract, store a key scheme with either variable-length keys or fingerprints.
 
 ## What a Solidity port involves
 
@@ -89,6 +143,8 @@ It looks feasible: storage checks only that the caller is the current logic addr
 2. Module layout under the size limit.
 3. Whether the existing test suites and spec error codes carry over.
 4. Whether to move to `bytes` and calldata arguments in place of JSON lookup.
+5. Whether the storage layout holds post-quantum keys, and the gas cost of storing keys or fingerprints.
+6. Whether governance stays independent of the replaceable verifier, tested with a verifier that always fails and one that always accepts.
 
 ## Cost per transaction
 
@@ -143,17 +199,15 @@ Gas used by real Sepolia transactions on the current deployed logic (before 6.4a
 - Chain references are hard-coded in places, for example `wallet-service/src/chain/subcard-registry.ts` and the press chain clients.
 - **Not verified:** each chain's upgrade and emergency powers. Secondary sources disagreed. Check L2BEAT directly before choosing.
 
-## Post-quantum path
+## Effect on the records
 
-C and D give up the plan to add ML-DSA-44 on chain through Stylus. Reported Solidity verifiers cost about 0.85 to 8.1 million gas, some using non-standard variants. The proposed precompile ([EIP-8051][e8051]) is a draft, and I found nothing scheduling it.
-
-Keep verification behind the replaceable verifier module. ADR-012 already puts urgency on off-chain content signatures, since on-chain keys can be rotated. Revisiting ADR-012 and ADR-001's chain comparison is part of accepting this record.
+Accepting this record means amending ADR-012 and `registry_contract.md` (verifier arrangement, governance verification, key sizes) and revisiting ADR-001's chain comparison.
 
 ## Dates and triggers
 
 | When | Action or trigger |
 |---|---|
-| December 2026 | Renew contracts; run the prototype |
+| December 2026 | Renew contracts (verifiers first); run the prototype |
 | 2027-01-31 | **Decision.** Port unless a binding reopening vote is scheduled and terms are acceptable |
 | 2027-03-31 | If we chose to wait and activations are still unavailable, port |
 | Any time | A proposed Stylus version change: review at once |
@@ -167,6 +221,7 @@ The daily scheduled check `stylus-activation-pause-check` watches the activation
 1. What audit budget applies, under either path?
 2. How much Foundation approval is acceptable for a protocol that aims to have no central owner?
 3. Is cost or independence from administrators more important if the chain is reconsidered?
+4. Should governance be able to pause press writes at once if a verifier fails?
 
 ## Sources
 
