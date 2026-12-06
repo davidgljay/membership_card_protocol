@@ -6,6 +6,8 @@
 
 > **Terminology note.** This spec now uses "card" as the canonical term per the Naming Convention.
 
+**Changelog (2026-12-06, wallet v1 D19):** The synced recovery passkey is discoverable and its WebAuthn user handle is an **account locator** (Process 1 step 11a). Backup registration sends the locator's `account_tag` and the passkey credential (step 13). Passkey recovery is started by a passkey assertion, not by `card_hash` and `backup_id` (Process 2a step 2). New §Account Locator and §Recovery and Wallet Apps.
+
 **Changelog (spec-consistency Phase 2):** Fix #2 — reworded §Keyring Storage and Replication to say keyring broadcast reuses the same peer list (not the same channel/endpoint) as `CardBindingAnnouncement` fanout, citing `wallet.md §7.5`'s actual separate `/federation/keyrings*` endpoints; Fix #56 — added a UUID registration step to Process 3 for newly-registered device sub-cards (`notification_relay.md §Process 1`); Fix #60 — updated Process 1 Steps 3-6 and Process 3 Step 10 to describe the real two-call service_secret/keyring bootstrap sequence (`wallet.md §7.2-7.3`; `wallet_sdk.md §5.3/§5.6`); Fix #61 — reworded the Error Paths "attacker completed recovery" row to reflect the default issuer-only 9xx authorization model; Fix #62 — corrected Process 3 Step 12's sub-card revocation code selection (811 vs. 810) per `subcard_creation_policy.md`/`wallet_sdk.md §6.4`. See `plans/spec-consistency/inconsistencies/phase-2-consolidated-fixes.md`.
 
 **Changes from v0.3:** Corrected the backup-registration wire format (Process 1, Steps 13-14) to match the implemented field names (`wrapped_blob`, `cancellation_pubkey`), and named the primary card key as the cancellation credential.
@@ -103,6 +105,8 @@ This flow runs when a new holder creates their first wallet, or when an existing
 
 11. The client automatically creates a **synced passkey** against the same application origin. Unlike the device-bound passkey in Step 2, this passkey is stored in iCloud Keychain (Apple) or Google Password Manager (Android) and syncs to any device logged into the same account. Biometric auth is required to use it on any device.
 
+11a. The synced passkey is created as a **discoverable credential** (`residentKey: "required"`), and its WebAuthn user handle (`user.id`) is set to an **account locator** (§Account Locator) built from the backup service's origin and a fresh random `account_tag`. This lets a fresh device find the account from the passkey alone (Process 2a step 2).
+
 12. The client wraps `decryption_key` with the synced passkey output:
     ```
     wrapped_decryption_key_cloud = AES-GCM.Encrypt(synced_passkey_output, decryption_key)
@@ -110,9 +114,10 @@ This flow runs when a new holder creates their first wallet, or when an existing
 
 13. The client sends the encrypted blob to the backup service:
     ```
-    { type: "synced_passkey", wrapped_blob, keyring_id, notification_channels, cancellation_pubkey }
+    { type: "synced_passkey", wrapped_blob, keyring_id, notification_channels, cancellation_pubkey,
+      account_tag, passkey_credential_id, passkey_public_key, passkey_rp_id }
     ```
-    `cancellation_pubkey` is the holder's primary card key (ML-DSA-44 public key) — the credential used to authorize cancellation in Process 2a/2b below. The backup service stores the blob and returns a **backup registration confirmation**. The backup service never sees `decryption_key` in plaintext.
+    `account_tag` is the random half of the account locator (step 11a); the service rejects a duplicate. `passkey_credential_id`, `passkey_public_key` (COSE) and `passkey_rp_id` identify the synced passkey, so the service can verify the assertion that starts a recovery (Process 2a step 2). `cancellation_pubkey` is the holder's primary card key (ML-DSA-44 public key) — the credential used to authorize cancellation in Process 2a/2b below. The backup service stores the blob and returns a **backup registration confirmation**. The backup service never sees `decryption_key` in plaintext.
 
 **YubiKey backup registration (opt-in upgrade):**
 
@@ -132,6 +137,29 @@ Both blobs may be registered simultaneously. Either suffices for recovery indepe
 
 ---
 
+## Account Locator
+
+The synced recovery passkey's WebAuthn user handle (at most 64 bytes) is a 33-byte **account locator**:
+
+```
+locator     = 0x01 (version) || service_tag (16 bytes) || account_tag (16 bytes)
+service_tag = first 16 bytes of keccak256("mcard-wallet-service:" || backup service origin)
+account_tag = 16 random bytes, generated once per backup registration
+```
+
+- The locator is not secret. It identifies the account only to the backup service that holds the backup; `account_tag` is random, so it can't be linked across services.
+- `service_tag` lets a wallet app on a fresh device find the right backup service without being told: the app hashes each service origin it knows and compares. This works when the wallet was set up with a non-default service (for example one named by an invite link's `w`, `open_offer_creation.md` step 8).
+- The locator names a service and an account, never a wallet app. The version byte allows a future format.
+- The daily device passkey (Process 1 step 2) keeps a random user handle. If a platform makes one synced passkey serve both roles, that passkey carries the locator.
+
+## Recovery and Wallet Apps
+
+A passkey belongs to one relying-party ID (RP ID, a web domain). Only pages under that domain can use it, plus native apps the domain's owner has allowed (Apple associated domains, Android Digital Asset Links), and its PRF output is tied to the same credential. So:
+
+- **Passkey recovery runs in a wallet app that can use the backup's RP ID** (`passkey_rp_id`, recorded at registration). An operator's web and native apps share one RP ID, so a passkey made in any of them recovers in any of them.
+- **A wallet app from a different operator cannot recover a passkey backup made by another operator's app.** A holder moving operators moves their cards with card migration (`card_migration.md`) while they still have access, then sets up new backups in the new app. Migration, not recovery, is how holders change operators.
+- A protocol-wide shared RP ID was considered and not adopted (one party would control every wallet's passkeys, and browsers limit related origins). See `plans/wallet-site/spec-change-account-locator.md`.
+
 ## Process 2a: Synced Passkey Recovery (Default)
 
 This flow runs when the holder has lost their primary device and has a synced passkey registered. It is available to all holders by default.
@@ -149,7 +177,13 @@ This flow runs when the holder has lost their primary device and has a synced pa
 
 1. On the new device, the holder signs into their Apple or Google account. The synced passkey replicates automatically via iCloud Keychain or Google Password Manager.
 
-2. The holder opens the wallet app and initiates recovery. The app contacts the backup service and identifies the account.
+2. The holder opens the wallet app and initiates recovery ("Use my passkey"). The app:
+   - requests a challenge from `POST /recovery/passkey/challenge` (`wallet.md §7.4`);
+   - asks the platform for a passkey assertion with no credential ID, so the platform offers the synced passkey;
+   - reads the account locator from the assertion's user handle, and finds the backup service by matching its `service_tag` against the services the app knows (its default service and the federation peer list);
+   - sends `{ challenge, assertion }` to that service's `POST /recovery/passkey`.
+
+   The service finds the backup registration by `account_tag`, verifies the assertion against the stored passkey public key, and starts the recovery window. The holder needs no identifier other than the passkey.
 
 3. The backup service simultaneously sends recovery initiation notifications to all configured channels:
    - Email.
@@ -190,6 +224,7 @@ This flow runs when the holder has lost their primary device and has a synced pa
 
 ### Security notes
 
+- Starting this recovery requires a valid assertion from the synced passkey (step 2). Knowing a `card_hash` or `backup_id` is not enough, so a stranger can't trigger the 72-hour window and its alerts.
 - An attacker who compromises the holder's Apple/Google account can initiate this recovery flow. The 72-hour window and multi-channel notification give the holder time to cancel.
 - After account entry, biometric auth is enforced on the attacker's device (their biometrics), so the synced passkey is usable — account compromise is a meaningful threat.
 - The `service_secret` from the primary service is still required to re-derive `decryption_key` for the new daily-use passkey during re-registration (Process 3), providing a second factor an account attacker must also compromise.

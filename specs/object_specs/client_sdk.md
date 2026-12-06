@@ -170,8 +170,17 @@ Device-bound ML-DSA-44 keys: stored only encrypted under a non-extractable platf
 ### 4.3 PasskeyProvider
 
 ```ts
+interface PasskeyRegisterOptions {
+  /** WebAuthn user handle (user.id), at most 64 bytes. Default: random. */
+  userId?: Uint8Array;
+  /** WebAuthn user.name / displayName shown in the platform passkey UI. */
+  userName?: string;
+  /** Create a discoverable credential (residentKey: "required"). Default: false. */
+  discoverable?: boolean;
+}
+
 interface PasskeyProvider {
-  register(challenge: Uint8Array): Promise<{
+  register(challenge: Uint8Array, options?: PasskeyRegisterOptions): Promise<{
     credentialId: Uint8Array;
     attestationObject: Uint8Array;
     clientDataJSON: Uint8Array;
@@ -182,12 +191,16 @@ interface PasskeyProvider {
     authenticatorData: Uint8Array;
     clientDataJSON: Uint8Array;
     signature: Uint8Array;
+    /** WebAuthn user handle, present for discoverable credentials. */
+    userHandle?: Uint8Array;
     prfOutput?: Uint8Array;
   }>;
 }
 ```
 
 Abstracts WebAuthn registration/assertion. `prfOutput` (the WebAuthn PRF extension's evaluated output) is required in practice — `setupWallet` and `recovery.ts` throw if a `PasskeyProvider` implementation omits it — because it is the only value from either ceremony that is (a) never transmitted to the wallet service and (b) reproducible from a later `assert()` against the same credential. This was a mid-Phase-2 correction: an earlier design derived key material from `attestationObject`, which is also submitted to the wallet service as `webauthn_public_key`, undermining the "neither factor alone suffices" security property (see §12, and `plans/client-sdk/milestones/cp1-security-review.md`). **Defaults:** `navigator.credentials` on web; `react-native-passkey` on RN.
+
+**Account locator (2026-12-06, D19).** Wallet SDK registers the synced recovery passkey with `userId` set to the account locator and `discoverable: true` (`wallet_backup_and_recovery.md §Account Locator`), and reads `userHandle` from a credential-less `assert()` to start passkey recovery on a fresh device. Both platform providers must pass `userId`/`userName`/`discoverable` through to `navigator.credentials.create` / `react-native-passkey`, and return `userHandle`.
 
 ### 4.4 YubiKeyProvider
 

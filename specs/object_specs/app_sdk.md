@@ -146,8 +146,17 @@ Device-bound ML-DSA-44 keys: stored only encrypted under a non-extractable platf
 ### 4.3 PasskeyProvider
 
 ```ts
+interface PasskeyRegisterOptions {
+  /** WebAuthn user handle (user.id), at most 64 bytes. Default: random. */
+  userId?: Uint8Array;
+  /** WebAuthn user.name / displayName shown in the platform passkey UI. */
+  userName?: string;
+  /** Create a discoverable credential (residentKey: "required"). Default: false. */
+  discoverable?: boolean;
+}
+
 interface PasskeyProvider {
-  register(challenge: Uint8Array): Promise<{
+  register(challenge: Uint8Array, options?: PasskeyRegisterOptions): Promise<{
     credentialId: Uint8Array;
     attestationObject: Uint8Array;
     clientDataJSON: Uint8Array;
@@ -158,6 +167,8 @@ interface PasskeyProvider {
     authenticatorData: Uint8Array;
     clientDataJSON: Uint8Array;
     signature: Uint8Array;
+    /** WebAuthn user handle, present for discoverable credentials. */
+    userHandle?: Uint8Array;
     prfOutput?: Uint8Array;
   }>;
 }
@@ -165,7 +176,9 @@ interface PasskeyProvider {
 
 Abstracts WebAuthn registration/assertion. `prfOutput` (the WebAuthn PRF extension's evaluated output) is required in practice by wallet-side recovery flows (see `wallet_sdk.md` §7.1) — this package exports the interface for consistency with the other provider interfaces, but does not require or consume `PasskeyProvider` directly. **Defaults:** `navigator.credentials` on web; `react-native-passkey` on RN.
 
-**Known gap, tracked (found during Step 3.2c scenario testing, not yet closed):** the shipped default web implementation, `WebAuthnPasskeyProvider` (`sdk-providers-web/src/PasskeyProvider.ts`), never requests or reads the WebAuthn PRF extension — `register()`/`assert()` never call `credential.getClientExtensionResults()`, so `prfOutput` is always `undefined` in their real return values, regardless of what the underlying authenticator ceremony actually supports. Since `wallet_sdk.md`'s `setupWallet`/`recoverWallet` hard-require a truthy `prfOutput` and throw without one, **the shipped default web `PasskeyProvider` cannot currently complete wallet setup or recovery in a real browser** — this is not a test-environment artifact (confirmed by reading the provider's source, not by a failing test alone; see `wallet-sdk/test/scenarios/setupWallet.web.test.ts`'s regression-guarded proof). Predates the SDK split — the same gap exists unchanged in `client-sdk-old/packages/client-sdk-web/src/PasskeyProvider.ts`, so this is not a regression introduced by the split, but it is a real, currently-open production blocker for any web integrator using the default provider. Closing it means adding a WebAuthn PRF extension request to `register()`'s/`assert()`'s `publicKey.extensions` and extracting the result via `getClientExtensionResults()` — scoped as follow-up work to `sdk-providers-web`, not App SDK itself (this package only defines the interface).
+**Known gap, closed for web; open for React Native.** The default web `WebAuthnPasskeyProvider` (`sdk-providers-web`) requests the WebAuthn PRF extension and returns `prfOutput` (commit 90f2bc06). The default React Native provider (`sdk-providers-rn`) still never returns `prfOutput`, so setup and recovery can't complete in a native app until it does (`plans/wallet-site/protocol-fixes.md` G9).
+
+**Account locator (2026-12-06, D19).** Wallet SDK registers the synced recovery passkey with `userId` set to the account locator and `discoverable: true` (`wallet_backup_and_recovery.md §Account Locator`), and reads `userHandle` from a credential-less `assert()` to start passkey recovery on a fresh device. Both platform providers must pass `userId`/`userName`/`discoverable` through to `navigator.credentials.create` / `react-native-passkey`, and return `userHandle`.
 
 ### 4.4 YubiKeyProvider
 

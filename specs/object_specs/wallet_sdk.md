@@ -159,7 +159,9 @@ Implements `wallet_backup_and_recovery.md §Process 1` Steps 1–14 as one conti
 
 `decryption_key` and the primary card private key are local variables scoped to this function's body only — never returned, logged, or exposed. An optional generic `postSetupHook?: (decryptionKey) => Promise<T>` runs inside this same scope, after keyring/backups/sub-card are established but before the primary card key is cleared — the mechanism that open-offer new-wallet flows (§7.3) use to "invoke wallet setup inline" without duplicating this function or exposing `decryption_key` to a second function.
 
-**Known gap, tracked (found during Step 3.2c scenario testing):** `setupWallet` requires `registration.prfOutput` to be truthy immediately after the device-bound passkey `register()` call, and throws a named error otherwise (`kdf.ts`'s `passkeyOutputFromPrf` has no fallback derivation). The shipped default web `PasskeyProvider` (`sdk-providers-web`'s `WebAuthnPasskeyProvider`) never populates `prfOutput` — see `app_sdk.md` §4.3 for the full gap description. In practice, **`setupWallet` cannot complete against the default web provider today**; a caller must supply a `PasskeyProvider` implementation that actually requests and extracts the WebAuthn PRF extension until `sdk-providers-web` closes this gap. Same applies to `recoverWallet` (§5.6), which has the identical requirement.
+**PRF requirement.** `setupWallet` requires `registration.prfOutput` to be truthy immediately after the passkey `register()` call, and throws a named error otherwise (`kdf.ts`'s `passkeyOutputFromPrf` has no fallback derivation). The default web provider returns it; the default React Native provider does not yet (`app_sdk.md` §4.3), so `setupWallet` and `recoverWallet` (§5.6) cannot complete in a native app until it does.
+
+**Account locator (2026-12-06, D19).** When registering the synced recovery passkey, `setupWallet` generates a random 16-byte `account_tag`, builds the account locator from the backup service's origin (`wallet_backup_and_recovery.md §Account Locator`), registers the passkey with `{ userId: locator, discoverable: true }`, and sends `account_tag`, the credential ID, its public key and the RP ID with the `synced_passkey` backup registration (§5.5).
 
 ### 5.4 Device Sub-Card Registration (Collapsed)
 
@@ -190,6 +192,7 @@ Uses `attestation_level: 'T1'` (wallet v1 decision D17): a device-bound key with
 `wallet/recovery.ts`, implementing `wallet_backup_and_recovery.md §Process 2a/2b` (synced-passkey / YubiKey recovery) and `§Process 3` (re-registration):
 
 ```ts
+function startPasskeyRecovery(providers, knownServices: string[]): Promise<InitiateRecoveryResult>;
 function initiateRecovery(transport, cardHash, backupId): Promise<InitiateRecoveryResult>;
 function cancelRecovery(transport, recoveryId, masterSecretKey): Promise<CancelRecoveryResult>;
 function releaseRecoveryKey(transport, recoveryId): Promise<ReleaseRecoveryKeyOutcome>;
@@ -198,6 +201,8 @@ function recoverWallet(options: RecoverWalletOptions): Promise<RecoverWalletResu
 ```
 
 `recoverWallet` is the large orchestrator, mirroring `setupWallet`'s structure: unwrap the released `wrapped_blob` → fetch keyring by ID → decrypt → (optionally) batch-deregister previously-active sub-cards (§5.7) → re-register (new device-bound passkey, new `decryption_key`, new `keyring_id`, via the same provisional/final two-call bootstrap §5.3 uses) → new device sub-card.
+
+`startPasskeyRecovery` (added 2026-12-06, D19) is how passkey recovery starts on a fresh device. It needs no identifiers from the caller: it fetches a challenge from `POST /recovery/passkey/challenge`, runs a credential-less `assert()`, reads the account locator from `userHandle`, picks the backup service whose origin hashes to the locator's `service_tag` among `knownServices` (the wallet app's default service plus the federation peer list), and calls `POST /recovery/passkey` (`wallet.md §7.4`). It returns the `recovery_id`, `card_hash` and `backup_id`, which `recoverWallet` then uses as before. `initiateRecovery(transport, cardHash, backupId)` remains for YubiKey recovery only.
 
 `cancelRecovery` takes `masterSecretKey` as a direct parameter — this package has no general "unlock the wallet again after initial setup" primitive, so the caller is responsible for however it reconstructs its own primary card key to authorize a cancellation.
 

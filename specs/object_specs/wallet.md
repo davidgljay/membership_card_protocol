@@ -5,6 +5,8 @@
 **Status:** Draft — describes the wallet service as implemented (`wallet-service/`, all six build phases complete). Production deployment remains blocked on an independent security review (`wallet-service/docs/security-review-cp3.md`); this spec describes current code behavior regardless of that gate.
 **Source of truth:** Every claim in this document traces to `wallet-service/server/` or `wallet-service/src/` as of the review underlying `plans/wallet-service/spec-phase1-*.md`, cross-checked against the process specs it implements (`plans/wallet-service/spec-discrepancies.md`). Where the build plans (`plans/wallet-service/strategic-plan.md`, `implementation-plan.md`) described an earlier design the code has since moved past, this spec describes the current behavior only.
 
+**Changelog (2026-12-06, wallet v1 D19):** Passkey recovery is found and started by the synced passkey's account locator (`wallet_backup_and_recovery.md §Account Locator`). §7.4 gains `POST /recovery/passkey/challenge` and `POST /recovery/passkey`; `synced_passkey` backups can no longer be recovered through `POST /accounts/{card_hash}/recovery`. `backup_registrations` gains `account_tag` and the passkey credential; `auth_challenges` gains purpose `passkey_recovery`. **Specified ahead of the code:** these are not yet implemented in `wallet-service/`.
+
 **Changelog (2026-12-06, wallet v1 D18):** OQ-WALLET-6 closed: the press hosts open offers and claim links go through the login router. §1's open scope note replaced.
 
 **Changelog (2026-11-11, notaries):** OQ-WALLET-6 notes that notary job announcements are hosted by the notary host (`object_specs/notary_host.md`), not the wallet service. Open-offer hosting remains open.
@@ -143,7 +145,7 @@ PostgreSQL, schema managed via `node-pg-migrate` (`server/db/migrations/`, 10 mi
 
 ### `backup_registrations`
 
-`id` (PK), `holder_id` (FK → `holder_accounts`, `ON DELETE CASCADE`), `type` (`synced_passkey` | `yubikey`), `wrapped_blob` (opaque ciphertext — never decrypted by this service), `notification_channels` (jsonb: `email`, `sms`, `webhook`, `secondary_contact`), `cancellation_pubkey` (ML-DSA-44 pubkey — the holder's primary card key), `keyring_id` (text — the `keyring_id` this registration can unwrap to, independent of the account's *current* `keyring_id`, since recovery may be initiated against an older registration), `created_at`.
+`id` (PK), `holder_id` (FK → `holder_accounts`, `ON DELETE CASCADE`), `type` (`synced_passkey` | `yubikey`), `wrapped_blob` (opaque ciphertext — never decrypted by this service), `notification_channels` (jsonb: `email`, `sms`, `webhook`, `secondary_contact`), `cancellation_pubkey` (ML-DSA-44 pubkey — the holder's primary card key), `keyring_id` (text — the `keyring_id` this registration can unwrap to, independent of the account's *current* `keyring_id`, since recovery may be initiated against an older registration), `account_tag` (16 bytes, unique; `synced_passkey` only — the random half of the account locator), `passkey_credential_id`, `passkey_public_key` (COSE), `passkey_rp_id`, `passkey_sign_count` (`synced_passkey` only), `created_at`. *(The `account_tag` and `passkey_*` columns were added 2026-12-06, D19.)*
 
 ### `recovery_windows`
 
@@ -182,7 +184,7 @@ Indexes: `(card_hash, cleared)`, `(card_hash, subcard_hash, cleared)`, `delivery
 
 ### `auth_challenges`
 
-`id` (PK), `purpose` (`account_creation` | `passkey_login` | `keyring_rotation`), `card_hash` (nullable — null for `account_creation`, issued before the account exists), `challenge`, `expires_at`, `consumed`, `created_at`. Index: `(card_hash, purpose)`. Shared single-use challenge store for all three challenge/response auth flows (§6.1).
+`id` (PK), `purpose` (`account_creation` | `passkey_login` | `keyring_rotation` | `passkey_recovery`), `card_hash` (nullable — null for `account_creation` and `passkey_recovery`, issued before the account is known), `challenge`, `expires_at`, `consumed`, `created_at`. Index: `(card_hash, purpose)`. Shared single-use challenge store for all three challenge/response auth flows (§6.1).
 
 ### `notification_jobs`
 
@@ -295,11 +297,21 @@ Response: `{ service_secret, keyring_id }`.
 
 ### 7.4 Backup Registration and Recovery
 
-**`POST /accounts/{card_hash}/backups`** — Session token, matching `card_hash`. Request: `{ type: "synced_passkey" | "yubikey", wrapped_blob, keyring_id, notification_channels, cancellation_pubkey }`. At least one notification channel required. The wallet service never attempts to decrypt `wrapped_blob`. Response: `{ backup_id }`.
+**`POST /accounts/{card_hash}/backups`** — Session token, matching `card_hash`. Request: `{ type: "synced_passkey" | "yubikey", wrapped_blob, keyring_id, notification_channels, cancellation_pubkey }`, plus, for `synced_passkey`, `{ account_tag, passkey_credential_id, passkey_public_key, passkey_rp_id }` (`wallet_backup_and_recovery.md` Process 1 step 13). A duplicate `account_tag` is rejected with `409`. At least one notification channel required. The wallet service never attempts to decrypt `wrapped_blob`. Response: `{ backup_id }`.
 
 **`GET /accounts/{card_hash}/backups/{backup_id}`** — Session token, matching `card_hash`. Returns every field except `wrapped_blob` (only ever released to the holder at registration time, and to the recovering device at key release).
 
-**`POST /accounts/{card_hash}/recovery`** — No auth (the point of recovery is that the holder may not have their device). Rate limit: 3 per `card_hash` per 24 hours. Request: `{ backup_id }`. Creates a 72-hour `recovery_window` and immediately fans out notifications to every configured channel. A second call while a window is already active returns `409` with the existing `recovery_id`/`expires_at` rather than creating a new one.
+**`POST /accounts/{card_hash}/recovery`** — No auth (the point of recovery is that the holder may not have their device). Rate limit: 3 per `card_hash` per 24 hours. Request: `{ backup_id }`. Used for YubiKey recovery; a `backup_id` of type `synced_passkey` is rejected with `404` here and must use `POST /recovery/passkey`. Creates a 72-hour `recovery_window` and immediately fans out notifications to every configured channel. A second call while a window is already active returns `409` with the existing `recovery_id`/`expires_at` rather than creating a new one.
+
+**`POST /recovery/passkey/challenge`** — No auth. Rate limit per client IP. No request body. Issues an `auth_challenges` row with purpose `passkey_recovery` and no `card_hash`. Response: `{ challenge, expires_at }`.
+
+**`POST /recovery/passkey`** — No auth beyond the assertion itself. Rate limit per client IP and per `account_tag`. Request: `{ challenge, assertion }` (a WebAuthn `AuthenticationResponseJSON` whose `response.userHandle` is the account locator, `wallet_backup_and_recovery.md §Account Locator`). The service:
+1. parses the locator, checks the version byte, and checks that `service_tag` matches this service's own origin;
+2. finds the `synced_passkey` backup registration by `account_tag`;
+3. consumes the challenge;
+4. verifies the assertion against `passkey_public_key`, with `passkey_rp_id` as the RP ID, and updates `passkey_sign_count`.
+
+An unknown locator, a wrong `service_tag` and a failed verification all return the same `404`, so the route can't be used to test whether an account exists. On success it creates the recovery window exactly as `POST /accounts/{card_hash}/recovery` does (including `409` with the existing window). Response: `{ recovery_id, expires_at, card_hash, backup_id }`.
 
 **`POST /recovery/{recovery_id}/cancel`** — Request: `{ challenge, signature }`, where `challenge` is the `recovery_id`'s own bytes and `signature` is an ML-DSA-44 signature over them, verified against the backup registration's `cancellation_pubkey`. Idempotent (a second cancellation of an already-cancelled window returns `200`). `410` if the window is no longer cancellable (already released, or past the window).
 
@@ -378,7 +390,7 @@ The wallet service does not use a single uniform `{ error: CODE }` shape the way
 | 401 | Invalid or expired challenge/signature/assertion/credential; missing or wrong admin key | Any signed-envelope or session-authenticated endpoint |
 | 403 | Session token or envelope payload doesn't authorize the requested `card_hash`/`subcard_hash` | `GET /accounts/{card_hash}/service-secret`, sub-card lifecycle endpoints |
 | 404 | Unknown `card_hash`, `backup_id`, `recovery_id`, `keyring_id`, or UUID; sub-card never registered | Most lookup endpoints |
-| 409 | Account/credential already exists; recovery window already active | `POST /accounts`, `POST /accounts/{card_hash}/recovery` |
+| 409 | Account/credential already exists; duplicate `account_tag`; recovery window already active | `POST /accounts`, `POST /accounts/{card_hash}/backups`, `POST /accounts/{card_hash}/recovery`, `POST /recovery/passkey` |
 | 410 | Card migrated (with redirect hint); recovery window cancelled or no longer cancellable; UUID already consumed | `POST /messages`, `POST /recovery/{recovery_id}/cancel`, delivery-path UUID handling |
 | 425 | Recovery window's 72 hours has not yet elapsed (`Retry-After` header present) | `GET /recovery/{recovery_id}/release` |
 | 429 | Rate limit exceeded (`Retry-After` header present) | `POST /accounts/challenge`, `POST /accounts`, `POST /accounts/{card_hash}/recovery`, `GET /accounts/{card_hash}/service-secret`, `POST /bindings/announce` |

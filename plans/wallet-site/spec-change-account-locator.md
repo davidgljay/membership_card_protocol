@@ -1,6 +1,6 @@
 # Spec change summary: an account locator in the passkey (D19, M6)
 
-**Status:** draft for David's approval (Checkpoint B), 2026-12-06. No spec file has been edited yet.
+**Status:** approved by David and applied 2026-12-06. While applying: the stale PRF "known gap" notes in `app_sdk.md` and `wallet_sdk.md` now say web is fixed (90f2bc06) and React Native is still open (G9); `wallet.md` marks the new routes as specified ahead of the code.
 
 ## The problem
 On a fresh device, "Use my passkey" has to tell the backup service which account and backup to recover. Today it can't:
