@@ -44,6 +44,7 @@
   --focus-ring: 3px solid var(--c-focus);
   --focus-offset: 2px;
   --ephemera-visibility: 0.3;
+  --scrim: rgba(0,0,0,0.4);
   --pressed-opacity: 0.75;
   --disabled-opacity: 0.45;
   --elevation-none: none;

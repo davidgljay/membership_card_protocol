@@ -132,6 +132,7 @@ When a granter picks a colour instead of uploading an image, they choose from th
 - **Text links:** `link`, always underlined.
 - **All buttons:** `--radius-control` (3 px), at least 44 px tall (`--target`), Overpass 700 at 15–16 px.
 - **Pressed and disabled:** pressed controls drop to `state.pressedOpacity` (0.75), disabled ones to `state.disabledOpacity` (0.45). Disabled controls are exempt from the contrast rule, but say why they are disabled nearby.
+- **Bottom sheets** dim the screen behind them with `scrim` (black at 0.4) in both modes, and use `--elevation-overlay`.
 - **The main next step is primary on every screen**, error screens included (for example "Go to My Cards" on J2).
 
 **Verified mark**
@@ -183,7 +184,7 @@ Use one family only. No filled variants, except to show a selected state.
 - Use them on four screens: **Accept card**, **My Cards**, **Card details** and **Settings**.
 - One or two per screen, hand-pressed: tilted a few degrees, with a slightly broken border. When there are two, tilt them in opposite directions and set them on a diagonal for balance, letting one run off the screen edge.
 - Kinds: a round member stamp (MEMBER · year · a short word) and a rectangular library date-due stamp (a generic label such as TOOL LIBRARY, DATE DUE and a date).
-- Draw them at about 30% of full strength (`ephemera.visibility`, 0.3, the mockup canvas default), **in the margins and off the screen edge, never behind text** (decided 2026-12-06). At 30%, muted text over a stamp stroke falls to 3.6:1, below AA.
+- Draw them at about 30% of full strength (`ephemera.visibility`, 0.3, the mockup canvas default), **in the margins and off the screen edge, never behind text** (decided 2026-12-06). At 30%, muted text over a stamp stroke falls to 3.6:1, below AA. **Phones are the exception** (decided 2026-12-06): where the side margins are too narrow to hold a stamp, stamps run off the screen edge on a diagonal and may sit behind `ink` text (6.6:1 at worst), but never behind `muted` text, captions or meta lines. Each phone screen that uses stamps is checked for this in its review.
 - Draw them in the primary ink (`--c-primary`), never in a granter's colour.
 - No celebratory words (APPROVED, VERIFIED) in a stamp.
 - Reference: board D of the [My Cards: ephemera backgrounds](https://claude.ai/artifact/Eu4hSE628kbRKtzPhShZxw) canvas.

@@ -43,6 +43,7 @@ s=T['size'];L.append(f"  --target: {s['target']}px;\n  --card-aspect: {s['cardAs
 L.append(f"  --hairline: {T['border']['hairline']}px solid var(--c-line);")
 L.append(f"  --focus-ring: {T['border']['focus']}px solid var(--c-focus);\n  --focus-offset: {T['border']['focusOffset']}px;")
 L.append(f"  --ephemera-visibility: {T['ephemera']['visibility']};")
+sc=T['scrim']['color'].lstrip('#');L.append(f"  --scrim: rgba({','.join(str(int(sc[i:i+2],16)) for i in (0,2,4))},{T['scrim']['opacity']});")
 L.append(f"  --pressed-opacity: {T['state']['pressedOpacity']};\n  --disabled-opacity: {T['state']['disabledOpacity']};")
 for k,v in T['elevation'].items(): L.append(f'  --elevation-{k}: {v};')
 L.append(f"  --motion-stack: {T['motion']['stackFanMs']}ms;\n  --easing: {T['motion']['easing']};")
@@ -63,7 +64,7 @@ p=T['themes']['professional']['font']['display']
 L.append('/* Professional theme (skeleton, not yet in use): overrides only. */\n[data-theme="professional"] {\n'+f"  --font-display: '{p['family']}', system-ui, sans-serif;\n  --weight-display: {p['weight']};"+'\n}')
 open(os.path.join(here,'tokens.css'),'w').write('\n'.join(L)+'\n')
 
-ts={k:T[k] for k in ('font','type','space','radius','size','border','motion','cardFade','granter','defaultFace','card','layout','ephemera','state')}
+ts={k:T[k] for k in ('font','type','space','radius','size','border','motion','cardFade','granter','defaultFace','card','layout','ephemera','state','scrim')}
 # Elevation stays as CSS box-shadow strings: React Native 0.76+ takes them as the `boxShadow` style on every target.
 ts['color']=T['color'];ts['elevation']=T['elevation']
 ts['themes']=T['themes']
