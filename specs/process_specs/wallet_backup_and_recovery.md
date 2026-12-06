@@ -6,6 +6,8 @@
 
 > **Terminology note.** This spec now uses "card" as the canonical term per the Naming Convention.
 
+**Changelog (2026-12-06, wallet v1 D20):** New **paper backup** (a printed recovery code): Process 1 step 14b registers it, new Process 2c recovers with it, and §Recovery Code defines the code and its derived keys. Security properties and error paths updated.
+
 **Changelog (2026-12-06, wallet v1 D19):** The synced recovery passkey is discoverable and its WebAuthn user handle is an **account locator** (Process 1 step 11a). Backup registration sends the locator's `account_tag` and the passkey credential (step 13). Passkey recovery is started by a passkey assertion, not by `card_hash` and `backup_id` (Process 2a step 2). New §Account Locator and §Recovery and Wallet Apps.
 
 **Changelog (spec-consistency Phase 2):** Fix #2 — reworded §Keyring Storage and Replication to say keyring broadcast reuses the same peer list (not the same channel/endpoint) as `CardBindingAnnouncement` fanout, citing `wallet.md §7.5`'s actual separate `/federation/keyrings*` endpoints; Fix #56 — added a UUID registration step to Process 3 for newly-registered device sub-cards (`notification_relay.md §Process 1`); Fix #60 — updated Process 1 Steps 3-6 and Process 3 Step 10 to describe the real two-call service_secret/keyring bootstrap sequence (`wallet.md §7.2-7.3`; `wallet_sdk.md §5.3/§5.6`); Fix #61 — reworded the Error Paths "attacker completed recovery" row to reflect the default issuer-only 9xx authorization model; Fix #62 — corrected Process 3 Step 12's sub-card revocation code selection (811 vs. 810) per `subcard_creation_policy.md`/`wallet_sdk.md §6.4`. See `plans/spec-consistency/inconsistencies/phase-2-consolidated-fixes.md`.
@@ -133,7 +135,22 @@ This flow runs when a new holder creates their first wallet, or when an existing
 
 15. The holder stores the YubiKey in a safe, separate location from their primary device.
 
-Both blobs may be registered simultaneously. Either suffices for recovery independently.
+**Paper backup registration (opt-in, added 2026-12-06):**
+
+14b. The holder may add a **paper backup**: a printed recovery code (§Recovery Code). Steps:
+    - The client generates a 128-bit `paper_secret` from a CSPRNG and derives `wrap_key`, `account_tag` and `initiation_proof` from it.
+    - The client wraps `decryption_key`: `wrapped_decryption_key_paper = AES-GCM.Encrypt(wrap_key, decryption_key)`.
+    - The client sends to the backup service:
+      ```
+      { type: "paper", wrapped_blob, keyring_id, notification_channels, cancellation_pubkey,
+        account_tag, initiation_proof_hash }
+      ```
+      where `initiation_proof_hash = SHA3-256(initiation_proof)`. The service stores these and never receives `paper_secret`, `wrap_key` or `initiation_proof`.
+    - The client shows the recovery code once, as 12 words and a QR code, for the holder to print or write down. It is never stored by the app and never uploaded; printing happens on the device.
+    - The holder confirms by retyping three of the words, chosen at random, before the backup counts as added.
+    - If the account has no notification channel, the client warns that a found sheet could recover the wallet unnoticed, and recommends adding one.
+
+Any of the registered backups — synced passkey, YubiKey, paper — suffices for recovery independently.
 
 ---
 
@@ -151,6 +168,24 @@ account_tag = 16 random bytes, generated once per backup registration
 - `service_tag` lets a wallet app on a fresh device find the right backup service without being told: the app hashes each service origin it knows and compares. This works when the wallet was set up with a non-default service (for example one named by an invite link's `w`, `open_offer_creation.md` step 8).
 - The locator names a service and an account, never a wallet app. The version byte allows a future format.
 - The daily device passkey (Process 1 step 2) keeps a random user handle. If a platform makes one synced passkey serve both roles, that passkey carries the locator.
+
+## Recovery Code
+
+A paper backup is a **recovery code**: a 128-bit secret generated on the holder's device.
+
+- **Shown as:** 12 words from the BIP-39 English word list, whose checksum catches a mistyped word, and a QR code of `mcard-recovery:v1:<base64url paper_secret>`. Product UI may give the printed sheet its own name.
+- **Derived values** (HKDF-SHA3-256 with `ikm = paper_secret`, no salt, and a distinct `info` label each):
+
+  | Value | `info` | Length | Use |
+  |---|---|---|---|
+  | `wrap_key` | `card-paper-wrap-v1` | 32 bytes | AES-GCM key wrapping `decryption_key` |
+  | `account_tag` | `card-paper-account-v1` | 16 bytes | Finds the backup registration at the service |
+  | `initiation_proof` | `card-paper-initiate-v1` | 32 bytes | Proves possession when starting a recovery; the service stores only its SHA3-256 hash |
+
+  The three are independent HKDF outputs. Learning `initiation_proof` (as the service does at recovery start) or `account_tag` gives no information about `wrap_key`.
+- **No service tag.** Unlike the passkey locator (§Account Locator), the code doesn't name its backup service, so it stays short enough to type. The wallet app tries the services it knows, its default first and then the federation peer list, with `account_tag`. The tag is random-looking and reveals nothing to a service that doesn't hold it.
+- **No stretching.** The code is a 128-bit random secret, not a password, and online guesses are rate-limited per IP and per `account_tag`.
+- **Not a seed phrase.** The words resemble a cryptocurrency seed phrase. The sheet and the app must say they are only ever typed into the wallet app's own recovery screen.
 
 ## Recovery and Wallet Apps
 
@@ -283,6 +318,31 @@ This flow runs when the holder has a YubiKey registered and prefers the higher-s
 
 ---
 
+## Process 2c: Paper Recovery (Opt-In, added 2026-12-06)
+
+This flow runs when the holder has a paper backup and has lost their device.
+
+### Preconditions
+
+- The holder has a paper backup registered under the current keyring (step 14b) and has the sheet.
+- At least one wallet service holding the backup is reachable.
+
+### Steps
+
+1. The holder opens the wallet app and chooses the recovery sheet. They type the 12 words or scan the QR code. A failed word checksum is reported before anything is sent.
+2. The client derives `account_tag` and `initiation_proof` (§Recovery Code), and calls `POST /recovery/paper` with `{ account_tag, initiation_proof }` (`wallet.md §7.4`) on each known service until one recognises it.
+3. That service finds the `paper` backup registration by `account_tag`, checks `SHA3-256(initiation_proof)` against the stored hash, and opens the 72-hour recovery window with notifications to every configured channel, exactly as in Process 2a steps 3–6. Cancellation and release are unchanged.
+4. After release, the client fetches the keyring blob by `keyring_id` from any reachable federation member, unwraps `decryption_key` with `wrap_key`, and decrypts the keyring.
+5. Recovery is complete. Proceed to Process 3. Process 3 replaces the keyring and its `decryption_key`, so **every existing paper backup is void after a recovery**; the client prompts the holder to make a new sheet.
+
+### Security notes
+
+- Anyone holding the sheet can start a recovery. The defence is the 72-hour window and its alerts, as for a compromised Apple/Google account. The holder cancels with their primary card key from any device that still holds the wallet.
+- With no notification channel and no remaining device, a found sheet recovers the wallet unnoticed. The client warns about this when the backup is added (step 14b). A pending recovery is visible in the wallet app on any device that still runs it.
+- The backup service never sees `paper_secret` or `wrap_key`, so it cannot unwrap `decryption_key`.
+
+---
+
 ## Process 3: Post-Recovery Re-registration
 
 After either recovery path, the holder re-establishes their wallet on a new primary service to restore the dual-factor encryption model.
@@ -326,7 +386,8 @@ After either recovery path, the holder re-establishes their wallet on a new prim
 | Property | Mechanism |
 |---|---|
 | Primary service cannot read the wallet | `decryption_key = KDF(passkey_output, service_secret)`; service holds only `service_secret` |
-| Backup service cannot read the wallet | Backup service holds wrapped blobs only; unwrapping requires the holder's synced passkey or YubiKey |
+| Backup service cannot read the wallet | Backup service holds wrapped blobs only; unwrapping requires the holder's synced passkey, YubiKey or recovery code |
+| A found recovery sheet cannot immediately compromise the wallet | 72-hour cancellation window and notifications, as for a YubiKey; the code is single-keyring and void after any recovery |
 | Synced passkey theft requires Apple/Google account access | Account compromise is needed to access the synced passkey; biometric auth is then enforced on the attacker's device |
 | YubiKey theft cannot immediately compromise wallet | 72-hour cancellation window; multi-channel notification allows the holder to abort |
 | Account compromise alone does not decrypt the wallet | `service_secret` from the primary service is still required during re-registration |
@@ -344,6 +405,8 @@ After either recovery path, the holder re-establishes their wallet on a new prim
 | Primary service unavailable during setup | Cannot complete wallet setup without a service secret; choose an available primary service |
 | Synced passkey unavailable (e.g., account switched) | Use YubiKey recovery path if registered; otherwise recover Apple/Google account first |
 | YubiKey PIN forgotten | YubiKey recovery is blocked; use synced passkey recovery path instead |
+| Recovery code mistyped | The word checksum fails before any request; the holder re-enters the words |
+| No known service recognises the recovery code | The code is wrong, was voided by a later recovery, or its service isn't known to this wallet app; the holder tries another backup or enters the service's address |
 | Keyring blob unavailable from any federation member | Retry against other wallet services in the federation holding a replica; if no federation member has it (last resort), the keyring blob must be re-derived from any surviving private key material (manual recovery) |
 | Cancellation window expires and holder did not intend recovery | Holder must immediately rotate all card sub-cards that may have been exposed; treat primary card keys as compromised; issue successor cards as needed |
 | Recovery completed by attacker before holder notices | Under the default authorization model (`card_updates.md §Phase 3 Step 7`: 9xx by issuer only, absent a policy override), the holder cannot unilaterally post a 910 revocation. The holder must request a 910 (full wallet compromise suspected) revocation from each affected card's policy issuer and work with them to obtain successor cards; this may differ if a specific policy's `revocation_permissions` grants broader 9xx authority. |

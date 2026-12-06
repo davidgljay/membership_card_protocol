@@ -1,6 +1,6 @@
 # Spec change summary: paper backup (D20, M11)
 
-**Status:** draft for David's approval (Checkpoint B), 2026-12-06. No spec file has been edited yet.
+**Status:** approved by David and applied 2026-12-06. While applying: `addPaperBackup` re-derives `decryption_key` inside its own scope from the passkey PRF output and `service_secret` (it runs after setup, so it can't reuse setup's scope); `wallet_sdk.md` §10 names it alongside `setupWallet` and `recoverWallet`. `startPaperRecovery` hands `recoverWallet` an opaque unwrap handle, so the caller never holds `wrap_key`. A `confirmPaperWords` helper backs the retype-three-words check.
 
 ## What it is
 A paper backup is a printed **recovery code**. It works like the YubiKey backup, but the secret is on paper instead of in a hardware key:

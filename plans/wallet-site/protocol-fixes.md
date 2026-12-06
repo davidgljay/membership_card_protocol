@@ -178,7 +178,7 @@ Each entry gives what exists today, followed by what's needed. Ordered by which 
    - ~~G3's attestation default~~: decided, T1 (D17); T1 redefined as device-bound in the specs (`spec-change-T1.md`);
    - ~~M1, where offers are hosted~~: decided, the press (D18; `spec-change-offer-hosting.md`);
    - ~~M6, account discovery~~: decided and applied to the specs, an account locator in the passkey (D19; `spec-change-account-locator.md`);
-   - ~~M11, whether paper backup is in v1~~: decided, in v1 (D20; `spec-change-paper-backup.md`);
+   - ~~M11, whether paper backup is in v1~~: decided and applied to the specs, in v1 (D20; `spec-change-paper-backup.md`);
    - M14, router registration with no redirect.
 2. **Verifier trust fixes, both ports, with shared vectors:** G-SIG and G1 together, then G3, then G10. These are what make "Verified" honest (Goal 2).
 3. **Hero-flow unblockers:** M1, M8 (D14), M3, and M4 (it also removes a custody smell).

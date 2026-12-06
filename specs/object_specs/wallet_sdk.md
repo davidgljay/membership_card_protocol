@@ -187,12 +187,22 @@ Uses `attestation_level: 'T1'` (wallet v1 decision D17): a device-bound key with
 
 `wallet/backupRegistration.ts`: `wrapDecryptionKey`/`unwrapDecryptionKey` (AES-256-GCM, self-contained-blob shape) and `registerBackup(options): Promise<BackupRegistrationResult>` — `POST /accounts/{card_hash}/backups`, Bearer-session-token-authenticated. Both synced-passkey and YubiKey paths wrap `decryption_key` under a wrapping key the wallet service never sees.
 
+**Paper backup (added 2026-12-06, D20).** `wallet/paperBackup.ts`:
+
+```ts
+function addPaperBackup(providers, session): Promise<{ backupId: string; words: string[]; qrPayload: string }>;
+function confirmPaperWords(words: string[], answers: Record<number, string>): boolean;
+```
+
+`addPaperBackup` generates `paper_secret`, derives `wrap_key`, `account_tag` and `initiation_proof` (`wallet_backup_and_recovery.md §Recovery Code`), re-derives `decryption_key` inside its own scope from the device passkey's PRF output and `service_secret` (§5.1), wraps it, registers `{ type: "paper", …, account_tag, initiation_proof_hash }`, and clears `decryption_key`, `wrap_key` and `paper_secret` before returning. It returns the 12 words and QR payload once; nothing is persisted. The caller must not count the backup as added until `confirmPaperWords` passes for three randomly chosen positions. Word encoding and the BIP-39 checksum live in this package and are tested against the BIP-39 English test vectors.
+
 ### 5.6 Recovery and Re-Registration
 
 `wallet/recovery.ts`, implementing `wallet_backup_and_recovery.md §Process 2a/2b` (synced-passkey / YubiKey recovery) and `§Process 3` (re-registration):
 
 ```ts
 function startPasskeyRecovery(providers, knownServices: string[]): Promise<InitiateRecoveryResult>;
+function startPaperRecovery(code: string[] | string, knownServices: string[]): Promise<InitiateRecoveryResult & { unwrap: PaperUnwrap }>;
 function initiateRecovery(transport, cardHash, backupId): Promise<InitiateRecoveryResult>;
 function cancelRecovery(transport, recoveryId, masterSecretKey): Promise<CancelRecoveryResult>;
 function releaseRecoveryKey(transport, recoveryId): Promise<ReleaseRecoveryKeyOutcome>;
@@ -203,6 +213,8 @@ function recoverWallet(options: RecoverWalletOptions): Promise<RecoverWalletResu
 `recoverWallet` is the large orchestrator, mirroring `setupWallet`'s structure: unwrap the released `wrapped_blob` → fetch keyring by ID → decrypt → (optionally) batch-deregister previously-active sub-cards (§5.7) → re-register (new device-bound passkey, new `decryption_key`, new `keyring_id`, via the same provisional/final two-call bootstrap §5.3 uses) → new device sub-card.
 
 `startPasskeyRecovery` (added 2026-12-06, D19) is how passkey recovery starts on a fresh device. It needs no identifiers from the caller: it fetches a challenge from `POST /recovery/passkey/challenge`, runs a credential-less `assert()`, reads the account locator from `userHandle`, picks the backup service whose origin hashes to the locator's `service_tag` among `knownServices` (the wallet app's default service plus the federation peer list), and calls `POST /recovery/passkey` (`wallet.md §7.4`). It returns the `recovery_id`, `card_hash` and `backup_id`, which `recoverWallet` then uses as before. `initiateRecovery(transport, cardHash, backupId)` remains for YubiKey recovery only.
+
+`startPaperRecovery` (added 2026-12-06, D20) takes the 12 words or the QR payload, checks the BIP-39 checksum before any request, derives `account_tag` and `initiation_proof`, and calls `POST /recovery/paper` on each of `knownServices` in order until one returns a recovery. It returns the recovery identifiers plus an opaque `PaperUnwrap` handle that `recoverWallet` uses to unwrap the released blob; the handle holds the derived `wrap_key` in a closure and is cleared when `recoverWallet` finishes. The caller never sees `wrap_key` or `decryption_key`.
 
 `cancelRecovery` takes `masterSecretKey` as a direct parameter — this package has no general "unlock the wallet again after initial setup" primitive, so the caller is responsible for however it reconstructs its own primary card key to authorize a cancellation.
 
@@ -626,7 +638,7 @@ Covered: cross-platform scenario tests against real (non-stub) `SecureKeyProvide
 
 Cross-cutting properties this package maintains:
 
-- **`decryption_key` and the primary card private key never cross a function's return boundary.** `setupWallet` and `recoverWallet` are the *only* functions that ever hold them, and both clear the primary card key in a `finally` block. Every other function that needs `decryption_key` or `masterSecretKey` (e.g., offer countersigning, sub-card authorization) receives it as a direct parameter from a caller that obtained it some other way — this package has no general "unlock the wallet again after initial setup" primitive (documented gap, not silently assumed away).
+- **`decryption_key` and the primary card private key never cross a function's return boundary.** `setupWallet` and `recoverWallet` are the *only* functions that ever hold them (plus `addPaperBackup`, which re-derives `decryption_key` in its own scope and clears it before returning, and never touches the primary card key), and both clear the primary card key in a `finally` block. Every other function that needs `decryption_key` or `masterSecretKey` (e.g., offer countersigning, sub-card authorization) receives it as a direct parameter from a caller that obtained it some other way — this package has no general "unlock the wallet again after initial setup" primitive (documented gap, not silently assumed away).
 - **Persist before sign**, for every per-card keypair generated during offer acceptance — structurally enforced via a non-exported helper in this package's own `offers/countersign.ts` (§7.2), not a call-site convention and not imported from App SDK.
 - **No verification logic is re-derived outside `CardVerifier` calls** (one stated exception: enclave attestation verification for notaries lives in per-platform `AttestationVerifier` modules, §7b — it is not card-chain logic) — chain walking, revocation checking, and policy-compliance evaluation are delegated to the shared verifier instance inherited from App SDK.
 - **No key derivation input is ever also transmitted to a party the derivation must stay secret from.** The `passkeyOutputFromPrf` correction from the unified spec's CP-1 security review — neither the device passkey's PRF output nor the synced-passkey PRF output is ever sent to the wallet service or any other server (§5.1 reiterates this property).
@@ -740,6 +752,8 @@ Carried forward from `plans/sdk-split-strategic-plan.md`'s resolved decisions an
 
 ## Changelog
 
+- §5.5 and §5.6: paper backup — `addPaperBackup`, `confirmPaperWords`, `startPaperRecovery`; §10 invariant notes `addPaperBackup` (2026-12-06, wallet v1 D20).
+- §4/§5.3/§5.6: account locator for the synced recovery passkey and `startPasskeyRecovery` (2026-12-06, wallet v1 D19).
 - §7b.3: `NotaryConsent.singleOperatorQuorum` and the single-operator disclosure; W7 adds `JOB_SINGLE_OPERATOR_REFUSED` when governance has retired single-operator quorums (2026-11-12, notaries, E31/E32).
 - §7b.1: both notary list cards must pass algorithm L (PressRegistryBody member `list_approval`) against the on-chain keyset before use (2026-11-12, notaries, CP3).
 - Added §7b (Notaries, wallet-side): the job and enclave attestation check (algorithm W), a consent model built from the policy, sealed input submission, receipts, resubmission, notarization checks and derived cards. The attestation verifier is a stated exception to the `CardVerifier`-only rule (2026-11-11, notaries, ADR-013).
