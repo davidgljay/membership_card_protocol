@@ -5,6 +5,7 @@
 **Status:** Draft — pending review at checkpoint CP2  
 **Package:** `login-router/` (static site; to be built — `plans/card-login-implementation-plan.md` step 4.7)
 
+**Amended 2026-12-06 (wallet v1 D21):** `/register` with a valid token and no `next` ends on the registered wallet's own page: the onboarding screen's single button continues to the token's `handler_url` with no fragment (§4 step 3, §8). The tap is kept because it counts as Safari interaction (§11).  
 **Amended 2026-12-06 (open-offer links, wallet v1 D18):** new §3a `/offer` routes open-offer claim links to the user's registered wallet the same way `/login` routes login requests. Certified wallets handle `#offer=` on their existing `handler_url`. §6, §9 and §10 updated.
 
 > Process: `process_specs/card_login.md` (Phases 2 and 7, §Router Registration); `process_specs/open_offer_creation.md` step 8 (claim links). Objects: `protocol-objects.md §19` (`WalletRegistrationToken`).
@@ -105,7 +106,7 @@ The router never fetches the offer. A wallet reached through `wallet_hint` for a
    - If a wallet with the same `app_card` is stored, update its `name`, `icon`, and `handler_url` only if this token's `issued_at` is newer. Its default status is unchanged.
    - Otherwise add it.
    - If no default is set, make this wallet the default. **Never** change an existing default. (Users change the default from the router's settings page, §8, which requires a click.)
-3. If `next` is an `https:` URL, `location.replace(next)`. Otherwise show the onboarding screen (§8).
+3. If `next` is an `https:` URL, `location.replace(next)`. Otherwise show the onboarding screen (§8), whose one button continues to the registered wallet's `handler_url` with no fragment, the wallet's own page. *(Default added 2026-12-06, D21.)*
 
 Native wallets register by opening `/register` in the system browser — "silent" means no consent screen, not no browser hop.
 
@@ -165,7 +166,7 @@ Shown by `/login` and `/offer` when no wallet is stored (and, for `/offer`, `wal
 
 ## 8. Pages
 
-- **Onboarding** ("Your wallet is set up for logging in") — shown by `/register` when there's no `next`. One "Done" button.
+- **Onboarding** ("Your wallet is set up for logging in") — shown by `/register` when there's no `next`. One button, "Continue to <wallet name>", which navigates to the wallet's `handler_url` with no fragment. The click is deliberate: it counts as first-party interaction for Safari's storage rules (§11).
 - **Settings** (`/settings`) — lists registered wallets; lets the user change the default or remove a wallet. The only way to replace a default.
 - **Picker** and **recovery** — §3, §6.
 
@@ -198,6 +199,7 @@ Run in headless Chromium, Firefox, and WebKit.
 - [ ] `/login` with no registered wallet shows the recovery screen, including "Use my phone" only when `fallback_uri` is present.
 - [ ] `/register` with a valid token and no stored wallets stores it as default and forwards to `next` with no visible page.
 - [ ] `/register` for a second wallet adds it without changing the default.
+- [ ] `/register` with a valid token and no `next` shows the onboarding screen, and its button opens the wallet's `handler_url` with no fragment.
 - [ ] `/register` with a token signed by a non-listed app card, a wrong `router_origin`, an expired token, or a bad signature stores nothing.
 - [ ] After `/login` or `/register`, the fragment is gone from `location.href` and history.
 - [ ] No network request is made by `/login` or `/register` (verified by the test harness's network log). The only request any page makes is the §6 address lookup.

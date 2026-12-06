@@ -152,7 +152,7 @@ For each entry, the wallet fetches `https://<origin>/.well-known/membership-logi
 
 ## Router Registration
 
-When the user accepts their first card, the wallet registers itself with the login router as part of the redirect that already ends offer acceptance (`open_offer_acceptance_new_wallet.md` step 22a, `open_offer_acceptance_existing_wallet.md` step 17a, `card_offering_and_acceptance.md` step 15a, best effort). Registration needs no consent screen and never replaces an existing default wallet. See `login_router.md §4`.
+When the user accepts their first card, the wallet registers itself with the login router as part of the redirect that already ends offer acceptance (`open_offer_acceptance_new_wallet.md` step 22a, `open_offer_acceptance_existing_wallet.md` step 17a, `card_offering_and_acceptance.md` step 15a, best effort). Registration needs no consent screen and never replaces an existing default wallet. A registration with no `next` ends on the wallet's own page, after one tap on the router's onboarding screen (2026-12-06, wallet v1 D21). See `login_router.md §4`.
 
 ## Latency
 

@@ -179,7 +179,7 @@ Each entry gives what exists today, followed by what's needed. Ordered by which 
    - ~~M1, where offers are hosted~~: decided, the press (D18; `spec-change-offer-hosting.md`);
    - ~~M6, account discovery~~: decided and applied to the specs, an account locator in the passkey (D19; `spec-change-account-locator.md`);
    - ~~M11, whether paper backup is in v1~~: decided and applied to the specs, in v1 (D20; `spec-change-paper-backup.md`);
-   - M14, router registration with no redirect.
+   - ~~M14, router registration with no redirect~~: decided and applied, the wallet's own page (D21).
 2. **Verifier trust fixes, both ports, with shared vectors:** G-SIG and G1 together, then G3, then G10. These are what make "Verified" honest (Goal 2).
 3. **Hero-flow unblockers:** M1, M8 (D14), M3, and M4 (it also removes a custody smell).
 4. **Recovery:** M5, M6, M7, M9, M10; M11 if it's in v1.
