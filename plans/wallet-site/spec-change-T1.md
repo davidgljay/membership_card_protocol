@@ -1,6 +1,6 @@
 # Spec change summary: redefine attestation level T1 (D17)
 
-**Status:** draft for David's approval (Checkpoint B), 2026-12-06. No spec file has been edited yet.
+**Status:** approved by David and applied 2026-12-06. While applying it, the same hardware → device-bound wording was also changed in `wallet_sdk.md`, `client_sdk.md` and `app_sdk.md` (the `SecureKeyProvider` descriptions and the key-handling principles), which this summary had missed.
 
 ## The problem is wider than the label
 

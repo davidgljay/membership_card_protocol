@@ -342,7 +342,10 @@ interface VerifierConfig {
    * whose governing policy accepts T1 sub-cards should include "T1" here;
    * callers governing multiple policies with different acceptance rules
    * should construct separate CardVerifier instances per policy, or a
-   * per-call override, rather than relaxing this globally.
+   * per-call override, rather than relaxing this globally. Verifiers that
+   * accept wallet-signed login or offer messages should list ["T1", "T2"]:
+   * wallet device sub-cards are T1 (device-bound key, no app attestation;
+   * subcards.md §Attestation Tiers).
    * Default: ["T2"].
    */
   acceptedAttestationLevels?: ("T1" | "T2")[];

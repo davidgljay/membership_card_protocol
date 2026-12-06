@@ -99,7 +99,7 @@ A sixth, cross-cutting concern applies to nearly every wallet-service- and press
 
 **Injected providers for every platform seam.** Six provider interfaces (§4.1–4.6) plus the oblivious-relay transport (§4.7) are the *only* points where platform-specific or transport-specific behavior enters; every other module in this package is pure, platform-independent TypeScript.
 
-**Never leave a private key recoverable-but-unpersisted, or persisted-but-inaccessible.** Per-card keys (offer acceptance, sub-card requests) go through the recoverable keyring; the device sub-card key and any requester-side sub-card key go through hardware-backed, non-exportable secure storage. Neither kind of key is ever returned from any SDK-facing API as raw private-key material, and the wallet's `decryption_key` / primary card private key never cross a function's return boundary (§12).
+**Never leave a private key recoverable-but-unpersisted, or persisted-but-inaccessible.** Per-card keys (offer acceptance, sub-card requests) go through the recoverable keyring; the device sub-card key and any requester-side sub-card key go through device-bound secure storage (`subcards.md §Non-Exportability`). Neither kind of key is ever returned from any SDK-facing API as raw private-key material, and the wallet's `decryption_key` / primary card private key never cross a function's return boundary (§12).
 
 ---
 
@@ -165,7 +165,7 @@ interface SecureKeyProvider {
 }
 ```
 
-Hardware-backed (or platform-equivalent) non-exportable ML-DSA-44 keys. No method returns private key material under any circumstance — this is the structural guarantee `subcards.md §Sub-Card Key Management`'s non-exportability requirement rests on. Used for the device sub-card key (§7.4) and the requester-side sub-card key (§9.1) — never for per-card acceptance keys, which belong in the recoverable keyring instead (§2, §12). **Defaults:** non-extractable WebCrypto `CryptoKey` in IndexedDB on web (disclosed software-only posture, OQ-SDK-1); Secure Enclave (iOS) / StrongBox-backed `AndroidKeyStore` (Android) via `react-native-keychain` on RN.
+Device-bound ML-DSA-44 keys: stored only encrypted under a non-extractable platform key, unwrapped inside the provider to sign (`subcards.md §Non-Exportability`). No method returns private key material under any circumstance — this is the structural guarantee `subcards.md §Sub-Card Key Management`'s non-exportability requirement rests on. Used for the device sub-card key (§7.4) and the requester-side sub-card key (§9.1) — never for per-card acceptance keys, which belong in the recoverable keyring instead (§2, §12). **Defaults:** non-extractable WebCrypto `CryptoKey` in IndexedDB on web (disclosed software-only posture, OQ-SDK-1); on RN, a Keychain item protected by the Secure Enclave (iOS) / a StrongBox-backed `AndroidKeyStore` wrapping key (Android) via `react-native-keychain`.
 
 ### 4.3 PasskeyProvider
 

@@ -73,7 +73,7 @@ This SDK handles:
 
 **One SDK, two runtimes, no forked protocol logic.** Protocol logic (key derivation, canonicalization, signing order, backup/recovery orchestration) contains no platform branches. Platform differences (passkey APIs, secure enclave access, keyring storage) are isolated behind App SDK's provider interfaces.
 
-**Never leave a private key recoverable-but-unpersisted, or persisted-but-inaccessible.** The primary card key is a local variable in `setupWallet` and `recoverWallet` only — never returned, never logged, cleared in a `finally` block (§5.3, §5.6). Per-card acceptance keys generated during offer countersigning (§7.2, this package's own `offers/countersign.ts`) go through the recoverable keyring, with a non-exported helper structurally enforcing "persist before sign." Requester-side sub-card keys go through hardware-backed secure storage (App SDK's `SecureKeyProvider`). §10 security invariants list the structural guarantees.
+**Never leave a private key recoverable-but-unpersisted, or persisted-but-inaccessible.** The primary card key is a local variable in `setupWallet` and `recoverWallet` only — never returned, never logged, cleared in a `finally` block (§5.3, §5.6). Per-card acceptance keys generated during offer countersigning (§7.2, this package's own `offers/countersign.ts`) go through the recoverable keyring, with a non-exported helper structurally enforcing "persist before sign." Requester-side sub-card keys go through device-bound secure storage (App SDK's `SecureKeyProvider`; `subcards.md §Non-Exportability`). §10 security invariants list the structural guarantees.
 
 **No independently re-derived trust logic.** Chain walking, revocation checking, policy-compliance evaluation, and app-card certification validation all go through App SDK's shared `CardVerifier` instance; this package never re-derives or duplicates that logic.
 
@@ -179,7 +179,7 @@ The wallet's own "self-signing" sub-card path, per `subcards.md`'s wallet-self-s
 
 The wallet is both requester and granter here, so it avoids the UI consent step but still goes through the ordinary protocol pipeline, not a parallel self-signing shortcut. This ensures the device sub-card's lifecycle is identical to any other sub-card from a protocol perspective — a closed case for protocol-design consistency and security review.
 
-Hardcodes `attestation_level: 'T1'` (no App Attest/Play Integrity attestation provider exists yet).
+Uses `attestation_level: 'T1'` (wallet v1 decision D17): a device-bound key with no app attestation (`subcards.md §Attestation Tiers`).
 
 ### 5.5 Backup Registration
 
@@ -626,7 +626,7 @@ Cross-cutting properties this package maintains:
 - **No verification logic is re-derived outside `CardVerifier` calls** (one stated exception: enclave attestation verification for notaries lives in per-platform `AttestationVerifier` modules, §7b — it is not card-chain logic) — chain walking, revocation checking, and policy-compliance evaluation are delegated to the shared verifier instance inherited from App SDK.
 - **No key derivation input is ever also transmitted to a party the derivation must stay secret from.** The `passkeyOutputFromPrf` correction from the unified spec's CP-1 security review — neither the device passkey's PRF output nor the synced-passkey PRF output is ever sent to the wallet service or any other server (§5.1 reiterates this property).
 - **Deregistration requires the primary card key, structurally, not just by policy** (§6.5) — no signer-substitution is possible via any exported function's type signature.
-- **`SecureKeyProvider` never returns private key material**, on any platform — requester-side sub-card keys (App SDK) and primary card key usage (this package) both go through hardware-backed or scoped-local key material.
+- **`SecureKeyProvider` never returns private key material**, on any platform — requester-side sub-card keys (App SDK) and primary card key usage (this package) both go through device-bound or scoped-local key material.
 
 Two lower-severity, explicitly tracked gaps from the CP-1 review (not yet closed): transient secrets other than the primary card key (`decryptionKey`, wrapping keys, `serviceSecret`) are not explicitly zeroed after use in every function that handles them (relies on GC); and if the keyring ever grows to hold more than one entry that needs clearing on a given code path, only the entry aliased by whatever local variable gets `.fill(0)`-ed is actually cleared.
 

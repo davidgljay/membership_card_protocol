@@ -77,7 +77,7 @@ Spec changes wait for David's approval of a change summary (Checkpoint B). Contr
   - `acceptedAttestationLevels`, step 14;
   - Stage 7, the recipient-set check. `addressed_to_verifier` is hard-coded `false`.
 - **Coupling, which needs a decision:** wallet device sub-cards request `attestationLevel: 'T1'` (`wallet-sdk/.../wallet/deviceSubCard.ts:108-115`). The spec default accepts only `T2`, so enforcing step 14 rejects the wallet's own sub-cards. **Propose:** web device sub-cards are honestly T1, because web keys are software keys. The native app's Keychain/Keystore-wrapped key can claim T2. Verifiers that accept web-wallet messages list `["T1","T2"]`. **Decided (D17, 2026-12-06):** wallet sub-cards carry T1, and verifiers that accept wallet messages list `["T1","T2"]`.
-- **Correction to the proposal, still open (Checkpoint B):** `subcards.md` §Attestation Tiers defines T1 as a key generated inside Secure Enclave or StrongBox that can't be extracted. ML-DSA-44 can't run in either, so no wallet sub-card key meets that, web or native. At best, native wraps a software key with a hardware key. The proposal's "native can claim T2" is also wrong, because T2 means App Attest or Play Integrity. Two ways to make the label honest: (a) redefine T1 as "held by the platform keystore or wrapped by a key that is; app binary not checked", or (b) add a software level below T1 for web and keep T1 for hardware-wrapped native keys.
+- **Correction to the proposal (resolved 2026-12-06: option (a) applied, see `spec-change-T1.md`):** `subcards.md` §Attestation Tiers defines T1 as a key generated inside Secure Enclave or StrongBox that can't be extracted. ML-DSA-44 can't run in either, so no wallet sub-card key meets that, web or native. At best, native wraps a software key with a hardware key. The proposal's "native can claim T2" is also wrong, because T2 means App Attest or Play Integrity. Two ways to make the label honest: (a) redefine T1 as "held by the platform keystore or wrapped by a key that is; app binary not checked", or (b) add a software level below T1 for web and keep T1 for hardware-wrapped native keys.
 - **Proving test:** both ports reject a missing capability, an expired sub-card and T1 under the default, and accept T1 when it's listed. Stage 7 gets positive and negative tests.
 
 ### G4: the app-sdk inbound message check: OPEN
@@ -175,7 +175,7 @@ Each entry gives what exists today, followed by what's needed. Ordered by which 
 
 1. **Decide** (David):
    - ~~G-MAINNET~~: decided, redeploy fresh (D16);
-   - ~~G3's attestation default~~: decided, T1 (D17); the T1 definition is still open;
+   - ~~G3's attestation default~~: decided, T1 (D17); T1 redefined as device-bound in the specs (`spec-change-T1.md`);
    - M1, where offers are hosted;
    - M6, account discovery via the user handle;
    - M11, whether paper backup is in v1;
