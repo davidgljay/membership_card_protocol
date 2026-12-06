@@ -2,6 +2,7 @@
 
 **Status:** Active  
 **Parent body:** Root Policy Body  
+**Amended 2026-12-06 (open-offer links, wallet v1 D18):** certified wallets' handler pages also accept open-offer links (`#offer=`) from the login router.  
 **Amended 2026-11-08 (card login):** second mandate — certifying login services through a login service branch (`login_service_certification.md`); wallet operators publish login-router metadata.  
 **Context:** `specs/ARCHITECTURE.md` ADR-011 (governance framing), `specs/protocol-objects.md §16` (app_card / app_card_pubkey semantics)
 
@@ -55,6 +56,6 @@ Certified wallet applications must:
 
 - **Implement the full sub-card lifecycle.** The application must support creation, active use, and deactivation/rotation of sub-cards per the protocol spec (`specs/protocol-objects.md §16`). Abandoned or orphaned sub-cards that cannot be deactivated are a protocol violation.
 
-- **Publish login-router metadata** *(wallets only)*. Provide the name, icon, login handler URL, and app-store links the login router lists for certified wallets (`specs/object_specs/login_router.md §5`), and serve a signed `WalletRegistrationToken` at `/.well-known/membership-wallet` (`specs/protocol-objects.md §19`). Register with the router only through `/register`, never replacing a user's default wallet.
+- **Publish login-router metadata** *(wallets only)*. Provide the name, icon, login handler URL, and app-store links the login router lists for certified wallets (`specs/object_specs/login_router.md §5`), and serve a signed `WalletRegistrationToken` at `/.well-known/membership-wallet` (`specs/protocol-objects.md §19`). Register with the router only through `/register`, never replacing a user's default wallet. The handler URL must accept open-offer links (`#offer=…`, `login_router.md §3a`) as well as login requests (`#request_uri=…`), fetching and verifying the offer itself (`open_offer_acceptance_new_wallet.md` step 1); when reached as an issuer's `wallet_hint`, it should offer "I already have a wallet" (the router's `/offer` with `choose=1`).
 
 - **Surface the app card address publicly.** The application must publish its `app_card` address (the keccak256 address of its `app_card_pubkey`) in its documentation or public metadata so that cardholders and independent auditors can verify certification status without relying solely on the application's own claims.

@@ -1,6 +1,6 @@
 # Spec change summary: the press hosts open offers (D18, closes OQ-WALLET-6)
 
-**Status:** draft for David's approval (Checkpoint B), 2026-12-06. No spec file has been edited yet.
+**Status:** approved by David and applied 2026-12-06. Additions while applying: new press error codes `P-30` (offer names another press) and `P-31` (policy disallows open offers, now also cited at claim time); the router's `/offer` takes `choose=1` so a wallet reached by `wallet_hint` can send someone who already has a wallet back to the picker.
 
 ## Decision
 The press named in an offer (`offer.press_card`) stores the signed `OpenCardOffer` and serves it by offer ID. The wallet service plays no part. The same press already handles the claim (`POST /open-offer/claim`), so one component owns an offer from publication to claim.

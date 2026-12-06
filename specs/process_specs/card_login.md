@@ -27,7 +27,7 @@ Three properties drive the design:
 | **User** | Holds cards in a wallet; starts and approves logins. |
 | **Browser** | Where the user is logging in. Holds the site's `state` cookie. |
 | **Site** | The website. Its server holds a server card, creates and signs requests, verifies responses, and binds sessions. Uses the app-sdk login module (`object_specs/app_sdk.md §Login`). |
-| **Login router** | Static website that forwards a login request to the user's registered wallet (`object_specs/login_router.md`). Has no server-side state and never sees request contents. |
+| **Login router** | Static website that forwards a login request to the user's registered wallet (`object_specs/login_router.md`). Has no server-side state and never sees request contents. It also routes open-offer claim links the same way (`login_router.md §3a`). |
 | **Wallet** | The user's wallet app (web or native) and its wallet service. Validates requests, asks the user, signs, and delivers responses. Uses the wallet-sdk login module (`object_specs/wallet_sdk.md §Login`). |
 | **Site operator** | Runs the site. Involved during setup only; holds the login service card. |
 | **DNS admin** | Holder of the domain's full-domain DNS admin card (`dns_resolution.md §5.1`). Signs the domain binding during setup. |
