@@ -41,10 +41,12 @@ for k,v in T['space'].items(): L.append(f'  --space-{k}: {v}px;')
 r=T['radius'];L.append(f"  --radius-control: {r['control']}px;\n  --radius-panel: {r['panel']}px;\n  --radius-pill: {r['pill']}px;\n  --radius-card-ratio: {r['cardRatio']};")
 s=T['size'];L.append(f"  --target: {s['target']}px;\n  --card-aspect: {s['cardAspect']};\n  --icon-sm: {s['iconSm']}px;\n  --icon: {s['icon']}px;\n  --site-tile: {s['siteTile']}px;")
 L.append(f"  --hairline: {T['border']['hairline']}px solid var(--c-line);")
+L.append(f"  --focus-ring: {T['border']['focus']}px solid var(--c-focus);\n  --focus-offset: {T['border']['focusOffset']}px;")
+L.append(f"  --ephemera-visibility: {T['ephemera']['visibility']};")
 for k,v in T['elevation'].items(): L.append(f'  --elevation-{k}: {v};')
 L.append(f"  --motion-stack: {T['motion']['stackFanMs']}ms;\n  --easing: {T['motion']['easing']};")
-st=T['cardFade']['stops']
-L.append('  --card-fade: linear-gradient(to bottom, '+', '.join(f'rgba(0,0,0,{a}) {p*100:g}%' for p,a in st)+');')
+st=T['cardFade']['stops'];fb=T['cardFade']['base'].lstrip('#');fade_rgb=','.join(str(int(fb[i:i+2],16)) for i in (0,2,4))
+L.append('  --card-fade: linear-gradient(to bottom, '+', '.join(f'rgba({fade_rgb},{a}) {p*100:g}%' for p,a in st)+');')
 cd=T['card'];L.append(f"  --card-logo-ratio: {cd['logoRatio']};\n  --card-inset-ratio: {cd['insetRatio']};\n  --card-logo-badge: {cd['logoBadge']};\n  --card-logo-ink: {cd['logoInk']};\n  --card-chip-pad: {cd['chipPadY']}px {cd['chipPadX']}px;\n  --card-stack-peek: {cd['stackPeek']};")
 lay=T['layout'];L.append(f"  --page-margin: {lay['pageMargin']}px;\n  --section-gap: {lay['sectionGap']}px;\n  --max-content: {lay['maxContent']}px;")
 L.append(f"  --default-face-bg: {T['defaultFace']['bg']};\n  --default-face-text: {T['defaultFace']['text']};")
@@ -60,7 +62,7 @@ p=T['themes']['professional']['font']['display']
 L.append('/* Professional theme (skeleton, not yet in use): overrides only. */\n[data-theme="professional"] {\n'+f"  --font-display: '{p['family']}', system-ui, sans-serif;\n  --weight-display: {p['weight']};"+'\n}')
 open(os.path.join(here,'tokens.css'),'w').write('\n'.join(L)+'\n')
 
-ts={k:T[k] for k in ('font','type','space','radius','size','border','motion','cardFade','granter','defaultFace','card','layout')}
+ts={k:T[k] for k in ('font','type','space','radius','size','border','motion','cardFade','granter','defaultFace','card','layout','ephemera')}
 # Elevation stays as CSS box-shadow strings: React Native 0.76+ takes them as the `boxShadow` style on every target.
 ts['color']=T['color'];ts['elevation']=T['elevation']
 ts['themes']=T['themes']
