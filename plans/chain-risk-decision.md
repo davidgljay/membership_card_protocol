@@ -101,6 +101,59 @@ Added 2026-12-06 to explore, not to decide by 2027-01-31. It builds on `specs/of
 - **Trusted time.** See [Trusted time without per-write chain anchoring](#trusted-time-without-per-write-chain-anchoring).
 - **Notary.** Notarizations bind to `chain_state` (`protocol-objects.md` §27). They would need to bind to a co-signed root for card state.
 
+**Attack: registering many presses in bad faith**
+
+Today an extra press gains an attacker little: `AuthorizePress` needs a `PressRegistryBody` quorum (`registry_contract.md` §4.7), and each press writes only under its own policy. Under F, presses become voters, so the number an attacker controls matters:
+
+| Attacker's share of votes | What they can do |
+|---|---|
+| Under ⅓ | Nothing to the quorum. Can hide the newest update from a verifier whose sample is all theirs; likelier as their share grows |
+| Over ⅓ | Freeze certification, revocations included. Certify two conflicting versions of a card, since two quorums need no longer share an honest press |
+| Over ⅔ | Certify whatever they choose as current; decide which updates get certified at all |
+
+At every level they still cannot forge updates: a certified update needs valid signatures from the card's press and, where required, its holder. Conflicting certificates carry the same presses' signatures, so they are provable afterwards.
+
+The real target is governance. `PressRegistryBody` starts as one deployer key (`registry_contract.md` §3.6, bootstrap per OQ-15). Under F, capturing it escalates from "can add bad presses" to "can freeze or fork the registry."
+
+Mitigations, roughly in order of value (none designed or tested):
+
+1. **Separate certifiers from press authorization.** A distinct, smaller certifier set with one vote per operator, not per press address or policy. Adding a certifier needs a stricter threshold than `AuthorizePress`.
+2. **Rate-limit and delay additions.** On-chain timelock (for example 7 days) so a flood is visible in advance; a cap per period (for example 10% of the set); no vote until a qualifying period passes (compare the 90-day provisional tier in `off_chain_registry_migration.md` §4).
+3. **On-chain fallback for revocations.** If certification stalls, a revocation can be written directly on chain. This defeats the freeze for the operation that matters most.
+4. **Automatic removal of equivocators.** Submitting two conflicting certificates on chain suspends the certifiers who signed both, without a governance vote.
+5. **Verifier sampling weighted by operator and tenure**, not uniform over press addresses.
+6. **Stake or bond.** Rejected in the gossip spec; reconsider only if certifier admission proves cheap to game.
+
+Residual risk: a patient attacker gets a few operators admitted, waits out the qualifying period, then acts. Rate limits bound how fast they can reach ⅓; beyond that it rests on how carefully certifiers are admitted, which is a governance question.
+
+**Can an attacker change history?**
+
+Mostly no: changing or deleting a recorded update means forging signatures, and each card's log is a hash chain. An attacker can refuse or delay recording, and hide the newest state from some verifiers. Three exceptions:
+
+1. **Forks above ⅓.** If a card's own press signs two different next versions, more than ⅓ of certifiers can certify both. History is not rewritten, but two valid-looking histories exist. The conflict is provable afterwards, possibly after a verifier has acted on the wrong one.
+2. **Timing.** Delaying a revocation past a deadline or a check can do as much harm as never recording it. Above ⅓, the median certified time can be an attacker's reading.
+3. **Later forgery of today's certificates.** ADR-012 accepts P-256 for chain writes because a chain signature matters only when the write is checked; afterwards chain state is the record. Quorum certificates persist as evidence. If P-256 is broken later (realistically by a quantum computer), certificates for a different past could be forged. Mitigation: anchor periodic roots by hash (on chain or via OpenTimestamps), or have certifiers sign with ML-DSA.
+
+In every design, today's included:
+
+- **Erasure by loss.** A hash chain shows tampering but does not keep data. If no one stores an IPFS entry, it is gone. History is safe only while independent parties keep copies.
+- **Stolen keys.** A holder's or press's key cannot edit the past but can add real-looking entries, such as a false revocation or transfer. This is the likeliest attack in practice.
+
+No design prevents refusal to record. It shrinks only with more honest paths for writers: other presses, other logs, or a direct on-chain fallback for revocations.
+
+**Other tamper-resistant designs**
+
+| Approach | How it resists tampering | Fit for card heads |
+|---|---|---|
+| Key transparency (CONIKS; WhatsApp's and Apple's deployments) | A log publishes periodic snapshots of an identity-to-key map; clients and auditors check that history is unchanged and everyone sees the same snapshot | Closest match: "card → current head" has the shape of "user → current key", and it is built to catch split views |
+| Transparency log with witnesses (Certificate Transparency, Sigsum) | One operator keeps an append-only Merkle log; independent witnesses co-sign each new state after checking it extends the last | Simple and proven at scale; cheap evidence of split views; no revocation freshness by itself |
+| Quorum certificates (F as described) | Most presses co-sign each update | Prevents forks rather than detecting them; needs presses online |
+| BFT consensus among known validators (CometBFT, HotStuff) | Global order of all writes | Same ⅓ assumption, plus a global order the registry does not need; effectively a private chain |
+| Per-writer signed logs (Secure Scuttlebutt, Hypercore) | Each writer signs its own hash chain; forks detectable | No shared view of current state; weak revocation |
+| Anchoring to public chains (OpenTimestamps on Bitcoin, or several chains) | Proves a root existed before a time | Protects history cheaply; no freshness or write gating |
+
+These stack. A strong version of F would combine per-card hash chains (already in place), key-transparency-style snapshots of all card heads published by presses, independent witnesses co-signing snapshots, and hash-based anchoring of snapshots to one or more public chains. The anchoring protects history even if P-256 or the quorum later fails. Not designed or tested.
+
 **Requirement on C now.** The Solidity storage design should not assume each card head is written on chain one at a time, so moving card heads to certified roots later is a logic upgrade, not a new storage address.
 
 ### Trusted time without per-write chain anchoring
