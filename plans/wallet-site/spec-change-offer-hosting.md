@@ -19,24 +19,44 @@ The press named in an offer (`offer.press_card`) stores the signed `OpenCardOffe
 - **`GET /open-offer/:offer_id`**: returns the stored signed document exactly as submitted, or 404. This is a public read with no authentication. The document is not secret: anyone with the link can see it. The press keeps it until `expires_at` plus 30 days, then may drop it from KV. The IPFS pin is the durable copy.
 - **Oblivious transport:** both routes are added to the press's OHTTP router, so a wallet can fetch an offer without the press learning its IP address. This matches how the notary host serves job announcements.
 
-### The claim link: no fixed host
-The protocol does not name a wallet host. The issuer, or the tool making the link, picks two things, and each defaults to the issuer's own:
-- **The wallet app** that opens the link: the URL's host. The issuer's own wallet app is the default.
-- **The wallet service** the new card is set up with: the `w` value. If `w` is left out, the wallet app's own default service is used.
+### The claim link goes through the router
+A person's wallet can't be found from another site's page, because browsers keep each site's storage separate. The login router (`login_router.md`) already solves this for login: it is a neutral static site that remembers this browser's wallet in its own first-party storage. Offers reuse it.
 
-**Hosted form:** `https://<wallet app origin>/join#o=<offer_id>&p=<press origin>&w=<wallet service origin>`
-- Everything identifying goes in the URL fragment, which browsers never send to the server. So whichever wallet app hosts the page can't tell which offer was opened.
-- Native wallet apps get the same link through universal links or app links for their own domain.
-- RLab's invite tool uses `my.membershipcard.io` and the membershipcard wallet service, but that is a deployment choice, not part of the protocol.
+**Hosted form:** `https://<router>/offer#o=<offer_id>&p=<press origin>&w=<wallet service origin>&wallet_hint=<sender's wallet app card>`
+- `o` and `p`: which offer, and the press that hosts it.
+- `w` (optional): the wallet service a **new** wallet is set up with. If it's left out, the wallet app's own default is used.
+- `wallet_hint` (optional): the sender's wallet, used only when this browser has no registered wallet.
+- Everything is in the fragment, which never reaches the router's host, as for `/login`.
+- RLab's invite tool fills these in with the membershipcard press, wallet service and My Cards. That is a deployment choice; the protocol names no wallet.
 
-**Short form:** `mcard://claim?o=<base64url of offer>&w=<wallet service origin>` carries the whole offer inline, for QR codes. Any installed wallet app can register the `mcard:` scheme, so this form isn't tied to any host.
+**New router route `/offer`** (`login_router.md`), which mirrors `/login`:
+1. Parse the fragment. If `o` or `p` is missing, or `p` is not `https:`, show a broken-link page.
+2. Load storage, and drop wallets that are no longer certified, as `/login` does.
+3. Choose a wallet:
+   - one stored wallet → that wallet;
+   - two or more → the picker;
+   - none, and `wallet_hint` is on the certified wallet list → the sender's wallet;
+   - none otherwise → the recovery screen (pick your wallet, find by address, native wallets).
+
+   Unlike `/login`, `wallet_hint` never overrides a stored wallet. The person's own wallet always wins.
+4. Forward with `location.replace(handler_url + "#offer=" + <the fragment, re-encoded>)`.
+
+**One handler URL per wallet.** Certified wallets use their existing `handler_url` for both logins and offers; the fragment key (`request_uri` or `offer`) tells them apart. So `WalletRegistrationToken` and the certified wallet list are unchanged. Certified wallets take on one new obligation: handle `#offer=` on their handler page.
+
+**Registration** is unchanged: accepting a first card already passes through the router's `/register` (`open_offer_acceptance_new_wallet.md` step 22a). The person's next invite link then goes straight to their own wallet.
+
+**Short form:** `mcard://claim?o=<base64url of offer>&w=<wallet service origin>` carries the whole offer inline for QR codes and opens whichever installed wallet app claims the `mcard:` scheme. It stays as it is.
+
+**Limits, stated in the spec:**
+- The router remembers wallets per browser and per router domain. A link opened in another browser or on a new device lands on the sender's wallet, or on the picker.
+- Safari may clear the router's storage after 7 days without a tap on the router site (`login_router.md` §11); the fallback is the same.
+- In private browsing nothing is stored, so it behaves like "no wallet registered".
 
 **Who trusts what:**
-- The person following a link trusts the wallet app the sender chose, as with any link.
-- Their keys stay on their device, so the wallet service is not trusted with custody. A hostile service can withhold messages or alerts and sees routing metadata, nothing more.
-- The new wallet may offer a different service before setup finishes. v1's My Cards shows no choice and uses `w`.
-
-**Someone who already has a wallet** may open a link that points at another wallet app. The join page then offers "Open in my wallet": it shows the `mcard://` short form, built from the fetched offer, so their own app can take it. A link never moves an existing card to a different wallet service. `w` applies only to a new wallet.
+- The router can misroute or drop a link but can't alter the offer: the wallet verifies it (below).
+- A wallet reached through `wallet_hint` is the sender's choice, as with any link.
+- Keys stay on the person's device, so the wallet service in `w` is not trusted with custody. A hostile service can withhold messages or alerts and sees routing metadata, nothing more.
+- `w` applies only when a new wallet is created. It never moves an existing card to a different service.
 
 ### The wallet treats the press only as a host
 After fetching the document, the wallet checks it before showing anything (`open_offer_acceptance_new_wallet.md` steps 1–2):
@@ -59,11 +79,18 @@ A personal invite is an open offer with `max_acceptances: 1`, published this way
 2. **`open_offer_creation.md`:**
    - Phase 3 steps 7–9 rewritten: the issuer posts to the press named in `press_card` and gets back the claim link;
    - the "Open architecture question" note removed.
-3. **`open_offer_acceptance_new_wallet.md`:**
-   - the precondition and steps 1–2: the link opens the sender's chosen wallet app, which fetches the offer from the press and verifies it;
+3. **`open_offer_acceptance_new_wallet.md`** and **`open_offer_acceptance_existing_wallet.md`:**
+   - the precondition and steps 1–2: the link goes through the router to the person's wallet (or the sender's, if none is registered), which fetches the offer from the press and verifies it;
    - the new wallet is set up with the wallet service named by `w`, or the app's default. This keeps the old spec's idea that the link decides the new wallet's service, without a wallet service having to host anything;
    - the open-question note removed.
-4. **`wallet.md`:**
+4. **`login_router.md`:**
+   - a new §3a `/offer`;
+   - §6, the recovery screen, also serves offers, without the "Use my phone" option;
+   - the acceptance criteria;
+   - its title and scope say it routes logins and offers.
+5. **`governance/AppCertificationBody/app_certification_body.md` §App Obligations:** a certified wallet's `handler_url` must handle `#offer=` as well as `#request_uri=`.
+6. **`card_login.md`:** one sentence noting that the router also routes offer links.
+7. **`wallet.md`:**
    - OQ-WALLET-6 closed: "decided 2026-12-06: the press hosts open offers; see `press.md` §5.2";
    - the §1 scope note removed;
    - a changelog line.
@@ -75,5 +102,7 @@ A personal invite is an open offer with `max_acceptances: 1`, published this way
 
 ## Code impact (Phase 1)
 - **press:** the two handlers and routes, KV storage with a TTL, the IPFS pin, and the OHTTP router entries, with tests.
-- **wallet-sdk:** `fetchOpenOffer(link)`, which parses both link forms, fetches over OHTTP, and verifies. This is M1 in `protocol-fixes.md`.
-- **My Cards:** the `/join` route reads the fragment, uses `w` for a new wallet's service, and shows "Open in my wallet" for a link that points to a different wallet app (post-v1 if it doesn't fit in the timeline). MockCore already models `reviewInvite`.
+- **login-router:** the `/offer` route, with tests.
+- **wallet-sdk:** `fetchOpenOffer(link)`, which parses the handler's `#offer=` fragment and the `mcard://` form, fetches over OHTTP, and verifies. This is M1 in `protocol-fixes.md`.
+- **My Cards:** its handler page accepts `#offer=` and uses `w` for a new wallet's service. MockCore already models `reviewInvite`.
+- **RLab invite tool:** builds router links.

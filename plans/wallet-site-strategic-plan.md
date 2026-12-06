@@ -42,7 +42,7 @@
 | D15 | **An invalid or blocked login request shows a short notice**: the request couldn't be used, with no site name or details, and a way back to My Cards. Matches card_login.md; Brief 04 round 1's "fail silently" is superseded. | 12-06 |
 | D16 | **Redeploy mainnet fresh.** The 2026-08-20 Arbitrum One deployment is abandoned, not upgraded. Phase 4 deploys new storage, logic and verifier contracts, and the new storage address becomes the protocol identifier. `mainnet.json` is archived, not overwritten. | 12-06 |
 | D17 | **Wallet device sub-cards carry `attestation_level: "T1"`**, and verifiers that accept wallet-signed messages (login, offers) list `["T1","T2"]` in `acceptedAttestationLevels`. No app-binary attestation in v1. T1 is redefined in `subcards.md` as a device-bound key (an ML-DSA-44 key wrapped by a non-extractable platform key), since no keystore holds ML-DSA keys. | 12-06 |
-| D18 | **The press hosts open offers.** The press named in the offer stores the signed offer and serves it by ID; the link's host is the sender's chosen wallet app (not fixed by the protocol), and the URL fragment carries the offer ID, the press and an optional wallet service for the new wallet. Closes OQ-WALLET-6. Spec change summary: `plans/wallet-site/spec-change-offer-hosting.md`. | 12-06 |
+| D18 | **The press hosts open offers.** The press named in the offer stores the signed offer and serves it by ID; invite links go through the login router's new `/offer` route, which forwards to the wallet this browser has registered, or else to the sender's wallet. The fragment carries the offer ID, the press and an optional wallet service for a new wallet. Closes OQ-WALLET-6. Spec change summary: `plans/wallet-site/spec-change-offer-hosting.md`. | 12-06 |
 
 ## Goals
 
