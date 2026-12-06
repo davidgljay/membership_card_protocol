@@ -90,3 +90,10 @@ A site that fails its `.well-known` check never appears as an icon (spec), so it
 - **Main buttons pinned to the bottom** of J1, J4, J5 and L1, so they're visible without scrolling on a phone.
 - **After joining, land on My Cards**, not the community's site. J5N (notification ask) now leads to C1; the site is reached through the card (C2 → site icon → L1). J6 stays in the prototype for invites that carry a redirect.
 - **Giving a card (new, for the user test's part 2).** Lena is an Organizer at the Eastside Tenants Union. Her card (C2T) shows "Give someone a card" and the cards she's given. G1 picks the card type (Member; Organizer is board-only), who it's for (a private label) and how: send a link or show a QR code. G2 shows the link with the phone's share menu, G2Q the QR code, and G3 confirms the offer as "waiting to accept", with "Turn off this offer". This maps to an open offer (one holder, an end date) claimed with ClaimOpenOffer; turning an offer off is spec gap SG-2.
+
+## Superseded by later decisions (David, 2026-12-06)
+
+These come from building the real wallet (wallet-site strategic plan D13 to D15). They take precedence over the rounds above.
+- **J5N leaves the join flow (D13).** After J5, Continue goes straight to My Cards, so the join stays at 4 taps. The "Hear from [community]?" ask moves to card detail, or to the first time something arrives (push is v1.1).
+- **Invalid or blocked login requests show a short notice (D15),** replacing "fail silently" in round 1. The notice says the request couldn't be used, shows no site name or details, and offers a way back to My Cards.
+- **No recovery-alert contact is asked for during the join (D14).** Setup works without one, and Backup and recovery (S2) nudges people to add one.
