@@ -122,7 +122,7 @@ When a granter picks a colour instead of uploading an image, they choose from th
 - **Ended and revoked cards:** the face turns greyscale, and the chip becomes "Ended" in `revoked`.
 - **Stale data:** the chip reads "Checking…" while it refreshes. If a refresh fails, a `warnBg` notice appears under the card.
 
-**The stack (My Cards).** Cards overlap from the top, and each back card shows a strip about 16% of its height. Because the text is at the top, every card's name stays readable. The stack fans out in `--motion-stack` (200 ms), with no animation under reduced motion.
+**The stack (My Cards).** Cards overlap from the top, and each back card shows a strip 25% of its height (`card.stackPeek`). That keeps every card's name readable and makes each strip a full 44 px tap target at phone widths (decided 2026-12-06; was 16%, which clipped names). The stack fans out in `--motion-stack` (200 ms), with no animation under reduced motion.
 
 ## 5. Components
 
@@ -131,6 +131,7 @@ When a granter picks a colour instead of uploading an image, they choose from th
 - **Secondary:** transparent, with a hairline border and `ink` text.
 - **Text links:** `link`, always underlined.
 - **All buttons:** `--radius-control` (3 px), at least 44 px tall (`--target`), Overpass 700 at 15–16 px.
+- **Pressed and disabled:** pressed controls drop to `state.pressedOpacity` (0.75), disabled ones to `state.disabledOpacity` (0.45). Disabled controls are exempt from the contrast rule, but say why they are disabled nearby.
 - **The main next step is primary on every screen**, error screens included (for example "Go to My Cards" on J2).
 
 **Verified mark**
@@ -182,7 +183,7 @@ Use one family only. No filled variants, except to show a selected state.
 - Use them on four screens: **Accept card**, **My Cards**, **Card details** and **Settings**.
 - One or two per screen, hand-pressed: tilted a few degrees, with a slightly broken border. When there are two, tilt them in opposite directions and set them on a diagonal for balance, letting one run off the screen edge.
 - Kinds: a round member stamp (MEMBER · year · a short word) and a rectangular library date-due stamp (a generic label such as TOOL LIBRARY, DATE DUE and a date).
-- They may sit behind text only at about 30% of the drawn strength: the `ephemeraVisibility` default of 0.3 on the mockup canvas. Body text must still pass AA contrast measured over the stamp.
+- Draw them at about 30% of full strength (`ephemera.visibility`, 0.3, the mockup canvas default), **in the margins and off the screen edge, never behind text** (decided 2026-12-06). At 30%, muted text over a stamp stroke falls to 3.6:1, below AA.
 - Draw them in the primary ink (`--c-primary`), never in a granter's colour.
 - No celebratory words (APPROVED, VERIFIED) in a stamp.
 - Reference: board D of the [My Cards: ephemera backgrounds](https://claude.ai/artifact/Eu4hSE628kbRKtzPhShZxw) canvas.
