@@ -267,7 +267,7 @@ Apple's organization enrollment (0.5) has the longest lead time. If it slips, iO
   Add a preview route on `MockCore`.
 - *Context needed:* `guide.md` §4, §5, §5b, §7; `canva-handoff.md`; prototype components; `03_roles_vocabulary_and_ia.md` §Vocabulary
 - *Done when:* the preview shows every component and state in light and dark on all three targets, with 44 px targets and AA contrast checked. **Checkpoint J** applies.
-- *Status:* built and reviewed on branch `component-kit`; web verified; waiting on David's look approval and native checks. See `plans/wallet-site/2.3-note.md`.
+- *Status:* built and reviewed on branch `component-kit`; look approved by David on web (2026-12-06); native checks wait on EAS (2.1). See `plans/wallet-site/2.3-note.md`.
 
 **2.4 Shared core** — *Model:* O for `SdkCore`'s custody paths and the state model; S→O for `MockCore`, fixtures and the interface test suite; ★ on custody · *Who:* Claude
 - *What:*
