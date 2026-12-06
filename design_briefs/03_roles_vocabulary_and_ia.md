@@ -57,11 +57,11 @@ The first time a card gains a rung, the card shows one short, dismissible note, 
 
 | Spec term | Word on screen | What it means to the person | Avoid | Status |
 |---|---|---|---|---|
-| card | **card** | Proof you belong to a community, kept in your wallet | credential, badge, token | Decided (T4) |
-| wallet | **wallet** | Where your cards live | — | Decided (2026-11-25) |
+| card | **card** | Proof you belong to a community, kept in My Cards on your phone | credential, badge, token | Decided (T4) |
+| wallet | **My Cards** (the app's home); "your cards" in sentences | Where your cards live | wallet (reads as crypto; see the visual guide §7b) | Decided (2026-12-04; replaces "wallet", 2026-11-25) |
 | policy | **card type** | A kind of card a community gives out, such as "Member" or "Volunteer lead" | policy, template, schema | Decided (T4) |
 | open offer | **invite link** / "share by link" | A link anyone who has it can use to claim a card | open offer | Decided (T4) |
-| targeted offer (`card_offer`) | **offer** / "offer to a cardholder" | A card sent to someone who already has a wallet | targeted offer, secure offer | Decided (T4) |
+| targeted offer (`card_offer`) | **offer** / "offer to a cardholder" | A card sent to someone who already has cards | targeted offer, secure offer | Decided (T4) |
 | revocation 8xx, 9xx | **Revoke card** (button) / **revoked** (record) | The card no longer works; the reason is shown to whoever checks. Revoking a card is not the same as removing someone from the community socially, so the copy never says "remove" or "kick out" | remove, kick, ban, delete, burn | Decided (T4, D7) |
 | sub-card | (hidden) or **app card** | An app you've let act for your card | sub-card, delegate key | Decided (T4) |
 | issuer | **Offered by** / **Invited by** | Who gave you the card | issuer, signer | Approved (D7) |
@@ -70,9 +70,9 @@ The first time a card gains a rung, the card shows one short, dismissible note, 
 | trust root | (hidden) | — | root, anchor | Proposed (unknown roots rejected) |
 | `preferred_services` | **What this card unlocks** (heading); **sites and links** (in settings) | Places you can go with this card | services, origins, relying parties | Approved (D7) |
 | card login (§8) | **Log in with your card** | Use your card instead of a password on a site | authenticate, present, CHAPI | Approved (D7) |
-| passkey | "**Save to your phone**" at setup; **passkey** in Settings | How your wallet stays yours, using your phone's lock | private key, seed, keypair | Approved (D7) |
-| YubiKey | **security key** | A small physical backup for your wallet | hardware token | Approved (D7) |
-| recovery | **recover your wallet** | Getting your cards back on a new phone, after a 72-hour safety wait | key rotation, re-key | Approved (D7) |
+| passkey | "**Save to your phone**" at setup; **passkey** in Settings | How your cards stay yours, using your phone's lock | private key, seed, keypair | Approved (D7) |
+| YubiKey | **security key** | A small physical backup for your cards | hardware token | Approved (D7) |
+| recovery | **get your cards back** | Getting your cards back on a new phone, after a 72-hour safety wait | key rotation, re-key | Approved (D7) |
 | card log (1xx–7xx) | **History** | What's changed on your card, and when | log, entries, codes | Approved (D7) |
 | endorsement (2xx) | **endorsement** | Someone vouching for this card | attestation | Approved (D7) |
 | note (4xx) | **note** | Context added to a card | annotation | Approved (D7) |
@@ -89,6 +89,10 @@ The first time a card gains a rung, the card shows one short, dismissible note, 
 
 Membership Card Protocol (in member-facing screens; decided 2026-11-29), blockchain, chain, token, crypto, mint, key (except "security key" and "passkey"), signature, hash, IPFS, press, root, policy, predicate, sub-card, CID, on-chain. If a sentence needs one of these, rewrite the sentence.
 
+**Also never on screen, because they read as crypto** (added 2026-12-04; background in the [visual guide §7b](./visual_guide/guide.md)): wallet, connect wallet, seed, recovery phrase, sign or signing, gas, network (meaning a blockchain), protocol, decentralized, self-sovereign, trustless, Web3, NFT, airdrop, rewards, points, balance, receive (next to a QR code), address (meaning a key or account string).
+
+**Use with care:** "claim" is fine inside a sentence about an invite link, but buttons and headlines say **Accept card** or **Get your card**, because "Claim" on a button reads as an airdrop. Screen names C6 and J5 still use "claims" and "just claimed" and should follow this when their copy is written.
+
 ### Decisions (David, 2026-11-28)
 
 1. The button says **Revoke card**, and the record says **revoked**: revoking a card may be different from removing someone from the community socially.
@@ -101,7 +105,7 @@ Membership Card Protocol (in member-facing screens; decided 2026-11-29), blockch
 
 ### Navigation
 
-- **Home is My Cards.** With no cards yet, it shows the empty first screen (C0): **Try it out** and **I already have a wallet**.
+- **Home is My Cards.** With no cards yet, it shows the empty first screen (C0): **Try it out** and **I already have cards**.
 - The one main path is **My Cards → Card detail**. Everything a card can do lives on its card.
 - **Two small icons in the corner:** **Messages** (with **Contacts** inside it) and **Settings**.
 - **Two flows outside the navigation**, opened only from outside: the **Join flow** (from an invite link) and the **Card login flow** (from a site that asks for a card, or from a site tile on a card).
@@ -136,7 +140,7 @@ flowchart LR
     S1[S1 Settings] --> S2[S2 Backup and recovery]
     S1 --> S3[S3 Devices and apps]
     S1 --> S4[S4 Report a bug]
-    C0[C0 Empty wallet] -.-> C1
+    C0[C0 No cards yet] -.-> C1
     C0 -.-> S2
   end
   J5 --> C2
@@ -157,7 +161,7 @@ The highest priority among a screen's use cases sets how deeply it's wireframed 
 | J1 | Invite review | Join flow | Invite link; an offer in Messages | UC01, UC05, UC06 | Hero | Anyone |
 | J2 | Couldn't verify this invite | Join flow | J1 | UC02 | P0 | Anyone |
 | J3 | Link expired or full | Join flow | J1 | UC07 | P1 | Anyone |
-| J4 | Save to your phone / Creating your card | Join flow | J1 | UC03, UC04 (existing wallet skips setup) | Hero | Anyone |
+| J4 | Save to your phone / Creating your card | Join flow | J1 | UC03, UC04 (someone who already has cards skips setup) | Hero | Anyone |
 | J5 | What this card unlocks (just claimed) | Join flow | J4 | UC11, UC09 (notification ask after value) | Hero | Member |
 | J6 | Leaving for [site] | Join flow | J5 | UC08 | P0 | Member |
 | J5N | Hear from [community]? (notification ask) | Join flow | Continue on J5 | UC09 | P1 | Member |
@@ -165,7 +169,7 @@ The highest priority among a screen's use cases sets how deeply it's wireframed 
 | L2 | Choose a card | Card login flow | L1 | UC21 | P0 | Member |
 | L3 | You don't have the card required | Card login flow | A site | UC22 | P0 | Anyone |
 | L4 | Back to [site] | Card login flow | L1 | UC17 | Hero | Member |
-| C0 | Empty wallet: Try it out, I already have a wallet | My Cards | App open with no cards | UC68, UC60 entry | P1 (P0 for the recovery link) | Anyone |
+| C0 | No cards yet: Try it out, I already have cards | My Cards | App open with no cards | UC68, UC60 entry | P1 (P0 for the recovery link) | Anyone |
 | C1 | My Cards (home): search bar, then all cards in one stack; tap a card to open it | My Cards | App open | UC10 | P0 | Member |
 | C2 | Card detail: what this card unlocks | Card detail | C1, J5 | UC11, UC18, UC19, UC24 | Hero | Member |
 | C3 | Card info and history, including "How we know this card is real" (the verification chain as linked steps) | Card detail | C2 (Verified, Info & history on the card) | UC12, UC15, UC16 | P1 | Member |
@@ -186,11 +190,11 @@ The highest priority among a screen's use cases sets how deeply it's wireframed 
 | M4 | Contacts, grouped by card | Messages | M1 | UC28 | P1 | Member |
 | M5 | Contact detail: invited by, endorse, note, update | Messages | M4, C8 | UC43, UC44, UC45, UC47 | P1 | Member; steward actions |
 | M6 | Revoke card (the T10 dialogue) | Messages | M5 | UC46 | P0 | Steward |
-| S1 | Settings: your names, then wallet settings | Settings | Corner icon | UC09, SG-5 | P0 (names) | Member |
+| S1 | Settings: your names, then app settings | Settings | Corner icon | UC09, SG-5 | P0 (names) | Member |
 | S2 | Backup and recovery: backed-up status, extra backups (security key, paper), recovery alerts, "My card may be compromised" | Settings | S1 | UC59, UC60, UC61, UC67 | P0 | Member |
 | S2A | Backup and recovery with a recovery in progress: "This wasn't me, cancel it" | Settings | Alert, S1 | UC61 | P0 | Member |
-| S2C | My card may be compromised: lost a device / card may have been used / whole wallet | Settings | S2 | UC64 | P1 | Member |
-| S2X | Get your cards back (new phone): passkey, security key or paper, or a 72-hour recovery | Settings | "I already have a wallet" on C0 and J4 | UC60 | P0 | Anyone |
+| S2C | My card may be compromised: lost a device / card may have been used / all my cards | Settings | S2 | UC64 | P1 | Member |
+| S2X | Get your cards back (new phone): passkey, security key or paper, or a 72-hour recovery | Settings | "I already have cards" on C0 and J4 | UC60 | P0 | Anyone |
 | S3 | Devices and apps: approve a new device, remove a device or app | Settings | S1, S2C | UC62, UC63 | P1 | Member |
 | S4 | Report a bug | Settings | S1 | — (added 2026-11-29) | P1 | Member |
 | S5 | Notifications: by kind and by card | Settings | S1 | UC09 | P1 | Member |
@@ -208,7 +212,7 @@ The hero path is J1 → J4 → J5 → L1 → L4, plus C2 → L1 → L4 for comin
 
 ### Decisions (David, 2026-11-28)
 
-1. **Recovery on a new phone:** an "I already have a wallet" link on J4 and on the empty first screen (C0) leads to recovery (S2). Merging two wallets that someone ended up with by accident is out of scope; logged to spec later (`spec_gaps.md` SG-4).
+1. **Recovery on a new phone:** an "I already have cards" link on J4 and on the empty first screen (C0) leads to recovery (S2). Merging two sets of cards that someone ended up with by accident is out of scope; logged to spec later (`spec_gaps.md` SG-4).
 2. **The empty first screen (C0) also offers "Try it out":** it gives a demo card through an open offer from the membership card protocol team, linking to a few resources David will choose later (UC68).
 3. **Announcements** start from Card detail (C9) and from New message (M3), both opening C9.
 4. **Two member lists:** keep both. C8 is the card granter's tool for one card; Contacts (M4) is personal, across cards.

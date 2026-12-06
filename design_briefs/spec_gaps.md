@@ -50,3 +50,14 @@ Logged per Checkpoint B of `plans/wallet-wireframes-implementation-plan.md`. Not
 - **Changes:** edit per card in Card info. People who have your card see the new name; their Contacts shows "Previously …" for a while.
 - **Settings holds several names.** Setting up a new card offers every name you've used in any community, plus "Use a new name".
 - **Name verification** (for example a notary that has checked an ID) is out of scope for now.
+
+## SG-6 — No text in card background images (from the visual guide, Decision 4)
+
+Granters can upload a background image for their card face, but card faces must contain no text. Names, dates and status come from the card's own data. Text baked into an image could fake a "Verified" mark or another community's name, and it breaks translation and screen readers. The spec needs an upload-time check: run text detection (OCR) on the image, reject it when text is found above a confidence threshold, and tell the granter why.
+
+Open questions:
+- **Where the check runs:** granter's client, press, or wallet service. A client-only check can be bypassed.
+- **Images already pinned to IPFS:** what happens to one that later fails a stricter check?
+- **Small incidental text:** whether lettering on a storefront or a jersey in a photo is allowed under some size threshold.
+
+Visual rules for these images (1.586:1 ratio, minimum 1012 × 638 px, a top fade behind the card text) are in `visual_guide/options/picks.md`.
