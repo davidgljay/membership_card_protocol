@@ -260,7 +260,7 @@ Apple's organization enrollment (0.5) has the longest lead time. If it slips, iO
   - §5b layout with the pinned primary button;
   - Verified wording;
   - background stamps;
-  - a bottom tab bar on phones and mobile web, becoming a sidebar on desktop;
+  - the header with corner icons (Settings now, Messages in v1.1), per Brief 03 D8 (decided 2026-12-06; replaces the tab bar and sidebar);
   - bottom-sheet confirmations;
   - native back behaviour.
 

@@ -36,6 +36,7 @@
 | D9 | **The protocol gaps listed above get fixed inside this plan**, before mainnet. | 12-05 |
 | D10 | **Passkey support gets tested in the first week**, before any screens are built on it, on both browsers and native phone builds. | 12-05 |
 | D11 | **One shared codebase is built for web, iOS and Android from day one.** Every step builds and tests all three targets. The site is released publicly first; the iOS and Android apps run on internal test tracks (TestFlight, Play internal testing) until a store release is decided. | 12-05 |
+| D12 | **Navigation follows Brief 03 (D8) on every target:** My Cards is home, with corner icons for Settings (Messages from v1.1). No bottom tab bar or desktop sidebar. | 12-06 |
 
 ## Goals
 
@@ -108,7 +109,7 @@ QR scanning and push notifications are v1.1.
 - The brand look is identical everywhere: the visual guide's tokens, Overpass, the printed park-pass feel, and subtle background stamps on Accept card, My Cards, Card detail and Settings.
 - Each platform keeps its own navigation, gestures and system dialogs.
 - Adopted conventions:
-  - a bottom tab bar on phones and mobile web, which becomes a sidebar on desktop;
+  - navigation follows Brief 03 (D8): My Cards is home, with small corner icons for Settings (and Messages from v1.1), on every target. On desktop the same header sits above the centred column. (Decided 2026-12-06, replacing a bottom tab bar and desktop sidebar.)
   - one main action, pinned at the bottom;
   - confirmations as bottom sheets, with the system biometric prompt on top;
   - native back behaviour.
