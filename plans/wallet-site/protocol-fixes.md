@@ -176,7 +176,7 @@ Each entry gives what exists today, followed by what's needed. Ordered by which 
 1. **Decide** (David):
    - ~~G-MAINNET~~: decided, redeploy fresh (D16);
    - ~~G3's attestation default~~: decided, T1 (D17); T1 redefined as device-bound in the specs (`spec-change-T1.md`);
-   - M1, where offers are hosted;
+   - ~~M1, where offers are hosted~~: decided, the press (D18; `spec-change-offer-hosting.md`);
    - M6, account discovery via the user handle;
    - M11, whether paper backup is in v1;
    - M14, router registration with no redirect.
