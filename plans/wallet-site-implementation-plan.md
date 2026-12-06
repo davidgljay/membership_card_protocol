@@ -134,6 +134,7 @@ Apple's organization enrollment (0.5) has the longest lead time. If it slips, iO
   Opus's review fixes the `WalletCore` interface, which is the contract every later step builds against.
 - *Context needed:* `03_roles_vocabulary_and_ia.md` §Screens; `04_hero_flow.md`; `spec_gaps.md`; `app-sdk/README.md`, `wallet-sdk/README.md`; `specs/process_specs/open_offer_acceptance_*.md`, `card_login.md`; strategic plan §Platform approach
 - *Done when:* `plans/wallet-site/screen-core-map.md` covers every v1 screen, and `packages/core/src/WalletCore.ts` (the interface only) is drafted. Missing SDK functions are added to `protocol-fixes.md`, and SG-1 to SG-5 are marked works / needs code / needs spec.
+- *Status:* done 2026-12-06 (run during Phase 2). Interface in `packages/core/src/wallet-core.ts` on branch `wallet-core`; Opus rulings and D13 to D15 in the map.
 
 **0.4 Remaining open questions** — *Model:* — · *Who:* D
 - *What:* Strategic plan Open Questions 1–8.
@@ -280,6 +281,7 @@ Apple's organization enrollment (0.5) has the longest lead time. If it slips, iO
   - both implementations pass one interface suite, which runs in Node with `MockCore` and against dev with `SdkCore`;
   - a custody test runs on all three targets and shows no primary-key bytes in state, storage or logs;
   - `mcard_ux` can import `MockCore`.
+- *Status:* non-custody half done 2026-12-06 (MockCore, app store, config, contract suite; branch `wallet-core`). SdkCore and custody wait on 0.1 (Checkpoint A) and the protocol fixes. See `plans/wallet-site/2.4-note.md`.
 
 **2.5 Adapters and security baseline** — *Model:* O+S for the crypto runtime, key and passkey providers; S→O for links, lock, transport and the error reporter · *Who:* Claude
 - *What:*
