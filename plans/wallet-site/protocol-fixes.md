@@ -11,7 +11,7 @@ The full list of missing SDK functions, and which screens need them, is in [scre
   - account discovery on a fresh device, including a user handle from `PasskeyProvider.assert`;
   - `recoverWallet` returning the recovered cards;
   - passkey-gated sub-card signing for login.
-- **Setup:** `setupWallet` without a required notification channel, which needs a product decision (screen-core-map, Open for David B).
+- **Setup (D14, decided):** `setupWallet` and the wallet service's backup route accept zero notification channels.
 - **Reads:** `fetchOpenOffer`, a card reader (export `readCardFields`), the open-offer use count, a modern `getLogEntries`, `listBackups`, `listPendingRecoveries`.
 - **Spec:**
   - a paper backup type;

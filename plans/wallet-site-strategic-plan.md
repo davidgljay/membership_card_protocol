@@ -37,6 +37,9 @@
 | D10 | **Passkey support gets tested in the first week**, before any screens are built on it, on both browsers and native phone builds. | 12-05 |
 | D11 | **One shared codebase is built for web, iOS and Android from day one.** Every step builds and tests all three targets. The site is released publicly first; the iOS and Android apps run on internal test tracks (TestFlight, Play internal testing) until a store release is decided. | 12-05 |
 | D12 | **Navigation follows Brief 03 (D8) on every target:** My Cards is home, with corner icons for Settings (Messages from v1.1). No bottom tab bar or desktop sidebar. | 12-06 |
+| D13 | **The join stays at 4 taps: J5N ("Hear from [community]?") leaves the join flow.** The ask moves to card detail or the first time something arrives, with push notifications in v1.1. | 12-06 |
+| D14 | **Setup works without a recovery-alert contact.** The wallet service and `setupWallet` make the channel optional; S2 nudges people to add one. Until they do, a recovery attempt can't alert them. | 12-06 |
+| D15 | **An invalid or blocked login request shows a short notice**: the request couldn't be used, with no site name or details, and a way back to My Cards. Matches card_login.md; Brief 04 round 1's "fail silently" is superseded. | 12-06 |
 
 ## Goals
 
@@ -153,7 +156,7 @@ QR scanning and push notifications are v1.1.
 - **In v1:**
   - empty wallet: C0, with "I already have a wallet". "Try it out" waits on D16.
   - cards: C1, C2, C3 (including "How we know this card is real"), C3N, C11
-  - join flow: J1–J6, J5N
+  - join flow: J1–J6 (J5N moves out of the join flow, D13)
   - card login: L1–L4
   - settings, backup and recovery: S1, S2, S2A, S2X, S4
   - the RLab invite tool

@@ -308,7 +308,7 @@ Apple's organization enrollment (0.5) has the longest lead time. If it slips, iO
 
 Each flow is built once in `packages/ui` on `MockCore`, then switched to `SdkCore`. **A flow is done only when it passes on web, iOS and Android.**
 
-**3.1 Join flow: J1–J6, J5N** — *Model:* S→O · *Who:* Claude
+**3.1 Join flow: J1–J6** (J5N out of the join, D13) — *Model:* S→O · *Who:* Claude
 - *What:* The invite review (with C11 from "Offered by"), save to your phone with named progress, You're in, the leaving-site preview, and the notification ask. Build the existing-wallet path, and every non-happy state.
 - *Context needed:* `04_hero_flow.md` with review notes; `specs/process_specs/open_offer_acceptance_*.md`; `screen-core-map.md` §J
 - *Done when:* a single-use dev invite is claimed end to end on all three targets. On native, the link opens the installed app. The new-wallet path takes ≤ 4 taps (**Checkpoint I**).

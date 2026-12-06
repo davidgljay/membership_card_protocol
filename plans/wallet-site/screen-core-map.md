@@ -376,7 +376,7 @@ The draft interface is accepted as the contract for 2.4, with one change: `OpenL
     - `BugReport.screenshotPng` may show card contents, so it's sent only when the person ticks the box. It never goes through the error reporter (2.5).
     - `CardStatus.limited` has no CardFace state yet. 2.4 maps it to Verified plus a Limited notice on C2 until the design says otherwise.
 
-**Open for David (doesn't block MockCore)**
-- **A. J5N taps:** Goal 1 counts 4 taps (Accept, Save to my phone, phone prompt, Go to my cards). Brief 04 round 3 adds J5N, the "Hear from [community]?" screen, between J5 and My Cards. Which wins?
-- **B. Alert contact at setup:** the wallet service requires an email or phone contact when the backup is registered, but J4 collects none. The options are making it optional in the service, or adding a step to the flow.
-- **C. Invalid login request:** card_login.md says to show "This login request isn't valid". Brief 04 round 1 says invalid requests fail silently. Which one?
+**Decided by David, 2026-12-06** (strategic plan D13 to D15)
+- **A. J5N taps → D13: drop J5N from the join; the join stays at 4 taps.** Goal 1 counts 4 taps (Accept, Save to my phone, phone prompt, Go to my cards). Brief 04 round 3 adds J5N, the "Hear from [community]?" screen, between J5 and My Cards. Which wins?
+- **B. Alert contact at setup → D14: optional at setup; S2 nudges.** the wallet service requires an email or phone contact when the backup is registered, but J4 collects none. The options are making it optional in the service, or adding a step to the flow.
+- **C. Invalid login request → D15: show a short notice with no site details.** `dropped` stays in the type, and `ui` renders the notice. card_login.md says to show "This login request isn't valid". Brief 04 round 1 says invalid requests fail silently. Which one?
