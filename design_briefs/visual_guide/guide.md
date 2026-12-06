@@ -122,7 +122,7 @@ When a granter picks a colour instead of uploading an image, they choose from th
 - **Ended and revoked cards:** the face turns greyscale, and the chip becomes "Ended" in `revoked`.
 - **Stale data:** the chip reads "Checking…" while it refreshes. If a refresh fails, a `warnBg` notice appears under the card.
 
-**The stack (My Cards).** Cards overlap from the top, and each back card shows a strip 25% of its height (`card.stackPeek`). That keeps every card's name readable and makes each strip a full 44 px tap target at phone widths (decided 2026-12-06; was 16%, which clipped names). The stack fans out in `--motion-stack` (200 ms), with no animation under reduced motion.
+**The stack (My Cards).** Cards overlap from the top, and each back card shows a strip 25% of its height (`card.stackPeek`), or more where needed so the whole top text block (name and type line) shows with a small gap below it: about 62 px on a 284 px card. Every strip is at least a 44 px tap target at phone widths (decided 2026-12-06; was 16%, which clipped names). The stack fans out in `--motion-stack` (200 ms), with no animation under reduced motion.
 
 ## 5. Components
 
