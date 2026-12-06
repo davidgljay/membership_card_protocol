@@ -43,7 +43,7 @@ With this, starting a recovery requires the passkey itself, not just knowing two
 ### What's stored at backup registration
 `POST /accounts/{card_hash}/backups` for `synced_passkey` gains two fields:
 - `account_tag`: unique per service;
-- the recovery passkey's `credential_id` and `public_key` (COSE).
+- the recovery passkey's `credential_id`, `public_key` (COSE) and `rp_id`.
 
 The wallet service data model gains these columns on the backup registration.
 
@@ -56,11 +56,23 @@ The wallet service data model gains these columns on the backup registration.
   - `recoverWallet` then continues from the `recovery_id` as now.
   - The caller no longer supplies `cardHash` or `backupId`.
 
+### More than one wallet app
+- **The locator is app-neutral.** It names a backup service and an account, never a wallet app, so any wallet app can read and use it. The version byte leaves room to change the format later.
+- **What limits recovery is the passkey, not the locator.** A passkey belongs to one relying-party domain (the RP ID). Only web pages under that domain can use it, plus native apps the domain's owner has allowed (Apple associated domains, Android Digital Asset Links). Its PRF output, which unwraps the keyring, is tied to the same credential.
+  - **One operator, several apps.** My Cards on web, iOS and Android share the RP ID `my.membershipcard.io` (strategic plan, stack table). A passkey made in any of them recovers in any of them. A future app from the same operator joins by being added to the same domain's association files.
+  - **Different operators.** Another company's wallet app can't use a My Cards passkey, so recovery happens in the wallet app family that created the backup. Someone moving to another operator's app moves their cards with card migration (`card_migration.md`) while they still have access, then sets up new backups there.
+- **A shared protocol-wide RP ID was considered and not proposed.** All certified wallets would share one neutral passkey domain and list each other through related origins (`/.well-known/webauthn`). That would make cross-operator recovery possible, but:
+  - one party would control every wallet's passkeys;
+  - browsers cap related origins at a handful of sites;
+  - native apps would need that party's association files.
+- **Added to the spec:** a backup records the RP ID of its recovery passkey, and `wallet_backup_and_recovery.md` states that passkey recovery runs in a wallet app that can use that RP ID.
+
 ## Spec files touched
 1. **`wallet_backup_and_recovery.md`:**
    - Process 1: the synced recovery passkey is discoverable and carries the locator, and the backup registration sends `account_tag` and the credential.
    - Process 2a step 2: the authenticated passkey initiation and service discovery.
    - Security notes: initiation now needs the passkey.
+   - A note that passkey recovery runs in a wallet app that can use the backup's RP ID, and that moving operators is migration, not recovery.
 2. **`wallet.md`:**
    - §7.4: the two new routes and the `synced_passkey` rule on the old route;
    - the backup registration body;
