@@ -44,6 +44,7 @@
 | D17 | **Wallet device sub-cards carry `attestation_level: "T1"`**, and verifiers that accept wallet-signed messages (login, offers) list `["T1","T2"]` in `acceptedAttestationLevels`. No app-binary attestation in v1. T1 is redefined in `subcards.md` as a device-bound key (an ML-DSA-44 key wrapped by a non-extractable platform key), since no keystore holds ML-DSA keys. | 12-06 |
 | D18 | **The press hosts open offers.** The press named in the offer stores the signed offer and serves it by ID; invite links go through the login router's new `/offer` route, which forwards to the wallet this browser has registered, or else to the sender's wallet. The fragment carries the offer ID, the press and an optional wallet service for a new wallet. Closes OQ-WALLET-6. Spec change summary: `plans/wallet-site/spec-change-offer-hosting.md`. | 12-06 |
 | D19 | **A fresh device finds the account from the passkey.** The synced recovery passkey's user handle is an account locator (a service tag plus a random account tag, not secret and not linkable across services), and starting a passkey recovery requires a passkey assertion. Spec change summary: `plans/wallet-site/spec-change-account-locator.md`. | 12-06 |
+| D20 | **Paper backup is in v1.** A printed recovery sheet: a 128-bit code shown as 12 words and a QR code, which unwraps the wallet key after the usual 72-hour window. Spec change summary: `plans/wallet-site/spec-change-paper-backup.md`. | 12-06 |
 
 ## Goals
 
