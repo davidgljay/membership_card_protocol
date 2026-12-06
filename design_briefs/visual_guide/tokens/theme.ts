@@ -77,6 +77,9 @@ export const tokens = {
     "icon": 24,
     "siteTile": 52
   },
+  "border": {
+    "hairline": 1
+  },
   "motion": {
     "stackFanMs": 200,
     "easing": "cubic-bezier(.2,.7,.2,1)",
@@ -224,16 +227,9 @@ export const tokens = {
     }
   },
   "elevation": {
-    "card": {
-      "shadowColor": "#000",
-      "shadowOpacity": 0.14,
-      "shadowRadius": 2,
-      "shadowOffset": {
-        "width": 0,
-        "height": 1
-      },
-      "elevation": 1
-    }
+    "none": "none",
+    "card": "0 1px 2px rgba(0,0,0,.14)",
+    "overlay": "0 8px 24px rgba(0,0,0,.18)"
   },
   "themes": {
     "community": {
