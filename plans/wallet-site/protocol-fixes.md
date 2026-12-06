@@ -1,19 +1,191 @@
-# Protocol fixes for My Cards v1
+# Protocol fixes for My Cards v1 (step 0.2 gap audit)
 
-Owned by step 0.2 (gap audit), which adds one section per known gap: location, status, fix, spec impact and proving test. That step hasn't run yet.
+**Status:** audit done 2026-12-06 against `wallet-wireframes` HEAD. A Sonnet Explore agent located the code; Opus judged each item and spot-checked the two most serious (G-SIG and G-MAINNET) by hand.
 
-## From step 0.3 (screen-to-core map, 2026-12-06)
+Each section gives the code location, its status, the fix, any spec impact, and the test that proves the fix. **Status values:**
+- **OPEN:** not fixed in code.
+- **PARTIAL:** some of it is fixed.
+- **FIXED:** fixed in code (it may still need deploying).
+- **NOT-A-BUG:** the audit item turned out not to be a defect.
 
-The full list of missing SDK functions, and which screens need them, is in [screen-core-map.md § Missing SDK functions](screen-core-map.md#missing-sdk-functions). These block `SdkCore` (or one of its methods), not MockCore:
-- **Custody-shaped:**
-  - a scoped unlock;
-  - a scoped `cancelRecovery`;
-  - account discovery on a fresh device, including a user handle from `PasskeyProvider.assert`;
-  - `recoverWallet` returning the recovered cards;
-  - passkey-gated sub-card signing for login.
-- **Setup (D14, decided):** `setupWallet` and the wallet service's backup route accept zero notification channels.
-- **Reads:** `fetchOpenOffer`, a card reader (export `readCardFields`), the open-offer use count, a modern `getLogEntries`, `listBackups`, `listPendingRecoveries`.
-- **Spec:**
-  - a paper backup type;
-  - the SG-5 name field and profile;
-  - router registration when an invite has no `redirect`.
+Spec changes wait for David's approval of a change summary (Checkpoint B). Contract changes need his approval of the diff (Checkpoint C).
+
+## Read first: two findings that change the plan
+
+**G-MAINNET: Arbitrum One contracts already exist.**
+- `contracts/deployments/mainnet.json` records a deployment on 2026-08-20: verifier module, storage contract and logic contract, initialised, for about 0.0012 ETH.
+- The strategic plan says "Mainnet contracts are not deployed". Its rationale 5 assumes "a fresh mainnet deploy … no state to migrate".
+- That deployment predates E-49 / 6.4b, so it has the write-integrity gap (G5).
+- **David decides:**
+  - (a) abandon it and deploy fresh in Phase 4. `storage_contract` is meant to be "never redeployed", so abandoning means a new protocol identifier.
+  - (b) keep its storage contract and apply the W8 logic upgrade, plus governance bootstrap, onto it.
+- Either way, the strategic plan's "where things stand" and rationale 5 need correcting.
+
+**G-SIG: the verifier never checks the signatures on card documents.**
+- **What it does check:** Stage 1 (envelope) and Stage 2 (sub-card holder and app signatures) verify ML-DSA-44 signatures.
+- **What it doesn't check:**
+  - the card document's `issuer_signature` or `press_signature`;
+  - a LogEntry's `press_signature`;
+  - any ancestor's signatures.
+  `issuer_signature` and `press_signature` appear only in `verifier/src/types.ts`. Confirmed by grep, 2026-12-06.
+- **Why it matters:** the content key is `HKDF(pubkey, "card-content-v1")`, derived from a public key. So "it decrypts" proves nothing about who wrote it. Trust currently rests entirely on the contract's write gate: only a registered press can move a head.
+- **Spec:** `card_verifier.md` §7.3 step 3d (ancestors) and the start-card checks require these signatures.
+- **Severity:** a "Verified" mark today means "the head pointer was moved by a party the contract accepted, and the walk reached a root". It does not mean "the documents along the chain are signed by their issuers and press". The strategic plan's Goal 2 says "Verified means the full chain was checked". **This is the top verifier fix, and it is in both ports.**
+
+## Known gaps (strategic plan §Where things stand, plus F13)
+
+### G1: the verifier chain walk (the "ancestry-chain gap"): PARTIAL
+- **Code:**
+  - TS: `membership_card_verifier/packages/verifier/src/stages/stage3.ts:61-118`.
+  - Python: `verifier-py/src/membership_card_verifier/stages/stage3.py:61-118`.
+- **Fixed already:** head decryption follows the current LogEntry (57f84aeb TS, 4ae0d2ce Python).
+- **Still open:**
+  - step 3d, signatures per hop (that is G-SIG);
+  - step 3e, scope attenuation;
+  - the start card's `ancestry_pubkeys[1..]` are never compared with the ancestors actually resolved;
+  - **the root card's revocation is never checked.** It goes into `chain_card_addresses` but not into the `chain` that Stage 4 reads.
+  - The "ancestry-chain gap" in the July test reports is also a **fixture** gap: test cards name issuers that were never registered.
+- **Fix:**
+  - per-hop ML-DSA checks of the issuer and press signatures, on the start card too;
+  - the step 3e attenuation;
+  - compare the start card's full ancestry array with the resolved hops;
+  - include the root in Stage 4's revocation set;
+  - a `mintChainedLiveCard` fixture: register the issuer, then mint under it.
+- **Spec impact:** none. The spec (§7.3) is already right.
+- **Proving test:**
+  - turn `integration_tests/suites/core/card_validation.spec.ts:293` from a `todo` into a real test;
+  - new unit tests in both ports for a forged ancestor (wrong signature → reject), a revoked root → reject, and an ancestry-array mismatch → reject;
+  - conformance vectors shared by TS and Python.
+
+### G2: the verifier's `getLogEntries`: FIXED (one small follow-up)
+- **Code:**
+  - `getLogEntries` has been replaced by `getCardEventLog` (e9b88d0b) and a chunked `eth_getLogs` replay (00cbd7bb, `verifier-rpc-provider/src/chunkedEventLog.ts`).
+  - Stage 4 cross-checks `history` against that replay in both ports.
+  - The press writes spec LogEntries (`press/src/functions/log.ts:113-178`, 376346a1).
+- **Follow-up for C3 History:** add a public history reader that walks `history` and returns the decrypted, signature-checked entries. It depends on G-SIG for the LogEntry `press_signature`. There is no concrete RPC provider for Python, which is fine for the wallet.
+- **Proving test:** a unit test of the history reader in TS, plus a vector.
+
+### G3: Phase 2 policy fields: PARTIAL
+- **Code:** `verifier/src/stages/stage2.ts`. Python: `stages/stage2.py`.
+- **Fixed already:**
+  - `chain_card_addresses` is exposed;
+  - all three fields are enforced on the login path (`login/verify.ts:87-94`) and the notary contributor path;
+  - S1 is handled for login services.
+- **Still open in the general pipeline:**
+  - capabilities, step 7 (`CAPABILITY_NOT_GRANTED`);
+  - `valid_until`, step 8 (`SUBCARD_EXPIRED`);
+  - `acceptedAttestationLevels`, step 14;
+  - Stage 7, the recipient-set check. `addressed_to_verifier` is hard-coded `false`.
+- **Coupling, which needs a decision:** wallet device sub-cards request `attestationLevel: 'T1'` (`wallet-sdk/.../wallet/deviceSubCard.ts:108-115`). The spec default accepts only `T2`, so enforcing step 14 rejects the wallet's own sub-cards. **Propose:** web device sub-cards are honestly T1, because web keys are software keys. The native app's Keychain/Keystore-wrapped key can claim T2. Verifiers that accept web-wallet messages list `["T1","T2"]`. This needs David's yes (Checkpoint B, a default in `card_verifier.md`).
+- **Proving test:** both ports reject a missing capability, an expired sub-card and T1 under the default, and accept T1 when it's listed. Stage 7 gets positive and negative tests.
+
+### G4: the app-sdk inbound message check: OPEN
+- **Code:** `app-sdk/packages/app-sdk/src/messaging/inbound.ts:112-129`, unchanged since 2026-07-07. It accepts a message if **any** signature is valid. It ignores the chain, revocation, validity and policy results.
+- **Fix:** accept only if **every** signer passes signature, chain-to-trusted-root, not revoked, currently valid and policy-compliant checks. Return a precise reject code for each.
+- **Spec impact:** none. `app_sdk.md` §9.2 and §11 already require it.
+- **Proving test:** reject cases for a revoked sender, a broken chain, a policy failure, and one valid plus one invalid co-signer.
+- **Note:** v1 has no Messages (v1.1), but login and offers use the same path. Fix it in Phase 1 anyway, because the security review will read it.
+
+### G5: the contract doesn't bind the signed payload to the calldata: FIXED in source, OPEN where deployed
+- **Code:**
+  - 93a16a90 (6.4a, E-49) and 996d9b9f (6.4b) bind the payload on every card, sub-card, DNS, governance and upgrade write (the full list is in the audit transcript).
+  - Unit tests: `protocol-types` (17). Devnode tests: `registry_write_gate.spec.ts` and `governance_payload_binding.spec.ts`.
+- **Still open:**
+  - Sepolia and the existing mainnet deployment (G-MAINNET) run the pre-E-49 logic until the W8 upgrade.
+  - `rotate_on_chain_key_scheme` (`key_scheme_ops.rs:61-160`) is not bound, has no sequence or replay guard, and its ML-DSA check is a TODO. It's unreachable while `key_scheme_phase` is 0.
+- **Fix:**
+  - the W8 logic upgrade on Sepolia, and either the fresh mainnet deploy or W8 on mainnet (G-MAINNET);
+  - bind `rotate_on_chain_key_scheme` and give it a sequence before any phase change, or explicitly defer it with a guard test proving it stays unreachable.
+- **Proving test:** `registry_write_gate.spec.ts` against Sepolia after the upgrade (read-only probes where possible), plus a unit test that `rotate_on_chain_key_scheme` reverts while the phase is below 1.
+
+### G6: `setupWallet` order: FIXED (test gap)
+- **Code:** `wallet-sdk/.../wallet/setupWallet.ts` registers the device sub-card (:361) before the backups (:412, :432). Fixed in d071d78a.
+- **Follow-up:** `setupWallet.test.ts` doesn't assert the order. Add an `invocationCallOrder` assertion so it can't regress.
+
+### G7 (F13): policy addressing: OPEN
+- **Code:**
+  - The press derives `policy_address = keccak256(policy CID)` (`press/src/handlers/issue.ts:153`, `open-offer.ts:132`).
+  - The contracts accept any `bytes32`.
+  - The verifier's login `include_children` walk mixes the two schemes (`verifier/src/login/chain.ts:131-158`).
+- **Consequence:** editing a policy (a new CID) gives newly issued cards a different policy address.
+- **Fix:** adopt the spec's scheme, where a policy is a card and its address is `keccak256(recipient_pubkey)`. Changes:
+  - in the press, both handlers;
+  - in governance `register_policy` payloads;
+  - in the verifier's ancestor builder;
+  - plus a migration note for dev data.
+
+  It's best done before mainnet issuance, alongside G-MAINNET. This is the existing plan step 1.8.
+- **Spec impact:** none, though the §8.1 F13 note gets removed.
+- **Proving test:** a live-stack `include_children` login test; a policy edit keeps the address.
+
+### G8 (F10): no KEM key on sub-cards: PARTIAL (deferred to v1.1)
+- **Already done:**
+  - The spec is closed: an optional `kem_pubkey` on SubCardDocument (28c3c158).
+  - app-sdk emits it, and the notary reads it.
+- **Still open:**
+  - wallet device sub-cards don't set it (`deviceSubCard.ts:108-115`);
+  - the verifier types lack it;
+  - recipient lookup is injected.
+- **Fix:** v1 sets `kem_pubkey` on device sub-cards now, which is cheap and avoids re-registering every v1 device in v1.1. Cross-device login and Messages stay v1.1.
+- **Proving test:** `setupWallet` produces a sub-card with `kem_pubkey`, and the verifier parses it.
+
+## Other gaps the audit found
+
+### G9: React Native passkeys return no PRF output: OPEN, and blocks native custody
+- **Code:** `sdk-providers-rn/.../PasskeyProvider.ts:40-44, 60-65` never returns `prfOutput`. `setupWallet` throws without it (`setupWallet.ts:246`). So **setup and recovery can't complete in the native apps.**
+- **Fix:**
+  - `react-native-passkey` PRF support, or a native module;
+  - an extension check on iOS 18+ and Android (Credential Manager PRF);
+  - a defined fallback where PRF is missing.
+- **Spec impact:** `wallet_sdk.md` §5.3's note that the "web provider lacks PRF" is stale (web now reads PRF). Native's fallback may need a spec change (Checkpoint B).
+- **Proving test:** the 0.1 runtime spike, per target. **Feed this into the 0.1 spike brief: it is the most likely Checkpoint A failure.**
+
+### G10: the Python verifier lacks the card `expires_at` check: OPEN
+- **Detail:** TS Stage 4 rejects lapsed cards (`stage4.ts:142-152`, 2026-11-11). Python Stage 4 has no `expires_at` check, so the two ports disagree.
+- **Fix:** port the check to Python.
+- **Proving test:** a shared conformance vector with an expired card.
+
+### G11: `readCardFields` does no verification: NOT-A-BUG, but a usage rule
+- **Detail:** it decrypts the head only (`verifier/src/login/chain.ts:30-43`, exported).
+- **Rule for SdkCore:** a card is shown as Verified only from a full `verifyCard` result, never from `readCardFields`. `readCardFields` may fill in the face while the status is `checking`.
+
+## Missing SDK functions (from step 0.3)
+
+Each entry gives what exists today, followed by what's needed. Ordered by which wallet methods they block.
+
+| # | Need | Exists today | Fix (package) | Spec | Blocks |
+|---|---|---|---|---|---|
+| M1 | Fetch an open offer from a claim link | Nothing; the press only has `POST /api/open-offer/claim`. OQ-WALLET-6 is still open. | Decide where offers are hosted (the press `GET /api/open-offer/:id`, or IPFS plus a link format), then add `fetchOpenOffer` (wallet-sdk) | **Yes**: close OQ-WALLET-6 (Checkpoint B) | `reviewInvite` (J1), so the whole hero flow |
+| M2 | Read a card's display fields | `readCardFields` exists and is exported, in both ports | Use it for the face only (G11) | None | — (resolved) |
+| M3 | Open-offer use count | `getOpenOfferCount` on chain; the only client is in the press (`press/src/chain/registry.ts:458`) | `getOpenOfferUseCount` in `verifier-rpc-provider` | None | J1 slots left, J3 "full" |
+| M4 | A scoped unlock (derive the decryption key inside the call) | `acceptOpenOfferForExistingWallet` takes `decryptionKey`; callers derive it via the exported `deriveDecryptionKey` | Wallet-sdk functions that take the providers, derive, use and zero the key internally; stop exporting the raw derivation path to apps | Maybe (`wallet_sdk.md` §10 invariant 1 already implies it) | `acceptInvite` (existing wallet), `addSecurityKeyBackup` |
+| M5 | A scoped `cancelRecovery` | `cancelRecovery(transport, recoveryId, masterSecretKey)` | `cancelRecoveryWithPasskey(providers, recoveryId)`, which re-derives the primary key internally. Bind a freshness value into the signed challenge too. | Small, `wallet_sdk.md` §5.6 | S2A |
+| M6 | Account discovery on a fresh device | `initiateRecovery(transport, cardHash, backupId)` needs both. `PasskeyProvider.assert` returns no user handle (all three implementations), and the user handle is random at registration. | Set the passkey user handle to an account locator (not secret, not linkable across services), return `userHandle` from `assert` (app-sdk interface, web, RN), and add a wallet-service lookup | **Yes** (`wallet_backup_and_recovery.md`, `wallet.md`) | S2X "Use my passkey" |
+| M7 | `recoverWallet` returns the recovered cards | Returns account and sub-card data only | Add the recovered cards' public addresses | Small | S2X result |
+| M8 | Setup with no alert channel (D14) | `create-backup.ts:77-91` and `setupWallet.ts:131` both require one | Make the channel optional in the service and the SDK. Add an `updateNotificationChannels` route (M10). | **Yes**: `wallet.md` line 296 and `wallet_backup_and_recovery.md` preconditions (lines 144, 208) | J4 (the hero flow) |
+| M9 | List backups and pending recoveries | Only get-by-id (session); pending recoveries are admin-only | Holder routes `GET accounts/:card_hash/backups` and `GET accounts/:card_hash/recoveries` (session), plus SDK wrappers | Small, `wallet.md` §7.4 | S2, S2A |
+| M10 | Update alert contacts | No route | `PATCH accounts/:card_hash/backups/:id/notification-channels` (session), plus an SDK wrapper | Small | S2 |
+| M11 | Paper backup | Nothing in spec or code (`BackupType` is `synced_passkey` / `yubikey`) | Design first: the format, how it wraps, the recovery path | **Yes**: a new spec section | S2 "paper", S2X "paper" |
+| M12 | Resume a claim after restart | Not checked in this audit | Check whether `submitOpenOfferClaim` is idempotent by offer and holder; if so, store a resumable claim record | Maybe | J4S "we'll finish in the background" |
+| M13 | Passkey-gated sub-card signing for login | Sub-card signing isn't tied to an assertion | SdkCore asserts, then signs, for v1. A combined SDK function later. | None | L1 (the second prompt) |
+| M14 | Router registration with no invite `redirect` | Spec gap (card_login.md "Router Registration" needs a `next`) | Let `next` default to the wallet's own My Cards URL | **Yes**: card_login.md | The router learning a new wallet |
+
+## Suggested order (feeds Phase 1)
+
+1. **Decide** (David):
+   - G-MAINNET: abandon and redeploy, or upgrade;
+   - G3's attestation default (T1 for web);
+   - M1, where offers are hosted;
+   - M6, account discovery via the user handle;
+   - M11, whether paper backup is in v1;
+   - M14, router registration with no redirect.
+2. **Verifier trust fixes, both ports, with shared vectors:** G-SIG and G1 together, then G3, then G10. These are what make "Verified" honest (Goal 2).
+3. **Hero-flow unblockers:** M1, M8 (D14), M3, and M4 (it also removes a custody smell).
+4. **Recovery:** M5, M6, M7, M9, M10; M11 if it's in v1.
+5. **Contracts:**
+   - G7 (policy addressing) and G5's `rotate_on_chain_key_scheme` guard, bundled with the `master → primary` field rename (strategic plan Open Question 2);
+   - one contract diff for Checkpoint C, then a Sepolia redeploy or upgrade, and a mainnet decision per G-MAINNET.
+6. **Hardening:** G4 (inbound every-signer check), the G6 order test, and G8 (`kem_pubkey` on device sub-cards).
+7. **Native custody:** G9 (RN PRF) via the 0.1 spike. If PRF isn't available on a target, Checkpoint A applies.
+
+Everything above maps to the Phase 1 steps in the implementation plan. Phase 1's step list should be re-cut against this order when it starts.

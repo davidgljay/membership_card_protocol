@@ -122,6 +122,7 @@ Apple's organization enrollment (0.5) has the longest lead time. If it slips, iO
   - the proving test.
 - *Context needed:* `branding/capability-status.md` rows 2, 3, 5, 6; `plans/spec-consistency/inconsistencies/code-card.md`, `code-verifier-sdk.md`, `code-app-sdk.md`, `code-contracts.md`, `code-wallet-sdk.md`; `plans/card-login-code-plan.md` (F10, F13)
 - *Done when:* `plans/wallet-site/protocol-fixes.md` has one section per gap, marked open, fixed or not-a-bug, with evidence.
+- *Status (2026-12-06):* **done.** See `plans/wallet-site/protocol-fixes.md`. Two findings change the plan: G-MAINNET (Arbitrum One contracts were already deployed on 2026-08-20) and G-SIG (the verifier never checks the signatures on card documents). Six decisions are waiting on David, listed under "Suggested order".
 
 **0.3 Screen-to-core map** — *Model:* S→O · *Who:* Claude
 - *What:* For each v1 screen, list:
