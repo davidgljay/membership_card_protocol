@@ -69,6 +69,60 @@ cast send 0x0000000000000000000000000000000000000071 'codehashKeepalive(bytes32)
 | **C. All Solidity on Arbitrum** (recommended) | Dependence on Stylus (a Stylus verifier stays an optional later addition) | Arbitrum admin risk | Port, audit, new addresses |
 | **D. C on another EVM chain** | Arbitrum-specific risk | That chain's admin risk | C plus deployment and client changes |
 | **E. Non-EVM chain** | Not assessed | Not assessed | Largest rewrite; P-256 and attestation support unchecked |
+| **F. Hybrid: presses certify card updates, chain keeps governance** (to explore, after C) | Chain dependence for most writes; most per-write gas | Chain for governance, press list and periodic anchors | A distributed protocol to design and audit; enough independent press operators |
+
+### F in detail
+
+Added 2026-12-06 to explore, not to decide by 2027-01-31. It builds on `specs/off_chain_registry_migration.md`, but presses co-sign an update before it counts instead of gossiping it and catching cheaters afterwards. None of it is designed in detail, built or tested.
+
+**How it would work**
+
+1. **Certify.** A press sends a card update to every press. Each checks signatures, press authorization, that the version is the previous one plus one, and policy rules. Each press signs a given card version only once. With n = 3f+1 presses, 2f+1 signatures form a quorum certificate.
+2. **No conflicts.** Any two quorums share an honest press, so two conflicting updates to one card can never both be certified. Per-card consistency needs no global ordering of writes, so no chain-style consensus is needed for this (compare FastPay and Sui's owned objects).
+3. **Verify.** A verifier asks a random sample of presses for the newest certified head and keeps the highest version. A dishonest press can withhold an update but not forge one, so one honest, up-to-date press in the sample is enough. Example: with n = 20 and 6 colluding presses, a sample of 5 is all colluders about 0.04% of the time.
+4. **Anchor.** Presses periodically co-sign a Merkle root of all card heads, and that root is anchored on chain. A verifier can then use one quorum-signed root plus an inclusion proof from any single press. That costs one round trip and tells only that press which card is being checked.
+
+**Comparison with the gossip design**
+
+| Risk (`off_chain_registry_migration.md` §10.8) | Gossip only | With quorum certificates |
+|---|---|---|
+| Provable equivocation | Possible, caught later | Prevented |
+| Withholding an update | Only inferred | Bounded by sampling |
+| Replay of old state | Needs explicit rules | Handled by certified version numbers |
+
+**What stays on chain:** governance keysets, press authorization, policy authorizer keys, domains, timelocked upgrades and the periodic root anchor. A stall like the Stylus pause would then stop governance, not card writes.
+
+**Open problems**
+
+- **Liveness is a safety issue.** If more than f presses are offline, nothing can be certified, revocations included. Four presses tolerate one bad or offline press; ten tolerate three.
+- **Independent operators.** The quorum adds little if one organization runs most presses.
+- **Contended objects.** Two racing valid updates to one card can leave neither certified and the card stuck, which needs a recovery path. Open offers are worse, because many holders increment one shared counter (`OpenOfferUseCounts`, `max_acceptances`). They may need to stay on chain or move to per-offer serialization.
+- **Membership changes.** Moving presses in and out of the quorum safely is the usual hard part of systems like this. Keeping the press list on chain avoids it for now.
+- **Trusted time.** See [Trusted time without per-write chain anchoring](#trusted-time-without-per-write-chain-anchoring).
+- **Notary.** Notarizations bind to `chain_state` (`protocol-objects.md` §27). They would need to bind to a co-signed root for card state.
+
+**Requirement on C now.** The Solidity storage design should not assume each card head is written on chain one at a time, so moving card heads to certified roots later is a logic upgrade, not a new storage address.
+
+### Trusted time without per-write chain anchoring
+
+The protocol uses chain time for four things:
+
+| Use | Where |
+|---|---|
+| Timestamp and ordering of updates | `ARCHITECTURE.md` ADR-003; `registered_at` fields |
+| Deadlines and expiry | Offer `expires_at`, payload `deadline_block` (`key_rotation.md`), domain `suspension_expires_at` |
+| Governance timelocks | 7-day `UpgradeLogic`, 48-hour `UpgradeVerifier` |
+| Notarization close time | `chain_state.block_timestamp` |
+
+Possible replacements, none tested:
+
+- **Quorum timestamps.** Each press signs its own clock reading alongside the update and refuses to sign if the proposed time is more than a tolerance (for example 30 seconds) from its own clock. The certificate's time is the median of the signed readings. With at most f liars, the median lies between honest clocks, so the error is bounded by honest clock drift plus the tolerance.
+- **Deadlines.** Honest presses refuse to sign after a deadline by their own clock, so a late update cannot reach a quorum. `deadline_block` becomes a time.
+- **Bracketing.** An update names the latest co-signed root, which proves it came after that root. Its inclusion in the next root proves it came before. The root interval sets the precision.
+- **Timelocks.** Presses apply a governance change only once the certified time plus the delay has passed. Those changes stay on chain under F anyway.
+- **External cross-checks.** The on-chain root anchor proves a root existed before a block. Roughtime (several servers; a lying server can be proven) could check press clocks; RFC 3161 timestamp services add a single trusted party.
+
+Chain time is not exact either: Arbitrum's sequencer sets `block.timestamp` within bounds (from memory, up to about 24 hours behind and 1 hour ahead; not checked). A quorum time with a tight tolerance may be no worse in practice.
 
 ### B in detail
 
@@ -222,6 +276,7 @@ The daily scheduled check `stylus-activation-pause-check` watches the activation
 2. How much Foundation approval is acceptable for a protocol that aims to have no central owner?
 3. Is cost or independence from administrators more important if the chain is reconsidered?
 4. Should governance be able to pause press writes at once if a verifier fails?
+5. For option F: how many independent press operators are realistic in the first year, and is a stuck revocation (too many presses offline) acceptable?
 
 ## Sources
 
