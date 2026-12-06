@@ -16,7 +16,7 @@ Spec changes wait for David's approval of a change summary (Checkpoint B). Contr
 - `contracts/deployments/mainnet.json` records a deployment on 2026-08-20: verifier module, storage contract and logic contract, initialised, for about 0.0012 ETH.
 - The strategic plan says "Mainnet contracts are not deployed". Its rationale 5 assumes "a fresh mainnet deploy … no state to migrate".
 - That deployment predates E-49 / 6.4b, so it has the write-integrity gap (G5).
-- **David decides:**
+- **Decided (D16, 2026-12-06): redeploy fresh.** The August deployment is abandoned; Phase 4 step 4.3 archives its record and deploys new contracts. The options were:
   - (a) abandon it and deploy fresh in Phase 4. `storage_contract` is meant to be "never redeployed", so abandoning means a new protocol identifier.
   - (b) keep its storage contract and apply the W8 logic upgrade, plus governance bootstrap, onto it.
 - Either way, the strategic plan's "where things stand" and rationale 5 need correcting.
@@ -173,7 +173,7 @@ Each entry gives what exists today, followed by what's needed. Ordered by which 
 ## Suggested order (feeds Phase 1)
 
 1. **Decide** (David):
-   - G-MAINNET: abandon and redeploy, or upgrade;
+   - ~~G-MAINNET~~: decided, redeploy fresh (D16);
    - G3's attestation default (T1 for web);
    - M1, where offers are hosted;
    - M6, account discovery via the user handle;
@@ -184,7 +184,7 @@ Each entry gives what exists today, followed by what's needed. Ordered by which 
 4. **Recovery:** M5, M6, M7, M9, M10; M11 if it's in v1.
 5. **Contracts:**
    - G7 (policy addressing) and G5's `rotate_on_chain_key_scheme` guard, bundled with the `master → primary` field rename (strategic plan Open Question 2);
-   - one contract diff for Checkpoint C, then a Sepolia redeploy or upgrade, and a mainnet decision per G-MAINNET.
+   - one contract diff for Checkpoint C, then a Sepolia redeploy or upgrade, and the fresh mainnet deploy in Phase 4 (D16).
 6. **Hardening:** G4 (inbound every-signer check), the G6 order test, and G8 (`kem_pubkey` on device sub-cards).
 7. **Native custody:** G9 (RN PRF) via the 0.1 spike. If PRF isn't available on a target, Checkpoint A applies.
 

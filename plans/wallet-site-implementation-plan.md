@@ -390,6 +390,7 @@ Each flow is built once in `packages/ui` on `MockCore`, then switched to `SdkCor
 
 **4.3 Mainnet contracts** — *Model:* O (verification calls) · *Who:* David runs; Claude prepares and verifies
 - *What:* David runs `deploy.sh mainnet` on the build approved in Phase 1. Claude verifies the wiring with read-only calls.
+- *Before:* move the abandoned 2026-08-20 record to `deployments/archive/mainnet-2026-08-20.json` (D16), so the new deploy doesn't overwrite or reuse it.
 - *Done when:* `deployments/mainnet.json` is filled in and the checks pass. **Checkpoint D** applies.
 
 **4.4 Governance bootstrap** — *Model:* O★ (each payload checked by a fresh Opus agent before David signs) · *Who:* David executes

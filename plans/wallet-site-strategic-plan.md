@@ -9,7 +9,7 @@
 
 - **The SDKs exist and are published to npm (dev tag).** `wallet-sdk` (custody: setup, backup, recovery, offer acceptance, sub-card grants) sits on `app-sdk` (offers, messaging, relay, verification). Browser providers live in `sdk-providers-web`, phone providers in `sdk-providers-rn`, chain walking in the TS and Python `verifier`.
 - **The phone providers exist but have never run in an app.** `sdk-providers-rn` (v0.0.1) has a Keychain-backed key provider, `react-native-passkey`, AsyncStorage and SSE, built against React Native 0.75. It needs the host app to install a secure-random polyfill; without one, key generation may throw or quietly use weak randomness. ML-DSA-44 runs in plain JavaScript, and its speed under Hermes has not been measured.
-- **The services run on dev only.** Press, wallet-service and relay deploy on every push and are tested by `dev-tests` against Arbitrum Sepolia. Mainnet contracts are not deployed. The `deploy-prod` job exists but has no environment to target.
+- **The services run on dev only.** Press, wallet-service and relay deploy on every push and are tested by `dev-tests` against Arbitrum Sepolia. An Arbitrum One deployment from 2026-08-20 exists (`contracts/deployments/mainnet.json`). It predates the write-integrity fix and is abandoned (D16); nothing has been issued on it. The `deploy-prod` job exists but has no environment to target.
 - **Known protocol gaps** (from `capability-status.md`; confirmed unfixed 2026-12-05):
   - the verifier's ancestry-chain gap;
   - the verifier's out-of-date `getLogEntries()`;
@@ -40,6 +40,7 @@
 | D13 | **The join stays at 4 taps: J5N ("Hear from [community]?") leaves the join flow.** The ask moves to card detail or the first time something arrives, with push notifications in v1.1. | 12-06 |
 | D14 | **Setup works without a recovery-alert contact.** The wallet service and `setupWallet` make the channel optional; S2 nudges people to add one. Until they do, a recovery attempt can't alert them. | 12-06 |
 | D15 | **An invalid or blocked login request shows a short notice**: the request couldn't be used, with no site name or details, and a way back to My Cards. Matches card_login.md; Brief 04 round 1's "fail silently" is superseded. | 12-06 |
+| D16 | **Redeploy mainnet fresh.** The 2026-08-20 Arbitrum One deployment is abandoned, not upgraded. Phase 4 deploys new storage, logic and verifier contracts, and the new storage address becomes the protocol identifier. `mainnet.json` is archived, not overwritten. | 12-06 |
 
 ## Goals
 
@@ -67,7 +68,7 @@
    - is a small story people tell ("I was in the first 100").
 
    Personal invites (D5) keep the tiers meaningful and slow-paced, which suits a v1 that hasn't had an outside security review.
-5. **Production now.** The Early Adopter card is meant to last, so it has to be issued on the network it will live on (D3). A fresh mainnet deploy is also the cheapest moment to fix the contract's write-integrity gap: there's no 7-day upgrade timelock and no state to migrate. Partners pick their first use cases in Dec–Jan, and prod should be waiting for them, not the other way round.
+5. **Production now.** The Early Adopter card is meant to last, so it has to be issued on the network it will live on (D3). A fresh mainnet deploy (D16 abandons the August one) is also the cheapest moment to fix the contract's write-integrity gap: there's no 7-day upgrade timelock and no state to migrate. Partners pick their first use cases in Dec–Jan, and prod should be waiting for them, not the other way round.
 
 ## Platform approach (merged from the platform strategy, 2026-12-05)
 
