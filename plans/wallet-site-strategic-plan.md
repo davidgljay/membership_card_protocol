@@ -46,6 +46,7 @@
 | D19 | **A fresh device finds the account from the passkey.** The synced recovery passkey's user handle is an account locator (a service tag plus a random account tag, not secret and not linkable across services), and starting a passkey recovery requires a passkey assertion. Spec change summary: `plans/wallet-site/spec-change-account-locator.md`. | 12-06 |
 | D20 | **Paper backup is in v1.** A printed recovery sheet: a 128-bit code shown as 12 words and a QR code, which unwraps the wallet key after the usual 72-hour window. Spec change summary: `plans/wallet-site/spec-change-paper-backup.md`. | 12-06 |
 | D21 | **Router registration with no return address ends on the wallet's own page.** The router's onboarding screen keeps its one button (a Safari storage mitigation), which now continues to the wallet's `handler_url`. Applied to `login_router.md`, `card_login.md` and the wallet certification obligations. | 12-06 |
+| D22 | **Rename `master` to `primary` in the contract, payloads and code before the fresh mainnet deploy.** Rides the write-integrity fix (Checkpoint C). Summary: `plans/wallet-site/spec-change-primary-rename.md`. | 12-07 |
 
 ## Goals
 
@@ -176,7 +177,7 @@ QR scanning and push notifications are v1.1.
 ## Open Questions (remaining)
 
 1. **Mainnet governance keys.** Who holds the multi-sig keys for the RootPolicyBody, PressRegistryBody and DnsGovernanceBody, and how many? The deploy README asks for at least 3 keys with a majority quorum. Until there are other key holders, is David holding 3 hardware keys acceptable as an interim step?
-2. **Contract changes before mainnet.** Should the `master` → `primary` rename of on-chain fields (from `plans/TODO.md`) ride the first mainnet deploy? It will never again be this cheap. **Recommended: yes**, bundled with the write-integrity fix.
+2. ~~**Contract changes before mainnet.** Should the `master` → `primary` rename of on-chain fields ride the first mainnet deploy?~~ **Decided 2026-12-07 (D22): yes.**
 3. **Unclaimed invites.** If someone never claims a personal link, does it still count toward its tier? **Recommended: links expire after 30 days, and an expired link's slot goes back to the tier still open, so tiers always reflect cards actually held.**
 4. **Login router domain.** The router needs a protocol-neutral domain separate from my.membershipcard.io. **Recommended: `login.membershipcard.io` for now.**
 5. **Outside security reviewer.** Who reviews the site, the wallet-service and the contract delta before more than 100 holders? This needs a budget line.
