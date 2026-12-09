@@ -5,6 +5,8 @@
 **Status:** Draft — describes the wallet service as implemented (`wallet-service/`, all six build phases complete). Production deployment remains blocked on an independent security review (`wallet-service/docs/security-review-cp3.md`); this spec describes current code behavior regardless of that gate.
 **Source of truth:** Every claim in this document traces to `wallet-service/server/` or `wallet-service/src/` as of the review underlying `plans/wallet-service/spec-phase1-*.md`, cross-checked against the process specs it implements (`plans/wallet-service/spec-discrepancies.md`). Where the build plans (`plans/wallet-service/strategic-plan.md`, `implementation-plan.md`) described an earlier design the code has since moved past, this spec describes the current behavior only.
 
+**Changelog (2026-12-07, wallet v1 D22):** `master` identifiers renamed to `primary` (for example `master_card_address` → `primary_card_address`). See `plans/wallet-site/spec-change-primary-rename.md`.
+
 **Changelog (2026-12-06, wallet v1 D20):** Paper backup: `backup_registrations.type` gains `paper` and the table gains `initiation_proof_hash`; §7.4 gains `POST /recovery/paper`; `POST /accounts/{card_hash}/recovery` refuses paper backups. **Specified ahead of the code.**
 
 **Changelog (2026-12-06, wallet v1 D19):** Passkey recovery is found and started by the synced passkey's account locator (`wallet_backup_and_recovery.md §Account Locator`). §7.4 gains `POST /recovery/passkey/challenge` and `POST /recovery/passkey`; `synced_passkey` backups can no longer be recovered through `POST /accounts/{card_hash}/recovery`. `backup_registrations` gains `account_tag` and the passkey credential; `auth_challenges` gains purpose `passkey_recovery`. **Specified ahead of the code:** these are not yet implemented in `wallet-service/`.
@@ -132,7 +134,7 @@ PostgreSQL, schema managed via `node-pg-migrate` (`server/db/migrations/`, 10 mi
 |---|---|---|
 | `id` | uuid PK | |
 | `card_hash` | text, unique, not null | `keccak256(card_pubkey)` |
-| `master_pubkey` | text, not null | ML-DSA-44 pubkey, base64url |
+| `primary_pubkey` | text, not null | ML-DSA-44 pubkey, base64url |
 | `keyring_id` | text, not null | Lookup key into `keyring_blobs` (no hard FK) |
 | `service_secret_enc` | text, not null | AES-256-GCM ciphertext |
 | `service_secret_dek_enc` | text, not null | Envelope-encrypted DEK (§6.4) |
@@ -220,7 +222,7 @@ Created in the initial schema to hold per-sub-card UMBRAL proxy re-encryption ke
 
 ### 6.1 Primary card key signature
 
-Holder signs a server-issued challenge (or, for cancellation, the `recovery_id`'s own bytes) with their ML-DSA-44 primary card key. Verified against `master_pubkey` (account creation, keyring rotation) or `cancellation_pubkey` (recovery cancellation — currently always the primary card key; no other cancellation credential type is implemented).
+Holder signs a server-issued challenge (or, for cancellation, the `recovery_id`'s own bytes) with their ML-DSA-44 primary card key. Verified against `primary_pubkey` (account creation, keyring rotation) or `cancellation_pubkey` (recovery cancellation — currently always the primary card key; no other cancellation credential type is implemented).
 
 Used by: `POST /accounts`, `PUT /accounts/{card_hash}/keyring`, `POST /recovery/{recovery_id}/cancel`.
 
@@ -274,7 +276,7 @@ Unless noted, request/response bodies are JSON.
 
 **`POST /accounts`** — Authenticated by the freshly generated primary card key signing the challenge from the call above (proves control of the key being registered — there is no separate registration token; the wallet service is the sole driver of the new-wallet acceptance flow, per `open_offer_acceptance_new_wallet.md`). Shares the same rate limit bucket as the challenge call.
 
-Request: `{ challenge, signature, card_hash, master_pubkey, webauthn_credential_id, webauthn_public_key, encrypted_keyring_blob }`. Registers the WebAuthn credential in the same call (no separate registration endpoint). Generates a 256-bit `service_secret`, envelope-encrypts it, computes `keyring_id = keccak256(encrypted_keyring_blob)`, stores the blob, and broadcasts it to the federation.
+Request: `{ challenge, signature, card_hash, primary_pubkey, webauthn_credential_id, webauthn_public_key, encrypted_keyring_blob }`. Registers the WebAuthn credential in the same call (no separate registration endpoint). Generates a 256-bit `service_secret`, envelope-encrypts it, computes `keyring_id = keccak256(encrypted_keyring_blob)`, stores the blob, and broadcasts it to the federation.
 
 Response: `{ service_secret, account_id, keyring_id, session_token, expires_at }`. `409` if an account or credential already exists for this `card_hash`.
 

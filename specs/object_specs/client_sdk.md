@@ -14,6 +14,8 @@ This document is retained as a historical reference; future changes should targe
 **Date:** 2026-07-04
 **Status:** Draft — written after Phases 1–3 and Step 4.1 of implementation; reflects code as built plus the remaining planned surface from `plans/client-sdk/strategic-plan.md` and `plans/client-sdk/implementation-plan.md`
 
+**Changelog (2026-12-07, wallet v1 D22):** `master` identifiers renamed to `primary` (for example `master_card_address` → `primary_card_address`). See `plans/wallet-site/spec-change-primary-rename.md`.
+
 > **Provenance note.** Unlike this repo's other `object_specs/` entries, no pre-existing spec defined "the client SDK" as a first-class object — the process specs (`card_offering_and_acceptance.md`, `open_offer_acceptance_*.md`, `wallet_backup_and_recovery.md`, `subcards.md`, `messaging_protocol.md`, `notification_relay.md`, `message_routing.md`) describe behavior in terms of roles ("the client," "the wallet," "the holder's device"), not in terms of this package. This document consolidates those role-level requirements, as implemented (or planned) by `client-sdk/`, into one reference — it does not introduce new protocol behavior beyond what those specs and `plans/client-sdk/{strategic,implementation}-plan.md` already establish. Sections are marked **Implemented** or **Planned** throughout; see §14 for a step-by-step status table.
 
 ---
@@ -326,13 +328,13 @@ Implements `wallet_backup_and_recovery.md §Process 1` Steps 1–14 as one conti
 
 ```ts
 function initiateRecovery(transport, cardHash, backupId): Promise<InitiateRecoveryResult>;
-function cancelRecovery(transport, recoveryId, masterSecretKey): Promise<CancelRecoveryResult>;
+function cancelRecovery(transport, recoveryId, primarySecretKey): Promise<CancelRecoveryResult>;
 function releaseRecoveryKey(transport, recoveryId): Promise<ReleaseRecoveryKeyOutcome>;   // discriminated union, not throw-based — 425/410 are expected outcomes
 function fetchKeyringBlob(transport, keyringId): Promise<Uint8Array>;                      // callable against any federation member
 function recoverWallet(options: RecoverWalletOptions): Promise<RecoverWalletResult>;
 ```
 
-`recoverWallet` is the one large orchestrator, mirroring `setupWallet`'s structure: unwrap the released `wrapped_blob` → fetch the keyring by ID → decrypt → (optionally) batch-deregister previously-active sub-cards (§7.7) → re-register (new device-bound passkey, new `decryption_key`, new `keyring_id`, via the same provisional/final two-call bootstrap §7.3 uses) → new device sub-card. `cancelRecovery` takes `masterSecretKey` as a direct caller-supplied parameter — this package has no general "unlock the wallet's primary card key again after initial setup" primitive (an acknowledged, documented gap; see §14), so the caller is responsible for however it reconstructs its own primary card key to authorize a cancellation.
+`recoverWallet` is the one large orchestrator, mirroring `setupWallet`'s structure: unwrap the released `wrapped_blob` → fetch the keyring by ID → decrypt → (optionally) batch-deregister previously-active sub-cards (§7.7) → re-register (new device-bound passkey, new `decryption_key`, new `keyring_id`, via the same provisional/final two-call bootstrap §7.3 uses) → new device sub-card. `cancelRecovery` takes `primarySecretKey` as a direct caller-supplied parameter — this package has no general "unlock the wallet's primary card key again after initial setup" primitive (an acknowledged, documented gap; see §14), so the caller is responsible for however it reconstructs its own primary card key to authorize a cancellation.
 
 ### 7.7 Post-Recovery Sub-Card Deregistration
 
@@ -473,10 +475,10 @@ Deregistration is already built — see §9.5, not duplicated here.
 
 ```ts
 function deregisterSubCard(options: DeregisterSubCardOptions): Promise<DeregisterSubCardResult>;                                    // POST /sub-card/deregister
-function deregisterSubCardsAfterRecovery(transport, masterSecretKey, previouslyActiveSubCards): Promise<SubCardDeregistrationOutcome[]>;
+function deregisterSubCardsAfterRecovery(transport, primarySecretKey, previouslyActiveSubCards): Promise<SubCardDeregistrationOutcome[]>;
 ```
 
-`subcards.md §Authorization for Deregistration`'s requirement — deregistration requires and is signed by the **primary card key only**, never the sub-card key or the app's installation card — is enforced structurally: `deregisterSubCard` has no "signer" callback parameter at all (unlike `registerSubCard`'s injected-callback shape), only a direct `masterSecretKey: Uint8Array` argument, so there is no SDK-exposed code path that could construct a deregistration request signed by anything else. `deregisterSubCardsAfterRecovery` batches this across multiple sub-cards (each potentially registered through a different press), continuing past a per-item failure rather than aborting the whole batch. Wired into `recoverWallet` (§7.6) as an optional step, run immediately after the primary card key is recovered and before re-registration.
+`subcards.md §Authorization for Deregistration`'s requirement — deregistration requires and is signed by the **primary card key only**, never the sub-card key or the app's installation card — is enforced structurally: `deregisterSubCard` has no "signer" callback parameter at all (unlike `registerSubCard`'s injected-callback shape), only a direct `primarySecretKey: Uint8Array` argument, so there is no SDK-exposed code path that could construct a deregistration request signed by anything else. `deregisterSubCardsAfterRecovery` batches this across multiple sub-cards (each potentially registered through a different press), continuing past a per-item failure rather than aborting the whole batch. Wired into `recoverWallet` (§7.6) as an optional step, run immediately after the primary card key is recovered and before re-registration.
 
 ---
 
@@ -505,11 +507,11 @@ The concrete envelope type is named `CardMessageEnvelope`, not `SignedMessageEnv
 **Resolving `subCards` — `active_subcards` directory read (Planned, `subcard-registry-implementation-plan.md` Step 4.1).** `fanOutMessageToSubCards` itself never talks to chain or IPFS; `subCards` is caller-supplied. The intended caller-side helper for "message all of a holder's sub-cards" is:
 
 ```ts
-function resolveActiveSubCardTargets(masterCard: DecryptedCardDocument): SubCardMessageTarget[];
+function resolveActiveSubCardTargets(primaryCard: DecryptedCardDocument): SubCardMessageTarget[];
 // SubCardMessageTarget = { pubkey: Uint8Array; address: string /* keccak256(pubkey) */ }
 ```
 
-Given an already-decrypted primary card `CardDocument` (obtained however the caller already resolves primary cards — this helper performs no fetch or decryption itself), reads `active_subcards` (`protocol-objects.md §1.1`) and returns one `SubCardMessageTarget` per entry, deriving `address = keccak256(pubkey)` for each. A card with no `active_subcards` field returns `[]`, not a throw, matching the field's "absence = no active sub-cards" convention. This is a pure, synchronous function with no network round trip beyond whatever single card fetch the caller already performed to obtain `masterCard` — composing directly with `fanOutMessageToSubCards` (`resolveActiveSubCardTargets(masterCard)` feeds `subCards` above) and re-exported identically from `client-sdk-web` and `client-sdk-rn` with no platform-specific duplication of the address-derivation logic, per Steps 4.1–4.2 of the sub-card registry implementation plan.
+Given an already-decrypted primary card `CardDocument` (obtained however the caller already resolves primary cards — this helper performs no fetch or decryption itself), reads `active_subcards` (`protocol-objects.md §1.1`) and returns one `SubCardMessageTarget` per entry, deriving `address = keccak256(pubkey)` for each. A card with no `active_subcards` field returns `[]`, not a throw, matching the field's "absence = no active sub-cards" convention. This is a pure, synchronous function with no network round trip beyond whatever single card fetch the caller already performed to obtain `primaryCard` — composing directly with `fanOutMessageToSubCards` (`resolveActiveSubCardTargets(primaryCard)` feeds `subCards` above) and re-exported identically from `client-sdk-web` and `client-sdk-rn` with no platform-specific duplication of the address-derivation logic, per Steps 4.1–4.2 of the sub-card registry implementation plan.
 
 Since ML-KEM is a KEM, not an AEAD, the actual envelope bytes are encrypted with AES-256-GCM under a key derived via HKDF-SHA3-256 from the ML-KEM shared secret (mirroring the encapsulate-then-derive-then-AEAD shape `HpkeObliviousProtocolTransport` already uses via HPKE's native `export()`, adapted here since ML-KEM has no built-in equivalent). The resulting blob is self-contained (length-prefixed KEM ciphertext + AEAD nonce + AEAD ciphertext) so a recipient holding only the sub-card's ML-KEM secret key can decrypt with no additional side-channel metadata.
 

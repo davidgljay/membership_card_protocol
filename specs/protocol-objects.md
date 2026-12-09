@@ -5,6 +5,8 @@
 **Status:** In Review  
 **Amended 2026-11-12 (notaries):** §34 `list_approval` gains `single_operator_quorums` (program allowlist only), and rule E keeps it unchanged in emergency updates. Source: `plans/notary-spec-wording-e31.md`, approved by David 2026-11-12.
 
+**Changelog (2026-12-07, wallet v1 D22):** `master` identifiers renamed to `primary` (for example `master_card_address` → `primary_card_address`). See `plans/wallet-site/spec-change-primary-rename.md`.
+
 **Amended 2026-11-19 (notaries, 6.5), for David's review** (`plans/notary-questions-6.5.md` E6, E9): §30 Heartbeat gains optional `identity_states: [{ notary_card, version, header_cid?, serving, holders }]`; the identity-scope handoff payload gains `state_header_cid` and `holders`.
 
 **Amended 2026-11-21 (notary step 6.5a), approved by David** (`plans/notary-spec-6.5a.md`, Q1–Q6): §2.2 `projected_fields` may be empty (a bare membership claim) and every named field must be `derivable` at the source policy's current head.
@@ -1005,11 +1007,11 @@ Maps a sub-card's registry address to the holder's primary card address, a CID p
 
 **App-chain verification is press-side, not on-chain.** Before submitting `RegisterSubCard`, the press fetches the `SubCardDocument` from IPFS, verifies `app_signature`, and walks the `app_card` chain to confirm it reaches the governance authority's app-certification policy root. The contract stores only the `sub_card_doc_cid` pointer to that document; no app-chain check runs on-chain. Runtime verifiers rely on the press having completed this check at registration time and do not re-walk the app-certification chain independently (see §16 Verifier chain walk for runtime verifier responsibilities).
 
-**Note on parent public keys:** The on-chain entry stores only the *address* (`master_card_address`) of the holder's primary card — not its public key. The ML-DSA-44 public keys needed to decrypt the primary card and app cards and walk their chains are carried in the IPFS `SubCardDocument` (§16) as `holder_primary_card_pubkey` and `app_card_pubkey`. Verifiers read those fields from the decrypted sub-card document and apply the keccak256 binding check before using them.
+**Note on parent public keys:** The on-chain entry stores only the *address* (`primary_card_address`) of the holder's primary card — not its public key. The ML-DSA-44 public keys needed to decrypt the primary card and app cards and walk their chains are carried in the IPFS `SubCardDocument` (§16) as `holder_primary_card_pubkey` and `app_card_pubkey`. Verifiers read those fields from the decrypted sub-card document and apply the keccak256 binding check before using them.
 
 ```
 SubCardEntry (on-chain) {
-  master_card_address    — Registry address of the holder's primary card.
+  primary_card_address    — Registry address of the holder's primary card.
   registration_log_head  — Log head CID of the primary card at registration time;
                            used for scope-attenuation verification.
   sub_card_doc_cid       — CID of the SubCardDocument stored on IPFS; points to the
@@ -1024,7 +1026,7 @@ SubCardEntry (on-chain) {
 
 | Field | Type | Notes |
 |---|---|---|
-| `master_card_address` | `bytes32` | Registry address of the holder's primary card; establishes the delegation chain |
+| `primary_card_address` | `bytes32` | Registry address of the holder's primary card; establishes the delegation chain |
 | `registration_log_head` | `bytes` | CID snapshot of primary card log state at registration; used for scope-attenuation verification |
 | `sub_card_doc_cid` | `bytes` | CID of the `SubCardDocument` on IPFS; contains `app_card`, `app_card_pubkey`, `app_signature`, `holder_signature`, and all other sub-card metadata. The app card address is **not** on-chain — it is in this document. |
 | `active` | `bool` | True until `DeregisterSubCard` is called |
@@ -1936,7 +1938,7 @@ SubCardDocument (IPFS)
        └── policy_id → app-certification PolicyCardDocument (governance root) (IPFS)
        └── app-certification chain walk: performed by the PRESS at registration and again by every runtime verifier (card_verifier.md §7.2 step 16)
   └── on-chain registration → SubCardEntry (Arbitrum One)
-       └── master_card_address → holder's primary card (Arbitrum One)
+       └── primary_card_address → holder's primary card (Arbitrum One)
        └── sub_card_doc_cid → SubCardDocument (IPFS) [this document — the CID pointer back to here]
 
 OpenCardOffer (HTTPS / IPFS)          — issuer-side
@@ -1987,7 +1989,7 @@ Objects marked **RFC 8785-signed** use canonical RFC 8785 JSON per Appendix A of
 | SCIP | In-transit / IPFS | RFC 8785-signed (all except `press_signature`) |
 | PressIssuanceRecord | Delivered by message to auditor card addresses | Not signed separately; delivered E2E encrypted via normal message routing layer |
 | CardEntry | Arbitrum One | On-chain; write authorized by secp256r1 sig verified via RIP-7212 precompile against `PressAuthorizations` table |
-| SubCardRegistration | Arbitrum One | On-chain; stores `master_card_address`, `registration_log_head`, `sub_card_doc_cid` (CID of IPFS SubCardDocument). Write authorized by press secp256r1 sig (§6.1 write gate); primary card holder ML-DSA-44 sig verified off-chain by press; app-certification chain walk also performed off-chain by press before submission. |
+| SubCardRegistration | Arbitrum One | On-chain; stores `primary_card_address`, `registration_log_head`, `sub_card_doc_cid` (CID of IPFS SubCardDocument). Write authorized by press secp256r1 sig (§6.1 write gate); primary card holder ML-DSA-44 sig verified off-chain by press; app-certification chain walk also performed off-chain by press before submission. |
 | SubCardDocument | IPFS | RFC 8785-signed (`app_signature` over all fields except both signature fields; `holder_signature` over all fields including `app_signature`); `holder_primary_card_pubkey` and `app_card_pubkey` are present and covered by both signatures |
 | DomainBindingAttestation | IPFS (in login service card's `domain_binding`) | RFC 8785-signed by the full-domain DNS admin card (all except `admin_signature`) |
 | LoginServiceMetadata | HTTPS (`/.well-known/membership-login`) | RFC 8785-signed by the server card (`metadata` only) |

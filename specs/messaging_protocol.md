@@ -5,6 +5,8 @@
 **Status:** Draft  
 **Amended 2026-11-14 (notaries, 6.1):** §24: where the enclave gets the recipients' ML-KEM keys. David approved 2026-11-14 (`plans/notary-questions-phase-6.md`, Q4; the KEM key's home chosen in the 6.1 session).
 
+**Changelog (2026-12-07, wallet v1 D22):** `master` identifiers renamed to `primary` (for example `master_card_address` → `primary_card_address`). See `plans/wallet-site/spec-change-primary-rename.md`.
+
 **Amended 2026-11-11 (notaries):** new §24 `notary_output`. The sub-card capability string `"notary_input"` is defined; it authorizes signing a `NotaryInput` (`protocol-objects.md §23`), which is not a message envelope.  
 **Amended 2026-11-08 (card login):** §13 `auth_request` is now a reference to a signed `AuthenticationRequest`; §14 `auth_response` content revised; new §23 `auth_confirmation`; MSG-OQ-8 and MSG-OQ-9 resolved; Summary Table numbering corrected.
 
@@ -234,7 +236,7 @@ The press notifies a subcard that a new sibling has been registered on the same 
 {
   "type": "subcard_sibling_added",
   "content": {
-    "master_card":    "<mutable pointer of the primary card>",
+    "primary_card":    "<mutable pointer of the primary card>",
     "new_pubkey":     "<base64url — ML-DSA-44 public key of the newly-added subcard>",
     "log_entry_cid":  "<IPFS CID of the code-510 LogEntry that added it>",
     "timestamp":      "<ISO 8601 — when the addition was recorded>"
@@ -254,7 +256,7 @@ The press notifies a subcard that a sibling has been deregistered from the same 
 {
   "type": "subcard_sibling_removed",
   "content": {
-    "master_card":    "<mutable pointer of the primary card>",
+    "primary_card":    "<mutable pointer of the primary card>",
     "removed_pubkey": "<base64url — ML-DSA-44 public key of the deregistered subcard>",
     "log_entry_cid":  "<IPFS CID of the code-511 LogEntry that removed it>",
     "timestamp":      "<ISO 8601 — when the removal was recorded>"
@@ -274,7 +276,7 @@ The press notifies a subcard that a sibling's key has been rotated on the same p
 {
   "type": "subcard_sibling_rotated",
   "content": {
-    "master_card":    "<mutable pointer of the primary card>",
+    "primary_card":    "<mutable pointer of the primary card>",
     "old_pubkey":     "<base64url — ML-DSA-44 public key that was rotated out>",
     "new_pubkey":     "<base64url — ML-DSA-44 public key that replaced it>",
     "log_entry_cid":  "<IPFS CID of the code-512 LogEntry that performed the rotation>",

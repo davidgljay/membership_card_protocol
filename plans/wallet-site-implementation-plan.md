@@ -165,12 +165,18 @@ Apple's organization enrollment (0.5) has the longest lead time. If it slips, iO
 - *What:* One change summary covering:
   - the verifier log model;
   - the contract's payload↔calldata binding;
-  - the rename, if approved;
+  - ~~the rename~~ (D22, applied 2026-12-09: `spec-change-primary-rename.md`);
   - new SDK read functions;
   - the router's default wallet (D8);
   - how native wallets register with the router (universal links), if the specs don't already cover it.
 - *Context needed:* `protocol-fixes.md`; `plans/card-login-spec-changes.md` (format); `feedback_spec_corrections_style`
 - *Done when:* `plans/wallet-site/spec-changes.md` is approved and the specs are edited. **Checkpoint B** applies.
+
+**1.1a Rename `master` to `primary` across the code (D22)** — *Model:* S→O · *Who:* Claude
+- *What:* A mechanical rename in every package, following the table in `plans/wallet-site/spec-change-primary-rename.md`: the signed-payload key `primary_card_address`, the event field `primary_address`, the notification field `primary_card`, the wallet service's `primary_pubkey` (with a column-rename migration), E-22's name, and the code-only identifiers (`primarySecretKey`, `primaryCard`, `primary-card-signature.ts` and the rest). It also brings the press's deregistration body field in line with `press.md` §5.4: the code sends `master_signature`, while the spec names it `signature`. Done before 1.2–1.5 so those steps don't merge around it. Generated output (`dist/`, `.output/`, `tests/out/`) is rebuilt, not edited.
+- *Leave alone:* `paymaster`, `WEBCRYPTO_MASTER_KEY`, the master deployment script, `keymaster`, third-party code (`forge-std`), and the historical amends note in `registry_contract.md`.
+- *Context needed:* `plans/wallet-site/spec-change-primary-rename.md`; `plans/TODO.md` (the rename item)
+- *Done when:* every package's tests pass (contracts' forge tests included); a grep finds no `master` outside the leave-alone list; the TODO item is struck. The contract files' diff goes to David with 1.7's diff (**Checkpoint C**).
 
 **1.2 Verifier: chain walk and log model** — *Model:* O+S for TS; S→O for the Python port · *Who:* Claude
 - *What:* Close the ancestry-chain gap, and move `getLogEntries()` to the IPFS linked-CID log chain. Opus writes the TS fix and the conformance vectors. A Sonnet agent ports the fix to Python against those vectors.
@@ -204,8 +210,8 @@ Apple's organization enrollment (0.5) has the longest lead time. If it slips, iO
 - *Context needed:* `runtime-matrix.md`; `sdk-providers-rn/packages/sdk-providers-rn/src/*`; `app-sdk` provider interfaces
 - *Done when:* the providers build against the chosen React Native version, the CSPRNG test fails without the polyfill, and the setup and recovery flows from 0.1 pass on both native platforms.
 
-**1.7 Contract: write integrity (and the rename, if approved)** — *Model:* O+S★ (Opus writes the fix; Sonnet writes adversarial forge tests; fresh Opus review). The rename sweep is S→O. · *Who:* Claude; David approves the diff
-- *What:* Cross-check signed payload contents against calldata on every write entrypoint, with forge tests including substitution and front-running. Apply the rename if approved. Redeploy to Sepolia (dev state is abandoned).
+**1.7 Contract: write integrity** — *Model:* O+S★ (Opus writes the fix; Sonnet writes adversarial forge tests; fresh Opus review). · *Who:* Claude; David approves the diff
+- *What:* Cross-check signed payload contents against calldata on every write entrypoint, with forge tests including substitution and front-running, on the field names renamed in 1.1a. The ★ review covers the rename's contract changes too. Redeploy to Sepolia (dev state is abandoned).
 - *Context needed:* `code-contracts.md` Finding 1; `contracts/deployments/README.md`; `contracts/plans/gas-costs.md`; `plans/TODO.md`; `plans/deployment/dev-governance-rotation-runbook.md`
 - *Done when:* all forge tests pass (unit and fork), the Sepolia redeploy is recorded, dev is re-bootstrapped, and `dev-tests` are green. **Checkpoints C and D** apply.
 

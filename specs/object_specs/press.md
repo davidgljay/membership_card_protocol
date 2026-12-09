@@ -4,6 +4,8 @@
 **Date:** 2026-06-25
 **Status:** Draft
 
+**Changelog (2026-12-07, wallet v1 D22):** `master` identifiers renamed to `primary` (for example `master_card_address` → `primary_card_address`). See `plans/wallet-site/spec-change-primary-rename.md`.
+
 **Amended 2026-12-06 (open-offer hosting, wallet v1 D18):** The press hosts the open offers it will process. §4 gains `POST /open-offer` and `GET /open-offer/:offer_id`, both also reachable through the OHTTP gateway; §5.2 gains `publishOpenOffer` and `getOpenOffer`; §6 gains a publication rate limit; §7 gains `P-30` and `P-31`. Closes `wallet.md` OQ-WALLET-6.
 
 **Amended 2026-11-11 (notaries, cross-reference only):** Notaries (ADR-013) share object definitions with the press but are not presses, and this spec's behaviour is unchanged. Under governance-registered derived-card template policies, a **notary card** acts as `press_card` for the cards it issues and is authorized through `PressAuthorizations` like a press. See `object_specs/notary_host.md` and `process_specs/derived_card_revocation_propagation.md`. **Terminology:** "Nitro" in this spec means the unjs server framework (nitropack), not AWS Nitro Enclaves (`ARCHITECTURE.md`, terminology note).
@@ -670,7 +672,7 @@ Read `press:open_offer:<offer_id>` from KV and return the document byte-for-byte
 4. Verify `holderSignature` over canonical RFC 8785 JSON of the document including `app_signature`, excluding `holder_signature`, using `subCardDoc.holder_primary_card_pubkey`. Reject with `P-14` on failure.
 5. Call `verifyAppCertificationChain(subCardDoc.app_card_address)` → `{ certified, branch }`.
 5b. **Login service scope rule (added 2026-11-08).** If `branch == "login_service"`, reject with `P-26` unless `subCardDoc.app_card == subCardDoc.holder_primary_card` (`subcards.md §Server Cards`) — a login service card may only authorize its own server cards.
-5a. **DNS admin card check (Fix #2).** Read `DnsAdminCardKeys[master_card_address]` via the press's registry contract RPC connection (`GetDnsAdminCardKey(master_card_address)`, `registry_contract.md §5`). If non-zero (the primary card is a DNS admin card), confirm the request supplied `adminSecpPayload`/`adminSecpSignature`, that `adminSecpPayload` encodes `sub_card_address`/`sub_card_doc_cid` matching this registration, and pass both through unmodified to `registerSubCardOnChain` for on-chain RIP-7212 verification — the press does not verify the secp256r1 signature itself; the contract does. If the primary card is not a DNS admin card, pass explicit zero-value/empty `admin_secp_payload`/`admin_secp_signature` to `registerSubCardOnChain`.
+5a. **DNS admin card check (Fix #2).** Read `DnsAdminCardKeys[primary_card_address]` via the press's registry contract RPC connection (`GetDnsAdminCardKey(primary_card_address)`, `registry_contract.md §5`). If non-zero (the primary card is a DNS admin card), confirm the request supplied `adminSecpPayload`/`adminSecpSignature`, that `adminSecpPayload` encodes `sub_card_address`/`sub_card_doc_cid` matching this registration, and pass both through unmodified to `registerSubCardOnChain` for on-chain RIP-7212 verification — the press does not verify the secp256r1 signature itself; the contract does. If the primary card is not a DNS admin card, pass explicit zero-value/empty `admin_secp_payload`/`admin_secp_signature` to `registerSubCardOnChain`.
 6. Confirm `attestation_level` is `"T2"` unless the governing policy explicitly accepts `"T1"`, or is `"S1"` on a server card (`branch == "login_service"` and step 5b passed). If `"T2"`, verify `attestation_proof` against `hash(recipient_pubkey)`. Reject `"S1"` on any other sub-card with `P-27`.
 7. Call `checkRateLimits('register_sub_card', holder_card_address, policy_address)`.
 8. Call `checkRateLimits('register_sub_card_app', app_card_address, policy_address)`.
@@ -709,7 +711,7 @@ Implemented in `press/src/functions/notifications.ts` (`diffActiveSubcards` iden
 
 ---
 
-#### `registerSubCardOnChain(subCardAddress, masterCardAddress, registrationLogHead, subCardDocCid, adminSecpPayload, adminSecpSignature)`
+#### `registerSubCardOnChain(subCardAddress, primaryCardAddress, registrationLogHead, subCardDocCid, adminSecpPayload, adminSecpSignature)`
 
 **Called by:** `processSubCardRegistration`
 **Purpose:** Submit `RegisterSubCard` to the registry contract.
@@ -717,7 +719,7 @@ Implemented in `press/src/functions/notifications.ts` (`diffActiveSubcards` iden
 **Steps:**
 
 1. Confirm the requesting app's gas balance is sufficient. Reject with `P-16` if insufficient (do not sponsor; the press does not self-fund sub-card registration).
-2. Call `RegisterSubCard(sub_card_address, master_card_address, registration_log_head, sub_card_doc_cid, press_address, press_sig_payload, press_signature, admin_secp_payload, admin_secp_signature)` on the registry, per `registry_contract.md §4.3` — as of v0.7, no holder ML-DSA-44 signature is carried in calldata; `sub_card_doc_cid` (a content-addressed CID of the `SubCardDocument`, which contains `holder_signature`) already serves as a tamper-evident on-chain commitment to it. `admin_secp_payload`/`admin_secp_signature` are the values resolved by `processSubCardRegistration` step 5a: the DNS admin holder's `AdminAuthorizeSubCardPayload` + secp256r1 signature when the primary card is a DNS admin card, or explicit zero-value/empty (`bytes[64](0)` / empty bytes) otherwise. On revert with `E-47` (`INVALID_ADMIN_CARD_SIGNATURE`), surface that error to the caller — do not retry.
+2. Call `RegisterSubCard(sub_card_address, primary_card_address, registration_log_head, sub_card_doc_cid, press_address, press_sig_payload, press_signature, admin_secp_payload, admin_secp_signature)` on the registry, per `registry_contract.md §4.3` — as of v0.7, no holder ML-DSA-44 signature is carried in calldata; `sub_card_doc_cid` (a content-addressed CID of the `SubCardDocument`, which contains `holder_signature`) already serves as a tamper-evident on-chain commitment to it. `admin_secp_payload`/`admin_secp_signature` are the values resolved by `processSubCardRegistration` step 5a: the DNS admin holder's `AdminAuthorizeSubCardPayload` + secp256r1 signature when the primary card is a DNS admin card, or explicit zero-value/empty (`bytes[64](0)` / empty bytes) otherwise. On revert with `E-47` (`INVALID_ADMIN_CARD_SIGNATURE`), surface that error to the caller — do not retry.
 
 **Returns:** Transaction hash on success.
 
@@ -733,7 +735,7 @@ Implemented in `press/src/functions/notifications.ts` (`diffActiveSubcards` iden
 **Steps:**
 
 1. Resolve the `SubCardEntry` on-chain for `subCardAddress`; confirm it is active.
-2. Fetch the `SubCardDocument` from IPFS using the `sub_card_doc_cid` from the on-chain entry (via the Filebase gateway). This fetch is already required to resolve `master_card_address` for the `DeregisterSubCard` call, so the app-card and sub-card keys it also contains are available at no extra cost.
+2. Fetch the `SubCardDocument` from IPFS using the `sub_card_doc_cid` from the on-chain entry (via the Filebase gateway). This fetch is already required to resolve `primary_card_address` for the `DeregisterSubCard` call, so the app-card and sub-card keys it also contains are available at no extra cost.
 3. Attempt verification against the two keys already in hand from step 2, in order (cheapest first, no further fetch required):
    a. Verify `signature` over canonical RFC 8785 JSON of `sigPayload` using `SubCardDocument.recipient_pubkey` (the sub-card's own key). If valid, accept and proceed to step 5.
    b. Else, verify `signature` using `SubCardDocument.app_card_pubkey` (the requesting app's own card key). If valid, accept and proceed to step 5.

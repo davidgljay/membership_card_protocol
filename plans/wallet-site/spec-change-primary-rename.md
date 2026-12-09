@@ -1,6 +1,6 @@
 # Spec change summary: rename `master` to `primary` (D22)
 
-**Status:** draft for David's approval (Checkpoint B). The contract diff it leads to gets its own approval at Checkpoint C.
+**Status:** approved by David and applied 2026-12-09. The contract diff it leads to gets its own approval at Checkpoint C. While applying: `wallet_sdk.md`'s deregistration note said the press reads `masterSignature`/`master_signature`, but `press.md` §5.4 names the field `signature` (any of three signers can produce it, so it isn't always the primary key's). The spec now says `signature`, and step 1.1a brings the press and wallet-sdk code, which still send `master_signature`, in line. The step number is 1.1a (before the verifier and SDK steps), not 1.5a.
 
 ## Decision
 David decided on 2026-12-07 that the `master` → `primary` rename rides the fresh mainnet deploy (D16), bundled with the write-integrity fix (G5). The specs already say "primary card" in prose (terminology note, 2026-11-20). This change renames the identifiers and fields that still say `master`.
