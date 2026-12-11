@@ -51,6 +51,7 @@
 | D24 | **"Verified" covers the signatures on every card document.** Open-offer cards carry their signed offer (`open_offer`) and the claim signature; every card carries the press's ML-DSA-44 key (`press_pubkey`), checked against `mldsa44_key_hash` in `PressAuthorizations`; the verifier checks issuer, holder and press signatures on every card in the chain. Summary: `plans/wallet-site/spec-change-card-signatures.md`. | 12-11 |
 | D25 | **Scope attenuation means capabilities.** A policy may list `subcard_capabilities`, the message types its cards' sub-cards may carry; absent means no limit. The wallet, the press (`P-32`) and both verifiers (`SUBCARD_SCOPE_EXCEEDED`, Stage 2 step 13a) enforce it. Replaces the undefined step 3e. Summary: `plans/wallet-site/spec-change-scope-attenuation.md`. | 12-11 |
 | D26 | **iOS builds use an Apple Developer account in Relationality Lab's name, started now.** David requests RLab's D-U-N-S number and submits Apple's organization enrollment this week; no interim personal account. iOS work stays on the simulator until enrollment clears (Checkpoint N if it isn't approved by Jan 9). Open Question 7, Apple half. | 12-11 |
+| D27 | **David holds the mainnet governance keys at launch: three hardware keys, 2-of-3, on each governance body** (RootPolicyBody, PressRegistryBody, DnsGovernanceBody). Interim; other holders rotate in later through governance. Open Question 1. | 12-11 |
 
 ## Goals
 
@@ -182,7 +183,7 @@ QR scanning and push notifications are v1.1.
 
 ## Open Questions (remaining)
 
-1. **Mainnet governance keys.** Who holds the multi-sig keys for the RootPolicyBody, PressRegistryBody and DnsGovernanceBody, and how many? The deploy README asks for at least 3 keys with a majority quorum. Until there are other key holders, is David holding 3 hardware keys acceptable as an interim step?
+1. ~~**Mainnet governance keys.**~~ **Decided 2026-12-11 (D27): David, 3 hardware keys, 2-of-3, interim.** Who holds the multi-sig keys for the RootPolicyBody, PressRegistryBody and DnsGovernanceBody, and how many? The deploy README asks for at least 3 keys with a majority quorum. Until there are other key holders, is David holding 3 hardware keys acceptable as an interim step?
 2. ~~**Contract changes before mainnet.** Should the `master` → `primary` rename of on-chain fields ride the first mainnet deploy?~~ **Decided 2026-12-07 (D22): yes.**
 3. **Unclaimed invites.** If someone never claims a personal link, does it still count toward its tier? **Recommended: links expire after 30 days, and an expired link's slot goes back to the tier still open, so tiers always reflect cards actually held.**
 4. **Login router domain.** The router needs a protocol-neutral domain separate from my.membershipcard.io. **Recommended: `login.membershipcard.io` for now.**
