@@ -226,6 +226,8 @@ export async function buildLoginWorld(options: { run?: string } = {}): Promise<L
     trustedRoots: [appRoot.address],
     appCertificationRoot: appRoot.address,
     loginServiceCertificationRoot: loginBranch.address,
+    // The wallet's device sub-card is T1 (D17); a site that accepts wallet logins lists it.
+    acceptedAttestationLevels: ['T1', 'T2'],
     fetchAnnotations: false,
   });
   return {

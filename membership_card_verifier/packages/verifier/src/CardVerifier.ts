@@ -28,6 +28,7 @@ import type {
   SignatureVerificationResult,
   CardVerificationResult,
   VerifyCardOptions,
+  VerifyEnvelopeOptions,
   VerificationError,
   PolicyMatchResult,
   CardDocument,
@@ -47,8 +48,10 @@ export class CardVerifier {
   /** The config as supplied, for constructing the chain-returning variant used by card login. */
   readonly #rawConfig: VerifierConfig;
   private readonly config: Required<
-    Omit<VerifierConfig, "registryEndpoint" | "conditions" | "appCertificationRoot" | "loginServiceCertificationRoot" | "notary">
+    Omit<VerifierConfig, "registryEndpoint" | "conditions" | "appCertificationRoot" | "loginServiceCertificationRoot" | "notary" | "acceptedAttestationLevels" | "verifierCardAddress">
   > & {
+    acceptedAttestationLevels: VerifierConfig["acceptedAttestationLevels"];
+    verifierCardAddress: string | undefined;
     registryEndpoint: string | undefined;
     conditions: VerifierConfig["conditions"];
     appCertificationRoot: string | undefined;
@@ -84,11 +87,14 @@ export class CardVerifier {
       returnChain: config.returnChain ?? DEFAULTS.returnChain,
       conditions: config.conditions,
       notary: config.notary,
+      acceptedAttestationLevels: config.acceptedAttestationLevels,
+      verifierCardAddress: config.verifierCardAddress,
     };
   }
 
   async verifyEnvelope(
-    envelope: SignedMessageEnvelope
+    envelope: SignedMessageEnvelope,
+    options: VerifyEnvelopeOptions = {}
   ): Promise<EnvelopeVerificationResult> {
     const verified_at = new Date().toISOString();
 
@@ -135,11 +141,17 @@ export class CardVerifier {
     const envelopeIdDigest = await crypto.subtle.digest("SHA-256", Uint8Array.from(canonicalEnvelope));
     const envelope_id = Buffer.from(envelopeIdDigest).toString("hex");
 
-    const signatures = await Promise.all(
+    const signed = await Promise.all(
       envelope.signatures.map((entry) =>
         this.#verifySignatureEntry(entry, envelope.payload, envelope.payload.timestamp)
       )
     );
+    // Stage 7 (§7.7): is this verifier's card in the payload's recipient set?
+    const me = options.verifierCardAddress ?? this.config.verifierCardAddress;
+    const recipients = envelope.payload["recipients"];
+    const norm = (a: string) => a.toLowerCase().replace(/^0x/, "");
+    const addressed = !!me && Array.isArray(recipients) && recipients.some((r) => typeof r === "string" && norm(r) === norm(me));
+    const signatures = signed.map((s) => ({ ...s, addressed_to_verifier: addressed }));
 
     return {
       envelope_id,
@@ -301,10 +313,15 @@ export class CardVerifier {
     const signerCard = keccak256(publicKeyBytes);
 
     // Stage 2
+    // The message type for Stage 2's capability check: a messaging-protocol payload's `type`, else the
+    // generic signed document's `message` (card_verifier.md §7.2 step 7).
+    const messageType = typeof payload["type"] === "string" ? payload["type"] : String(payload.message);
     const stage2 = await verifyStage2(publicKeyBytes, this.config.rpc, this.config.ipfs, {
       appCertificationRoot: this.config.appCertificationRoot,
       loginServiceCertificationRoot: this.config.loginServiceCertificationRoot,
       maxChainDepth: this.config.maxChainDepth,
+      acceptedAttestationLevels: this.config.acceptedAttestationLevels,
+      messageType,
     });
     errors.push(...stage2.errors);
 

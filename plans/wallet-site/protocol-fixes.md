@@ -67,7 +67,8 @@ Spec changes wait for David's approval of a change summary (Checkpoint B). Contr
 - **Follow-up for C3 History:** add a public history reader that walks `history` and returns the decrypted, signature-checked entries. It depends on G-SIG for the LogEntry `press_signature`. There is no concrete RPC provider for Python, which is fine for the wallet.
 - **Proving test:** a unit test of the history reader in TS, plus a vector.
 
-### G3: Phase 2 policy fields: PARTIAL
+### G3: Phase 2 policy fields: FIXED 2026-12-11
+- **Update 2026-12-11:** both ports now enforce, in the general pipeline, step 7 (`CAPABILITY_NOT_GRANTED`; the type is `payload.type`, or `payload.message` on a generic signed document, a spec wording fix), step 8 (`SUBCARD_EXPIRED`), step 14 (`acceptedAttestationLevels`, default `["T2"]`) and Stage 7 (`verifierCardAddress`, per-call override). The login and notary paths keep their own capability checks. **Integrators:** a verifier that accepts wallet-signed messages must set `acceptedAttestationLevels: ["T1", "T2"]` (D17); the live login world does. Tests in `stage2-phase2-fields.test.ts` and `test_stage2_phase2_fields.py`.
 - **Code:** `verifier/src/stages/stage2.ts`. Python: `stages/stage2.py`.
 - **Fixed already:**
   - `chain_card_addresses` is exposed;

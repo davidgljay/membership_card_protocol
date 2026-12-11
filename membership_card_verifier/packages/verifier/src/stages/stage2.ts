@@ -30,6 +30,15 @@ export async function verifyStage2(
   rpc: RpcProvider,
   ipfs: IpfsProvider,
   config: Pick<VerifierConfig, "appCertificationRoot" | "loginServiceCertificationRoot" | "maxChainDepth"> & {
+    /** Step 14. Default ["T2"]. */
+    acceptedAttestationLevels?: VerifierConfig["acceptedAttestationLevels"] | undefined;
+    /**
+     * Step 7: the message type being verified (verifyEnvelope). Undefined skips the capability
+     * check: verifyCard has no message, and the login and notary paths check their own capability.
+     */
+    messageType?: string;
+    /** Step 8's clock (ms). Default Date.now(). */
+    nowMs?: number;
     /** Internal: the notary adapters' unsigned card worlds turn the D24 checks off (G12). Default on. */
     checkCardSignatures?: boolean;
   }
@@ -98,6 +107,24 @@ export async function verifyStage2(
       message: "keccak256(app_card_pubkey) does not match app_card pointer",
     });
     return { scope_clean: false, signer_card: signerCard, app_card_chain_valid: false, errors };
+  }
+
+  // Step 7 (§7.2): the message type must be one of the sub-card's capabilities.
+  if (config.messageType !== undefined) {
+    const caps = Array.isArray(subCardDoc.capabilities) ? subCardDoc.capabilities : [];
+    if (!caps.includes(config.messageType)) {
+      errors.push({ stage: 2, code: "CAPABILITY_NOT_GRANTED", message: `Sub-card lacks the "${config.messageType}" capability` });
+      return { scope_clean: false, signer_card: signerCard, app_card_chain_valid: false, errors };
+    }
+  }
+
+  // Step 8 (§7.2): an expired sub-card signs nothing. Absent valid_until means no expiry.
+  if (subCardDoc.valid_until !== undefined) {
+    const until = Date.parse(String(subCardDoc.valid_until));
+    if (Number.isNaN(until) || until <= (config.nowMs ?? Date.now())) {
+      errors.push({ stage: 2, code: "SUBCARD_EXPIRED", message: `Sub-card valid_until ${String(subCardDoc.valid_until)} has passed` });
+      return { scope_clean: false, signer_card: signerCard, app_card_chain_valid: false, errors };
+    }
   }
 
   // Step 7: derive primary card content key
@@ -187,6 +214,17 @@ export async function verifyStage2(
   );
   if (!appSigValid) {
     errors.push({ stage: 2, code: "INVALID_APP_SIGNATURE", message: "App signature on sub-card document is invalid" });
+    return { scope_clean: false, signer_card: signerCard, app_card_chain_valid: false, errors };
+  }
+
+  // Step 14 (§7.2): the attestation level. T2 always; T1 only when configured; S1 is decided at step 16f.
+  const accepted: string[] = config.acceptedAttestationLevels ?? ["T2"];
+  if (subCardDoc.attestation_level !== "S1" && !accepted.includes(subCardDoc.attestation_level)) {
+    errors.push({
+      stage: 2,
+      code: "ATTESTATION_LEVEL_INSUFFICIENT",
+      message: `attestation_level "${String(subCardDoc.attestation_level)}" is not accepted (accepted: ${accepted.join(", ")})`,
+    });
     return { scope_clean: false, signer_card: signerCard, app_card_chain_valid: false, errors };
   }
 

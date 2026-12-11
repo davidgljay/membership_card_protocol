@@ -284,7 +284,8 @@ describe('discoverEligibleRooms against a real CardVerifier (no mocked verifier 
     resignCardDoc(holderDoc);
     const PRIMARY_CID = 'QmPrimary';
 
-    const subDoc = makeSubCardDoc(holder.publicKey, holder.secretKey, app.publicKey, app.secretKey, sub.publicKey);
+    // Stage 2 step 7: the signed message type must be a granted capability.
+    const subDoc = makeSubCardDoc(holder.publicKey, holder.secretKey, app.publicKey, app.secretKey, sub.publicKey, { capabilities: ['room-discovery-chain-walk'] });
     const SUB_CID = 'QmSub';
 
     const appDoc = makeCardDoc(app.publicKey, appCertRoot.secretKey, app.secretKey, press.secretKey, [

@@ -73,6 +73,7 @@ async def test_verifies_a_sub_card_signed_envelope_end_to_end():
     enc_app_doc = encrypt_for_card(app.public_key, json.dumps(app_card_doc).encode("utf-8"))
 
     payload = {
+        "type": "note",
         "message": "hello world",
         "protocol_version": "0.1",
         "timestamp": "2026-06-20T00:00:00Z",
@@ -213,7 +214,7 @@ async def test_rejects_sub_card_whose_app_card_does_not_chain_to_app_certificati
     enc_primary_doc = encrypt_for_card(holder.public_key, json.dumps(primary_doc).encode("utf-8"))
     enc_app_doc = encrypt_for_card(app.public_key, json.dumps(app_card_doc).encode("utf-8"))
 
-    payload = {"message": "hello", "protocol_version": "0.1", "timestamp": "2026-06-20T00:00:00Z"}
+    payload = {"type": "note", "message": "hello", "protocol_version": "0.1", "timestamp": "2026-06-20T00:00:00Z"}
     envelope = {
         "payload": payload,
         "signatures": [

@@ -53,7 +53,7 @@ describe("version routing — verifyEnvelope", () => {
   it("returns MISSING_PROTOCOL_VERSION error without throwing when protocol_version is absent", async () => {
     const kp = generateKeypair();
     // Construct payload without protocol_version — cast to bypass TS enforcement
-    const payload = { message: "test", timestamp: "2026-06-20T00:00:00Z" } as SignedMessageEnvelope["payload"];
+    const payload = { type: "note", message: "test", timestamp: "2026-06-20T00:00:00Z" } as SignedMessageEnvelope["payload"];
     const envelope: SignedMessageEnvelope = {
       payload,
       signatures: [{
@@ -70,7 +70,7 @@ describe("version routing — verifyEnvelope", () => {
 
   it("returns UNKNOWN_PROTOCOL_VERSION error without throwing when protocol_version is '99.0'", async () => {
     const kp = generateKeypair();
-    const payload = { message: "test", protocol_version: "99.0", timestamp: "2026-06-20T00:00:00Z" } as SignedMessageEnvelope["payload"];
+    const payload = { type: "note", message: "test", protocol_version: "99.0", timestamp: "2026-06-20T00:00:00Z" } as SignedMessageEnvelope["payload"];
     const envelope: SignedMessageEnvelope = {
       payload,
       signatures: [{

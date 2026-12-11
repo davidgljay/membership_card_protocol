@@ -51,6 +51,7 @@ async def test_verify_envelope_returns_one_result_per_signature_entry():
     sub1 = generate_keypair()
     sub2 = generate_keypair()
     payload = {
+        "type": "note",
         "message": "multi-sig",
         "protocol_version": "0.1",
         "timestamp": "2026-06-20T00:00:00Z",

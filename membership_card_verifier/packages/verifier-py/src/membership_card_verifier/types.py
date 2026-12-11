@@ -217,6 +217,11 @@ class VerifierConfig:
     # LOGIN_SERVICE_CERTIFICATION_ROOT_NOT_CONFIGURED.
     login_service_certification_root: Optional[str] = None
     trusted_roots: Optional[list[str]] = None
+    # Stage 2 step 14: the sub-card attestation levels accepted. Default ["T2"]; verifiers that accept
+    # wallet-signed messages list ["T1", "T2"] (D17). "S1" is decided by step 16f, not here.
+    accepted_attestation_levels: Optional[list[str]] = None
+    # Stage 7 (card_verifier.md §7.7): this verifier's own card address, for addressed_to_verifier.
+    verifier_card_address: Optional[str] = None
     revocation_freshness_window_seconds: Optional[int] = None
     reject_stale_revocation: Optional[bool] = None
     max_chain_depth: Optional[int] = None

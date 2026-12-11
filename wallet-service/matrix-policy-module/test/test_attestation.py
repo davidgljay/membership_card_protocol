@@ -100,7 +100,8 @@ def _build_attestation_fixture(
     PRIMARY_CID = "QmPrimary"
 
     sub_doc = make_sub_card_doc(
-        holder.public_key, holder.secret_key, app.public_key, app.secret_key, sub.public_key
+        holder.public_key, holder.secret_key, app.public_key, app.secret_key, sub.public_key,
+        {"capabilities": ["join-attestation"]},  # Stage 2 step 7: the signed message type is a granted capability
     )
     SUB_CID = "QmSub"
 

@@ -10,6 +10,7 @@ def b64url(data: bytes) -> str:
 
 def make_envelope(public_key: bytes, secret_key, message: str = "test") -> dict:
     payload = {
+        "type": "note",
         "message": message,
         "protocol_version": "0.1",
         "timestamp": "2026-06-20T00:00:00Z",

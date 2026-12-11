@@ -1,5 +1,7 @@
 import base64
 import json
+import time
+from datetime import datetime
 from dataclasses import dataclass, field
 from typing import Any, Literal, Optional
 
@@ -33,6 +35,13 @@ class Stage2Result:
     app_card_branch: Optional[Literal["login_service", "other"]] = None
     # The decrypted SubCardDocument, when the signer is a sub-card.
     sub_card_doc: Optional[dict[str, Any]] = None
+
+
+def _parse_iso_seconds(value: Any) -> Optional[float]:
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
 
 
 async def verify_stage2(
@@ -153,6 +162,27 @@ async def verify_stage2(
             app_card_chain_valid=False,
             errors=errors,
         )
+
+    # Step 7 (§7.2): the message type must be one of the sub-card's capabilities. None skips it:
+    # verify_card has no message, and the login path checks its own capability.
+    message_type = getattr(config, "message_type", None)
+    if message_type is not None:
+        caps = sub_card_doc.get("capabilities")
+        if not isinstance(caps, list) or message_type not in caps:
+            errors.append(
+                VerificationError(stage=2, code="CAPABILITY_NOT_GRANTED", message=f'Sub-card lacks the "{message_type}" capability')
+            )
+            return Stage2Result(scope_clean=False, signer_card=signer_card, app_card_chain_valid=False, errors=errors)
+
+    # Step 8 (§7.2): an expired sub-card signs nothing. Absent valid_until means no expiry.
+    valid_until = sub_card_doc.get("valid_until")
+    if valid_until is not None:
+        now_ms = getattr(config, "now_ms", None)
+        now = now_ms / 1000 if now_ms is not None else time.time()
+        until = _parse_iso_seconds(valid_until)
+        if until is None or until <= now:
+            errors.append(VerificationError(stage=2, code="SUBCARD_EXPIRED", message=f"Sub-card valid_until {valid_until} has passed"))
+            return Stage2Result(scope_clean=False, signer_card=signer_card, app_card_chain_valid=False, errors=errors)
 
     # Step 7: derive primary card content key
     primary_content_key = hkdf_sha3_256(holder_pubkey_bytes, "card-content-v1")
@@ -311,6 +341,19 @@ async def verify_stage2(
             app_card_chain_valid=False,
             errors=errors,
         )
+
+    # Step 14 (§7.2): the attestation level. T2 always; T1 only when configured; S1 is decided at step 16f.
+    accepted = getattr(config, "accepted_attestation_levels", None) or ["T2"]
+    level = sub_card_doc.get("attestation_level")
+    if level != "S1" and level not in accepted:
+        errors.append(
+            VerificationError(
+                stage=2,
+                code="ATTESTATION_LEVEL_INSUFFICIENT",
+                message=f'attestation_level "{level}" is not accepted (accepted: {", ".join(accepted)})',
+            )
+        )
+        return Stage2Result(scope_clean=False, signer_card=signer_card, app_card_chain_valid=False, errors=errors)
 
     # Step 14: [Planned] sub-card limitations enforcement
     # TODO: Check that the message payload conforms to all limitations in subCardDoc.limitations

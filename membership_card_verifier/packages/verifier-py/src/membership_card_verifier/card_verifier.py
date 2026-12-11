@@ -98,6 +98,8 @@ class CardVerifier:
                 else _DEFAULTS.max_chain_depth
             ),
             registry_endpoint=config.registry_endpoint,
+            accepted_attestation_levels=config.accepted_attestation_levels,
+            verifier_card_address=config.verifier_card_address,
             fetch_annotations=(
                 config.fetch_annotations
                 if config.fetch_annotations is not None
@@ -116,7 +118,9 @@ class CardVerifier:
             conditions=config.conditions,
         )
 
-    async def verify_envelope(self, envelope: dict[str, Any]) -> EnvelopeVerificationResult:
+    async def verify_envelope(
+        self, envelope: dict[str, Any], verifier_card_address: Optional[str] = None
+    ) -> EnvelopeVerificationResult:
         verified_at = _now_iso()
         payload = envelope["payload"]
 
@@ -174,6 +178,19 @@ class CardVerifier:
         signatures = []
         for entry in envelope["signatures"]:
             signatures.append(await self._verify_signature_entry(entry, payload, payload["timestamp"]))
+
+        # Stage 7 (§7.7): is this verifier's card in the payload's recipient set?
+        me = verifier_card_address or self.config.verifier_card_address
+        recipients = payload.get("recipients")
+
+        def norm(a: str) -> str:
+            return a.lower().removeprefix("0x")
+
+        addressed = bool(me) and isinstance(recipients, list) and any(
+            isinstance(r, str) and norm(r) == norm(me or "") for r in recipients
+        )
+        for sig in signatures:
+            sig.addressed_to_verifier = addressed
 
         return EnvelopeVerificationResult(
             envelope_id=envelope_id,
@@ -375,6 +392,10 @@ class CardVerifier:
                 app_certification_root=self.config.app_certification_root,
                 login_service_certification_root=self.config.login_service_certification_root,
                 max_chain_depth=self.config.max_chain_depth,
+                accepted_attestation_levels=self.config.accepted_attestation_levels,
+                # Stage 2 step 7's message type: a messaging-protocol payload's `type`, else the
+                # generic signed document's `message`.
+                message_type=payload["type"] if isinstance(payload.get("type"), str) else str(payload.get("message")),
             ),
         )
         errors.extend(stage2.errors)

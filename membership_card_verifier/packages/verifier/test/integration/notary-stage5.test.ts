@@ -33,7 +33,7 @@ function world(primaryExtra: Record<string, unknown>, notary?: VerifierConfig["n
     getEasAnnotations: vi.fn().mockResolvedValue([]),
   };
   const ipfs: IpfsProvider = { fetch: vi.fn().mockImplementation(async (c: string) => { const d = docs[c]; if (!d) throw new Error(`no ${c}`); return d; }) };
-  const payload = { message: "m", protocol_version: "0.1", timestamp: "2026-06-20T00:00:00Z" };
+  const payload = { type: "note", message: "m", protocol_version: "0.1", timestamp: "2026-06-20T00:00:00Z" };
   const envelope: SignedMessageEnvelope = { payload, signatures: [{ public_key: b64(sub.publicKey), signature: Buffer.from(ml_dsa44.sign(canonicalize(payload), sub.secretKey)).toString("base64url") }] };
   const verifier = new CardVerifier({ rpc, ipfs, trustedRoots: [root.address], appCertificationRoot: appRoot.address, loginServiceCertificationRoot: "5e".repeat(32), ...(notary ? { notary } : {}) });
   return { verifier, envelope, holder };

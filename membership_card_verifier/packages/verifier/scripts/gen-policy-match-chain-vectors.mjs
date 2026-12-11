@@ -173,7 +173,7 @@ function buildProviders(dataset) {
   return { rpc, ipfs };
 }
 
-const payload = { message: "interop vector fixture", protocol_version: "0.1", timestamp: "2026-06-20T00:00:00Z" };
+const payload = { type: "note", message: "interop vector fixture", protocol_version: "0.1", timestamp: "2026-06-20T00:00:00Z" };
 const sig = ml_dsa44.sign(canonicalize(payload), sub.secretKey);
 const envelope = {
   payload,

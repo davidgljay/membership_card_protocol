@@ -10,14 +10,14 @@ from membership_card_verifier.types import CardEntry, SubCardEntry
 from tests.fixtures import TEST_PRESS_AUTH, _b64url_encode, encrypt_for_card, generate_keypair, make_card_doc, make_sub_card_doc, resign_card_doc
 
 
-def scenario(self_scoped: bool, attestation: str = "T2", tamper: Optional[str] = None):
+def scenario(self_scoped: bool, attestation: str = "T2", tamper: Optional[str] = None, sub_overrides: Optional[dict] = None):
     """root ← branch ← app card; a primary card; a sub-card of the primary
     certified by the app card. When self_scoped, the app card IS the primary."""
     root, branch, app, sub, press = (generate_keypair() for _ in range(5))
     holder = app if self_scoped else generate_keypair()
     b64 = lambda k: _b64url_encode(k.public_key)  # noqa: E731
 
-    sub_doc = make_sub_card_doc(holder.public_key, holder.secret_key, app.public_key, app.secret_key, sub.public_key, {"attestation_level": attestation})
+    sub_doc = make_sub_card_doc(holder.public_key, holder.secret_key, app.public_key, app.secret_key, sub.public_key, {"attestation_level": attestation, **(sub_overrides or {})})
     app_doc = make_card_doc(app.public_key, branch.secret_key, app.secret_key, press.secret_key, [b64(branch)])
     branch_doc = make_card_doc(branch.public_key, root.secret_key, branch.secret_key, press.secret_key, [b64(root)])
     primary_doc = app_doc if self_scoped else make_card_doc(holder.public_key, root.secret_key, holder.secret_key, press.secret_key)

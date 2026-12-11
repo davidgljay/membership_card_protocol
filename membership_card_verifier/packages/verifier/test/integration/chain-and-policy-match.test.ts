@@ -75,7 +75,7 @@ function buildScenario(
   const encParentDoc = encryptForCard(parent.publicKey, new TextEncoder().encode(JSON.stringify(parentDoc)));
   const encAppDoc = encryptForCard(app.publicKey, new TextEncoder().encode(JSON.stringify(appCardDoc)));
 
-  const payload = { message: "hello world", protocol_version: "0.1", timestamp: "2026-06-20T00:00:00Z" };
+  const payload = { type: "note", message: "hello world", protocol_version: "0.1", timestamp: "2026-06-20T00:00:00Z" };
   const sig = ml_dsa44.sign(canonicalize(payload), sub.secretKey);
   const envelope: SignedMessageEnvelope = {
     payload,
@@ -474,7 +474,7 @@ describe("policy_match", () => {
     const encParentDoc = encryptForCard(parent.publicKey, new TextEncoder().encode(JSON.stringify(parentDoc)));
     const encAppDoc = encryptForCard(app.publicKey, new TextEncoder().encode(JSON.stringify(appCardDoc)));
 
-    const payload = { message: "hello world", protocol_version: "0.1", timestamp: "2026-06-20T00:00:00Z" };
+    const payload = { type: "note", message: "hello world", protocol_version: "0.1", timestamp: "2026-06-20T00:00:00Z" };
     const sig = ml_dsa44.sign(canonicalize(payload), sub.secretKey);
     const envelope: SignedMessageEnvelope = {
       payload,
