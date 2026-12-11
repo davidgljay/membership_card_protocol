@@ -17,7 +17,7 @@ But people often want to share a little more. Members want to see each other's n
 **Card metadata** is a small set of holder-supplied fields — name, profile photo, unit number, phone number, and so on — that travel *alongside* a card when it is used, and that can be stripped away at every point of use:
 
 - The **card** stays PII-free. It is issued, signed, stored on IPFS, and registered on-chain exactly as today.
-- The **metadata** is entered by the holder when they set up the card (optionally prompted by an admin's request), stored **only on the holder's device** as a set of per-card defaults, and **never** written to the chain, to IPFS, to the press, or to any issuance record.
+- The **metadata** is entered by the holder when they set up the card (optionally prompted by an admin's request), stored on the holder's devices as a set of per-card defaults (with an end-to-end encrypted backup alongside the keyring), and **never** written to the chain, to IPFS, to the press, or to any issuance record.
 - When the holder **sends a message** or **logs in** with the card, the wallet attaches the metadata as a separate, detachable attachment. The holder sees which fields will be shared and can uncheck any of them for that particular use.
 
 The card proves membership. The metadata is the holder's own, self-described introduction, offered with the card and never part of it.
@@ -32,7 +32,7 @@ The protocol already lets a policy put fields on a card (`card_protocol_spec.md`
 |---|---|---|
 | Who supplies the value | Issuer (offerer), validated by press against `field_definitions` | Holder |
 | Who signs it | Issuer, holder, and press (three signatures) | Holder only, per use |
-| Where it lives | IPFS (content-encrypted), pointer on Arbitrum One | Holder's device only |
+| Where it lives | IPFS (content-encrypted), pointer on Arbitrum One | Holder's devices, plus an E2E-encrypted backup with the keyring |
 | Who can read it | Anyone holding the card's public key | Only the recipients of a specific message or login |
 | Can it be withheld per use? | No — the card is presented whole | Yes — per field, per message, per login |
 | Can it be changed? | Only via a policy-authorized update (§5) | Any time, by the holder, on their device |
@@ -127,7 +127,7 @@ For each card it holds, the wallet keeps a **metadata profile** on the holder's 
 
 - The profile MUST be stored encrypted at rest using the device's platform keystore.
 - The profile MUST NOT be written to IPFS, to the Arbitrum One registry, to any `CardDocument` or `PolicyCardDocument`, to the press, to a `PressIssuanceRecord`, or to the SCIP.
-- The profile MUST NOT be sent to the wallet service in readable form. Whether an encrypted copy may be included in wallet backup, and how it syncs across a holder's devices, is open — **[OQ-8]**.
+- **Backup and sync** (decided in **[OQ-8]**). Profiles are backed up and synced with the keyring (`card_protocol_spec.md` §3, `process_specs/wallet_backup_and_recovery.md`). They're encrypted under the same protection as the keyring, so the wallet service stores and replicates them but can never read them. A recovered wallet, or a holder's second device, gets the same profiles and defaults as the first. The profile MUST NOT be sent to the wallet service, or anywhere else, in readable form.
 - Profiles are **per card**. A wallet MAY offer to prefill a new card's profile from another card's, but MUST make that an explicit holder choice and MUST NOT share or sync values across cards automatically. Reusing the same phone number on two cards lets recipients link them; the wallet SHOULD say so when the holder copies a linkable field (`phone`, `email`, `photo`).
 - The holder can edit or delete any field at any time. Editing changes what future uses carry; it does not change what earlier recipients received.
 
@@ -319,7 +319,7 @@ A `ForwardPackage` (`protocol-objects.md §5.1`) MUST NOT carry the `metadata` a
 - **[OQ-5] Where offer-level requests live. — Resolved 2026-12-11:** nowhere. Requests are declared only on the policy card. Rejected: requests inside the signed offer, which would become a permanent field on the issued card, and requests in the delivery wrapper, which the issuer's signature wouldn't cover. Per-offer requests can be revisited if a real need appears.
 - **[OQ-6] When to attach.** Should the protocol specify when attachments are sent (first contact, login, on change), or leave it to wallets and just define the object and the rules for stripping and forwarding?
 - **[OQ-7] Photo format and size.** Inline base64url in an E2E envelope keeps photos off IPFS, but it makes envelopes larger. Proposal: JPEG or WebP, at most 256×256, at most 48 KB before encoding. Alternative: an encrypted blob on the wallet service, with a one-time key in the attachment.
-- **[OQ-8] Backup and multi-device.** David's description has metadata stored on the phone. Should it be included, encrypted under the keyring, in wallet backup and recovery (`process_specs/wallet_backup_and_recovery.md`), so it survives a lost phone and appears on a holder's other devices? Or stay strictly on one device, so a recovered wallet starts with empty profiles?
+- **[OQ-8] Backup and multi-device. — Resolved 2026-12-11:** profiles go in an encrypted backup alongside the keyring and sync to the holder's devices (§2). The wallet service can't read them. Rejected: one device only, and a per-card opt-in.
 - **[OQ-9] Audience predicate vocabulary.** The existing leaf predicates (`issued_under_template`, `chain_includes`) can express "only my building", as in the §4 example. But `issued_under_template` matches a `policy_id` snapshot CID, so a building that amends its policy would silently drop new members out of the audience. Is `chain_includes` on the building's policy pointer the right default, or does this need a pointer-based `issued_under_policy` leaf?
 - **[OQ-10] Who counts as "admin". — Resolved 2026-12-11 by OQ-5:** only the policy's holder, through `metadata_requests` on the policy card. Issuers of individual offers can't make requests. Requested values still go to the card's issuer when the request's `recipients` include `issuer`.
 
@@ -340,4 +340,5 @@ Once the open questions above are settled, these documents need matching changes
 | `process_specs/card_offering_and_acceptance.md`, `open_offer_*` | Metadata request display and post-issuance delivery |
 | `process_specs/card_signing.md`, `card_validation.md` | Attachment signing and verification steps |
 | `object_specs/wallet.md` | On-device metadata profile store |
+| `card_protocol_spec.md` §3, `process_specs/wallet_backup_and_recovery.md` | Metadata profiles included in the encrypted keyring backup and device sync |
 | `plans/card-login-strategic-plan.md` | Metadata as a DCQL claims query |
