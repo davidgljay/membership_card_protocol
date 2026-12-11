@@ -23,7 +23,9 @@ import {
   generateKeypair,
   makeCardDoc,
   makeSubCardDoc,
+  resignCardDoc,
   sign,
+  TEST_PRESS_AUTH,
 } from '../../../../../membership_card_verifier/packages/verifier/test/fixtures.js';
 
 const CARD_SECRET_KEY = mlDsa44GenerateKeypair().secretKey;
@@ -232,6 +234,7 @@ describe('discoverRooms against a real CardVerifier (no mocked verifier methods)
     ]);
     (parentDoc as Record<string, unknown>)['policy_id'] = policyId;
     (parentDoc as Record<string, unknown>)['status'] = status;
+    resignCardDoc(parentDoc); // D24: the edited document still reads as issued
     const PARENT_CID = 'QmParent';
 
     const holderDoc = makeCardDoc(holder.publicKey, parent.secretKey, holder.secretKey, press.secretKey, [
@@ -240,6 +243,7 @@ describe('discoverRooms against a real CardVerifier (no mocked verifier methods)
     (holderDoc as Record<string, unknown>)['policy_id'] = policyId;
     (holderDoc as Record<string, unknown>)['status'] = status;
     (holderDoc as Record<string, unknown>)['active_subcards'] = [Buffer.from(sub.publicKey).toString('base64url')];
+    resignCardDoc(holderDoc);
     const PRIMARY_CID = 'QmPrimary';
 
     const subDoc = makeSubCardDoc(holder.publicKey, holder.secretKey, app.publicKey, app.secretKey, sub.publicKey);
@@ -279,7 +283,7 @@ describe('discoverRooms against a real CardVerifier (no mocked verifier methods)
       async getPressAuthorization() {
         return {
           press_public_key: Buffer.from(press.publicKey).toString('hex'),
-          mldsa44_key_hash: '0x',
+          mldsa44_key_hash: TEST_PRESS_AUTH.mldsa44_key_hash,
           active: true,
           authorized_at: '2026-01-01T00:00:00Z',
           revoked_at: null,

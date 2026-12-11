@@ -23,6 +23,8 @@ sys.path.insert(0, str(_VERIFIER_PY_ROOT))
 
 from membership_card_verifier import CardVerifier, VerifierConfig  # noqa: E402
 from tests.fixtures import (  # noqa: E402
+    TEST_PRESS_AUTH,
+    resign_card_doc,
     encrypt_for_card,
     generate_keypair,
     make_card_doc,
@@ -94,6 +96,7 @@ def _build_attestation_fixture(
     holder_doc["policy_id"] = "QmRoomPolicy"
     holder_doc["status"] = "active"
     holder_doc["active_subcards"] = [b64url(sub.public_key)]
+    resign_card_doc(holder_doc)  # D24: the fields are part of the signed card
     PRIMARY_CID = "QmPrimary"
 
     sub_doc = make_sub_card_doc(
@@ -194,7 +197,7 @@ def _press_entry(press):
     async def _get(*args, **kwargs):
         return PressAuthEntry(
             press_public_key=press.public_key.hex(),
-            mldsa44_key_hash="0x",
+            mldsa44_key_hash=TEST_PRESS_AUTH.mldsa44_key_hash,
             active=True,
             authorized_at="2026-01-01T00:00:00Z",
             revoked_at=None,
