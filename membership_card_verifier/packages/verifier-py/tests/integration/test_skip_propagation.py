@@ -68,18 +68,19 @@ async def test_stage3_depth_exceeded_skips_stages_4_5():
     )
     # Primary card has ancestry_pubkeys pointing to fake_ancestor (which points to itself —
     # causes depth exceeded in stage 3)
+    # The sub-card is in active_subcards so Stage 2 passes; the documents are
+    # signed by their issuers (D24) so the walk reaches the depth check.
     primary_doc = make_card_doc(
         holder.public_key,
-        issuer.secret_key,
+        fake_ancestor.secret_key,
         holder.secret_key,
         press.secret_key,
         [b64url(fake_ancestor.public_key)],
+        {"active_subcards": [b64url(sub.public_key)]},
     )
-    # Add sub-card to active_subcards so Stage 2 passes
-    primary_doc["active_subcards"] = [b64url(sub.public_key)]
     ancestor_doc = make_card_doc(
         fake_ancestor.public_key,
-        issuer.secret_key,
+        fake_ancestor.secret_key,
         fake_ancestor.secret_key,
         press.secret_key,
         [b64url(fake_ancestor.public_key)],  # cycle

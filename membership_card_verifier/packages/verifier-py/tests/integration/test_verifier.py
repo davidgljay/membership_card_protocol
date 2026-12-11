@@ -7,7 +7,7 @@ from membership_card_verifier.card_verifier import CardVerifier
 from membership_card_verifier.errors import CardProtocolError
 from membership_card_verifier.types import CardEntry, SubCardEntry, VerifierConfig
 
-from tests.fixtures import encrypt_for_card, generate_keypair, make_card_doc, make_sub_card_doc, sign
+from tests.fixtures import encrypt_for_card, generate_keypair, make_card_doc, make_sub_card_doc, resign_card_doc, sign
 from tests.integration._helpers import b64url, make_envelope, mock_ipfs, mock_rpc
 
 DUMMY_APP_CERT_ROOT = "0x" + "e" * 64
@@ -136,6 +136,7 @@ async def test_sub_card_signature_on_unconfigured_verifier_hard_rejects():
     )
     primary_doc = make_card_doc(holder.public_key, press.secret_key, holder.secret_key, press.secret_key)
     primary_doc["active_subcards"] = [b64url(sub.public_key)]
+    resign_card_doc(primary_doc)
     app_card_doc = make_card_doc(
         app.public_key,
         app_cert_root.secret_key,
@@ -231,6 +232,7 @@ async def test_verify_card_with_correct_pubkey_populates_real_chain():
         [b64url(root.public_key)],
     )
     parent_doc["policy_id"] = POLICY_CID
+    resign_card_doc(parent_doc)
     PARENT_CID = "QmParent"
 
     primary_doc = make_card_doc(
@@ -242,6 +244,7 @@ async def test_verify_card_with_correct_pubkey_populates_real_chain():
     )
     primary_doc["policy_id"] = POLICY_CID
     primary_doc["active_subcards"] = [b64url(sub.public_key)]
+    resign_card_doc(primary_doc)
     PRIMARY_CID = "QmPrimary"
 
     sub_doc = make_sub_card_doc(

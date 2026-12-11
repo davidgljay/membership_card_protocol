@@ -5,14 +5,14 @@ from unittest.mock import AsyncMock
 
 from membership_card_verifier.stages.stage3 import verify_stage3
 from membership_card_verifier.types import CardEntry
-from tests.fixtures import encrypt_for_card, generate_keypair, make_card_doc
+from tests.fixtures import TEST_PRESS_AUTH, encrypt_for_card, generate_keypair, make_card_doc
 
 
 def mock_rpc(**overrides) -> AsyncMock:
     rpc = AsyncMock()
     rpc.get_card_entry.return_value = None
     rpc.is_policy_authorizer.return_value = False
-    rpc.get_press_authorization.return_value = None
+    rpc.get_press_authorization.return_value = TEST_PRESS_AUTH
     rpc.get_sub_card_entry.return_value = None
     rpc.get_card_event_log.return_value = []
     rpc.get_eas_annotations.return_value = []
@@ -230,7 +230,7 @@ async def test_depth_exceeded_returns_chain_reaches_trusted_root_false_with_chai
         json.dumps(
             make_card_doc(
                 fake_ancestor.public_key,
-                issuer.secret_key,
+                fake_ancestor.secret_key,  # its own issuer: the loop must be signed to reach the depth check
                 fake_ancestor.secret_key,
                 press.secret_key,
                 [base64.urlsafe_b64encode(fake_ancestor.public_key).decode("ascii").rstrip("=")],

@@ -1,10 +1,11 @@
 import base64
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Any
 
+from membership_card_verifier.card_signatures import check_card_signatures
 from membership_card_verifier.crypto import hkdf_sha3_256, keccak256
 from membership_card_verifier.errors import CardProtocolError
-from membership_card_verifier.head import decrypt_card_head
+from membership_card_verifier.head import merge_card_head, read_card_head
 from membership_card_verifier.types import ChainLink, IpfsProvider, RpcProvider, VerificationError
 
 
@@ -31,7 +32,7 @@ async def verify_stage3(
     rpc: RpcProvider,
     ipfs: IpfsProvider,
     config: Any,
-    start_card_pubkey: Optional[bytes] = None,
+    start_card_pubkey: bytes | None = None,
 ) -> Stage3Result:
     trusted_roots = config.trusted_roots if config.trusted_roots is not None else []
     max_depth = config.max_chain_depth if config.max_chain_depth is not None else 64
@@ -44,6 +45,35 @@ async def verify_stage3(
             card_content=start_card_doc,
         )
     ]
+
+    def fail() -> Stage3Result:
+        return Stage3Result(
+            chain_reaches_trusted_root=False,
+            chain_card_addresses=chain_addresses,
+            chain=chain,
+            errors=errors,
+        )
+
+    # D24 (§7.3 step 3d): the start card's own signatures. Without its public key
+    # (verify_card's address-only path) nothing about it can be decrypted, so
+    # there is nothing to check.
+    if start_card_pubkey:
+        start_entry = await rpc.get_card_entry(start_card_address)
+        if not start_entry or not start_entry.exists:
+            errors.append(VerificationError(stage=3, code="CARD_NOT_FOUND", message=f"Card not found: {start_card_address}"))
+            return fail()
+        try:
+            start_parts = await read_card_head(
+                start_entry.log_head_cid, hkdf_sha3_256(start_card_pubkey, "card-content-v1"), ipfs
+            )
+        except Exception as e:
+            code = e.code if isinstance(e, CardProtocolError) else "DECRYPTION_FAILED"
+            errors.append(VerificationError(stage=3, code=code, message=str(e)))
+            return fail()
+        sig_error = await check_card_signatures(start_card_address, start_parts, start_entry, rpc)
+        if sig_error:
+            errors.append(sig_error)
+            return fail()
 
     current_doc = start_card_doc
     current_address = start_card_address
@@ -94,7 +124,7 @@ async def verify_stage3(
             if root_entry and root_entry.exists:
                 root_key = hkdf_sha3_256(next_pubkey_bytes, "card-content-v1")
                 try:
-                    root_doc = await decrypt_card_head(root_entry.log_head_cid, root_key, ipfs)
+                    root_parts = await read_card_head(root_entry.log_head_cid, root_key, ipfs)
                 except Exception as e:
                     code = e.code if isinstance(e, CardProtocolError) else "DECRYPTION_FAILED"
                     errors.append(
@@ -106,6 +136,11 @@ async def verify_stage3(
                         chain=chain,
                         errors=errors,
                     )
+                sig_error = await check_card_signatures(next_address, root_parts, root_entry, rpc)
+                if sig_error:
+                    errors.append(sig_error)
+                    return fail()
+                root_doc = merge_card_head(root_parts)
                 chain.append(
                     ChainLink(card_address=next_address, public_key=next_pubkey_b64, card_content=root_doc)
                 )
@@ -134,7 +169,7 @@ async def verify_stage3(
 
         content_key = hkdf_sha3_256(next_pubkey_bytes, "card-content-v1")
         try:
-            ancestor_doc = await decrypt_card_head(card_entry.log_head_cid, content_key, ipfs)
+            ancestor_parts = await read_card_head(card_entry.log_head_cid, content_key, ipfs)
         except CardProtocolError as e:
             errors.append(
                 VerificationError(
@@ -163,6 +198,12 @@ async def verify_stage3(
                 chain=chain,
                 errors=errors,
             )
+
+        sig_error = await check_card_signatures(next_address, ancestor_parts, card_entry, rpc)
+        if sig_error:
+            errors.append(sig_error)
+            return fail()
+        ancestor_doc = merge_card_head(ancestor_parts)
 
         # G1 (protocol-fixes.md): the start card's `ancestry_pubkeys` lists the
         # whole chain, so every entry past this hop must agree with this

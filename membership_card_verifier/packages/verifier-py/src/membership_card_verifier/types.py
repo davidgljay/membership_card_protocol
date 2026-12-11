@@ -103,6 +103,9 @@ class CardChainEvent:
     """
     cid: str
     timestamp: str  # ISO 8601 — on-chain block timestamp
+    # The press that wrote this event's object (CardRegistered / LogUpdated
+    # `press_address`). Optional: older providers don't report it.
+    press_address: Optional[str] = None
 
 
 @dataclass

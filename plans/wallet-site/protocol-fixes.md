@@ -21,7 +21,7 @@ Spec changes wait for David's approval of a change summary (Checkpoint B). Contr
   - (b) keep its storage contract and apply the W8 logic upgrade, plus governance bootstrap, onto it.
 - Either way, the strategic plan's "where things stand" and rationale 5 need correcting.
 
-**G-SIG: the verifier never checks the signatures on card documents.** *Status 2026-12-11: FIXED in TypeScript (`src/cardSignatures.ts`, Stage 3 on the start card, each ancestor and a registered root), after the spec change D24 (`spec-change-card-signatures.md`: `press_pubkey` in the document, §1.0a/§1.0b of protocol-objects.md). The press now writes `press_pubkey` and spec-shaped open-offer cards. Python port in progress. Notary-side reads are out of scope for now (G12).*
+**G-SIG: the verifier never checks the signatures on card documents.** *Status 2026-12-11: FIXED in TypeScript (`src/cardSignatures.ts`, Stage 3 on the start card, each ancestor and a registered root), after the spec change D24 (`spec-change-card-signatures.md`: `press_pubkey` in the document, §1.0a/§1.0b of protocol-objects.md). The press now writes `press_pubkey` and spec-shaped open-offer cards. Python port done (`card_signatures.py`). Shared TS→Python vectors PMC-07 (forged ancestor) and PMC-08 (unregistered press key) in `verifier-py/vectors/policy_match_chain_vectors.json`. Notary-side reads are out of scope for now (G12); Stage 2's certification chains are G15.*
 - **What it does check:** Stage 1 (envelope) and Stage 2 (sub-card holder and app signatures) verify ML-DSA-44 signatures.
 - **What it doesn't check:**
   - the card document's `issuer_signature` or `press_signature`;

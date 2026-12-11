@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock
 from membership_card_verifier.card_verifier import CardVerifier
 from membership_card_verifier.types import CardEntry, PressAuthEntry, SubCardEntry, VerifierConfig
 
-from tests.fixtures import encrypt_for_card, generate_keypair, make_card_doc, make_sub_card_doc, sign
+from tests.fixtures import TEST_PRESS_AUTH, encrypt_for_card, generate_keypair, make_card_doc, make_sub_card_doc, resign_card_doc, sign
 from tests.integration._helpers import b64url, mock_ipfs, mock_rpc
 
 
@@ -38,6 +38,7 @@ async def test_verifies_a_sub_card_signed_envelope_end_to_end():
         [b64url(root.public_key)],
     )
     parent_doc["policy_id"] = POLICY_CID
+    resign_card_doc(parent_doc)
     PARENT_CID = "QmParent"
 
     primary_doc = make_card_doc(
@@ -49,6 +50,7 @@ async def test_verifies_a_sub_card_signed_envelope_end_to_end():
     )
     primary_doc["policy_id"] = POLICY_CID
     primary_doc["active_subcards"] = [b64url(sub.public_key)]
+    resign_card_doc(primary_doc)
     PRIMARY_CID = "QmPrimary"
 
     sub_doc = make_sub_card_doc(
@@ -93,7 +95,7 @@ async def test_verifies_a_sub_card_signed_envelope_end_to_end():
 
     press_entry = PressAuthEntry(
         press_public_key=press.public_key.hex(),
-        mldsa44_key_hash="0x",
+        mldsa44_key_hash=TEST_PRESS_AUTH.mldsa44_key_hash,
         active=True,
         authorized_at="2026-01-01T00:00:00Z",
         revoked_at=None,
@@ -193,6 +195,7 @@ async def test_rejects_sub_card_whose_app_card_does_not_chain_to_app_certificati
     )
     primary_doc["policy_id"] = POLICY_CID
     primary_doc["active_subcards"] = [b64url(sub.public_key)]
+    resign_card_doc(primary_doc)
     PRIMARY_CID = "QmPrimary"
 
     sub_doc = make_sub_card_doc(

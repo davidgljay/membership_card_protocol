@@ -166,6 +166,11 @@ async def test_policy_match_and_chain_match_ts_output(case: dict) -> None:
     assert result.policy_match == _policy_match_to_comparable(expected["envelope_policy_match"])
     assert result.signatures[0].policy_match == _policy_match_to_comparable(expected["signature_policy_match"])
     assert _chain_to_comparable(result.signatures[0].chain) == expected["chain"]
+    # D24 cases (PMC-07, PMC-08) also pin the chain verdict and the error codes.
+    if "chain_reaches_trusted_root" in expected:
+        assert result.signatures[0].chain_reaches_trusted_root == expected["chain_reaches_trusted_root"]
+    if "error_codes" in expected:
+        assert [e.code for e in result.signatures[0].errors] == expected["error_codes"]
 
 
 async def test_policy_match_envelope_level_or_matches_ts_output() -> None:

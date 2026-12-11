@@ -1,7 +1,7 @@
 import base64
 from unittest.mock import AsyncMock
 
-from tests.fixtures import sign
+from tests.fixtures import TEST_PRESS_AUTH, sign
 
 
 def b64url(data: bytes) -> str:
@@ -25,7 +25,7 @@ def mock_rpc(**overrides) -> AsyncMock:
     rpc = AsyncMock()
     rpc.get_card_entry.return_value = None
     rpc.is_policy_authorizer.return_value = False
-    rpc.get_press_authorization.return_value = None
+    rpc.get_press_authorization.return_value = TEST_PRESS_AUTH
     rpc.get_sub_card_entry.return_value = None
     rpc.get_card_event_log.return_value = []
     rpc.get_eas_annotations.return_value = []

@@ -60,26 +60,21 @@ function encryptForCard(pubkey, plaintext) {
   return Buffer.concat([nonce, ciphertext, tag]);
 }
 
-function makeCardDoc(recipientPubkey, issuerSk, holderSk, pressSk, ancestryPubkeys, extra = {}) {
-  const recipientPubkeyB64 = b64url(recipientPubkey);
-  const { publicKey: issuerPub } = ml_dsa44.keygen(new Uint8Array(32).fill(0xaa));
-  const { publicKey: pressPub } = ml_dsa44.keygen(new Uint8Array(32).fill(0xbb));
-
+// A spec-shaped targeted CardDocument (protocol-objects.md §1, §1.0a; D24): the
+// issuer signs the offer, the holder countersigns, and `press` signs last over
+// the document including its `press_pubkey`. `extra` is part of the signed offer.
+function makeCardDoc(recipientPubkey, issuerSk, holderSk, ancestryPubkeys, extra = {}) {
   const offer = {
     policy_id: "QmInteropPolicyCID",
-    issuer_card: keccak256(new Uint8Array(issuerPub)),
-    press_card: keccak256(new Uint8Array(pressPub)),
-    protocol_version: "0.1",
+    issuer_card: keccak256(new Uint8Array(Buffer.from(ancestryPubkeys[0], "base64url"))),
+    press_card: "QmInteropPressCardCID",
     issued_at: "2026-06-20T00:00:00Z",
     ancestry_pubkeys: ancestryPubkeys,
     ...extra,
   };
-  const issuerSig = sign(issuerSk, offer);
-  const holderSigInput = { ...offer, issuer_signature: issuerSig, recipient_pubkey: recipientPubkeyB64 };
-  const holderSig = sign(holderSk, holderSigInput);
-  const pressSigInput = { ...holderSigInput, holder_signature: holderSig };
-  const pressSig = sign(pressSk, pressSigInput);
-  return { ...pressSigInput, press_signature: pressSig, issuer_signature: issuerSig, holder_signature: holderSig };
+  const countersigned = { ...offer, issuer_signature: sign(issuerSk, offer), recipient_pubkey: b64url(recipientPubkey) };
+  const pressed = { ...countersigned, holder_signature: sign(holderSk, countersigned), protocol_version: "0.1", press_pubkey: b64url(press.publicKey) };
+  return { ...pressed, press_signature: sign(press.secretKey, pressed) };
 }
 
 function makeSubCardDoc(holderPubkey, holderSk, appPubkey, appSk, recipientPubkey) {
@@ -101,14 +96,13 @@ function makeSubCardDoc(holderPubkey, holderSk, appPubkey, appSk, recipientPubke
 
 // --- Build the chain: root (trusted) <- parent <- holder (primary) <- sub (signer) ---
 const POLICY_CID = "QmInteropPolicyCID";
-const parentDoc = makeCardDoc(parent.publicKey, root.secretKey, parent.secretKey, press.secretKey, [b64url(root.publicKey)]);
-const primaryDoc = {
-  ...makeCardDoc(holder.publicKey, parent.secretKey, holder.secretKey, press.secretKey, [b64url(parent.publicKey)]),
+const parentDoc = makeCardDoc(parent.publicKey, root.secretKey, parent.secretKey, [b64url(root.publicKey)]);
+const primaryDoc = makeCardDoc(holder.publicKey, parent.secretKey, holder.secretKey, [b64url(parent.publicKey)], {
   active_subcards: [b64url(sub.publicKey)],
   user_type: "admin",
-};
+});
 const subDoc = makeSubCardDoc(holder.publicKey, holder.secretKey, app.publicKey, app.secretKey, sub.publicKey);
-const appCardDoc = makeCardDoc(app.publicKey, appCertRoot.secretKey, app.secretKey, press.secretKey, [b64url(appCertRoot.publicKey)]);
+const appCardDoc = makeCardDoc(app.publicKey, appCertRoot.secretKey, app.secretKey, [b64url(appCertRoot.publicKey)]);
 
 const PARENT_CID = "QmParentCID";
 const PRIMARY_CID = "QmPrimaryCID";
@@ -133,7 +127,7 @@ const providerDataset = {
     // keyed "<policy_address>|<press_address>" — both card entries above share one policy_address
     ["0x" + "f".repeat(64) + "|" + press.address]: {
       press_public_key: Buffer.from(press.publicKey).toString("hex"),
-      mldsa44_key_hash: "0x00",
+      mldsa44_key_hash: "0x" + keccak256(press.publicKey), // D24: the press key the documents carry
       active: true,
       authorized_at: "2026-01-01T00:00:00Z",
       revoked_at: null,
@@ -191,13 +185,12 @@ const holder2 = keypair(0x13);
 const sub2 = keypair(0x14);
 const app2 = keypair(0x15);
 
-const primaryDoc2 = {
-  ...makeCardDoc(holder2.publicKey, parent.secretKey, holder2.secretKey, press.secretKey, [b64url(parent.publicKey)]),
+const primaryDoc2 = makeCardDoc(holder2.publicKey, parent.secretKey, holder2.secretKey, [b64url(parent.publicKey)], {
   active_subcards: [b64url(sub2.publicKey)],
   user_type: "member", // deliberately non-matching, so only the first signer satisfies conditions
-};
+});
 const subDoc2 = makeSubCardDoc(holder2.publicKey, holder2.secretKey, app2.publicKey, app2.secretKey, sub2.publicKey);
-const appCardDoc2 = makeCardDoc(app2.publicKey, appCertRoot.secretKey, app2.secretKey, press.secretKey, [b64url(appCertRoot.publicKey)]);
+const appCardDoc2 = makeCardDoc(app2.publicKey, appCertRoot.secretKey, app2.secretKey, [b64url(appCertRoot.publicKey)]);
 
 const PRIMARY2_CID = "QmPrimary2CID";
 const SUB2_CID = "QmSub2CID";
@@ -311,17 +304,17 @@ await buildCase("PMC-04", "no conditions supplied -> null, chain still returned"
 
 // --- PMC-06: chain with one link matching different policy_id, second matching target but failing field_match ---
 {
-  const altParentDoc = makeCardDoc(parent.publicKey, root.secretKey, parent.secretKey, press.secretKey, [b64url(root.publicKey)]);
   // Parent has target POLICY_CID but fails field_match
-  altParentDoc.policy_id = POLICY_CID;
-  altParentDoc.user_type = "member"; // doesn't match the field_match condition
+  const altParentDoc = makeCardDoc(parent.publicKey, root.secretKey, parent.secretKey, [b64url(root.publicKey)], {
+    policy_id: POLICY_CID,
+    user_type: "member", // doesn't match the field_match condition
+  });
 
-  const altPrimaryDoc = {
-    ...makeCardDoc(holder.publicKey, parent.secretKey, holder.secretKey, press.secretKey, [b64url(parent.publicKey)]),
+  const altPrimaryDoc = makeCardDoc(holder.publicKey, parent.secretKey, holder.secretKey, [b64url(parent.publicKey)], {
     active_subcards: [b64url(sub.publicKey)],
     policy_id: "QmAltPolicyCID", // different from POLICY_CID
     user_type: "admin",
-  };
+  });
 
   const alt_providerDataset = JSON.parse(JSON.stringify(providerDataset)); // deep clone
   const ALTPRIMARY_CID = "QmAltPrimaryCID";
@@ -366,6 +359,54 @@ await buildCase("PMC-04", "no conditions supplied -> null, chain still returned"
       envelope_policy_match: result.policy_match,
       signature_policy_match: result.signatures[0].policy_match,
       chain: result.signatures[0].chain,
+    },
+  });
+}
+
+// --- PMC-07 / PMC-08: D24 card signatures. A parent changed after its issuer
+// signed it, and a primary card pressed by a key that isn't the registered one.
+// Both must fail the chain in both ports (INVALID_CARD_SIGNATURE).
+for (const [id, description, mutate] of [
+  ["PMC-07", "D24: an ancestor field changed after the issuer signed -> chain does not reach a trusted root", (ds) => {
+    const forged = { ...parentDoc, user_type: "admin" };
+    ds.ipfs[PARENT_CID] = b64url(encryptForCard(parent.publicKey, Buffer.from(JSON.stringify(forged), "utf-8")));
+  }],
+  ["PMC-08", "D24: the primary card pressed by an unregistered key -> chain does not reach a trusted root", (ds) => {
+    const rogue = keypair(0x66);
+    const { press_signature: _p, ...rest } = primaryDoc;
+    const repressed = { ...rest, press_pubkey: b64url(rogue.publicKey) };
+    const doc = { ...repressed, press_signature: sign(rogue.secretKey, repressed) };
+    ds.ipfs[PRIMARY_CID] = b64url(encryptForCard(holder.publicKey, Buffer.from(JSON.stringify(doc), "utf-8")));
+  }],
+]) {
+  const ds = JSON.parse(JSON.stringify(providerDataset));
+  mutate(ds);
+  const { rpc, ipfs } = buildProviders(ds);
+  const verifier = new CardVerifier({
+    rpc,
+    ipfs,
+    trustedRoots: [root.address],
+    appCertificationRoot: appCertRoot.address,
+    loginServiceCertificationRoot: '5e'.repeat(32),
+    returnChain: true,
+  });
+  const result = await verifier.verifyEnvelope(envelope);
+  const s0 = result.signatures[0];
+  if (s0.chain_reaches_trusted_root !== false || !s0.errors?.some((e) => e.code === "INVALID_CARD_SIGNATURE")) {
+    throw new Error(`${id}: expected INVALID_CARD_SIGNATURE, got ${JSON.stringify(s0.errors)}`);
+  }
+  cases.push({
+    id,
+    description,
+    provider_dataset: ds,
+    envelope,
+    config: { trusted_roots: [root.address], app_certification_root: appCertRoot.address, return_chain: true, conditions: null },
+    expected: {
+      envelope_policy_match: result.policy_match,
+      signature_policy_match: s0.policy_match,
+      chain: s0.chain,
+      chain_reaches_trusted_root: false,
+      error_codes: s0.errors.map((e) => e.code),
     },
   });
 }
