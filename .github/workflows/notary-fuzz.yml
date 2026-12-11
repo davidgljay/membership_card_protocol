@@ -37,7 +37,7 @@ jobs:
         run: NOTARY_FUZZ_FILE="$RUNNER_TEMP/fuzz.json" cargo test -p notary-cards --test fuzz -- --nocapture
       - name: Keep the mutants when they disagree
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: fuzz-mutants
           path: ${{ runner.temp }}/fuzz.json
