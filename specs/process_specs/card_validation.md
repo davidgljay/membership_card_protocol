@@ -138,6 +138,15 @@ Verification is executed per `SignatureEntry` in the envelope's `signatures` arr
 34. Confirm the `payload.timestamp` is within the verifier's acceptable freshness window.
 35. Confirm this message ID has not been seen before (replay prevention). If the ID has been seen, flag as replay.
 
+### Stage 9: Holder Details Attachment (If Present)
+
+36. If the envelope (or the `AuthenticationResponse` carrying it) has a `holder_details` attachment (`protocol-objects.md §36`), confirm `message_id` equals the message ID from step 33.
+37. Confirm `holder_details.public_key` equals a `public_key` in `signatures`, and verify `holder_details.signature` over the canonical RFC 8785 JSON of the attachment (all fields except `signature`).
+38. Validate standard fields against their types (`holder_details.md §1`). For `photo`, fetch the blob (via OHTTP or a relay where available), decrypt with `key`, and check `sha256`. A photo failure drops only the photo.
+39. On any failure in steps 36–37, discard the attachment and set `holder_details.verified: false`. A failed or absent attachment never affects any other result field. An attachment on the `original_envelope` of a `ForwardPackage` is always discarded.
+
+Holder details are self-asserted. They are reported separately from card fields, and clients MUST label them as provided by the holder.
+
 ---
 
 ## Structured Result (Per Signature)
@@ -160,7 +169,13 @@ Verification is executed per `SignatureEntry` in the envelope's `signatures` arr
   "policy_match":              true | false | null,
   "non_compliance_reported":   true | false | null,
   "addressed_to_verifier":     true | false,
-  "annotations":               [ ... ]
+  "annotations":               [ ... ],
+  "holder_details": {
+    "present":       true | false,
+    "verified":      true | false,
+    "self_asserted": true,
+    "fields":        { "<field>": "<value>" }
+  }
 }
 ```
 

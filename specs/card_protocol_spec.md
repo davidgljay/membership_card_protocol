@@ -19,6 +19,8 @@
 
 **Amended 2026-10-23:** issuance records go to the issuer and the policy card's holder as well as to auditors, so both build up a list of the cards issued through them and can message those cards (§2 Issuance Records, `protocol-objects.md §11`).
 
+**Amended 2026-12-11:** holder details. Cards stay PII-free; holder-supplied, strippable details (name, photo, unit, phone) travel alongside messages and logins as a signed, detachable attachment and are never stored on chain, on IPFS, or at the press. Adds `details_requests` to policy cards (§1), details backup (§3), details requests at acceptance (§4), the `holder_details` envelope attachment (§6, §7), and details in login (§8). Full feature spec: `holder_details.md`.
+
 **Changelog (spec-consistency Phase 2, Fix #11):** rewrote the Audit Log Entries section and related passages to describe the direct E2E-encrypted `PressIssuanceRecord`-to-`policy.auditors` model (`press.md §5.5`, `protocol-objects.md §11`), replacing the retired audit-epoch/AEK/ML-KEM key-wrapping narrative — this file was missed by Phase 1's review and had fallen out of sync. See `plans/spec-consistency/inconsistencies/phase-2-consolidated-fixes.md`.
 
 ---
@@ -336,6 +338,9 @@ A card authorizer needs to define the rules governing what cards may be issued u
 | `preferred_services` | `service-array` | No | `{ "is_holder": true }` |
 | `approved_notaries` | `card-pointer-array` | No | `{ "is_holder": true }` |
 | `notary` | notary section (`protocol-objects.md §2.1`) | No | `{ "is_issuer": true }` |
+| `details_requests` | array of details request objects | No | `{ "is_holder": true }` |
+
+**`details_requests`** lists the holder details (name, photo, unit number, phone, etc.) that the policy's administrator asks members to share when they accept a card under this policy. Each entry is `{ field, type?, purpose, recipients, audience? }`. Every request is optional and never gates issuance. Requests name fields only, never values. They are declared only on the policy card, never on individual offers. See `holder_details.md §3`.
 
 These are the standardized fields all verifiers know to look for. Their update policies above are defaults; the authorizer may override them at issuance. For example, requiring both holder and issuer to co-sign auditor changes: `{ "all_of": [{ "is_holder": true }, { "is_issuer": true }] }`.
 
@@ -614,7 +619,7 @@ This check does not prevent issuance from proceeding if the press is already reg
 1. The issuer assembles the open card offer JSON, populates `proposed_fields` with all issuer-defined field values, signs the canonical serialization with their card key, and submits the signed offer to a wallet service.
 2. The wallet service stores the offer and generates a claim link (`mcard://claim?o=<base64>` or a wallet-service-hosted URL) for distribution.
 3. The issuer distributes the claim link via any channel (private message, QR code, email, etc.). The security of the resulting cards is bounded by the channel's trustworthiness.
-4. A recipient follows the claim link. The wallet service presents an offer review screen: issuer identity and chain summary, proposed field values, acceptance constraints (slots remaining if `max_acceptances` is set, expiry if `expires_at` is set), and the redirect destination URL.
+4. A recipient follows the claim link. The wallet service presents an offer review screen: issuer identity and chain summary, proposed field values, acceptance constraints (slots remaining if `max_acceptances` is set, expiry if `expires_at` is set), the redirect destination URL, and any `details_requests` from the policy snapshot at `policy_id` (see §4).
 5. The recipient's client verifies the issuer's card chain to a trusted root and confirms the named press sub-card appears in the policy's `approved_presses`. If either check fails, the offer is rejected before display.
 6. If the recipient accepts: the client generates a fresh ML-DSA-44 keypair for this card, stores the private key in the keyring, and assembles an **open offer claim payload**: `{ "offer": <verbatim OpenCardOffer document>, "recipient_pubkey": <new public key> }`. The client signs the canonical RFC 8785 JSON of this claim payload with the new private key, producing a `recipient_signature`.
 7. The wallet service submits an **OpenOfferClaimSubmission** to the approved press via HTTPS POST: `{ "claim_payload": { "offer": ..., "recipient_pubkey": ... }, "recipient_signature": ... }`. See `protocol-objects.md` §7 for the full schema.
@@ -736,9 +741,11 @@ A card holder's private keys are the root of their identity in the protocol. Los
 
 **Keyring structure.** The keyring is an append-only encrypted blob stored by the wallet service and replicated across the wallet service federation (see `ARCHITECTURE.md` ADR-009-AMEND). It holds the primary card private key for each card the holder controls, the private keys for any sub-cards registered to those primary cards, and metadata associating each key with its corresponding card mutable pointer. The keyring is encrypted with a key derived from `passkey + service_secret`. The primary service holds `service_secret` but never sees plaintext keys or the decryption key. Because the keyring is append-only, new keys are added without destroying prior entries.
 
+**Holder details profiles.** The holder's per-card details profiles (`holder_details.md §2`) are stored as a separate encrypted blob alongside the keyring. It is encrypted under the same `passkey + service_secret`-derived key, stored by the wallet service, and replicated across the federation like the keyring. Unlike the keyring it is mutable: each save replaces the previous version. The wallet service never sees profile contents. Recovery (below) restores profiles with the keyring, and a holder's other devices sync them the same way.
+
 **Sub-card keys.** Sub-card private keys are held in secure device storage (Secure Enclave on Apple devices, TPM on others). All routine signing operations use sub-card keys. The primary card key is accessed only for: creating new sub-cards, performing key rotations, and other high-stakes operations. Sub-cards are registered to their primary card: the primary card key signs each sub-card registration, making the link verifiable.
 
-**Terminology (decided by David, 2026-11-20).** The holder's own identity card, which sub-cards are registered to, is called the **primary card**, and its key the **primary card key**. Earlier text called it the "master card". Identifiers already in code, payloads and on-chain storage keep their `master` names (for example `master_card_address` in `SubCardEntry` and `AdminAuthorizeSubCardPayload`, `master_signature`, `masterSecretKey`); they mean the primary card. Renaming the on-chain and signed-payload fields would need a contract and payload-format change.
+**Terminology (decided by David, 2026-11-20).** The holder's own identity card, which sub-cards are registered to, is called the **primary card**, and its key the **primary card key**. Earlier text called it the "master card". Identifiers in code, payloads and on-chain storage were renamed to match on 2026-12-07 (wallet v1 D22), before the fresh mainnet deploy: for example `primary_card_address` in `SubCardEntry` and `AdminAuthorizeSubCardPayload`, and `primarySecretKey`. Older plans and commits may still say `master`; it means the primary card.
 
 **YubiKey backup registration.** The holder registers with one or more backup services, presenting their YubiKey. The backup service stores an encrypted blob containing the keyring decryption key, wrapped under the YubiKey-derived key. The backup service never sees the decryption key in plaintext. The backup service returns a card (proof of registration) and records the holder's notification channels and cancellation credentials.
 
@@ -756,6 +763,7 @@ A card holder's private keys are the root of their identity in the protocol. Los
 - [ ] YubiKey recovery completes in under 5 minutes after the 72-hour window closes, assuming network availability.
 - [ ] A stolen YubiKey cannot complete recovery if a valid cancellation is submitted before the window closes.
 - [ ] The backup service cannot read the keyring contents or the decryption key.
+- [ ] After recovery, the holder's details profiles are restored with the keyring; the wallet service cannot read them at any point.
 - [ ] After recovery, the holder can register sub-cards for new devices and deregister potentially-compromised ones.
 
 #### Nice-to-Have (P1)
@@ -813,28 +821,30 @@ A card recipient — whether a first-time participant or an existing holder — 
 3. The offer is encoded as `mcard://invite?o=<base64>` and delivered out of band.
 4. The recipient opens the link. If no keychain exists, the client presents the keychain setup flow (§3) before proceeding.
 5. The client verifies `issuer_signature` and walks the offerer's (`issuer_card`) chain to a trusted root. If verification fails, the offer is rejected before being shown to the user.
-6. The client presents a review screen: offerer identity (chain summary), card content and field values, the policy and schema governing it, and what countersigning commits the recipient to.
+6. The client presents a review screen: offerer identity (chain summary), card content and field values, the policy and schema governing it, and what countersigning commits the recipient to. If the policy snapshot at `policy_id` declares `details_requests`, the screen also lists each requested holder detail with its purpose and intended recipients. The recipient can fill each in or skip it, and can add details nobody asked for. Values are saved to the new card's on-device details profile. They are never added to the card JSON, the countersigned offer, or anything sent to the press (`holder_details.md §3`).
 7. If the recipient accepts: the client generates a fresh ML-DSA-44 keypair for this card, stores the private key in the keyring, adds the public key to the card JSON, and signs the canonical serialization with the new private key → `holder_signature`.
 8. The countersigned card is returned to the offerer, who validates `holder_signature` and forwards it to the press. The press validates predicates, revocation, and schema, then signs the completed card with its press sub-card key → `press_signature`. The completed card — `issuer_signature`, `recipient_pubkey`, `holder_signature`, `press_signature`, `ancestry_pubkeys`, and `past_keys` (if present) — is posted to IPFS by the press or the recipient's client.
 9. The press creates the card's registry entry on Arbitrum One and logs the issuance.
 10. The press delivers the SCIP and confirmation to the recipient via HTTPS to the wallet service endpoint.
+11. If the recipient chose to share any requested details with the issuer, the wallet sends a `holder_details` message from the new card to `issuer_card`, carrying those details in its `holder_details` attachment (`holder_details.md §3, §6`). This is the only path by which requested details reach an admin.
 
 **Existing recipient flow (HTTPS delivery).** Steps 1–2 as above. The signed offer is sent via HTTPS to the recipient's wallet service endpoint, identified from the recipient's registered wallet address. Steps 4–10 as above, omitting keychain setup.
 
 **Open card offer receipt flow.**
 
 1. The recipient follows a claim link to the wallet service hosting the open card offer.
-2. The wallet service presents an offer review screen: issuer identity and chain summary, proposed field values, acceptance constraints (slots remaining if `max_acceptances` is set, expiry if `expires_at` is set), and the redirect destination URL.
+2. The wallet service presents an offer review screen: issuer identity and chain summary, proposed field values, acceptance constraints (slots remaining if `max_acceptances` is set, expiry if `expires_at` is set), the redirect destination URL, and any `details_requests` from the policy snapshot at `policy_id` (handled as in step 6 of the invitation flow).
 3. If no keychain exists, the client presents the keychain setup flow (§3) before proceeding. For first-time recipients, keypair generation and keyring initialization occur in-browser before countersigning.
 4. The client verifies the issuer's card chain to a trusted root and confirms the named press sub-card appears in the policy's `approved_presses`. If either check fails, the offer is rejected before display.
 5. If the recipient accepts: the client generates a fresh ML-DSA-44 keypair for this card, stores the private key in the keyring, and countersigns the canonical serialization of the open card offer document (with the recipient's public key included in the signed payload).
 6. The wallet service submits the countersigned offer to the approved press via HTTPS. The press validates and issues the card per the open offer issuance flow in §2.
-7. The press confirms completion to the wallet service. The wallet service updates the recipient's keyring to include the new card address and presents a confirmation screen.
+7. The press confirms completion to the wallet service. The wallet service updates the recipient's keyring to include the new card address and presents a confirmation screen. Requested details the recipient chose to share with the issuer are then sent in a `holder_details` message, as in step 11 of the invitation flow.
 8. The wallet service redirects the recipient to the `redirect_url` specified in the offer, displaying the destination to the recipient before navigating and warning against known phishing domains.
 
 **Offer review requirements.**
 - The client must verify the press sub-card chain before displaying the offer.
-- The review screen must show: the press's identity and chain, the full field values from the offer, the policy card's mutable pointer and `valid_until` if set.
+- The review screen must show: the press's identity and chain, the full field values from the offer, the policy card's mutable pointer and `valid_until` if set, and any `details_requests` with their purposes.
+- Requested holder details are optional. Declining every one of them must not prevent acceptance, and no details value is ever sent to the press.
 - If the policy card or any ancestor is revoked with an effective date at or before the current time, the offer is rejected with a reason shown to the user.
 
 **Acceptance criteria:**
@@ -1087,6 +1097,13 @@ Card holders need to sign arbitrary messages using their card identity. Signatur
 
 **Forwarding.** A message forwarded to a party not in the original `recipients` MUST be transmitted as a **ForwardPackage** (see `protocol-objects.md §5.1`): a pair `{ original_envelope, forward_envelope }`. The `forward_envelope` is a new signed envelope by the forwarder whose `payload.forwards` equals the message ID of `original_envelope.payload` and whose `payload.recipients` lists the new recipients. The original envelope is unmodified and its signatures remain independently verifiable; the forwarder's signature commits only to the act of forwarding and the new recipient set, not to the original content. Verifiers establish *forwarded from* (from `original_envelope.signatures[].public_key`), *forwarded by* (from `forward_envelope.signatures[].public_key`), and *forwarded to* (`forward_envelope.payload.recipients`).
 
+**Holder details attachment.** An envelope may carry an optional `holder_details` field, a sibling of `payload` and `signatures` that is outside the signed payload. It holds a `HolderDetailsAttachment` (`protocol-objects.md §36`): the holder-supplied details shared with this message's recipients, plus `message_id`, `shared_at`, `public_key` and `signature`. The sender's client:
+1. Shows the holder the share sheet (`holder_details.md §7`) and includes only the fields left checked. Fields whose `audience` predicate is not satisfied by every recipient's verified chain start unchecked.
+2. Sets `message_id` to the message ID of the payload, and `public_key` to the signing sub-card's public key.
+3. Signs the canonical RFC 8785 JSON of the attachment (all fields except `signature`) with the same sub-card key used in step 3 of the signing process.
+
+Because the attachment sits outside the payload, removing it leaves the message ID and every signature valid. Because it is signed and names `message_id`, it cannot be altered or moved to another message. Attachments MUST NOT be added to automated message types (`reaction`, `read_receipt`, `delete`, `error`, `api.*`, `mcp.*`, `card_update_notification`, `auth_request`, `auth_confirmation`, `notary_output`, `subcard_sibling_*`). A `ForwardPackage` MUST NOT carry `original_envelope.holder_details`.
+
 **Acceptance criteria:**
 - [ ] Any party with the signed envelope can verify the signature using the inline public key without a network call.
 - [ ] Modifying any field in the payload invalidates all signatures.
@@ -1096,6 +1113,8 @@ Card holders need to sign arbitrary messages using their card identity. Signatur
 - [ ] An original envelope delivered to a party not in its `recipients` without a `ForwardPackage` is rejected as an unauthenticated relay.
 - [ ] A `ForwardPackage` whose `forward_envelope.payload.forwards` does not match the original payload's message ID is rejected.
 - [ ] The message ID (payload hash) is deterministic across clients given the same inputs.
+- [ ] Removing the `holder_details` attachment from an envelope leaves the message ID and all signatures valid.
+- [ ] A `ForwardPackage` built by a conforming client does not include the original envelope's `holder_details` attachment.
 
 #### Nice-to-Have (P1)
 
@@ -1177,6 +1196,8 @@ A recipient or service needs to determine: whether each signature is cryptograph
 
 8. **Replay and freshness check.** Confirm the timestamp is within an acceptable window. Confirm the payload hash has not been seen before.
 
+9. **Holder details attachment (if present).** Confirm `holder_details.message_id` equals the message ID of the payload; confirm `holder_details.public_key` equals a `public_key` in `signatures`; verify `holder_details.signature` over the canonical RFC 8785 JSON of the attachment minus `signature`; validate standard fields against their types. On any failure, discard the attachment and continue: a bad attachment never invalidates the message. A `holder_details` attachment on the `original_envelope` of a `ForwardPackage` is always discarded. Holder details are self-asserted. Clients MUST label them as provided by the holder and render them distinctly from issuer-attested card fields (`holder_details.md §9`).
+
 **Structured result per signature:**
 
 ```json
@@ -1194,7 +1215,13 @@ A recipient or service needs to determine: whether each signature is cryptograph
   "was_valid_at_signing_time": true | false,
   "is_currently_valid": true | false,
   "addressed_to_verifier": true | false,
-  "annotations": [ ... ]
+  "annotations": [ ... ],
+  "holder_details": {
+    "present":       true | false,
+    "verified":      true | false,
+    "self_asserted": true,
+    "fields":        { "<field>": "<value>" }
+  }
 }
 ```
 
@@ -1213,6 +1240,8 @@ A recipient or service needs to determine: whether each signature is cryptograph
 - [ ] Stale revocation data beyond the freshness window is flagged in the result.
 - [ ] A previously-seen payload hash is flagged as a replay.
 - [ ] A policy card whose `field_definitions` violate an ancestor's `policy_creation` restrictions is flagged as non-compliant, and cards issued under it inherit the flag.
+- [ ] A `holder_details` attachment whose `message_id`, `public_key` or `signature` does not check out is discarded and reported as `verified: false`, and the message's other results are unaffected.
+- [ ] A `holder_details` attachment moved from one envelope to another fails verification.
 
 #### Nice-to-Have (P1)
 
@@ -1288,6 +1317,8 @@ A website wants to let people log in with a membership card — "log in as a ver
 
 **Service discovery** (`protocol-objects.md §2`, `§18`). A policy may list `preferred_services`. Child policies inherit the nearest ancestor's list unless they set their own (an empty list means none). The wallet shows a service only if the service's signed `/.well-known/membership-login` confirms it accepts the card.
 
+**Holder details** (`holder_details.md §8`, *added 2026-12-11*). A request may carry `details_requests`: holder details (name, photo, unit number, etc.) the site asks for, each with a stated purpose. All are optional. The wallet's approval screen includes the share sheet (`holder_details.md §7`). It lists the requested fields first, then any fields the card's details profile shares by default with this login service card, and every field can be unchecked. Shared details go back as a `HolderDetailsAttachment` (`protocol-objects.md §36`) beside `signed_statement`: an extra `holder_details` form field with `form_post`, or the envelope's `holder_details` attachment with `mcard_message`. The site verifies the attachment against `signed_statement` (§7 step 9) after the login itself verifies. A missing or failed attachment never fails a login.
+
 **Verification** (`object_specs/card_verifier.md §6.3`). The site verifies a response with the verifier's `verifyLoginResponse`: signature and sub-card link, chain and revocation, `state`, `nonce`, request hash, audience origin, freshness, and the DCQL match. The session or one-time code is issued only after every check passes.
 
 **Acceptance criteria** (detailed criteria: `process_specs/card_login.md §Acceptance Criteria`, `object_specs/login_router.md §Acceptance Criteria`):
@@ -1298,6 +1329,8 @@ A website wants to let people log in with a membership card — "log in as a ver
 - [ ] `form_post` and `mcard_message` both complete end-to-end; every `mcard_message` login records its delivery latency.
 - [ ] Wallet-initiated login completes with no prompt only when it matches a pending login.
 - [ ] A card's effective services list can be computed from its policy chain, and the wallet shows only services whose metadata accepts the card.
+- [ ] Requested holder details are shown with their purposes before approval, and each can be unchecked. A login with no holder details is complete and valid.
+- [ ] A holder details attachment that fails verification against `signed_statement` is discarded without failing the login.
 
 #### Nice-to-Have (P1)
 

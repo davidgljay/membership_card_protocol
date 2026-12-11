@@ -224,8 +224,15 @@ run_unit_tests() {
   step "sdk-providers-rn: pnpm -r test" \
     bash -c "cd '$ROOT/sdk-providers-rn' && pnpm install --frozen-lockfile && pnpm run build && pnpm run typecheck && pnpm run test"
 
+  # wallet-sdk's notary tests import @membership-card-protocol/notary-attestation, a `file:` devDependency whose
+  # package.json points at a built dist/. pnpm copies a `file:` directory at install time, so it must be built
+  # before wallet-sdk's own install, not after. Same order as wallet-sdk-ci.yml's "Build the file: dependencies"
+  # step. Without it, a clean checkout fails test/notary/verifyJob.test.ts with "Failed to resolve entry for
+  # package @membership-card-protocol/notary-attestation".
   step "wallet-sdk: pnpm -r test" \
-    bash -c "cd '$ROOT/wallet-sdk' && pnpm install --frozen-lockfile && pnpm run build && pnpm run typecheck && pnpm run test"
+    bash -c "cd '$ROOT/notary' && pnpm install --frozen-lockfile --filter '@membership-card-protocol/notary-attestation...' && \
+      pnpm --filter @membership-card-protocol/notary-attestation run build && \
+      cd '$ROOT/wallet-sdk' && pnpm install --frozen-lockfile && pnpm run build && pnpm run typecheck && pnpm run test"
 
   # Unit tests only; the router's browser tests (test:e2e) run on their own.
   step "login-router: npm test" \
@@ -266,6 +273,14 @@ run_integration() {
   trap 'echo "--- docker compose down ---"; docker compose down -v' EXIT
 
   step "stack-ready.sh" ./stack-ready.sh
+
+  # suites/notary/rpc_chain.spec.ts and suites/notary/eas_anchor.spec.ts import TypeScript source straight from
+  # notary/host/src and governance/scripts. tsc and vite resolve those files' own imports (viem, the verifier's and
+  # wallet-sdk's notary subpaths) from next to the imported file, so both of those directories need their
+  # node_modules installed, not just suites'. Without this, `suites: typecheck` fails on a clean checkout with
+  # "Cannot find module 'viem'". Installed here, not only under --with-notary, because the suites always run.
+  step "notary host + governance scripts: install (imported by suites/notary)" \
+    bash -c "cd '$ROOT/notary' && pnpm install --frozen-lockfile --filter ./host... && cd '$ROOT/governance/scripts' && npm ci"
 
   cd "$INTEGRATION_DIR/suites"
   step "suites: npm ci" npm ci
