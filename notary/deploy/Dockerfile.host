@@ -2,7 +2,7 @@
 # packages through `file:` references (verifier, wallet-sdk):
 #   docker build -f notary/deploy/Dockerfile.host -t notary-host .
 # Run in the simulator stack (docker-compose.sim.yml, step 5.5); production chain/EAS/Kubo clients are Phase 7.
-FROM node:24-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS build
+FROM node:25-slim@sha256:81db02c4b671288a03915da9534dbd54f96d0e7c24d80ccc54f5b36b2e684370 AS build
 RUN corepack enable && corepack prepare pnpm@9.6.0 --activate
 WORKDIR /repo
 # Each pnpm workspace's root files and the packages the host needs from it; installs are `--frozen-lockfile` (build-ts-deps.sh)
@@ -23,7 +23,7 @@ RUN sh /build-ts-deps.sh
 COPY notary/host notary/host
 RUN cd notary && pnpm install --frozen-lockfile --filter "./host..." && pnpm --filter "./host" run build
 
-FROM node:24-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8
+FROM node:25-slim@sha256:81db02c4b671288a03915da9534dbd54f96d0e7c24d80ccc54f5b36b2e684370
 WORKDIR /app
 COPY --from=build /repo/notary/host/.output ./.output
 ENV NODE_ENV=production PORT=3000
