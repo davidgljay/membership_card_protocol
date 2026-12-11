@@ -26,7 +26,7 @@ The card proves membership. The details are the holder's own, self-described int
 
 ## Background: How Details Differs from Card Fields
 
-The protocol already lets a policy put fields on a card (`card_protocol_spec.md` §The Field Type System). Details is deliberately a different thing:
+The protocol already lets a policy put fields on a card (`card_protocol_spec.md` §The Field Type System). Holder details are deliberately a different thing:
 
 | | Card fields | Holder details |
 |---|---|---|
@@ -89,7 +89,7 @@ The protocol needs a standard, privacy-preserving way for holders to share ident
 
 #### 1. Details fields
 
-Details is a flat object of named fields. Each field uses the protocol's existing Field Type System (`card_protocol_spec.md` §The Field Type System), so wallets and verifiers can reuse their validators.
+Holder details are a flat object of named fields. Each field uses the protocol's existing Field Type System (`card_protocol_spec.md` §The Field Type System), so wallets and verifiers can reuse their validators.
 
 **Standard fields.** Wallets and apps SHOULD recognize these names so the same detail renders consistently everywhere:
 
@@ -176,7 +176,7 @@ Requests contain field *names* and purposes, never values, so they are safe to p
 
 **Delivering requested values to the admin.** The values MUST NOT travel in the `card_offer_accepted` message, the countersigned offer, or the `OpenOfferClaimSubmission`, because those reach the press. Instead, after the card is registered and the SCIP is received, the wallet sends a `holder_details` message (§6) from the new card to the issuer card, carrying only the fields whose `recipients` include the issuer and that the holder chose to share.
 
-**Requests never gate issuance.** Details is never seen by the press and never signed by the issuer, so issuance cannot depend on it, and the request object carries no "required" flag. An admin who needs a detail should say why in `purpose`; what they do if a member declines is outside the protocol. The wallet MUST let the holder skip any requested field.
+**Requests never gate issuance.** Holder details are never seen by the press and never signed by the issuer, so issuance cannot depend on them, and the request object carries no "required" flag. An admin who needs a detail should say why in `purpose`; what they do if a member declines is outside the protocol. The wallet MUST let the holder skip any requested field.
 
 #### 4. Audience scoping
 
