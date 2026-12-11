@@ -60,6 +60,7 @@ For recipients who already have a wallet, see `open_offer_acceptance_existing_wa
    - **Constraints:** Slots remaining (if `max_acceptances` is set), expiry countdown (if `expires_at` is set).
    - **Redirect destination:** The `redirect_url`, displayed so the recipient can evaluate it before deciding.
    - **Display message:** The issuer's `display_message` (if set).
+   - **Requested details (if any):** each entry of `details_requests` from the policy snapshot at `policy_id`, with its purpose and intended recipients. The recipient may fill in or skip each one, and may add details nobody requested. All are optional. Values are saved only to the new card's on-device details profile and never go to the press (`holder_details.md §3`).
 
 4. The recipient reviews the offer. If they choose not to accept, the flow ends with no action.
 
@@ -140,6 +141,8 @@ For recipients who already have a wallet, see `open_offer_acceptance_existing_wa
 21. The wallet service receives the confirmation. It:
     - Updates the recipient's keyring to include the new card address and its associated private key.
     - Presents a confirmation screen: card details, issuer identity summary, and a link to view the card.
+
+21a. If the recipient chose to share any requested details with the issuer, the wallet sends a `holder_details` message from the new card to `issuer_card` (`card_offering_and_acceptance.md` Phase 7). The details are never part of the `OpenOfferClaimSubmission` and never reach the press. The new wallet's details profiles are included in its encrypted backup alongside the keyring (`wallet_backup_and_recovery.md`).
 
 22. The wallet service displays the `redirect_url` to the recipient before navigating, and warns against known phishing domains.
 
