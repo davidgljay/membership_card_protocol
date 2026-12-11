@@ -7,13 +7,15 @@
 
 **Changelog (multi-device and transfer, 2026-12-11):** Added proposed `POST /recovery/{recovery_id}/approve` (§7.4), §7.11 Devices and Transfer (multi-device data model, transfer windows, delayed security actions, backup-factor cancel credentials), and OQ-WALLET-8, for `wallet_backup_and_recovery.md` v0.5. Nothing in this changelog entry is implemented yet.
 
+**Changelog (2026-11-11, notaries):** OQ-WALLET-6 notes that notary job announcements are hosted by the notary host (`object_specs/notary_host.md`), not the wallet service. Open-offer hosting remains open.
+
 **Changelog (spec-consistency Phase 1):** Fixes #11–#13, #15, #29 — added §7.10 Matrix endpoints, `matrix_credentials` data model row, OQ-WALLET-6/7, and corrected the retired `client-sdk` reference to `app-sdk`. See `plans/spec-consistency/inconsistencies/phase-1-consolidated-fixes.md`.
 
 **Changelog (spec-consistency Phase 3, Tier 3 item (g)):** §7.10's `POST /matrix/rooms` description now documents the load-bearing `m.room.join_rules: "public"` state event — omitted before this correction, though already present and tested in code. See `plans/spec-consistency/inconsistencies/phase-3-consolidated-fixes.md`.
 
 **Changelog (spec-consistency Phase 2):** Fix #52 — added §6.5.1 documenting cardholder-signature verification (including sub-card-chain resolution) for `card_migration`-type `CardBindingAnnouncement`s, and updated §7.5's `POST /bindings/announce` description to cite it. See `plans/spec-consistency/inconsistencies/phase-2-consolidated-fixes.md`.
 
-**Changelog (spec-consistency Phase 3, 2026-07-16):** Corrected Fix #52 — David confirmed migration is a master-card-key-only operation; the code (`wallet-service/src/federation/binding.ts`) never implemented the sub-card-chain path described in old §6.5.1, and that allowance should not have been added to the spec. Folded §6.5.1 back into §6.5 (now "Peer wallet-service and cardholder signatures") describing only the direct master-key check for the `cardholder` signer, and updated §7.5's cross-reference accordingly. See `plans/spec-consistency/inconsistencies/phase-3-consolidated-fixes.md` Tier 3 item (j).
+**Changelog (spec-consistency Phase 3, 2026-07-16):** Corrected Fix #52 — David confirmed migration is a primary-card-key-only operation; the code (`wallet-service/src/federation/binding.ts`) never implemented the sub-card-chain path described in old §6.5.1, and that allowance should not have been added to the spec. Folded §6.5.1 back into §6.5 (now "Peer wallet-service and cardholder signatures") describing only the direct primary-card-key check for the `cardholder` signer, and updated §7.5's cross-reference accordingly. See `plans/spec-consistency/inconsistencies/phase-3-consolidated-fixes.md` Tier 3 item (j).
 
 **Changelog (spec-consistency Phase 3, Tier 1 items 9–10):** §7.10 gains documentation for two already-implemented, previously-undocumented Matrix endpoints (`POST /matrix/token`, `PUT /matrix/transactions/{txnId}`); §5's migration count corrected from "8" to "10" (two Matrix migrations were added in Phase 1 but the count was never updated). See `plans/spec-consistency/inconsistencies/phase-3-consolidated-fixes.md`.
 
@@ -142,7 +144,7 @@ PostgreSQL, schema managed via `node-pg-migrate` (`server/db/migrations/`, 10 mi
 
 ### `backup_registrations`
 
-`id` (PK), `holder_id` (FK → `holder_accounts`, `ON DELETE CASCADE`), `type` (`synced_passkey` | `yubikey`), `wrapped_blob` (opaque ciphertext — never decrypted by this service), `notification_channels` (jsonb: `email`, `sms`, `webhook`, `secondary_contact`), `cancellation_pubkey` (ML-DSA-44 pubkey — the holder's master card key), `keyring_id` (text — the `keyring_id` this registration can unwrap to, independent of the account's *current* `keyring_id`, since recovery may be initiated against an older registration), `created_at`.
+`id` (PK), `holder_id` (FK → `holder_accounts`, `ON DELETE CASCADE`), `type` (`synced_passkey` | `yubikey`), `wrapped_blob` (opaque ciphertext — never decrypted by this service), `notification_channels` (jsonb: `email`, `sms`, `webhook`, `secondary_contact`), `cancellation_pubkey` (ML-DSA-44 pubkey — the holder's primary card key), `keyring_id` (text — the `keyring_id` this registration can unwrap to, independent of the account's *current* `keyring_id`, since recovery may be initiated against an older registration), `created_at`.
 
 ### `recovery_windows`
 
@@ -213,9 +215,9 @@ Created in the initial schema to hold per-sub-card UMBRAL proxy re-encryption ke
 
 ## 6. Authentication
 
-### 6.1 Master card key signature
+### 6.1 Primary card key signature
 
-Holder signs a server-issued challenge (or, for cancellation, the `recovery_id`'s own bytes) with their ML-DSA-44 master card key. Verified against `master_pubkey` (account creation, keyring rotation) or `cancellation_pubkey` (recovery cancellation — currently always the master card key; no other cancellation credential type is implemented).
+Holder signs a server-issued challenge (or, for cancellation, the `recovery_id`'s own bytes) with their ML-DSA-44 primary card key. Verified against `master_pubkey` (account creation, keyring rotation) or `cancellation_pubkey` (recovery cancellation — currently always the primary card key; no other cancellation credential type is implemented).
 
 Used by: `POST /accounts`, `PUT /accounts/{card_hash}/keyring`, `POST /recovery/{recovery_id}/cancel`.
 
@@ -245,7 +247,7 @@ Used by: `POST /cards/{card_hash}/subcards/{subcard_hash}/uuids`, `DELETE /cards
 
 A peer's `wallet_service_id` is `keccak256(peer_public_key)`. Verification confirms both that the claimed public key hashes to the claimed id and that the message is validly ML-DSA-44-signed by that key. Two independent verification functions implement this pattern for two different message types: `verifyAnnouncementEnvelope` (`src/federation/binding.ts`) for binding announcements, and `verifySignedKeyringMessage` (`src/federation/keyring-sync.ts`) for keyring blob replication/delete messages.
 
-A `card_migration`-type `CardBindingAnnouncement` (`process_specs/card_migration.md §3/§5`) carries two signatures, not one: alongside the peer wallet-service signature above, `verifyAnnouncementEnvelope` also verifies a `cardholder`-role signer over the same canonical RFC 8785 JSON payload. This second signature is mandatory for `card_migration` announcements — an envelope with a valid `wallet_service` signature but a missing or invalid `cardholder` signature is rejected. Verification requires the `cardholder` entry's `public_key` to resolve directly to the payload's `card_hash` (`keccak256(public_key) == card_hash`); there is no sub-card-chain path for this signer — migration is a master-card-key-only operation. `card_registration`-type announcements carry only the `wallet_service` signature.
+A `card_migration`-type `CardBindingAnnouncement` (`process_specs/card_migration.md §3/§5`) carries two signatures, not one: alongside the peer wallet-service signature above, `verifyAnnouncementEnvelope` also verifies a `cardholder`-role signer over the same canonical RFC 8785 JSON payload. This second signature is mandatory for `card_migration` announcements — an envelope with a valid `wallet_service` signature but a missing or invalid `cardholder` signature is rejected. Verification requires the `cardholder` entry's `public_key` to resolve directly to the payload's `card_hash` (`keccak256(public_key) == card_hash`); there is no sub-card-chain path for this signer — migration is a primary-card-key-only operation. `card_registration`-type announcements carry only the `wallet_service` signature.
 
 Used by: `POST /bindings/announce`, `POST /federation/keyrings`, `POST /federation/keyrings/delete`.
 
@@ -267,7 +269,7 @@ Unless noted, request/response bodies are JSON.
 
 **`POST /accounts/challenge`** — No auth. Rate limit: 5 per hashed IP per hour. Issues a random challenge for account creation. Response: `{ challenge, expires_at }`.
 
-**`POST /accounts`** — Authenticated by the freshly generated master card key signing the challenge from the call above (proves control of the key being registered — there is no separate registration token; the wallet service is the sole driver of the new-wallet acceptance flow, per `open_offer_acceptance_new_wallet.md`). Shares the same rate limit bucket as the challenge call.
+**`POST /accounts`** — Authenticated by the freshly generated primary card key signing the challenge from the call above (proves control of the key being registered — there is no separate registration token; the wallet service is the sole driver of the new-wallet acceptance flow, per `open_offer_acceptance_new_wallet.md`). Shares the same rate limit bucket as the challenge call.
 
 Request: `{ challenge, signature, card_hash, master_pubkey, webauthn_credential_id, webauthn_public_key, encrypted_keyring_blob }`. Registers the WebAuthn credential in the same call (no separate registration endpoint). Generates a 256-bit `service_secret`, envelope-encrypts it, computes `keyring_id = keccak256(encrypted_keyring_blob)`, stores the blob, and broadcasts it to the federation.
 
@@ -283,7 +285,7 @@ Response: `{ service_secret, account_id, keyring_id, session_token, expires_at }
 
 **`POST /accounts/{card_hash}/keyring/challenge`** — No auth (the account must exist). Response: `{ challenge, expires_at }`.
 
-**`PUT /accounts/{card_hash}/keyring`** — Master card key signs the challenge above. Replaces the keyring blob under a new `keyring_id`, broadcasts it to the federation alongside a delete instruction for the superseded `keyring_id`.
+**`PUT /accounts/{card_hash}/keyring`** — Primary card key signs the challenge above. Replaces the keyring blob under a new `keyring_id`, broadcasts it to the federation alongside a delete instruction for the superseded `keyring_id`.
 
 Request: `{ challenge, signature, new_encrypted_keyring_blob, rotate_service_secret? }` (`rotate_service_secret` defaults `true`).
 
@@ -376,23 +378,23 @@ Endpoints supporting the Matrix room subsystem (`specs/object_specs/matrix_room.
 - **`pending_security_actions`** (new): `id`, `holder_id`, `kind` (`device_add` | `device_removal_final` | `notification_channels_change` | `backup_removal`), `ref` (the transfer, device or backup affected), `execute_at`, `status` (`pending` | `executed` | `cancelled`), `cancelled_by` (nullable). One row per delayed action, so cancellation has a single endpoint.
 - **`backup_registrations.cancel_credential`** (new, jsonb): `{ webauthn_credential_id, webauthn_public_key }` for the backup factor.
 
-**`POST /accounts/{card_hash}/transfer-window`** — Master card key signs a keyring challenge (§7.3) and `TransferWindow { card_hash, opened_at, expires_at }`. Requires a session token issued within the last 5 minutes (the client-side card-use check, `wallet_backup_and_recovery.md §The Device-Add Delay and the Transfer Window`, is a fresh passkey login). Rejects `expires_at` more than 15 minutes out. Creates the window and notifies every channel. Response: `{ transfer_window_id, expires_at }`.
+**`POST /accounts/{card_hash}/transfer-window`** — Primary card key signs a keyring challenge (§7.3) and `TransferWindow { card_hash, opened_at, expires_at }`. Requires a session token issued within the last 5 minutes (the client-side card-use check, `wallet_backup_and_recovery.md §The Device-Add Delay and the Transfer Window`, is a fresh passkey login). Rejects `expires_at` more than 15 minutes out. Creates the window and notifies every channel. Response: `{ transfer_window_id, expires_at }`.
 
 **`POST /transfer`** — No auth (the target does not yet know which card it is joining). Rate limit: 5 per hashed IP per hour. Request: `{ target_entry }`. Creates an `open` session that expires in 10 minutes unless authorized. Response: `{ transfer_id, expires_at }`.
 
 **`GET /transfer/{transfer_id}/target`** — No auth (possession of `transfer_id` from the QR code is the capability; the client trusts only the MAC inside `target_entry`). `410` once expired or cancelled.
 
-**`POST /accounts/{card_hash}/transfer`** — Master card key signs a keyring challenge and `DeviceAddAuthorization` (`card_hash`, `transfer_id`, `target_kem_pk_hash`, `target_webauthn_credential_id`, `transfer_window_id?`, `authorized_at`). Requires a session token issued within the last 5 minutes. `409` if a recovery window is pending for `card_hash`. If `transfer_window_id` names an open, unconsumed window for this account, sets `releases_at = now` and consumes the window; otherwise sets `releases_at = now + 72h` and creates a `device_add` row in `pending_security_actions`. Notifies every channel either way. Response: `{ releases_at, security_action_id? }`.
+**`POST /accounts/{card_hash}/transfer`** — Primary card key signs a keyring challenge and `DeviceAddAuthorization` (`card_hash`, `transfer_id`, `target_kem_pk_hash`, `target_webauthn_credential_id`, `transfer_window_id?`, `authorized_at`). Requires a session token issued within the last 5 minutes. `409` if a recovery window is pending for `card_hash`. If `transfer_window_id` names an open, unconsumed window for this account, sets `releases_at = now` and consumes the window; otherwise sets `releases_at = now + 72h` and creates a `device_add` row in `pending_security_actions`. Notifies every channel either way. Response: `{ releases_at, security_action_id? }`.
 
 **`PUT /transfer/{transfer_id}/payload`** — Session token for the authorizing `card_hash`. Request: `{ mailbox_blob }` (≤ 64 KiB). Requires `status: authorized`.
 
 **`GET /transfer/{transfer_id}/payload`** — No auth. `425 Too Early` with `Retry-After` before `releases_at`; `410` if cancelled or already read. Returns and deletes `mailbox_blob`, sets `status: released`.
 
-**`POST /accounts/{card_hash}/devices`** — Master card key signs a keyring challenge. Request: `{ transfer_id, webauthn_credential_id, webauthn_public_key, device_wrapper, description }`. Requires a `released` transfer session for `card_hash` whose authorized `target_webauthn_credential_id` matches. Inserts an `active` `holder_devices` row, sets the session `completed`, and returns a session token. Does not touch `service_secret`, the keyring or backups.
+**`POST /accounts/{card_hash}/devices`** — Primary card key signs a keyring challenge. Request: `{ transfer_id, webauthn_credential_id, webauthn_public_key, device_wrapper, description }`. Requires a `released` transfer session for `card_hash` whose authorized `target_webauthn_credential_id` matches. Inserts an `active` `holder_devices` row, sets the session `completed`, and returns a session token. Does not touch `service_secret`, the keyring or backups.
 
 **`GET /accounts/{card_hash}/devices`** — Session token. Lists devices (`id`, `description`, `status`, `added_at`, `last_unlocked_at`), never wrappers.
 
-**`DELETE /accounts/{card_hash}/devices/{device_id}`** — Either (a) master card key over `DeviceRemoval` plus a session token, or (b) a WebAuthn assertion against any backup registration's `cancel_credential` over a challenge from `POST /accounts/{card_hash}/security-challenge`. Behavior by case:
+**`DELETE /accounts/{card_hash}/devices/{device_id}`** — Either (a) primary card key over `DeviceRemoval` plus a session token, or (b) a WebAuthn assertion against any backup registration's `cancel_credential` over a challenge from `POST /accounts/{card_hash}/security-challenge`. Behavior by case:
 - (a), removing the session's own device: `removed` immediately.
 - (a), removing another device: `suspended` immediately (its logins and wrapper fetches are refused), with a `device_removal_final` action executing at +72h. Notifies every channel.
 - (b), device added within the last 7 days: `removed` immediately (reversal).
@@ -401,9 +403,9 @@ Endpoints supporting the Matrix room subsystem (`specs/object_specs/matrix_room.
 
 **`POST /accounts/{card_hash}/security-challenge`** — No auth. Rate limit: 10 per `card_hash` per hour. Issues a challenge for a backup-factor WebAuthn assertion. Response: `{ challenge, allowed_credentials, expires_at }`.
 
-**`POST /security-actions/{id}/cancel`** — Either a master card key signature over `{ security_action_id }` (any active device), or a backup-factor WebAuthn assertion. Cancels a `pending` action; for `device_add`, also deletes the mailbox blob and sets the transfer `cancelled`. Notifies every channel. Idempotent; `410` once executed.
+**`POST /security-actions/{id}/cancel`** — Either a primary card key signature over `{ security_action_id }` (any active device), or a backup-factor WebAuthn assertion. Cancels a `pending` action; for `device_add`, also deletes the mailbox blob and sets the transfer `cancelled`. Notifies every channel. Idempotent; `410` once executed.
 
-**`PUT /accounts/{card_hash}/backups/{backup_id}/notification-channels`** and **`DELETE /accounts/{card_hash}/backups/{backup_id}`** — Session token plus master card key signature. Create `notification_channels_change` / `backup_removal` actions executing at +72h, notifying the *existing* channels. Not affected by transfer windows.
+**`PUT /accounts/{card_hash}/backups/{backup_id}/notification-channels`** and **`DELETE /accounts/{card_hash}/backups/{backup_id}`** — Session token plus primary card key signature. Create `notification_channels_change` / `backup_removal` actions executing at +72h, notifying the *existing* channels. Not affected by transfer windows.
 
 ---
 
@@ -440,7 +442,7 @@ The wallet service does not use a single uniform `{ error: CODE }` shape the way
 
 **OQ-WALLET-5: `SECRETS_BACKEND=kms` deployments depend on an out-of-repo AWS KMS key policy.** The application-level access pattern is reviewed (`docs/security-review-cp3.md`); the actual IAM restriction to only this service's identity is an operator responsibility this spec cannot verify.
 
-**OQ-WALLET-6: Open-offer hosting and claim-link serving have no implementing endpoint.** `open_offer_creation.md` and `open_offer_acceptance_new_wallet.md` both describe the wallet service as storing the signed open-offer document and serving a claim link (e.g. `https://<wallet-service>/claim/<offer-id>`); no `offer`/`claim` route exists under `wallet-service/server/routes/` as of this review. Not yet determined whether this is a planned-but-unbuilt wallet-service feature or was intended to live on a different component (e.g. the press). (Inbound targeted-offer delivery and the SCIP/audit-record delivery `card_offering_and_acceptance.md` steps 23–24 describe are not part of this gap — both are ordinary encrypted messages already covered by the generic `POST /messages` routing path, §7.6.)
+**OQ-WALLET-6: Open-offer hosting and claim-link serving have no implementing endpoint.** *(2026-11-11: notary job announcements, which have the same "signed, hosted, shared as a link" shape, are hosted by the notary host at `GET /jobs/{job_hash}/announcement` (`object_specs/notary_host.md §5`), not by the wallet service. That doesn't resolve open-offer hosting.)* `open_offer_creation.md` and `open_offer_acceptance_new_wallet.md` both describe the wallet service as storing the signed open-offer document and serving a claim link (e.g. `https://<wallet-service>/claim/<offer-id>`); no `offer`/`claim` route exists under `wallet-service/server/routes/` as of this review. Not yet determined whether this is a planned-but-unbuilt wallet-service feature or was intended to live on a different component (e.g. the press). (Inbound targeted-offer delivery and the SCIP/audit-record delivery `card_offering_and_acceptance.md` steps 23–24 describe are not part of this gap — both are ordinary encrypted messages already covered by the generic `POST /messages` routing path, §7.6.)
 
 **OQ-WALLET-8: Multi-device and transfer (§7.11) are proposed only.** `POST /recovery/{recovery_id}/approve` and the §7.11 endpoints describe `wallet_backup_and_recovery.md` v0.5 and have no implementation yet. Moving from `holder_accounts`' single credential to `holder_devices` needs a schema migration and a client-side keyring re-key (that spec's §Keyring Key and Device Wrappers, OQ-DEVICE-5). Other open design points are OQ-DEVICE-1 to 4 in that spec.
 

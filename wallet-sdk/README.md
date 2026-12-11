@@ -6,7 +6,7 @@
 
 This package provides everything a wallet integrator needs:
 
-- **Wallet setup** — initialize a new wallet with a master key, keyring, and backup registrations
+- **Wallet setup** — initialize a new wallet with a primary card key, keyring, and backup registrations
 - **Backup and recovery** — passkey/YubiKey wrapped backup and full wallet recovery flows
 - **Sub-card authorization** — validate third-party app requests for sub-cards and sign authorization grants
 - **Card offer acceptance** — review, verify, and countersign received card offers
@@ -45,15 +45,15 @@ const wallet = {
 
 For React Native, replace `sdk-providers-web` with `@membership-card-protocol/sdk-providers-rn` and instantiate the RN-specific providers instead.
 
-### Master Key Custody Invariants
+### Primary Card Key Custody Invariants
 
 **Critical:** Understand these invariants before integrating:
 
-1. **The master private key never leaves `setupWallet`/`recoverWallet`** — once setup is complete, there is no general "unlock the wallet" primitive that re-derives or returns the master key. The wallet-holder must re-derive it through their own authentication flow (asserting their passkey, fetching the current service secret from the service endpoint) whenever it's needed, and keep it scoped to the minimal function call that requires it.
+1. **The primary card private key never leaves `setupWallet`/`recoverWallet`** — once setup is complete, there is no general "unlock the wallet" primitive that re-derives or returns the primary card key. The wallet-holder must re-derive it through their own authentication flow (asserting their passkey, fetching the current service secret from the service endpoint) whenever it's needed, and keep it scoped to the minimal function call that requires it.
 
 2. **Per-card acceptance keys are "persist before sign"** — when a wallet accepts a new card offer, a fresh keypair is generated, the keyring is updated and persisted to storage first, and only then is the acceptance signed. If the wallet crashes between these two steps, the keypair exists (recoverable from the keyring); it's never left in a signed-but-unpersisted state.
 
-3. **The master key is cleared after use** — all functions that handle the master key clear it in a `finally` block. The wallet integrator is responsible for keeping the decryption key scoped and cleared as well.
+3. **The primary card key is cleared after use** — all functions that handle the primary card key clear it in a `finally` block. The wallet integrator is responsible for keeping the decryption key scoped and cleared as well.
 
 4. **Sub-card keys are hardware-backed** — device sub-cards use the same non-exportable hardware-backed storage (`SecureKeyProvider`) as offer construction; they cannot be extracted or compromised via the SDK's interface.
 
@@ -94,7 +94,7 @@ const setupResult = await WalletSDK.setupWallet({
   capabilities: ['send-mail', 'receive-mail'],
 });
 
-console.log('Master card:', setupResult.masterCardHash);
+console.log('Primary card:', setupResult.masterCardHash);
 console.log('Keyring ID:', setupResult.keyringId);
 console.log('Device sub-card:', setupResult.deviceSubCard.subCardPublicKey);
 
@@ -183,6 +183,35 @@ if (result.countersigned) {
   console.log('Sub-card registered:', result.document);
 }
 ```
+
+## Card Login (wallet side)
+
+The `login` module answers a website's login request ([`process_specs/card_login.md`](../specs/process_specs/card_login.md), [`wallet_sdk.md §7a`](../specs/object_specs/wallet_sdk.md)).
+
+```ts
+// 1. The router opened handler_url#request_uri=…, or the user scanned an mcard://auth QR code
+const handoff = WalletSDK.parseLoginHandoff({ url: location.href });
+if ('error' in handoff) return showError(handoff.error);
+
+// 2. Fetch the request and check who is asking (server card, login service card, domain binding)
+const validated = await WalletSDK.fetchAndValidateLoginRequest({ handoff, verifier, fetch });
+if (!validated.valid) return showError(validated.code);   // e.g. LOGIN_ORIGIN_NOT_BOUND
+
+// 3. Find the user's cards that meet the request's policies
+const matches = await WalletSDK.matchLoginCredentials({ request: validated.request, heldCards, chain });
+
+// 4. After the user picks a card and confirms, sign with that card's device sub-card
+const { response } = await WalletSDK.buildLoginResponse({ validated, presentedCard: matches[0].card, signer, protocolVersion: '0.1' });
+
+// 5a. Same device: post the response back to the site
+const { action, fields } = WalletSDK.formPostFields(validated.request, response);
+// 5b. Cross device: send it as a card message instead (sendLoginMessage), then show
+//     the one-time code from the site's auth_confirmation (handleAuthConfirmation)
+```
+
+`buildDecline` sends a refusal. Wallet-initiated logins use `startWalletInitiatedLogin` and `shouldSkipPrompt`. For login service operators: `authorizeServerCard` issues a server card, `signDomainBindingAttestation` and `postDomainBinding` bind a login service card to a domain (code 520), and `resolveEffectiveServices` reads a policy's `preferred_services`. Wallets register with the login router using `signWalletRegistrationToken` and `routerRegistrationUrl`; `registrationField` adds that step to card-offer acceptance.
+
+**Limit today:** cross-device delivery needs the server card's ML-KEM key, which no protocol field records yet, so `sendLoginMessage` takes an injected `resolveRecipients`.
 
 ## Specification
 

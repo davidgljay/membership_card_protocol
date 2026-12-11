@@ -16,6 +16,16 @@
 
 **Changelog (spec-consistency Phase 3, 2026-07-16, Tier 1 items 6–7):** `chain_card_addresses` (§8) is now actually exposed on the public result — it was computed internally by Stage 3 but never threaded through to the four result-construction sites in either language port; fixed in both, with the field added to every code path (`verifyEnvelope`'s main path, `verifyCard`, the internal `#buildResult`/`_build_result` helper, and the skipped-result fallback). Also documented several already-implemented, previously-undocumented features: `VerifierConfig.returnChain` and the corresponding `chain`/`ChainLink` result fields (§5, §8), `VerifierConfig.conditions`/`PolicyMatchConditions` (§5) — resolving a real contradiction where §7.5 step 4 described an unimplemented call-site `requiredPredicate`/`requiredPolicy` shape instead of the actual, tested construction-time-config design — `CardVerificationResult.protocol_version` (§8), and `SignatureEntry.key_scheme` (§6.1). See `plans/spec-consistency/inconsistencies/phase-3-consolidated-fixes.md` Tier 1 items 6–7.
 
+**Changelog (2026-11-11, notaries, ADR-013):** new `VerifierConfig.notary` (§5); new entry point `verifyNotarization` (§6.5); Stage 4 enforces the optional `expires_at` card field (step 5a); Stage 5 adds notary-issued (derived) card checks (step 3a); new error codes `NOTARY_GENESIS_INVALID`, `NOTARY_DERIVED_SHAPE`, `NOTARY_CONFIG_MISSING`.
+
+**Changelog (2026-11-12, notaries, E31/E32/E34):** `NotarizationVerificationResult.warnings` adds `notary_key_exposed_later` (already returned by algorithm N) and `SINGLE_OPERATOR_QUORUM`. A single-operator notarization closed at or after governance retired the allowance is rejected (`NOT_SINGLE_OPERATOR_REFUSED`).
+
+**Changelog (2026-11-12, notaries, CP3):** Stage 5 step 3a runs algorithm E, with new codes `NOTARY_KEY_EXPOSED` and `NOTARY_LINEAGE_INCOMPLETE`. `RpcProvider.getGovernanceKeyset` and `getNotaryLogAnchors` (§4.1). The notary list cards are checked with algorithm L (member `list_approval`, `notary_lifecycle.md` Appendix A.5) before use.
+
+**Changelog (2026-11-12, notaries, batch 2):** Stage 4 step 5a records `expires_at` only once it has passed (E15); Stage 5 step 3a runs algorithm G with the notary card's `genesis_request` (E17). Source: `plans/notary-spec-wording-batch2.md`, approved by David 2026-11-12.
+
+**Changelog (2026-11-08, card login):** New `VerifierConfig.loginServiceCertificationRoot` (§5); `RpcProvider.getDomainRegistration` (§4.1); new entry points `verifyLoginResponse` (§6.3) and `verifyServerCard` (§6.4); Stage 2 step 14 accepts `"S1"` only on server cards and new step 16f enforces the login service scope rule (`LOGIN_SERVICE_SCOPE`); `app_card_branch` result field (§8); new error codes (§9). See `process_specs/card_login.md`.
+
 ---
 
 ## Table of Contents
@@ -30,9 +40,12 @@
 6. [Primary API](#6-primary-api)
    - 6.1 [verifyEnvelope](#61-verifyenvelope)
    - 6.2 [verifyCard](#62-verifycard)
+   - 6.3 [verifyLoginResponse](#63-verifyloginresponse)
+   - 6.4 [verifyServerCard](#64-verifyservercard)
+   - 6.5 [verifyNotarization](#65-verifynotarization)
 7. [Verification Pipeline](#7-verification-pipeline)
    - 7.1 [Stage 1 — Signature Validity](#71-stage-1--signature-validity)
-   - 7.2 [Stage 2 — Sub-Card to Master Link](#72-stage-2--sub-card-to-master-link)
+   - 7.2 [Stage 2 — Sub-Card to Primary Card Link](#72-stage-2--sub-card-to-primary card-link)
    - 7.3 [Stage 3 — Chain Walk](#73-stage-3--chain-walk)
    - 7.4 [Stage 4 — Revocation Check](#74-stage-4--revocation-check)
    - 7.5 [Stage 5 — Policy Compliance](#75-stage-5--policy-compliance)
@@ -126,6 +139,37 @@ interface RpcProvider {
    * Returns the SubCardEntry for the given sub-card address, or null.
    */
   getSubCardEntry(subCardAddress: string): Promise<SubCardEntry | null>;
+
+  /**
+   * Returns the active GovernanceKeyset { keys, quorum, version, key_scheme }
+   * for a body (registry_contract.md §5, GetGovernanceKeyset). Used only by the
+   * notary checks, to verify governance list approvals with algorithm L.
+   * Added 2026-11-12.
+   */
+  getGovernanceKeyset(bodyId: "PressRegistryBody"): Promise<GovernanceKeyset>;
+
+  /**
+   * Returns the EAS anchors under the notary job-log schema for one scope: a
+   * job_hash for a job log, or a notary card address for an identity log.
+   * Each anchor is { seq, record_cid, timestamp }, in chain order. Used by
+   * algorithm N step 11 and algorithm E (notary_lifecycle.md Appendix A).
+   * Added 2026-11-12.
+   */
+  getNotaryLogAnchors(scopeId: string): Promise<{ seq: number; record_cid: string; timestamp: number }[]>;
+
+  /**
+   * Added 2026-11-08 (card login). Reads DomainRegistrations[domain]
+   * (dns_resolution.md §4.1; domain lowercase, no trailing dot). Returns null
+   * when no entry exists. Used by verifyServerCard (§6.4) for the
+   * DomainBindingAttestation currency rule (protocol-objects.md §17).
+   */
+  // Optional on the interface so existing providers keep compiling; the
+  // login entry points (§6.3, §6.4) throw MISSING_RPC_METHOD without it.
+  getDomainRegistration?(domain: string): Promise<{
+    admin_card_address: string;    // bytes32 hex
+    fraud_risk: 0 | 1 | 2;
+    suspension_expires_at: number; // unix seconds; 0 if not suspended
+  } | null>;
 
   /**
    * Replays the on-chain event log for a card address and returns the ground-truth,
@@ -277,6 +321,20 @@ interface VerifierConfig {
   appCertificationRoot?: string;
 
   /**
+   * Added 2026-11-08 (card login). The on-chain address (bytes32 hex) of the
+   * login service branch node under the app-certification root
+   * (governance/AppCertificationBody/login_service_certification.md). Stage 2
+   * step 16f uses it to tell login service cards from wallet and app cards
+   * (verifiers treat those two alike) and to enforce the login service scope rule. Required whenever
+   * appCertificationRoot is set: once a login service branch exists on-chain, a
+   * verifier that cannot recognize it would let a login service card pose as an
+   * app or wallet card. A verifier that encounters a sub-card signature without it
+   * configured hard-rejects with LOGIN_SERVICE_CERTIFICATION_ROOT_NOT_CONFIGURED,
+   * the same pattern as appCertificationRoot.
+   */
+  loginServiceCertificationRoot?: string;
+
+  /**
    * Attestation levels this verifier accepts from sub-cards. Per
    * protocol-objects.md §16 step 11, a sub-card's attestation_level must be
    * "T2" unless the governing policy explicitly accepts "T1" — see §7.2
@@ -288,6 +346,8 @@ interface VerifierConfig {
    * Default: ["T2"].
    */
   acceptedAttestationLevels?: ("T1" | "T2")[];
+  // "S1" (server cards) is not configurable here: it is accepted exactly when
+  // the Stage 2 step 16f login service scope rule holds, and rejected otherwise.
 
   /**
    * This verifier's own card on-chain address (bytes32 hex). Used to
@@ -350,6 +410,30 @@ interface VerifierConfig {
    * policy rather than expecting per-call predicate overrides — none exist.
    */
   conditions?: PolicyMatchConditions;
+
+  /**
+   * Added 2026-11-11 (notaries, ADR-013). Needed by verifyNotarization (§6.5)
+   * and by the notary-issued-card checks in Stage 5 (§7.5). Absent: those
+   * checks return NOTARY_CONFIG_MISSING. Ordinary card verification is unaffected.
+   */
+  notary?: {
+    attestation: AttestationVerifier[];    // one module per platform (notary_runtime.md §5)
+    attestationRoots: Record<string, Uint8Array>;
+    allowSimulator: boolean;               // false in production
+    acceptedRuntimesCard: string;          // protocol-objects.md §34; both lists are checked with
+                                           // algorithm L (notary_lifecycle.md A.5) before use
+    programAllowlistCard: string;
+    // Added 2026-11-21 (Phase 7, F4a). Card content is encrypted under a key derived from the card's public key
+    // (ADR-006), and an address is only its hash, so each list card's ML-DSA-44 public key (base64url) is pinned
+    // here, like the roots. `keccak256(pubkey)` must equal the address, else NOTARY_CONFIG_MISSING.
+    acceptedRuntimesCardPubkey: string;
+    programAllowlistCardPubkey: string;
+    notaryCardPolicy: string;              // NotaryCardPolicy CID
+    // Added 2026-11-21 (Phase 7, F5). The Stage 5 step 3a implementation, injected because the core entry point
+    // never imports notary code. Build it with `notaryStage5Hook(config)` from `@membership-card-protocol/verifier/notary`.
+    // Absent: a card that looks derived gets the warning NOTARY_CONFIG_MISSING (§7.5 step 3a).
+    stage5Hook?: (ctx: NotaryStage5Context) => Promise<NotaryStage5Result | null>;
+  };
 }
 ```
 
@@ -372,6 +456,9 @@ class CardVerifier {
   constructor(config: VerifierConfig);
   verifyEnvelope(envelope: SignedMessageEnvelope, options?: VerifyEnvelopeOptions): Promise<EnvelopeVerificationResult>;
   verifyCard(cardAddress: string, options?: VerifyCardOptions): Promise<CardVerificationResult>;
+  verifyLoginResponse(input: VerifyLoginResponseInput): Promise<LoginVerificationResult>;   // §6.3
+  verifyServerCard(serverCardPubkey: string, options?: VerifyServerCardOptions): Promise<ServerCardVerificationResult>; // §6.4
+  verifyNotarization(notarizationCid: string): Promise<NotarizationVerificationResult>;   // §6.5
 }
 ```
 
@@ -448,6 +535,103 @@ interface VerifyCardOptions {
 
 ---
 
+### 6.3 verifyLoginResponse
+
+*(Added 2026-11-08 — `process_specs/card_login.md` step 24.)* The site's single call for checking a login response. Runs the cheap field checks first, then full envelope verification, then the DCQL match.
+
+```typescript
+verifyLoginResponse(input: VerifyLoginResponseInput): Promise<LoginVerificationResult>
+
+interface VerifyLoginResponseInput {
+  /** form_post: the AuthenticationResponse wrapper ({ state, signed_statement }).
+   *  mcard_message: the received SignedMessageEnvelope. */
+  response: AuthenticationResponse | SignedMessageEnvelope;
+  /** The AuthenticationRequest exactly as the site issued it (protocol-objects.md §8). */
+  request: AuthenticationRequest;
+  /** The site's own origin, e.g. "https://example.com". */
+  expectedOrigin: string;
+  now?: string;                    // ISO 8601; default: current time
+  maxResponseAgeSeconds?: number;  // default 300
+  clockSkewSeconds?: number;       // default 60
+}
+
+type LoginVerificationResult =
+  | { valid: true; presented_card: string; login_service_card: string;
+      matched_policy: string; verification: SignatureVerificationResult }
+  | { valid: false; code: string; reason: string;
+      verification?: SignatureVerificationResult };
+```
+
+**Steps** (first failure wins; codes are defined in `process_specs/card_login.md §Error Codes`):
+
+1. `payload.type == "auth_response"` → else `LOGIN_WRONG_TYPE`.
+2. `content.state == request.state`, and if the wrapper's unsigned `state` is present it equals both → else `LOGIN_STATE_MISMATCH`.
+3. `content.nonce == request.nonce` → `LOGIN_NONCE_MISMATCH`; `content.statement == request.statement` → `LOGIN_STATEMENT_MISMATCH`.
+4. Recompute `request_hash` from `request` (`protocol-objects.md §8`); equal to `content.request_hash` → else `LOGIN_REQUEST_HASH_MISMATCH`.
+5. `content.audience == expectedOrigin == origin(request.response_uri)` → else `LOGIN_AUDIENCE_MISMATCH`.
+6. Resolve the login service card as the `holder_primary_card` of `request.requester_card`'s `SubCardDocument`; `payload.recipients` is exactly `[login service card]` → else `LOGIN_RECIPIENT_MISMATCH`. `payload.senders` has exactly one entry → else `LOGIN_SENDER_MISMATCH`.
+7. `payload.timestamp` ≤ `request.expires_at` + skew, ≥ `request.expires_at` − 10 minutes − skew, and `now − timestamp` ≤ `maxResponseAgeSeconds` + skew → else `LOGIN_RESPONSE_STALE`.
+8. `verifyEnvelope(signed_statement)` (§6.1). Require for the signature: `signature_valid`, `scope_clean`, `chain_reaches_trusted_root`, and `is_currently_valid` all `true` → else `LOGIN_PRESENTED_CARD_INVALID` with the first `VerificationError` code in `reason`. The signing card — or, for a sub-card signature, its primary card from Stage 2 — equals `senders[0]` → else `LOGIN_SENDER_MISMATCH`.
+9. DCQL match (`protocol-objects.md §8.1`) of `senders[0]` against `request.dcql_query` — the card's own policy is the `policy_address` recorded in its on-chain `CardEntry`; `include_children` walks the issuance chain — → else `LOGIN_CARD_NOT_ACCEPTED`. A query carrying `meta.predicate` does not match yet (`PREDICATE_NOT_SUPPORTED`): the predicate engine is not available to the verifier. `matched_policy` is the `policies[].id` that matched.
+
+This entry point does not use `VerifierConfig.conditions` (§5), which matches by CID; login matches by registry address so that policy updates don't break it.
+
+### 6.4 verifyServerCard
+
+*(Added 2026-11-08 — `process_specs/card_login.md` steps 13–16, and `.well-known` metadata checks.)* Used by wallets to check who is asking before showing a login request.
+
+```typescript
+verifyServerCard(serverCardPubkey: string, options?: VerifyServerCardOptions): Promise<ServerCardVerificationResult>
+
+interface VerifyServerCardOptions {
+  /** Origin to check against the login service card's domain binding (the request's response_uri origin). */
+  origin: string;
+  /** Capability the server card must hold. Default "auth_request". */
+  requiredCapability?: string;
+  now?: string;
+}
+
+type ServerCardVerificationResult =
+  | { valid: true; server_card: string; login_service_card: string;
+      domain: string; login_service: CardVerificationResult;
+      warnings: ("LOGIN_WARN_SERVICE_NEGATIVE" | "LOGIN_WARN_DOMAIN_MONITORED" | "LOGIN_WARN_SERVICE_ROTATED")[] }
+  | { valid: false; code: string; reason: string };
+```
+
+**Steps:**
+
+1. Run Stage 2 (§7.2) for `serverCardPubkey` as a sub-card, with the capability check against `requiredCapability`. It must pass with `app_card_branch == "login_service"` and `app_card == holder_primary_card` (step 16f) and `attestation_level == "S1"` → else `LOGIN_REQUESTER_NOT_SERVER_CARD` (or `LOGIN_SERVICE_NOT_CERTIFIED` if the app card chain did not pass through `loginServiceCertificationRoot`). A deregistered, expired, or revoked server card → `LOGIN_SERVICE_REVOKED`.
+2. `verifyCard(login service card)` (§6.2). Not currently valid (8xx/9xx anywhere on its chain) → `LOGIN_SERVICE_REVOKED`. `successor` set by code 101 → `LOGIN_SERVICE_KEY_COMPROMISED`.
+3. Read the login service card's `domain_binding` (`protocol-objects.md §1.1, §17`). Absent → `LOGIN_DOMAIN_BINDING_MISSING`. Binding checks or `admin_signature` fail → `LOGIN_DOMAIN_BINDING_INVALID`.
+4. Currency rule via `rpc.getDomainRegistration(domain)`: no entry, or `admin_card_address` ≠ `admin_card`, or the admin card is not currently valid → `LOGIN_DOMAIN_BINDING_STALE`; `fraud_risk == 2` and now < `suspension_expires_at` → `DOMAIN_SUSPENDED`.
+5. Coverage rule (`protocol-objects.md §17`) for `options.origin` → else `LOGIN_ORIGIN_NOT_BOUND`.
+6. Warnings: a current 6xx/7xx in the login service card's `log_updates` → `LOGIN_WARN_SERVICE_NEGATIVE`; `fraud_risk == 1` → `LOGIN_WARN_DOMAIN_MONITORED`; `successor` set by code 100 → `LOGIN_WARN_SERVICE_ROTATED`.
+
+---
+
+### 6.5 verifyNotarization
+
+*(Added 2026-11-11 — `process_specs/notary_lifecycle.md` Appendix A.4, algorithm N.)* Verifies a notary's signed result using only CIDs and chain data. Anyone can run it; nothing comes from the notary host.
+
+```typescript
+verifyNotarization(notarizationCid: string): Promise<NotarizationVerificationResult>
+
+type NotarizationVerificationResult =
+  | { valid: true; job_hash: string; notary_card: string; final_epoch: number;
+      accepted: number; rejected: number; dropped_after_acceptance: number;
+      suppressed: boolean; output?: unknown; output_hash: string;
+      chain_state_age_seconds: number;
+      warnings: ("runtime_retired_vulnerable" | "notary_key_exposed_later" | "JOB_LOG_GAP" | "JOB_LOG_FORK" | "EPOCH_TOTAL_LOSS" | "SINGLE_OPERATOR_QUORUM")[] }
+  | { valid: false; code: string; reason: string };
+```
+
+**Steps.** These are N1–N13 as numbered in `notary_lifecycle.md` Appendix A.4: job binding, the notary signature, the notary approved at `policy_state_cid`, not revoked, the policy matches, the enclave attestation (algorithm V, `t_eval` = `closes_at`), the chain state, the input commitment, suppression, the output, the job log, the cosignature quorum, and epoch supersession.
+- Card-chain parts (the notary card's chain, revocation, the policy's chain) use Stages 3–5.
+- Attestation parts use the configured `AttestationVerifier` modules.
+- Codes `ATT_*` and `NOT_*` are defined in `notary_lifecycle.md` §Error Paths.
+
+---
+
 ## 7. Verification Pipeline
 
 Stages run in order. A hard rejection within a stage skips remaining steps in that stage and marks dependent downstream stages as `"skipped"`. Stages that do not depend on failed output still run.
@@ -465,29 +649,29 @@ Stages run in order. A hard rejection within a stage skips remaining steps in th
 
 A `signature_valid: false` result does not abort subsequent stages. The chain walk may still produce useful context (e.g., for audit logging).
 
-### 7.2 Stage 2 — Sub-Card to Master Link
+### 7.2 Stage 2 — Sub-Card to Primary Card Link
 
 **Input:** `public_key` from `SignatureEntry`  
-**Network:** Arbitrum One (`getCardEntry`, `getSubCardEntry`), IPFS (sub-card doc, master card doc).
+**Network:** Arbitrum One (`getCardEntry`, `getSubCardEntry`), IPFS (sub-card doc, primary card doc).
 
 1. Derive the signer's on-chain address: `keccak256(public_key)` (bytes32 hex).
-2. Fetch `CardEntry` from the registry. If `entry.exists == false`, **hard reject** (`scope_clean: false`), skip Stage 2 remaining steps.
+2. Locate the sub-card document. `RegisterSubCard` records a `SubCardEntry` whose `sub_card_doc_cid` points at the document, and creates no `CardEntry` for the sub-card. Use `CardEntry.log_head_cid` if a `CardEntry` exists, otherwise `getSubCardEntry(address).sub_card_doc_cid`. If neither exists, **hard reject** with `CARD_NOT_FOUND` (`scope_clean: false`). *(Corrected 2026-11-10: this step previously required a `CardEntry`, which the contract never creates for sub-cards.)*
 3. Derive the leaf content key: `HKDF-SHA3-256(public_key, info="card-content-v1")`.
-4. Fetch and decrypt the sub-card document from IPFS using the leaf content key (AES-256-GCM). If decryption fails, **hard reject** (`scope_clean: false`).
+4. Fetch the sub-card document. It may be encrypted under the leaf content key (AES-256-GCM) or plain canonical JSON — the press pins it plain (`press.md §5.4` step 9); either is acceptable because both of its signatures are verified below. Confirm its `recipient_pubkey` is the signing key (`keccak256(recipient_pubkey)` equals the address from step 1) — **hard reject** with `ADDRESS_BINDING_MISMATCH` otherwise, so a document cannot be substituted for another sub-card's.
 5. Read `holder_primary_card_pubkey` and `app_card_pubkey` from the decrypted `SubCardDocument`.
 6. Binding checks (both are hard rejections on failure):
    - `keccak256(holder_primary_card_pubkey)` must equal the `holder_primary_card` pointer address in the sub-card document.
    - `keccak256(app_card_pubkey)` must equal the `app_card` pointer address in the sub-card document.
 7. **Capability check** (`protocol-objects.md §16` step 1): confirm the message type being verified (`envelope.payload.message`) appears in the sub-card's `capabilities` array. **Hard reject** with error code `CAPABILITY_NOT_GRANTED` and record `scope_clean: false` if it does not. This check applies only when verifying a `SignedMessageEnvelope` (`verifyEnvelope`) — there is no message type to check against when running `verifyCard()`, so this check is skipped (not evaluated, not treated as a pass) in that path.
 8. **Expiry check** (`protocol-objects.md §16` step 2): if `valid_until` is present on the sub-card document, confirm it has not passed as of now. **Hard reject** with error code `SUBCARD_EXPIRED` and record `scope_clean: false` if it has. Absent `valid_until` means no expiry.
-9. Derive the master card content key: `HKDF-SHA3-256(holder_primary_card_pubkey, info="card-content-v1")`.
-10. Fetch and decrypt the master card document from IPFS. AES-GCM auth failure is a **hard reject** (`scope_clean: false`).
-11. Confirm the sub-card address appears in the master card's `active_subcards` field (`protocol-objects.md §1.1`): for each entry, derive `keccak256(entry_pubkey)` and confirm one matches the sub-card's own address (from step 1). **Hard reject** (`scope_clean: false`) if absent — this check is independent of the on-chain `SubCardRegistrations[sub_card_address].active` flag checked in step 13; either failing alone is sufficient to reject. If `active_subcards` is absent from the master card entirely, treat it as an empty directory (no sub-card passes this check).
+9. Derive the primary card content key: `HKDF-SHA3-256(holder_primary_card_pubkey, info="card-content-v1")`.
+10. Fetch and decrypt the primary card document from IPFS. AES-GCM auth failure is a **hard reject** (`scope_clean: false`).
+11. Confirm the sub-card address appears in the primary card's `active_subcards` field (`protocol-objects.md §1.1`): for each entry, derive `keccak256(entry_pubkey)` and confirm one matches the sub-card's own address (from step 1). **Hard reject** (`scope_clean: false`) if absent — this check is independent of the on-chain `SubCardRegistrations[sub_card_address].active` flag checked in step 13; either failing alone is sufficient to reject. If `active_subcards` is absent from the primary card entirely, treat it as an empty directory (no sub-card passes this check).
 
-    When processing any code-510/511/512 `LogEntry` encountered on the master card's own log while resolving `active_subcards` (e.g., during an audit of how the directory reached its current state), confirm the entry's `intent_signature` was produced by the master card's own holder key — i.e., `keccak256` of the `intent_signature`'s public key must equal the master card's own on-chain address. This authorization is hardcoded per `protocol-objects.md §1.1` and is **not** subject to the governing policy's `update_policy`. **Hard reject that log entry** (do not apply it) if the check fails, regardless of any policy predicate — this is a MUST, matching `card_validation.md` step 9.
-12. Verify the master card holder's ML-DSA-44 signature on the sub-card registration using `holder_primary_card_pubkey`.
+    When processing any code-510/511/512 `LogEntry` encountered on the primary card's own log while resolving `active_subcards` (e.g., during an audit of how the directory reached its current state), confirm the entry's `intent_signature` was produced by the primary card's own holder key — i.e., `keccak256` of the `intent_signature`'s public key must equal the primary card's own on-chain address. This authorization is hardcoded per `protocol-objects.md §1.1` and is **not** subject to the governing policy's `update_policy`. **Hard reject that log entry** (do not apply it) if the check fails, regardless of any policy predicate — this is a MUST, matching `card_validation.md` step 9.
+12. Verify the primary card holder's ML-DSA-44 signature on the sub-card registration using `holder_primary_card_pubkey`.
 13. Check on-chain: `SubCardRegistrations[sub_card_address].active == true`. If `false`, record `scope_clean: false`.
-14. **Attestation-level check** (`protocol-objects.md §16` step 11): confirm `attestation_level` is `"T2"`, unless it is `"T1"` and `"T1"` appears in `config.acceptedAttestationLevels` (default `["T2"]` — see §5). **Hard reject** with error code `ATTESTATION_LEVEL_INSUFFICIENT` and record `scope_clean: false` otherwise.
+14. **Attestation-level check** (`protocol-objects.md §16` step 11): confirm `attestation_level` is `"T2"`, unless it is `"T1"` and `"T1"` appears in `config.acceptedAttestationLevels` (default `["T2"]` — see §5), or it is `"S1"` (server card — provisionally accepted here, and confirmed or rejected at step 16f). **Hard reject** with error code `ATTESTATION_LEVEL_INSUFFICIENT` and record `scope_clean: false` otherwise.
 15. Verify `app_signature` using `app_card_pubkey`. **Hard reject** with error code `INVALID_APP_SIGNATURE` and record `scope_clean: false` if the signature does not verify — this is a MUST, matching the hard-reject pattern of every other check in this stage; verification must not fall through to step 16 or reach a `scope_clean: true` conclusion (step 17) when this check fails.
 16. **App-certification chain walk (runtime, independent of press registration-time check).** This is the point at which the pipeline has confirmed the signer is in fact a sub-card (steps 1–15 have all passed). **If `config.appCertificationRoot` is not configured on this verifier instance, hard reject** with error code `APP_CERTIFICATION_ROOT_NOT_CONFIGURED` and record `scope_clean: false` — do not silently skip this step or fall through to a `scope_clean: true` conclusion. `appCertificationRoot` is optional at construction (see §5) precisely so that verifier instances scoped to primary-card-only use are not forced to configure a governance root they will never use; the tradeoff is that any sub-card signature such an instance actually encounters must be rejected loudly, not waved through. Otherwise, regardless of whatever check a press already performed at sub-card registration time — the press's check is an early gate, not a substitute for this runtime check — independently walk the `app_card`'s `ancestry_pubkeys` chain to confirm it reaches `config.appCertificationRoot`:
     a. Derive the app card's content key: `HKDF-SHA3-256(app_card_pubkey, info="card-content-v1")`.
@@ -495,22 +679,25 @@ A `signature_valid: false` result does not abort subsequent stages. The chain wa
     c. Walk `ancestry_pubkeys` hop by hop: for each entry, derive the expected on-chain address via `keccak256(entry_pubkey)` and confirm it matches the on-chain address being resolved from the prior link (the same keccak256 binding check used in Stage 3's chain walk), fetching and decrypting each ancestor in turn.
     d. Continue until the chain reaches `config.appCertificationRoot`, or the walk exhausts `ancestry_pubkeys` without reaching it, or the walk exceeds `config.maxChainDepth` — whichever comes first.
     e. **Hard reject** with error code `APP_CARD_CHAIN_NOT_TRUSTED` and record `scope_clean: false` if the chain exhausts without reaching `config.appCertificationRoot` or exceeds `config.maxChainDepth`.
+    f. **Branch and login service scope rule** *(added 2026-11-08)*. If `config.loginServiceCertificationRoot` is not configured, **hard reject** with `LOGIN_SERVICE_CERTIFICATION_ROOT_NOT_CONFIGURED` and `scope_clean: false`. Otherwise set `app_card_branch` to `"login_service"` if the walk in (c)–(d) passed through `loginServiceCertificationRoot`, else `"wallet"`. If `"login_service"`: `app_card` MUST equal `holder_primary_card` → else **hard reject** with `LOGIN_SERVICE_SCOPE` and `scope_clean: false` (a login service card posing as a wallet app). If `attestation_level` is `"S1"` and the sub-card is not a login-service-branch card with `app_card == holder_primary_card` → **hard reject** with `ATTESTATION_LEVEL_INSUFFICIENT`.
     This stage runs on every signature from a sub-card, unconditionally — it is not skipped because a press accepted the sub-card at registration time.
 17. If all checks above — including the step 16 app-certification chain walk — pass, record `scope_clean: true`. This is recorded only after step 16 completes; a failure discovered during the step 16 chain walk overrides any provisional pass from steps 1–15 (see `§13 Decision 7`).
 
 ### 7.3 Stage 3 — Chain Walk
 
-**Input:** Decrypted master card from Stage 2 (if successful); falls back to the signer's card if Stage 2 was skipped (e.g., in `verifyCard`).  
+*(2026-11-10)* A card that is itself a trusted root reaches a trusted root at once, whatever its own `ancestry_pubkeys` say (a root minted by an issuer still has ancestry). Card heads that are `LogEntry` objects are read as the genesis document overlaid with the entry's `card_state` (`protocol-objects.md §3`), here and in Stage 2.
+
+**Input:** Decrypted primary card from Stage 2 (if successful); falls back to the signer's card if Stage 2 was skipped (e.g., in `verifyCard`).  
 **Network:** Arbitrum One (`getCardEntry`, `isPolicyAuthorizer`), IPFS (ancestor card docs).
 
-1. Read `ancestry_pubkeys` from the master card. This array is ordered from immediate parent toward the trusted root. As the walk proceeds, append each resolved on-chain address (starting with the card itself, then each successfully resolved ancestor) to `chain_card_addresses` in the result (§8) — ordered from the card itself up to the trusted root.
+1. Read `ancestry_pubkeys` from the primary card. This array is ordered from immediate parent toward the trusted root. As the walk proceeds, append each resolved on-chain address (starting with the card itself, then each successfully resolved ancestor) to `chain_card_addresses` in the result (§8) — ordered from the card itself up to the trusted root.
 2. Before each iteration, check whether the next on-chain address is present in `PolicyAuthorizerKeys` (via `isPolicyAuthorizer`) or in `config.trustedRoots`. If yes, the chain has reached a trusted root — terminate successfully.
 3. For each entry in `ancestry_pubkeys`:
    a. Derive expected on-chain address: `keccak256(entry_pubkey)`. If this does not match the on-chain address being resolved from the prior link, **hard reject** the walk (`chain_reaches_trusted_root: false`).
    b. Derive the ancestor's content key: `HKDF-SHA3-256(entry_pubkey, info="card-content-v1")`.
    c. Fetch and decrypt the ancestor card from IPFS. AES-GCM auth failure is a **hard reject**.
    d. Verify the issuer's ML-DSA-44 signature on the ancestor document using `entry_pubkey`.
-   e. Confirm scope attenuation: the sub-card's registered scope does not exceed the master card's scope at registration time (using `registration_log_head` from the on-chain `SubCardEntry`).
+   e. Confirm scope attenuation: the sub-card's registered scope does not exceed the primary card's scope at registration time (using `registration_log_head` from the on-chain `SubCardEntry`).
 4. If `ancestry_pubkeys` is exhausted (`[]`) and the current card's address is in `PolicyAuthorizerKeys`, record `chain_reaches_trusted_root: true`.
 5. If `ancestry_pubkeys` is exhausted and the current card's address is **not** in `PolicyAuthorizerKeys`, record `chain_reaches_trusted_root: false`.
 6. If the walk exceeds `config.maxChainDepth`, abort and record `chain_reaches_trusted_root: false` with error code `CHAIN_DEPTH_EXCEEDED`.
@@ -539,6 +726,7 @@ The head content tells us *what* the current state is (revoked or not, which fie
    - **`revocation`, 9xx (loud revocation):** Things on or after `effective_date` are suspect. Verifiers should surface this to allow issuers of other cards held by the same holder to investigate.
    - Genesis `CardDocument` head (never updated): not revoked, no field update.
    - If multiple chain members carry an 8xx or 9xx revocation, the earliest `effective_date` across the whole chain governs.
+5a. **`expires_at` (added 2026-11-11, `protocol-objects.md §1`).** If a chain member's genesis document carries `expires_at`, treat it as a quiet lapse effective at `expires_at`: things signed before it are trusted, and the card is not currently valid on or after it (compared with chain time). **Only once `expires_at` has passed**, record it under `revocation` (`status: "revoked"`, `code: null`, `reason: "expired"`), and it enters steps 6–7 like an 8xx `effective_date`. A future `expires_at` changes nothing. If an 8xx or 9xx is also present, the earlier date governs.
 6. Determine `was_valid_at_signing_time`: if no revocation entry has `effective_date ≤ envelope.payload.timestamp`, record `true`; otherwise `false`.
 7. Determine `is_currently_valid`: if no revocation entry has `effective_date ≤ now`, record `true`; otherwise `false`.
 8. Record `revocation.data_freshness_seconds` — the age in seconds of the revocation data at the time of the check.
@@ -558,6 +746,15 @@ The head content tells us *what* the current state is (revoked or not, which fie
 3. Look up `PressAuthorizations[policy_id_address][press_address]` on-chain:
    - If no entry exists, record `policy_compliant: false`. (No entry means the press was never authorized; the card could not have been validly registered.)
    - If an entry exists, on-chain registration is proof of write-time authorization. A press that is currently `active == false` (subsequently revoked) does **not** retroactively invalidate the card. Record `policy_compliant: true` if field values also passed; surface the subsequent revocation as informational context (`press_subsequently_revoked: true`) in the result.
+3a. **Notary-issued cards (added 2026-11-11).** If the card's `press_card` is a notary card (its `policy_id` is `config.notary.notaryCardPolicy`), the card is a derived card under a template policy (`protocol-objects.md §2.2`). In addition to step 3:
+   - Run algorithm G (`notary_lifecycle.md` Appendix A.3, including step 0) on the notary card's `genesis_attestation` and `genesis_request`, with `t_eval` = the notary card's `issued_at`. Failure → `policy_compliant: false`, code `NOTARY_GENESIS_INVALID`. A `"vulnerable"` runtime retirement → warning `runtime_retired_vulnerable`.
+   - Confirm `issuer_card == press_card`, and that `ancestry_pubkeys` matches `[notary card key, template key]`. Failure → `NOTARY_DERIVED_SHAPE`.
+   - Run algorithm E (`notary_lifecycle.md` Appendix A.6) on the issuing notary card, with `t` = the derived card's `CardRegistered` timestamp. An exposure at or before `t` → `policy_compliant: false`, code `NOTARY_KEY_EXPOSED`. An exposure after `t` → warning `notary_key_exposed_later`. A broken identity log → `NOTARY_LINEAGE_INCOMPLETE` (added 2026-11-12).
+   - Confirm the template's `notary.derived_card.source_kind` is absent or `"card"`. Any other value, including the reserved `"web_evidence"`, isn't supported by this version → `policy_compliant: false`, code `NOTARY_DERIVED_SHAPE` (added 2026-11-12).
+   - *(Added 2026-11-21, Phase 7, F4b.)* If `config.notary` is not set, the verifier cannot tell whether `press_card` is a notary card, so step 3a is skipped. When the card's own shape says it is a derived card (`issuer_card == press_card` and a `dup_tag` field), the result carries the **warning** `NOTARY_CONFIG_MISSING` (not a failure): the notary checks were not made. A verifier that must trust derived cards configures `config.notary`.
+   - *(Added 2026-11-21, Phase 7, F7.1.)* The notary policy the card serves is the genesis request's `policy_id`. The verifier resolves it as algorithm R does (`notary_lifecycle.md` A.7, R1, and E11): the plain policy document at that CID carries a `recipient_pubkey`, and `keccak256` of it must equal the notary card's `issuer_card`. Otherwise → `NOTARY_GENESIS_INVALID`.
+   - *(2026-11-21, F5.)* The result carries these as `notary: { warnings, derived: { source_policy, projected, dup_tag, expires_at } }` on the signature result, present only for a notary-issued card or a card that looks derived.
+   - `dup_tag` is returned in the result (`derived: { source_policy, projected, dup_tag, expires_at }`), so callers that need one card per person per period can compare tags. It is not checked here.
 4. **Corrected 2026-07-16 (Tier 1 item 7):** if `VerifierConfig.conditions` (§5) is configured — construction-time config, not a call-site option; an earlier draft of this section described a call-site `requiredPredicate`/`requiredPolicy` shape that was never implemented and is not the correct API — evaluate it against the signer's resolved chain. Predicate failure sets `policy_match: false` but does not affect `policy_compliant`. If no `conditions` is configured, `policy_match` is `null` (not evaluated), regardless of the signer's actual compliance.
 5. **Non-compliance reporting:** If `policy_compliant: false`, the package automatically POSTs a non-compliance report to the Press Registry Body endpoint (see §7.8). This is not optional and requires no caller action. The result field `non_compliance_reported` reflects whether the POST succeeded.
 
@@ -654,6 +851,9 @@ interface SignatureVerificationResult {
 
   // Stage 2
   scope_clean: boolean | "skipped";
+  app_card_branch: "login_service" | "other" | "skipped"; // added 2026-11-08: which branch of the app-certification
+                                                // root the signing sub-card's app_card is under (Stage 2 step 16f);
+                                                // "skipped" when the signer is not a sub-card or Stage 2 did not reach step 16.
   app_card_chain_valid: boolean | "skipped";     // formalized 2026-07-16 (Tier 3 item (l)): whether
                                                   // the sub-card's app-certification chain walk
                                                   // (step 16, `APP_CARD_CHAIN_NOT_TRUSTED` on failure)
@@ -789,6 +989,8 @@ The package distinguishes three classes of error:
 | `INVALID_APP_SIGNATURE` | 2 | `app_signature` on the sub-card document does not verify against `app_card_pubkey` (Stage 2 step 15) — hard reject; verification must not proceed to the step 16 chain walk |
 | `APP_CERTIFICATION_ROOT_NOT_CONFIGURED` | 2 | Steps 1–15 confirmed the signer is a sub-card, but this verifier instance was constructed without `VerifierConfig.appCertificationRoot` (Stage 2 step 16) — hard reject rather than skipping the app-certification chain walk; does not apply to primary-card signatures, which never reach this check |
 | `APP_CARD_CHAIN_NOT_TRUSTED` | 2 | A sub-card signature's `app_card` ancestry chain does not reach `config.appCertificationRoot` within `config.maxChainDepth` (Stage 2 step 16) — this runtime re-walk runs independently of whatever check the press performed at sub-card registration time |
+| `LOGIN_SERVICE_CERTIFICATION_ROOT_NOT_CONFIGURED` | 2 | A sub-card signature was encountered but `config.loginServiceCertificationRoot` is not set (Stage 2 step 16f) — hard reject, `scope_clean: false`. Added 2026-11-08. |
+| `LOGIN_SERVICE_SCOPE` | 2 | The sub-card's `app_card` is a login-service-branch card but differs from `holder_primary_card` (Stage 2 step 16f) — a login service card posing as a wallet app. Hard reject, `scope_clean: false`. Added 2026-11-08. |
 | `CHAIN_DEPTH_EXCEEDED` | 2, 3 | Walk exceeded `config.maxChainDepth` |
 | `STALE_REVOCATION_DATA` | 4 | Revocation data exceeds `config.revocationFreshnessWindowSeconds` |
 | `HISTORY_MISMATCH` | 4 | A `LogEntry`'s self-reported `history` (+ own head CID) does not match, in count or order, the ground-truth CID sequence replayed from `getCardEventLog` — indicates a press misreporting or truncating provenance |
@@ -796,6 +998,15 @@ The package distinguishes three classes of error:
 | `POLICY_FETCH_FAILED` | 5 | Policy snapshot CID could not be fetched from IPFS |
 | `NO_PRESS_AUTHORIZATION` | 5 | No `PressAuthorizations` entry for `(policy_id, press_address)` |
 | `NON_COMPLIANCE_REPORT_FAILED` | 5 | POST to Press Registry Body endpoint failed (network error or non-2xx response) |
+| `NOTARY_GENESIS_INVALID` | 5 | A derived card's notary card fails the genesis attestation check (added 2026-11-11) |
+| `NOTARY_KEY_EXPOSED` | 5 | The notary card that issued a derived card had its key in a runtime retired as `"vulnerable"` before the card was registered (added 2026-11-12) |
+| `NOTARY_LINEAGE_INCOMPLETE` | 5 | The issuing notary card's identity log has a gap or fork (added 2026-11-12) |
+| `NOTARY_DERIVED_SHAPE` | 5 | A notary-issued card's issuer, press or ancestry don't match the derived-card shape (added 2026-11-11) |
+| `NOTARY_CONFIG_MISSING` | 5, §6.5 | A notary check was needed but `config.notary` is not set, or a pinned list-card key does not hash to its address (added 2026-11-11). In Stage 5 for a card that looks derived, without `config.notary`, it is a warning, not a failure (2026-11-21) |
+
+**Notary codes.** `verifyNotarization` (§6.5) returns the `ATT_*` and `NOT_*` codes defined in `process_specs/notary_lifecycle.md §Error Paths`.
+
+**Login codes.** `verifyLoginResponse` (§6.3) and `verifyServerCard` (§6.4) return the `LOGIN_*` codes and `DOMAIN_SUSPENDED` defined in `process_specs/card_login.md §Error Codes`; they are not redefined here.
 
 ---
 

@@ -3,6 +3,7 @@
 **Version:** 0.2 (draft)  
 **Date:** 2026-07-04  
 **Status:** Draft  
+**Amended 2026-11-08 (card login):** step 17a registers the wallet with the login router (add-only).
 **Changes from v0.1:** Corrected the keyring update step (Step 6) to describe the wallet service's keyring storage and federation replication, replacing an earlier IPFS-based description.
 
 > **Terminology note.** This spec now uses "card" as the canonical term per the Naming Convention.
@@ -63,7 +64,7 @@ For first-time recipients who need to create a wallet, see `open_offer_acceptanc
 ### Phase 2: Key Generation for the New Card
 
 5. The client generates a fresh ML-DSA-44 keypair specifically for this new card:
-   - **Do not reuse** any existing card keypair, sub-card key, or master key.
+   - **Do not reuse** any existing card keypair, sub-card key, or primary card key.
    - Each card owns a distinct keypair.
 
 6. The client stores the new private key in the existing keyring before proceeding:
@@ -124,6 +125,8 @@ For first-time recipients who need to create a wallet, see `open_offer_acceptanc
     - Card details (policy, field values, issuer).
     - Option to view the card.
 
+17a. **Login router registration** *(added 2026-11-08)*. If the wallet has not yet registered with the login router in this browser, the redirect in step 18 goes through `https://<router>/register#token=<wallet registration token>&next=<redirect_url>` (`object_specs/login_router.md §4`). Registration is add-only: it never replaces a different wallet the user already set as default.
+
 18. The wallet service displays the `redirect_url` to the recipient before navigating, warns against known phishing domains, and redirects.
 
 ---
@@ -134,6 +137,7 @@ For first-time recipients who need to create a wallet, see `open_offer_acceptanc
 - The new card is pinned on IPFS and registered on Arbitrum One.
 - The on-chain acceptance counter for the offer has been atomically incremented.
 - A `PressIssuanceRecord` for the issuance has been delivered to the policy's auditors, the issuer, and the policy card's holder.
+- The wallet is registered with the login router in this browser (add-only), unless it already was or storage was unavailable.
 - The recipient did not need to set up a new passkey or re-derive the keyring decryption key (the existing credential was used).
 
 ---
@@ -144,7 +148,7 @@ For first-time recipients who need to create a wallet, see `open_offer_acceptanc
 |---|---|---|
 | Wallet setup | Required (Steps 5–9 of that spec) | Skipped entirely |
 | Passkey | Created fresh | Already exists |
-| Master keypair | Generated fresh | Already exists |
+| Primary card keypair | Generated fresh | Already exists |
 | Device sub-card | Generated and registered | Already registered |
 | Keyring for new card key | Initialized, then updated | Updated only |
 | Claim submission | Identical | Identical |
