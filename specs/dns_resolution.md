@@ -6,6 +6,8 @@
 **Contract spec:** [registry_contract.md](object_specs/registry_contract.md) §3.6, §3.8–3.11, §4.17–4.24  
 **Implementation plan:** [dns-implementation-plan.md](../plans/dns-implementation-plan.md)
 
+**Changelog (2026-12-07, wallet v1 D22):** `master` identifiers renamed to `primary` (for example `master_card_address` → `primary_card_address`). See `plans/wallet-site/spec-change-primary-rename.md`.
+
 
 **Amended 2026-11-08 (card login):** §2 adds reserved action hosts (`auth`, `invite`), checked before Forms A and B; new §5.3 describes login-service-card domain bindings signed by full-domain admin cards; §8 notes that a handoff retires them. See `process_specs/card_login.md`.
 ---
@@ -254,7 +256,7 @@ value: secp256r1_pubkey (bytes[64]) — secp256r1 public key (uncompressed x||y,
 
 **Written by:** `RegisterDomain` (registry contract §4.17) stores the key alongside the admin card registration. `DeregisterDomain` (§4.18) clears it to zero.
 
-**Read by:** `RegisterSubCard` (§4.3). When `DnsAdminCardKeys[master_card_address]` is non-zero, the contract requires an `AdminAuthorizeSubCardPayload` signed by the admin's secp256r1 key, verified on-chain via RIP-7212. This prevents a compromised press from registering fraudulent sub-cards of domain admin cards without the admin's secp256r1 private key.
+**Read by:** `RegisterSubCard` (§4.3). When `DnsAdminCardKeys[primary_card_address]` is non-zero, the contract requires an `AdminAuthorizeSubCardPayload` signed by the admin's secp256r1 key, verified on-chain via RIP-7212. This prevents a compromised press from registering fraudulent sub-cards of domain admin cards without the admin's secp256r1 private key.
 
 **Key separation.** This key is distinct from the admin card holder's ML-DSA-44 IPFS identity key. The ML-DSA-44 key governs `SetPolicyAddressIntent` signing and other holder-initiated operations; the secp256r1 key governs sub-card delegation authorization on-chain. Holders generate the secp256r1 keypair specifically for DNS admin operations and provide the public key during the domain registration flow (§6.1).
 
@@ -377,7 +379,7 @@ This is the process by which a domain admin card holder (or a delegated sub-card
 
 **Preconditions:**
 - `DomainRegistrations[domain].admin_card_address` is set (domain is registered).
-- If a sub-card is submitting: the sub-card is registered in `SubCardRegistrations` as a direct sub-card of the domain admin card (`master_card_address == admin_card_address`, `active == true`). Sub-sub-cards (depth > 1) are not accepted on-chain.
+- If a sub-card is submitting: the sub-card is registered in `SubCardRegistrations` as a direct sub-card of the domain admin card (`primary_card_address == admin_card_address`, `active == true`). Sub-sub-cards (depth > 1) are not accepted on-chain.
 - The press is authorized under `DnsGovernancePolicyAddress`.
 - The policy card to be pointed to exists in `CardEntries`.
 - If the sub-card is sub-path-scoped, the requested path matches its `dns_path_scope` regex.
@@ -404,13 +406,13 @@ This is the process by which a domain admin card holder (or a delegated sub-card
 4. The press performs pre-flight checks:
    a. Looks up `DomainRegistrations[domain].admin_card_address` and confirms it matches the `admin_card_address` in the intent (E-46 mismatch signals a stale or fraudulent intent).
    b. Verifies the holder's ML-DSA-44 signature against the submitting card's public key (fetched from IPFS card document). For direct admin submission: admin card's key. For sub-card submission: sub-card's key.
-   c. If `sub_card_address` is non-zero: confirms the sub-card is in `SubCardRegistrations` with `master_card_address == admin_card_address` and `active == true` (E-45 if not). Fetches the sub-card's IPFS document and verifies `dns_path_scope` regex matches `path` (E-44 if mismatch).
+   c. If `sub_card_address` is non-zero: confirms the sub-card is in `SubCardRegistrations` with `primary_card_address == admin_card_address` and `active == true` (E-45 if not). Fetches the sub-card's IPFS document and verifies `dns_path_scope` regex matches `path` (E-44 if mismatch).
    d. Confirms domain exists, is not suspended (E-39), and target policy card exists in `CardEntries` (E-41).
    e. If `DomainRegistrations[domain].fraud_risk == 1` (monitored): verifies the domain admin's public key is registered with the authority before proceeding.
 
 5. The press calls `SetPolicyAddress(domain, path, policy_card_address, admin_card_address, sub_card_address, press_sig_payload, press_signature)` on the logic contract.
 
-6. The contract performs on-chain binding checks: `admin_card_address == DomainRegistrations[domain].admin_card_address` (E-46); if `sub_card_address` non-zero, `SubCardRegistrations[sub_card_address].master_card_address == admin_card_address` and `active == true` (E-45).
+6. The contract performs on-chain binding checks: `admin_card_address == DomainRegistrations[domain].admin_card_address` (E-46); if `sub_card_address` non-zero, `SubCardRegistrations[sub_card_address].primary_card_address == admin_card_address` and `active == true` (E-45).
 
 7. The logic contract emits `PolicyAddressSet(domain, path, policy_card_address, admin_card_address, sub_card_address, press_address, timestamp)`.
 

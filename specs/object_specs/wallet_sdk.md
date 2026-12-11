@@ -4,6 +4,8 @@
 **Date:** 2026-07-06
 **Status:** Split from unified `client_sdk.md` (Phase 5 milestone) — represents the wallet-side, key-custody half of holder-side functionality
 
+**Changelog (2026-12-07, wallet v1 D22):** `master` identifiers renamed to `primary` (for example `master_card_address` → `primary_card_address`). See `plans/wallet-site/spec-change-primary-rename.md`.
+
 > **Provenance note.** This spec is derived from `specs/object_specs/client_sdk.md` via the split described in `plans/sdk-split-strategic-plan.md`. It represents all holder-side capabilities that require access to the wallet's primary card key and backup material, plus the authorization/countersigning side of flows that are initiated by App SDK code. This package imports and depends on `@membership-card-protocol/app-sdk`; see that spec for the app-side capabilities.
 
 ---
@@ -74,7 +76,7 @@ This SDK handles:
 
 **One SDK, two runtimes, no forked protocol logic.** Protocol logic (key derivation, canonicalization, signing order, backup/recovery orchestration) contains no platform branches. Platform differences (passkey APIs, secure enclave access, keyring storage) are isolated behind App SDK's provider interfaces.
 
-**Never leave a private key recoverable-but-unpersisted, or persisted-but-inaccessible.** The primary card key is a local variable in `setupWallet` and `recoverWallet` only — never returned, never logged, cleared in a `finally` block (§5.3, §5.6). Per-card acceptance keys generated during offer countersigning (§7.2, this package's own `offers/countersign.ts`) go through the recoverable keyring, with a non-exported helper structurally enforcing "persist before sign." Requester-side sub-card keys go through hardware-backed secure storage (App SDK's `SecureKeyProvider`). §10 security invariants list the structural guarantees.
+**Never leave a private key recoverable-but-unpersisted, or persisted-but-inaccessible.** The primary card key is a local variable in `setupWallet` and `recoverWallet` only — never returned, never logged, cleared in a `finally` block (§5.3, §5.6). Per-card acceptance keys generated during offer countersigning (§7.2, this package's own `offers/countersign.ts`) go through the recoverable keyring, with a non-exported helper structurally enforcing "persist before sign." Requester-side sub-card keys go through device-bound secure storage (App SDK's `SecureKeyProvider`; `subcards.md §Non-Exportability`). §10 security invariants list the structural guarantees.
 
 **No independently re-derived trust logic.** Chain walking, revocation checking, policy-compliance evaluation, and app-card certification validation all go through App SDK's shared `CardVerifier` instance; this package never re-derives or duplicates that logic.
 
@@ -123,7 +125,7 @@ This package imports all six provider interfaces, the `ObliviousProtocolTranspor
 - `YubiKeyProvider` — optional, for YubiKey-backed backup wrapping (§5.5) and recovery (§5.6).
 - `StorageProvider` — used for keyring and backup state persistence.
 
-**Not used by this package:** `SecureKeyProvider` — the primary card key bypasses any provider abstraction entirely. Per §10, every primary-card-key-consuming function in this package (offer countersigning, sub-card authorization, deregistration, etc.) takes `masterSecretKey: Uint8Array` as a direct parameter, never an opaque `keyId` resolved through `SecureKeyProvider`'s contract. (`SecureKeyProvider` is still used elsewhere — by App SDK, for requester-side sub-card keys.) `RealtimeTransportProvider` is also not consumed directly by this package — per §12's Implementation Status table, messaging delivery (including SSE/WebSocket) is implemented entirely in `app_sdk.md` §9.5, not here.
+**Not used by this package:** `SecureKeyProvider` — the primary card key bypasses any provider abstraction entirely. Per §10, every primary-card-key-consuming function in this package (offer countersigning, sub-card authorization, deregistration, etc.) takes `primarySecretKey: Uint8Array` as a direct parameter, never an opaque `keyId` resolved through `SecureKeyProvider`'s contract. (`SecureKeyProvider` is still used elsewhere — by App SDK, for requester-side sub-card keys.) `RealtimeTransportProvider` is also not consumed directly by this package — per §12's Implementation Status table, messaging delivery (including SSE/WebSocket) is implemented entirely in `app_sdk.md` §9.5, not here.
 
 Platform-specific default implementations are provided by `@membership-card-protocol/sdk-providers-web` and `@membership-card-protocol/sdk-providers-rn` (renamed from `client-sdk-web`/`client-sdk-rn` as part of the split). Both depend on App SDK, not on this package — this package has no dependency on either platform package, same as App SDK. A wallet integrator depends on this package *and*, separately, on whichever platform package matches its runtime.
 
@@ -160,7 +162,9 @@ Implements `wallet_backup_and_recovery.md §Process 1` Steps 1–14 as one conti
 
 `decryption_key` and the primary card private key are local variables scoped to this function's body only — never returned, logged, or exposed. An optional generic `postSetupHook?: (decryptionKey) => Promise<T>` runs inside this same scope, after keyring/backups/sub-card are established but before the primary card key is cleared — the mechanism that open-offer new-wallet flows (§7.3) use to "invoke wallet setup inline" without duplicating this function or exposing `decryption_key` to a second function.
 
-**Known gap, tracked (found during Step 3.2c scenario testing):** `setupWallet` requires `registration.prfOutput` to be truthy immediately after the device-bound passkey `register()` call, and throws a named error otherwise (`kdf.ts`'s `passkeyOutputFromPrf` has no fallback derivation). The shipped default web `PasskeyProvider` (`sdk-providers-web`'s `WebAuthnPasskeyProvider`) never populates `prfOutput` — see `app_sdk.md` §4.3 for the full gap description. In practice, **`setupWallet` cannot complete against the default web provider today**; a caller must supply a `PasskeyProvider` implementation that actually requests and extracts the WebAuthn PRF extension until `sdk-providers-web` closes this gap. Same applies to `recoverWallet` (§5.6), which has the identical requirement.
+**PRF requirement.** `setupWallet` requires `registration.prfOutput` to be truthy immediately after the passkey `register()` call, and throws a named error otherwise (`kdf.ts`'s `passkeyOutputFromPrf` has no fallback derivation). The default web provider returns it; the default React Native provider does not yet (`app_sdk.md` §4.3), so `setupWallet` and `recoverWallet` (§5.6) cannot complete in a native app until it does.
+
+**Account locator (2026-12-06, D19).** When registering the synced recovery passkey, `setupWallet` generates a random 16-byte `account_tag`, builds the account locator from the backup service's origin (`wallet_backup_and_recovery.md §Account Locator`), registers the passkey with `{ userId: locator, discoverable: true }`, and sends `account_tag`, the credential ID, its public key and the RP ID with the `synced_passkey` backup registration (§5.5).
 
 ### 5.4 Device Sub-Card Registration (Collapsed)
 
@@ -175,24 +179,35 @@ The wallet's own "self-signing" sub-card path, per `subcards.md`'s wallet-self-s
 1. Calls App SDK's `requestSubCard` with the wallet's own primary card (`issuer_card`) and app identity, obtaining an `AppSignedSubCardDocument`.
 2. Validates the request via this package's own `handleSubCardRequest` (same wallet-side checks any third-party sub-card would go through).
 3. Assembles consent via this package's own `assembleSubCardConsent` — the wallet is both requester and granter, so it self-authorizes the request with `decision.approvedCapabilities === requestedCapabilities` (no actual UI/consent step).
-4. Countersigns via this package's own `countersignSubCardRequest` with the wallet's `masterSecretKey`.
+4. Countersigns via this package's own `countersignSubCardRequest` with the wallet's `primarySecretKey`.
 5. Submits the result via the press-submission path (App SDK's press-registration integration).
 
 The wallet is both requester and granter here, so it avoids the UI consent step but still goes through the ordinary protocol pipeline, not a parallel self-signing shortcut. This ensures the device sub-card's lifecycle is identical to any other sub-card from a protocol perspective — a closed case for protocol-design consistency and security review.
 
-Hardcodes `attestation_level: 'T1'` (no App Attest/Play Integrity attestation provider exists yet).
+Uses `attestation_level: 'T1'` (wallet v1 decision D17): a device-bound key with no app attestation (`subcards.md §Attestation Tiers`).
 
 ### 5.5 Backup Registration
 
 `wallet/backupRegistration.ts`: `wrapDecryptionKey`/`unwrapDecryptionKey` (AES-256-GCM, self-contained-blob shape) and `registerBackup(options): Promise<BackupRegistrationResult>` — `POST /accounts/{card_hash}/backups`, Bearer-session-token-authenticated. Both synced-passkey and YubiKey paths wrap `decryption_key` under a wrapping key the wallet service never sees.
+
+**Paper backup (added 2026-12-06, D20).** `wallet/paperBackup.ts`:
+
+```ts
+function addPaperBackup(providers, session): Promise<{ backupId: string; words: string[]; qrPayload: string }>;
+function confirmPaperWords(words: string[], answers: Record<number, string>): boolean;
+```
+
+`addPaperBackup` generates `paper_secret`, derives `wrap_key`, `account_tag` and `initiation_proof` (`wallet_backup_and_recovery.md §Recovery Code`), re-derives `decryption_key` inside its own scope from the device passkey's PRF output and `service_secret` (§5.1), wraps it, registers `{ type: "paper", …, account_tag, initiation_proof_hash }`, and clears `decryption_key`, `wrap_key` and `paper_secret` before returning. It returns the 12 words and QR payload once; nothing is persisted. The caller must not count the backup as added until `confirmPaperWords` passes for three randomly chosen positions. Word encoding and the BIP-39 checksum live in this package and are tested against the BIP-39 English test vectors.
 
 ### 5.6 Recovery and Re-Registration
 
 `wallet/recovery.ts`, implementing `wallet_backup_and_recovery.md §Process 2a/2b` (synced-passkey / YubiKey recovery) and `§Process 3` (re-registration):
 
 ```ts
+function startPasskeyRecovery(providers, knownServices: string[]): Promise<InitiateRecoveryResult>;
+function startPaperRecovery(code: string[] | string, knownServices: string[]): Promise<InitiateRecoveryResult & { unwrap: PaperUnwrap }>;
 function initiateRecovery(transport, cardHash, backupId): Promise<InitiateRecoveryResult>;
-function cancelRecovery(transport, recoveryId, masterSecretKey): Promise<CancelRecoveryResult>;
+function cancelRecovery(transport, recoveryId, primarySecretKey): Promise<CancelRecoveryResult>;
 function releaseRecoveryKey(transport, recoveryId): Promise<ReleaseRecoveryKeyOutcome>;
 function fetchKeyringBlob(transport, keyringId): Promise<Uint8Array>;
 function recoverWallet(options: RecoverWalletOptions): Promise<RecoverWalletResult>;
@@ -200,7 +215,11 @@ function recoverWallet(options: RecoverWalletOptions): Promise<RecoverWalletResu
 
 `recoverWallet` is the large orchestrator, mirroring `setupWallet`'s structure: unwrap the released `wrapped_blob` → fetch keyring by ID → decrypt → (optionally) batch-deregister previously-active sub-cards (§5.7) → re-register (new device-bound passkey, new `decryption_key`, new `keyring_id`, via the same provisional/final two-call bootstrap §5.3 uses) → new device sub-card.
 
-`cancelRecovery` takes `masterSecretKey` as a direct parameter — this package has no general "unlock the wallet again after initial setup" primitive, so the caller is responsible for however it reconstructs its own primary card key to authorize a cancellation.
+`startPasskeyRecovery` (added 2026-12-06, D19) is how passkey recovery starts on a fresh device. It needs no identifiers from the caller: it fetches a challenge from `POST /recovery/passkey/challenge`, runs a credential-less `assert()`, reads the account locator from `userHandle`, picks the backup service whose origin hashes to the locator's `service_tag` among `knownServices` (the wallet app's default service plus the federation peer list), and calls `POST /recovery/passkey` (`wallet.md §7.4`). It returns the `recovery_id`, `card_hash` and `backup_id`, which `recoverWallet` then uses as before. `initiateRecovery(transport, cardHash, backupId)` remains for YubiKey recovery only.
+
+`startPaperRecovery` (added 2026-12-06, D20) takes the 12 words or the QR payload, checks the BIP-39 checksum before any request, derives `account_tag` and `initiation_proof`, and calls `POST /recovery/paper` on each of `knownServices` in order until one returns a recovery. It returns the recovery identifiers plus an opaque `PaperUnwrap` handle that `recoverWallet` uses to unwrap the released blob; the handle holds the derived `wrap_key` in a closure and is cleared when `recoverWallet` finishes. The caller never sees `wrap_key` or `decryption_key`.
+
+`cancelRecovery` takes `primarySecretKey` as a direct parameter — this package has no general "unlock the wallet again after initial setup" primitive, so the caller is responsible for however it reconstructs its own primary card key to authorize a cancellation.
 
 ### 5.7 Post-Recovery Sub-Card Deregistration
 
@@ -210,7 +229,7 @@ function recoverWallet(options: RecoverWalletOptions): Promise<RecoverWalletResu
 
 ### 5.8 Multiple Devices, Device Transfer and Early Recovery Approval (Proposed)
 
-*Proposed, not implemented.* `wallet/devices.ts` and `wallet/transfer.ts`, implementing `wallet_backup_and_recovery.md` v0.5 §Keyring Key and Device Wrappers, Process 4 (add a device), Process 5 (remove a device) and Process 2c (early approval):
+*Proposed, not implemented.* `wallet/devices.ts` and `wallet/transfer.ts`, implementing `wallet_backup_and_recovery.md` v0.5 §Keyring Key and Device Wrappers, Process 4 (add a device), Process 5 (remove a device) and Process 2d (early approval):
 
 ```typescript
 // Unlock (replaces the single-passkey derivation in §5.1 for v0.5 accounts)
@@ -234,14 +253,14 @@ function removeDevice(options: RemoveDeviceOptions): Promise<RemoveDeviceResult>
 function cancelSecurityAction(options: CancelSecurityActionOptions): Promise<void>;          // primary card key or backup-factor assertion
 
 // Early approval (requires an open transfer window)
-function approveRecovery(transport, recoveryId, cardHash, transferWindowId, masterSecretKey): Promise<ApproveRecoveryResult>;
+function approveRecovery(transport, recoveryId, cardHash, transferWindowId, primarySecretKey): Promise<ApproveRecoveryResult>;
 ```
 
 `authorizeDeviceAdd`, `completeDeviceAddAsTarget` and `migrateToDeviceWrappers` hold the primary card key, joining `setupWallet` and `recoverWallet` (§10). Like them, each holds it as a local variable cleared in a `finally` block and never returns it. `openTransferWindow` and `authorizeDeviceAdd` take the device's `PasskeyProvider` and perform the fresh assertion themselves, so a caller cannot skip user verification by passing in an already-unlocked key.
 
 `completeDeviceAddAsTarget` persists `target_kem_sk` encrypted under the new passkey's PRF output through `StorageProvider`, so that a delayed add survives the app being closed, and resumes from it. It changes nothing about the keyring, `decryption_key` or backups.
 
-`setupWallet` (§5.3) and `recoverWallet` (§5.6) change for v0.5 accounts: `decryption_key` is random and stored as a per-device wrapper, and backup registration (§5.5) also sends the backup factor's `cancel_credential`.
+`setupWallet` (§5.3) and `recoverWallet` (§5.6) change for v0.5 accounts: `decryption_key` is random and stored as a per-device wrapper, and backup registration (§5.5) also sends the backup factor's `cancel_credential`. `addPaperBackup` (§5.5) likewise gets `decryption_key` by unwrapping this device's wrapper rather than re-deriving it, and `completeDeviceAddAsTarget` fetches the holder details blob after registering, as `recoverWallet` does.
 
 ## 6. Sub-Card Authorization (Granter-Side)
 
@@ -281,7 +300,7 @@ Assembles the consent screen's data on a successful §6.1 validation: app identi
 function countersignSubCardRequest(options: CountersignSubCardRequestOptions): Promise<CountersignSubCardRequestOutcome>;
 ```
 
-Signs the request with the wallet's `masterSecretKey` — producing the `holder_signature` that completes the `SubCardDocument`. **Critical invariant** (from the original spec): requires `decision.approvedCapabilities` to **exactly** match `consentData.requestedCapabilities` — silently narrowing `capabilities` would make the stored document's own `app_signature` fail verification later. Returns `{ countersigned: false, reason }` if the approved set does not match, never a partial signature.
+Signs the request with the wallet's `primarySecretKey` — producing the `holder_signature` that completes the `SubCardDocument`. **Critical invariant** (from the original spec): requires `decision.approvedCapabilities` to **exactly** match `consentData.requestedCapabilities` — silently narrowing `capabilities` would make the stored document's own `app_signature` fail verification later. Returns `{ countersigned: false, reason }` if the approved set does not match, never a partial signature.
 
 **Self-signing exception:** This module is not used at all when the requesting app is the wallet itself — `wallet/deviceSubCard.ts` (§5.4) handles that entire path via the collapse pattern (calling App SDK's request/consent/countersign back-to-back internally, since the wallet is both requester and granter).
 
@@ -306,12 +325,12 @@ function revokeSubCard(options: RevokeSubCardOptions): Promise<RevokeSubCardResu
 
 ```ts
 function deregisterSubCard(options: DeregisterSubCardOptions): Promise<DeregisterSubCardResult>;                                    // POST /sub-card/deregister
-function deregisterSubCardsAfterRecovery(transport, masterSecretKey, previouslyActiveSubCards): Promise<SubCardDeregistrationOutcome[]>;
+function deregisterSubCardsAfterRecovery(transport, primarySecretKey, previouslyActiveSubCards): Promise<SubCardDeregistrationOutcome[]>;
 ```
 
-Per `subcards.md §Authorization for Deregistration`: deregistration requires and is signed by the **primary card key only**, structurally enforced — `deregisterSubCard` has no "signer" callback parameter, only a direct `masterSecretKey: Uint8Array` argument, so there is no code path that could sign with anything else.
+Per `subcards.md §Authorization for Deregistration`: deregistration requires and is signed by the **primary card key only**, structurally enforced — `deregisterSubCard` has no "signer" callback parameter, only a direct `primarySecretKey: Uint8Array` argument, so there is no code path that could sign with anything else.
 
-**This is the on-chain, primary-card-key-signed sub-card deregistration.** `deregisterSubCard` calls `POST /sub-card/deregister`, matching `press.md` §5.4's `processSubCardDeregistration`: the press verifies `masterSignature` against the primary card's on-chain public key, then calls `DeregisterSubCard(sub_card_address, sig_payload, master_signature)` on the registry contract — an actual on-chain state change. (Per `press.md` §5.4's own note, this call alone does not update the holder's `active_subcards` field; that requires the separate code-511 update intent, §6.6.)
+**This is the on-chain, primary-card-key-signed sub-card deregistration.** `deregisterSubCard` calls `POST /sub-card/deregister`, matching `press.md` §5.4's `processSubCardDeregistration`: the press verifies `signature` against the primary card's on-chain public key, then calls `DeregisterSubCard(sub_card_address, sig_payload, signature)` on the registry contract — an actual on-chain state change. (Per `press.md` §5.4's own note, this call alone does not update the holder's `active_subcards` field; that requires the separate code-511 update intent, §6.6.)
 
 **Distinct from App SDK's §9.6 `deregisterCardUuids`.** That function (`DELETE /cards/{card_hash}/subcards/{subcard_hash}`) empties only the wallet service's local UUID pool for the sub-card — no shared code, no on-chain effect, and no relationship to sub-card revocation (8xx/9xx codes) or to this on-chain deregistration. The two are easy to conflate by name but operate at entirely different layers: this section's `deregisterSubCard` changes on-chain registry state; `app_sdk.md` §9.6's `deregisterCardUuids` only clears wallet-service-local relay bookkeeping.
 
@@ -327,7 +346,7 @@ function postSubCardRemovedFromDirectory(options: PostSubCardRemovedOptions): Pr
 ```
 
 Both:
-- **Sign with the primary card key only** — `masterSecretKey: Uint8Array` is a direct parameter (no injectable signer callback), mirroring `deregisterSubCard`'s structural enforcement of primary-key-only signing.
+- **Sign with the primary card key only** — `primarySecretKey: Uint8Array` is a direct parameter (no injectable signer callback), mirroring `deregisterSubCard`'s structural enforcement of primary-key-only signing.
 - **Use the `POST /update` code-update-intent path** — same transport pattern as §6.4's `revokeSubCard`, with `field_updates: [{ field: 'active_subcards', value: <full new array> }]` payload shape per the spec.
 - **Target the primary card itself** — `target_card === updater_card`, both pointing at the holder's own card.
 
@@ -633,13 +652,13 @@ These are the `ATT_*`, `ANN_*`, `JOB_*`, `INPUT_*`, `DERIVE_*` and `NOT_*` codes
 ### 8.1 Resolving Active Sub-Cards from On-Chain Registry (Implemented)
 
 ```ts
-function resolveActiveSubCardTargets(masterCard: CardDocument): SubCardMessageTarget[];
+function resolveActiveSubCardTargets(primaryCard: CardDocument): SubCardMessageTarget[];
 // SubCardMessageTarget = { pubkey: string; address: string /* keccak256(pubkey), lowercase hex without 0x prefix */ }
 ```
 
 Given an already-decrypted primary card `CardDocument`, reads `active_subcards` (`protocol-objects.md §1.1`) and returns one `SubCardMessageTarget` per entry, deriving `address = keccak256(pubkey)` for each. `pubkey` is the base64url-encoded public key exactly as stored in `active_subcards`, not raw bytes — matching how every other signature/pubkey field in this SDK's protocol documents is represented on the wire. A card with no `active_subcards` field, or a non-array value in that field, returns `[]` rather than throwing.
 
-This function bridges wallet state (primary card ownership) with App SDK's `fanOutMessageToSubCards` (app_sdk.md §9.1) — a wallet can pass `resolveActiveSubCardTargets(masterCard)` directly as the `subCards` parameter to fan-out a message to all active sub-cards.
+This function bridges wallet state (primary card ownership) with App SDK's `fanOutMessageToSubCards` (app_sdk.md §9.1) — a wallet can pass `resolveActiveSubCardTargets(primaryCard)` directly as the `subCards` parameter to fan-out a message to all active sub-cards.
 
 This is the **read side** of the `active_subcards` directory only. §6.6's code-510/511 posting primitives (the **write side**, maintaining `active_subcards` on registration/deregistration) now exist and are tested, but per §6.6's own caller-composes-explicitly note, nothing in this package invokes them automatically yet — until some caller wires them into the actual registration/deregistration call sites, `active_subcards` still isn't reliably populated in practice, even though both the read-side helper and the write-side primitives are individually complete. Both sides are tracked together in `subcard-registry-implementation-plan.md` Steps 4.1–4.2.
 
@@ -657,12 +676,12 @@ Covered: cross-platform scenario tests against real (non-stub) `SecureKeyProvide
 
 Cross-cutting properties this package maintains:
 
-- **`decryption_key` and the primary card private key never cross a function's return boundary.** `setupWallet` and `recoverWallet` are the *only* functions that ever hold them, and both clear the primary card key in a `finally` block. Every other function that needs `decryption_key` or `masterSecretKey` (e.g., offer countersigning, sub-card authorization) receives it as a direct parameter from a caller that obtained it some other way — this package has no general "unlock the wallet again after initial setup" primitive (documented gap, not silently assumed away). (Proposed §5.8 would add `authorizeDeviceAdd`, `completeDeviceAddAsTarget` and `migrateToDeviceWrappers` to this list under the same rule.)
+- **`decryption_key` and the primary card private key never cross a function's return boundary.** `setupWallet` and `recoverWallet` are the *only* functions that ever hold them (plus `addPaperBackup`, which re-derives `decryption_key` in its own scope and clears it before returning, and never touches the primary card key), and both clear the primary card key in a `finally` block. Every other function that needs `decryption_key` or `primarySecretKey` (e.g., offer countersigning, sub-card authorization) receives it as a direct parameter from a caller that obtained it some other way — this package has no general "unlock the wallet again after initial setup" primitive (documented gap, not silently assumed away). (Proposed §5.8 would add `authorizeDeviceAdd`, `completeDeviceAddAsTarget` and `migrateToDeviceWrappers` to this list under the same rule.)
 - **Persist before sign**, for every per-card keypair generated during offer acceptance — structurally enforced via a non-exported helper in this package's own `offers/countersign.ts` (§7.2), not a call-site convention and not imported from App SDK.
 - **No verification logic is re-derived outside `CardVerifier` calls** (one stated exception: enclave attestation verification for notaries lives in per-platform `AttestationVerifier` modules, §7b — it is not card-chain logic) — chain walking, revocation checking, and policy-compliance evaluation are delegated to the shared verifier instance inherited from App SDK.
 - **No key derivation input is ever also transmitted to a party the derivation must stay secret from.** The `passkeyOutputFromPrf` correction from the unified spec's CP-1 security review — neither the device passkey's PRF output nor the synced-passkey PRF output is ever sent to the wallet service or any other server (§5.1 reiterates this property).
 - **Deregistration requires the primary card key, structurally, not just by policy** (§6.5) — no signer-substitution is possible via any exported function's type signature.
-- **`SecureKeyProvider` never returns private key material**, on any platform — requester-side sub-card keys (App SDK) and primary card key usage (this package) both go through hardware-backed or scoped-local key material.
+- **`SecureKeyProvider` never returns private key material**, on any platform — requester-side sub-card keys (App SDK) and primary card key usage (this package) both go through device-bound or scoped-local key material.
 
 Two lower-severity, explicitly tracked gaps from the CP-1 review (not yet closed): transient secrets other than the primary card key (`decryptionKey`, wrapping keys, `serviceSecret`) are not explicitly zeroed after use in every function that handles them (relies on GC); and if the keyring ever grows to hold more than one entry that needs clearing on a given code path, only the entry aliased by whatever local variable gets `.fill(0)`-ed is actually cleared.
 
@@ -704,10 +723,10 @@ Functions that gate on a verification step return a discriminated union (`{ appr
 | 6 | 6.2 Real deployed OHTTP endpoint validation | **Not started** — out of this split's scope; belongs to the follow-on wallet-service/press/relay integration plan |
 | 6 | 6.3 Integrator documentation | **Implemented** — `wallet-sdk/README.md` |
 | 6 | CP-2 pre-production security review | **Done** — see `plans/sdk-split/milestones/cp2-security-review.md`; no CRITICAL/HIGH finding, one MEDIUM finding resolved, one LOW finding tracked and accepted as-is (§10) |
-| — | §5.8 Multiple devices, device transfer and early recovery approval (`wallet_backup_and_recovery.md` v0.5 Processes 2c, 4, 5) | **Proposed** — spec only |
+| — | §5.8 Multiple devices, device transfer and early recovery approval (`wallet_backup_and_recovery.md` v0.5 Processes 2d, 4, 5) | **Proposed** — spec only |
 | — | §6.6 `active_subcards` directory maintenance (code-510/511 posting, caller-composed) | **Implemented** |
 | — | §8.1 `resolveActiveSubCardTargets` helper (read side) | **Implemented** — salvaged during Step 2.4 platform-package reconciliation |
-| — | Card migration, client-side initiation (`process_specs/card_migration.md`) | **Not started** — no module in this package's `src/` tree implements it yet. Client-side initiation (the cardholder's half of the dual-signature migration announcement, and the challenge-response authentication to the new wallet service, `card_migration.md` Steps 1 and 3) requires primary-card-key or device-sub-card-key signing over a `CardBindingAnnouncement` payload — the same shape of operation (direct `masterSecretKey`/device-sub-card-key parameter, no provider abstraction) this package already performs for recovery (§5.6) and offer countersigning (§7.2). No other object spec claims this capability, so pending an explicit decision otherwise, this package is the natural owner; tracked here as an unimplemented gap rather than silently out of scope. |
+| — | Card migration, client-side initiation (`process_specs/card_migration.md`) | **Not started** — no module in this package's `src/` tree implements it yet. Client-side initiation (the cardholder's half of the dual-signature migration announcement, and the challenge-response authentication to the new wallet service, `card_migration.md` Steps 1 and 3) requires primary-card-key or device-sub-card-key signing over a `CardBindingAnnouncement` payload — the same shape of operation (direct `primarySecretKey`/device-sub-card-key parameter, no provider abstraction) this package already performs for recovery (§5.6) and offer countersigning (§7.2). No other object spec claims this capability, so pending an explicit decision otherwise, this package is the natural owner; tracked here as an unimplemented gap rather than silently out of scope. |
 
 As of this writing: 105 tests pass (plus 1 documented `it.todo` for the confirmed-blocked RN `setupWallet` scenario) in `wallet-sdk` alone, against the original unified `client-sdk`'s 243 total (spanning what's now split across four packages — see `plans/sdk-split/milestones/phase-2-summary.md` for the full cross-package reconciliation: combined total across all four packages is 326, above the original 243).
 
@@ -757,7 +776,7 @@ Carried forward from `plans/sdk-split-strategic-plan.md`'s resolved decisions an
 ## 15. Related Specs
 
 - `specs/process_specs/card_offering_and_acceptance.md`, `open_offer_acceptance_new_wallet.md`, `open_offer_acceptance_existing_wallet.md` — §7
-- `specs/process_specs/wallet_backup_and_recovery.md` — §5 (Processes 2c, 4, 5 and device wrappers: §5.8)
+- `specs/process_specs/wallet_backup_and_recovery.md` — §5 (Processes 2d, 4, 5 and device wrappers: §5.8)
 - `specs/process_specs/card_migration.md` — client-side migration initiation (dual-signature construction, new-wallet-service challenge/response); not yet implemented in this package, see §12
 - `specs/subcards.md`, `specs/process_specs/subcard_creation_policy.md` — §6
 - `specs/object_specs/card_verifier.md` — verifier integration (inherited from App SDK)
@@ -773,6 +792,8 @@ Carried forward from `plans/sdk-split-strategic-plan.md`'s resolved decisions an
 ## Changelog
 
 - §5.8 (new, proposed): multi-device unlock, device add/remove, transfer window, security-action cancel and early recovery approval functions for `wallet_backup_and_recovery.md` v0.5.
+- §5.5 and §5.6: paper backup — `addPaperBackup`, `confirmPaperWords`, `startPaperRecovery`; §10 invariant notes `addPaperBackup` (2026-12-06, wallet v1 D20).
+- §4/§5.3/§5.6: account locator for the synced recovery passkey and `startPasskeyRecovery` (2026-12-06, wallet v1 D19).
 - §7b.3: `NotaryConsent.singleOperatorQuorum` and the single-operator disclosure; W7 adds `JOB_SINGLE_OPERATOR_REFUSED` when governance has retired single-operator quorums (2026-11-12, notaries, E31/E32).
 - §7b.1: both notary list cards must pass algorithm L (PressRegistryBody member `list_approval`) against the on-chain keyset before use (2026-11-12, notaries, CP3).
 - Added §7b (Notaries, wallet-side): the job and enclave attestation check (algorithm W), a consent model built from the policy, sealed input submission, receipts, resubmission, notarization checks and derived cards. The attestation verifier is a stated exception to the `CardVerifier`-only rule (2026-11-11, notaries, ADR-013).

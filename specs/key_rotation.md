@@ -3,6 +3,7 @@
 **Version:** 0.2 (draft)
 **Date:** 2026-06-14
 **Status:** Draft
+**Amended 2026-12-06 (wallet v1 D17):** sub-card keys are described as device-bound, not hardware-bound; see `subcards.md` changelog.  
 **Amends:** v0.1 — §5 updated for press dual-key model (secp256r1 on-chain + ML-DSA-44 IPFS); §5.5 added for on-chain key scheme upgrade path per ADR-012.
 
 > **Terminology note.** This spec now uses "card" as the canonical term per the Naming Convention.
@@ -32,7 +33,7 @@ This spec defines the rotation flows for each category, the on-log artifacts tho
 
 ### 1.1 Scope and Motivation
 
-Sub-cards are device-bound, app-specific credentials. Each app on each device holds a sub-card private key in hardware-backed secure storage (Secure Enclave on iOS, StrongBox / TEE-backed Keystore on Android), scoped to the app's signing identity. The wallet is itself an app and holds its own sub-cards for routine operations (message signing, authentication, etc.). This key handles all routine signing operations for that app+device combination. The primary card key (primary card key) is never used for routine operations; it is cold except when authorizing new sub-card creation.
+Sub-cards are device-bound, app-specific credentials. Each app on each device holds a sub-card private key device-bound (encrypted under a non-extractable platform keystore key: Secure Enclave or Keychain on iOS, Android Keystore, WebCrypto in a browser; see `subcards.md §Non-Exportability`), scoped to the app's signing identity. The wallet is itself an app and holds its own sub-cards for routine operations (message signing, authentication, etc.). This key handles all routine signing operations for that app+device combination. The primary card key (primary card key) is never used for routine operations; it is cold except when authorizing new sub-card creation.
 
 Sub-card keys are rotated when:
 
@@ -45,7 +46,7 @@ Sub-card keys are rotated when:
 
 The holder, acting from any device with an active sub-card (or from the wallet using the primary card key), initiates rotation:
 
-1. **Generate new sub-card key.** On the target device, generate a fresh ML-DSA-44 keypair in hardware-backed secure storage. The private key is scoped to the requesting app's signing identity and is non-exportable.
+1. **Generate new sub-card key.** On the target device, generate a fresh ML-DSA-44 keypair and store it device-bound. The private key is scoped to the requesting app's signing identity and never leaves the device in usable form.
 2. **Request sub-card authorization.** The app constructs a `SubCardDocument` (see `protocol-objects.md §16`), signs it with the app's card key, and submits it to the wallet. The wallet validates the app card chain to the governance root, presents the capability whitelist to the user, and countersigns with the primary card key. The completed `SubCardDocument` is posted to IPFS and registered on-chain.
 3. **Revoke old sub-card.** Using the primary card key or any active sub-card key, submit a revocation intent for the old sub-card with code **801** (voluntary surrender) and `notify_holder: false`, since the holder is the initiator. The press processes the revocation and appends the log entry to the old sub-card's append-only log.
 4. **Retire the old sub-card's delivery queue.** Senders resolve the recipient's current sub-card list from the storage contract at send time (`process_specs/message_routing.md §Sender-Side Fan-out` — no wallet-held re-encryption keys to update, as of v0.4), so once the new sub-card is registered on-chain, new messages are naturally encrypted to it instead. The old sub-card's queue is flushed; the message server stops accepting delivery to the old sub-card.
@@ -71,20 +72,20 @@ When a device is lost or stolen, the holder has no access to the sub-card key on
 
 ### 1.5 Reinstallation and Migration
 
-When an app is uninstalled and reinstalled, or moved to a new device, the sub-card key is permanently lost — it is hardware-bound to the app's signing identity on the original installation and cannot be exported or backed up.
+When an app is uninstalled and reinstalled, or moved to a new device, the sub-card key is permanently lost — it is device-bound to the app's signing identity on the original installation and cannot be exported or backed up.
 
 See `specs/subcards.md §Sub-Card Key Management` for non-exportability guarantees and the approved keystore library requirement.
 
 **Flow:**
 
-1. The old sub-card key is permanently lost on the original installation (hardware-bound).
-2. On first launch of the new installation, the app generates a new sub-card keypair in hardware-backed secure storage.
+1. The old sub-card key is permanently lost on the original installation (device-bound).
+2. On first launch of the new installation, the app generates a new sub-card keypair and stores it device-bound.
 3. The app initiates the sub-card request flow (`specs/subcards.md §Sub-Card Request Flow`) from the beginning.
 4. The holder's wallet presents the consent flow again for the new installation.
 5. On approval, the new sub-card is issued — a distinct card from the old one, with its own registry entry and log.
 6. The holder's wallet submits a code **811** (sub-card lost or uninstalled) revocation for the old sub-card. The wallet should perform this automatically on migration — see `specs/subcards.md §Sub-Card Revocation`.
 
-**No in-place rotation.** Sub-cards cannot be rotated in place. Because the private key is hardware-bound and non-exportable, there is no path to transfer signing authority from one sub-card key to another within the same sub-card record. The rotation mechanism is always: revoke old sub-card → re-run sub-card request flow → issue new sub-card. If in-place rotation were permitted, it would require the app to submit a new public key without proving hardware custody of the new key at the moment of rotation.
+**No in-place rotation.** Sub-cards cannot be rotated in place. Because the private key is device-bound and never leaves the device in usable form, there is no path to transfer signing authority from one sub-card key to another within the same sub-card record. The rotation mechanism is always: revoke old sub-card → re-run sub-card request flow → issue new sub-card. If in-place rotation were permitted, it would require the app to submit a new public key without proving device custody of the new key at the moment of rotation.
 
 **Adding the wallet to a new device.** When the wallet app itself is set up on a new device from an existing one, `process_specs/wallet_backup_and_recovery.md §Process 4` applies: the new device gets its own wrapped copy of the keyring key and registers its own sub-card, and the existing device keeps working. If the holder is replacing the old device, they then remove it (`§Process 5`), which revokes its wallet sub-card with code 811. Other apps' sub-cards follow the flow above.
 

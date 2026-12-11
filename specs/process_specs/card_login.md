@@ -2,7 +2,8 @@
 
 **Version:** 0.1 (draft)  
 **Date:** 2026-11-08  
-**Status:** Draft — pending review at checkpoint CP2 (`plans/card-login-implementation-plan.md`)
+**Status:** Draft — pending review at checkpoint CP2 (`plans/card-login-implementation-plan.md`)  
+**Amended 2026-12-11:** holder details (`holder_details.md §8`). Optional `details_requests` on the request, a share sheet on the prompt, and an optional `holder_details` attachment on the response (steps 11, 18–21, 24a). Specified, not yet implemented.
 
 > Feature spec: `card_protocol_spec.md §8`. Objects: `protocol-objects.md §8` (`AuthenticationRequest`), `§9` (`AuthenticationResponse`), `§17` (`DomainBindingAttestation`), `§18` (`LoginServiceMetadata`), `§19` (`WalletRegistrationToken`). Router: `object_specs/login_router.md`. Design record: `plans/card-login-strategic-plan.md`.
 
@@ -27,7 +28,7 @@ Three properties drive the design:
 | **User** | Holds cards in a wallet; starts and approves logins. |
 | **Browser** | Where the user is logging in. Holds the site's `state` cookie. |
 | **Site** | The website. Its server holds a server card, creates and signs requests, verifies responses, and binds sessions. Uses the app-sdk login module (`object_specs/app_sdk.md §Login`). |
-| **Login router** | Static website that forwards a login request to the user's registered wallet (`object_specs/login_router.md`). Has no server-side state and never sees request contents. |
+| **Login router** | Static website that forwards a login request to the user's registered wallet (`object_specs/login_router.md`). Has no server-side state and never sees request contents. It also routes open-offer claim links the same way (`login_router.md §3a`). |
 | **Wallet** | The user's wallet app (web or native) and its wallet service. Validates requests, asks the user, signs, and delivers responses. Uses the wallet-sdk login module (`object_specs/wallet_sdk.md §Login`). |
 | **Site operator** | Runs the site. Involved during setup only; holds the login service card. |
 | **DNS admin** | Holder of the domain's full-domain DNS admin card (`dns_resolution.md §5.1`). Signs the domain binding during setup. |
@@ -90,7 +91,7 @@ Three properties drive the design:
 Every check here happens before anything is shown to the user. A failure is a **rejection**: the wallet shows only "This login request isn't valid" with the error code, and sends nothing to the site. Error codes: §Error Codes.
 
 10. **Fetch.** `GET request_uri` over HTTPS with no cookies or credentials. Non-`https` URL, non-200 response, or non-JSON body → `LOGIN_REQUEST_UNAVAILABLE`.
-11. **Shape.** `version` is `"2"`; every required field is present and well-formed; `response_mode` is a known value; `response_uri` is an absolute `https:` URL with default port, no fragment, no userinfo; `dcql_query.credentials` has exactly one entry with `format: "mcard"` and at least one policy → else `LOGIN_REQUEST_MALFORMED`. `expires_at` has passed, or is more than 10 minutes (+ 60 s clock skew) in the future → `LOGIN_REQUEST_EXPIRED`.
+11. **Shape.** `version` is `"2"`; every required field is present and well-formed; `details_requests`, if present, is an array of well-formed request objects (`holder_details.md §3`); `response_mode` is a known value; `response_uri` is an absolute `https:` URL with default port, no fragment, no userinfo; `dcql_query.credentials` has exactly one entry with `format: "mcard"` and at least one policy → else `LOGIN_REQUEST_MALFORMED`. `expires_at` has passed, or is more than 10 minutes (+ 60 s clock skew) in the future → `LOGIN_REQUEST_EXPIRED`.
 12. **Signature.** `keccak256(requester_pubkey) == requester_card` → else `LOGIN_REQUESTER_BINDING_MISMATCH`. `request_signature` verifies → else `LOGIN_REQUEST_SIGNATURE_INVALID`.
 13. **Server card.** Run `verifyServerCard(requester_pubkey)` (`card_verifier.md §6.4`). It confirms: the server card is a registered, active, unexpired sub-card listed in the login service card's `active_subcards`; `app_card == holder_primary_card`; `attestation_level == "S1"`; `capabilities` includes `auth_request`; the login service card chains to `loginServiceCertificationRoot`. Not a server card → `LOGIN_REQUESTER_NOT_SERVER_CARD`. Login service card not under the login service branch → `LOGIN_SERVICE_NOT_CERTIFIED`.
 14. **Status (block).** Any 8xx/9xx with `effective_date` ≤ now on the server card, the login service card, or any card on the login service card's chain → `LOGIN_SERVICE_REVOKED`. Login service card has `successor` set by code 101 (possible key compromise) → `LOGIN_SERVICE_KEY_COMPROMISED`.
@@ -103,20 +104,21 @@ Every check here happens before anything is shown to the user. A failure is a **
 ### Phase 4: Card selection and approval (wallet)
 
 17. **Match.** Evaluate `dcql_query` against every card the wallet holds (`protocol-objects.md §8.1`). If none match, show which policies the site accepts and that the user holds none of them; the user can only close (treated as a decline, step 22).
-18. **Wallet-initiated shortcut.** If the request has `wallet_nonce` and the wallet holds a pending wallet-initiated login (Phase 7) with the same `wallet_nonce`, the same origin as `response_uri`, unexpired and unused, **and** step 16 collected no warnings, **and** exactly one held card matches (or the user started from a specific card that matches): mark the pending login used and go to step 20 with that card, without a prompt. Otherwise continue to step 19. A `wallet_nonce` that matches nothing is not an error.
+18. **Wallet-initiated shortcut.** If the request has `wallet_nonce` and the wallet holds a pending wallet-initiated login (Phase 7) with the same `wallet_nonce`, the same origin as `response_uri`, unexpired and unused, **and** step 16 collected no warnings, **and** exactly one held card matches (or the user started from a specific card that matches): mark the pending login used and go to step 20 with that card, without a prompt. Otherwise continue to step 19. A `wallet_nonce` that matches nothing is not an error. On this no-prompt path the wallet shares only holder details the user has saved as "always share with this service". If `details_requests` asks for anything else, the user gets the step 19 prompt.
 19. **Prompt.** The wallet shows:
     - the **origin of `response_uri`** as the primary identity ("example.com wants you to log in"), with the login service card's name and a chain summary;
     - any warnings from step 16, styled as warnings;
     - `purpose`, `statement`, and `context`;
-    - the matching card(s), with a chooser if more than one.
+    - the matching card(s), with a chooser if more than one;
+    - the **holder details share sheet** (`holder_details.md §7`) for the chosen card: fields in `details_requests` first, each with its `purpose`, then any fields the card's details profile shares by default with this login service card (subject to their `audience`). Every field is optional and can be unchecked.
     The user approves with a chosen card, or declines. Approval is confirmed with the wallet's **card-use check**: a fresh device-bound passkey assertion with user verification, using biometrics where the platform offers them. The same check guards opening a transfer window (`wallet_backup_and_recovery.md §The Device-Add Delay and the Transfer Window`); the two are defined once, here, so they stay the same.
 
 ### Phase 5: Response (wallet)
 
-20. **Build.** The wallet builds the `auth_response` envelope (`protocol-objects.md §9`): `content` = `{ audience, nonce, request_hash, state, statement }`, `senders = [presented card]`, `recipients = [login service card]`, `timestamp = now`. It signs with one of the presented card's device sub-cards (`capabilities` must include `auth_response`). The card's own key is not used: verifiers accept sub-card signatures only (`card_verifier.md §7.2`).
+20. **Build.** The wallet builds the `auth_response` envelope (`protocol-objects.md §9`): `content` = `{ audience, nonce, request_hash, state, statement }`, `senders = [presented card]`, `recipients = [login service card]`, `timestamp = now`. It signs with one of the presented card's device sub-cards (`capabilities` must include `auth_response`). The card's own key is not used: verifiers accept sub-card signatures only (`card_verifier.md §7.2`). If the user left any holder details checked, the wallet also builds a `HolderDetailsAttachment` (`protocol-objects.md §36`) with `message_id` = the envelope's message ID, signed by the same sub-card.
 21. **Deliver.**
-    - **`form_post`:** a web wallet submits a form in the browser (top-level navigation, `POST`, `application/x-www-form-urlencoded`) to `response_uri` with fields `state` and `auth_response` (`protocol-objects.md §9`). A native wallet on the same device opens its own HTTPS form-relay page in the system browser with the two fields in the URL fragment; that page submits the same form. (If the system browser is not the one that started the login, the cookie is missing and the site rejects at step 24 — the user retries from the browser they're using.)
-    - **`mcard_message`:** the wallet sends the envelope as a routed card message to the login service card (`messaging_protocol.md §14`, `message_routing.md`), which delivers a copy to each of its active sub-cards — the site's server cards. The wallet then waits up to 60 seconds for an `auth_confirmation` (step 25); on timeout it tells the user the site didn't respond.
+    - **`form_post`:** a web wallet submits a form in the browser (top-level navigation, `POST`, `application/x-www-form-urlencoded`) to `response_uri` with fields `state` and `auth_response` (`protocol-objects.md §9`), plus `holder_details` if there is an attachment. A native wallet on the same device opens its own HTTPS form-relay page in the system browser with the two fields in the URL fragment; that page submits the same form. (If the system browser is not the one that started the login, the cookie is missing and the site rejects at step 24 — the user retries from the browser they're using.)
+    - **`mcard_message`:** the wallet sends the envelope as a routed card message to the login service card (`messaging_protocol.md §14`, `message_routing.md`), which delivers a copy to each of its active sub-cards — the site's server cards. Any holder details ride as the envelope's `holder_details` attachment. The wallet then waits up to 60 seconds for an `auth_confirmation` (step 25); on timeout it tells the user the site didn't respond.
 22. **Decline.** `form_post`: post `state` and `error=access_denied` to `response_uri`. `mcard_message`: send an `error` message (`messaging_protocol.md §22`) to the login service card with `code: "access_denied"` and `state`. The site marks the pending login `failed`.
 
 ### Phase 6: Verification and session binding (site)
@@ -124,6 +126,7 @@ Every check here happens before anything is shown to the user. A failure is a **
 23. **Look up.** Find the pending login by `state` (form field, or `content.state` for messages). Unknown, not `issued`, or past `expires_at` → reject with `LOGIN_STATE_UNKNOWN`.
 24. **Verify.** Call `verifyLoginResponse` (`card_verifier.md §6.3`) with the stored request and the site's own origin. Any failure → reject with the returned code; the pending login stays `issued` until it expires (a bad response does not burn a good login).
     - **`form_post`:** additionally require the browser's `state` cookie to equal the posted `state` → else `LOGIN_SESSION_MISMATCH`. On success: set `status: complete`, establish the site session bound to the presented card's pointer (`senders[0]`), clear the `state` cookie, and redirect (`303`) to the post-login page. Done.
+    - **Holder details (24a).** After `verifyLoginResponse` succeeds, if a `holder_details` attachment is present, verify it against `signed_statement` (`card_protocol_spec.md §7` step 9). A failed attachment is discarded. It never fails the login and never changes the error code. Details are self-asserted, so the site MUST NOT treat them as verified identity.
     - **`mcard_message`:** on success: set `status: responded`; record the delivery latency (§Latency); create a **one-time code** (8 characters from the Crockford base32 alphabet, ≥ 40 bits, single-use, bound to this `state`, expiring 5 minutes after issue); send `auth_confirmation` (`messaging_protocol.md §23`) to the presented card, signed by the server card, `in_reply_to` the `auth_response` message ID.
 25. **Wallet hands over the code.** The wallet verifies the `auth_confirmation` (signed by the request's server card; `in_reply_to` matches its response; `request_hash` matches). Then, by how it was reached (step 9):
     - **Router handoff or deep link on this device:** open `response_uri?code=<code>` in the browser. No typing.
@@ -152,7 +155,7 @@ For each entry, the wallet fetches `https://<origin>/.well-known/membership-logi
 
 ## Router Registration
 
-When the user accepts their first card, the wallet registers itself with the login router as part of the redirect that already ends offer acceptance (`open_offer_acceptance_new_wallet.md` step 22a, `open_offer_acceptance_existing_wallet.md` step 17a, `card_offering_and_acceptance.md` step 15a, best effort). Registration needs no consent screen and never replaces an existing default wallet. See `login_router.md §4`.
+When the user accepts their first card, the wallet registers itself with the login router as part of the redirect that already ends offer acceptance (`open_offer_acceptance_new_wallet.md` step 22a, `open_offer_acceptance_existing_wallet.md` step 17a, `card_offering_and_acceptance.md` step 15a, best effort). Registration needs no consent screen and never replaces an existing default wallet. A registration with no `next` ends on the wallet's own page, after one tap on the router's onboarding screen (2026-12-06, wallet v1 D21). See `login_router.md §4`.
 
 ## Latency
 
@@ -285,6 +288,12 @@ Signature, chain, and revocation failures on the presented card are reported as 
 - [ ] A wallet-initiated login whose request echoes the pending `wallet_nonce` completes with no prompt.
 - [ ] The same flow shows the prompt when the `wallet_nonce` doesn't match, has expired, was already used, or a warning was collected.
 
+**Holder details**
+- [ ] A request with `details_requests` shows each requested field and its purpose on the prompt, and the user can uncheck every one and still log in.
+- [ ] A login with no `holder_details` completes normally in both response modes.
+- [ ] A `holder_details` attachment whose signature or `message_id` doesn't match `signed_statement` is discarded, and the login still succeeds.
+- [ ] The wallet-initiated no-prompt path never shares a field the user hasn't saved as "always share with this service".
+
 **Router registration**
 - [ ] Accepting a first card registers the wallet with the router with no consent screen, and accepting a card in a second wallet does not replace the first as default. (Detailed criteria: `login_router.md`.)
 
@@ -293,6 +302,7 @@ Signature, chain, and revocation failures on the presented card are reported as 
 ## Related Specs
 
 - `card_protocol_spec.md §8` — feature spec
+- `holder_details.md §8` — holder details in login; `protocol-objects.md §36` — `HolderDetailsAttachment`
 - `protocol-objects.md §8, §9, §17, §18, §19` — objects; `§1.1` `domain_binding`; `§2` `preferred_services`; `§16` server cards
 - `object_specs/login_router.md` — the login router
 - `object_specs/card_verifier.md §6.3, §6.4` — `verifyLoginResponse`, `verifyServerCard`
