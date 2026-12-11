@@ -164,7 +164,15 @@ def _build_attestation_fixture(
         get_press_authorization=press_entry,
         get_sub_card_entry=get_sub_card_entry,
     )
-    ipfs = mock_ipfs({SUB_CID: enc_sub_doc, PRIMARY_CID: enc_primary_doc, APP_CID: enc_app_doc})
+    ipfs = mock_ipfs(
+        {
+            SUB_CID: enc_sub_doc,
+            PRIMARY_CID: enc_primary_doc,
+            APP_CID: enc_app_doc,
+            # D25: Stage 2 step 13a reads the primary card's policy snapshot.
+            "QmRoomPolicy": json.dumps({"field_definitions": {}}).encode("utf-8"),
+        }
+    )
 
     verifier = CardVerifier(
         VerifierConfig(

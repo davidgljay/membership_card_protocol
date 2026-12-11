@@ -155,7 +155,15 @@ def _build_join_attestation_fixture():
         get_sub_card_entry=AsyncMock(side_effect=get_sub_card_entry),
     )
     ipfs = mock_ipfs(
-        {SUB_CID: enc_sub_doc, PRIMARY_CID: enc_primary_doc, PARENT_CID: enc_parent_doc, APP_CID: enc_app_doc}
+        {
+            SUB_CID: enc_sub_doc,
+            PRIMARY_CID: enc_primary_doc,
+            PARENT_CID: enc_parent_doc,
+            APP_CID: enc_app_doc,
+            # D25: Stage 2 step 13a reads the primary card's policy snapshot
+            # (plain JSON) for subcard_capabilities; absent means no limit.
+            POLICY_CID: json.dumps({"field_definitions": {}}).encode("utf-8"),
+        }
     )
 
     return root, app_cert_root, rpc, ipfs, envelope

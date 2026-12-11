@@ -56,7 +56,7 @@ export function assertPreferredServices(fieldUpdates: { field: string; value: un
   }
 }
 
-function adapters(ctx: PressContext): { rpc: RpcProvider; ipfs: IpfsProvider } {
+export function adapters(ctx: PressContext): { rpc: RpcProvider; ipfs: IpfsProvider } {
   return { rpc: createRpcProvider(ctx.registry, ctx.kv), ipfs: createIpfsProviderAdapter(ctx.ipfs) };
 }
 

@@ -15,6 +15,7 @@ import { handleSubCardRegister, handleSubCardDeregister } from '../../src/handle
 import { createInMemoryKv } from '../../src/kv.js';
 import { toBase64url, keccak256, fromBase64url, deriveContentKey, aes256gcmDecrypt, aes256gcmEncrypt } from '../../src/functions/crypto.js';
 import type { PressContext } from '../../src/context.js';
+import { primaryCardWorld } from './subcard-scope-helpers.js';
 import type {
   IssuanceRequest, FinalizeRequest, OpenOfferClaimSubmission,
   UpdateRequest, SubCardRegistrationRequest, SubCardDeregistrationRequest,
@@ -559,9 +560,14 @@ describe('P-16', () => {
     const holderSigBytes = canonicalize(docWithAppSig as Record<string, unknown>);
     const holderSig = ml_dsa44.sign(holderSigBytes, HOLDER_SK);
 
+    // D25 step 6a reads the primary card's policy before the gas check.
+    const primary = await primaryCardWorld(HOLDER_PK, POLICY_CID, { policy_id: POLICY_CID, field_definitions: {} });
+    const base = makeCtx();
     const ctx = makeCtx({
+      registry: { ...base.registry, getCardEntry: primary.getCardEntry } as never,
+      ipfs: { ...base.ipfs, fetchFromIPFS: primary.fetchFromIPFS } as never,
       gas: {
-        ...makeCtx().gas,
+        ...base.gas,
         checkAppGasBalance: vi.fn().mockResolvedValue({ sufficient: false }),
       } as never,
     });
