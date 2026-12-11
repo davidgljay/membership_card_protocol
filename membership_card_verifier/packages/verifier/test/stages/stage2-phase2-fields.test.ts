@@ -4,7 +4,7 @@ import { ml_dsa44 } from "@noble/post-quantum/ml-dsa.js";
 import { verifyStage2 } from "../../src/stages/stage2.js";
 import { CardVerifier } from "../../src/CardVerifier.js";
 import { canonicalize } from "../../src/canonicalize.js";
-import { generateKeypair, encryptForCard, makeCardDoc, makeSubCardDoc, resignCardDoc, TEST_PRESS_AUTH } from "../fixtures.js";
+import { generateKeypair, encryptForCard, makeCardDoc, makeSubCardDoc, resignCardDoc, TEST_PRESS_AUTH, FIXTURE_POLICY_CID, FIXTURE_POLICY_BYTES } from "../fixtures.js";
 import type { RpcProvider, IpfsProvider, SubCardDocument, SignedMessageEnvelope } from "../../src/types.js";
 
 type Kp = ReturnType<typeof generateKeypair>;
@@ -12,7 +12,7 @@ const b64 = (k: Kp) => Buffer.from(k.publicKey).toString("base64url");
 const LOGIN_ROOT = "5e".repeat(32);
 
 /** root (trusted) ← primary ← sub-card; app card ← appRoot. */
-function world(overrides: Partial<Pick<SubCardDocument, "capabilities" | "attestation_level" | "valid_until">> = {}) {
+function world(overrides: Partial<Pick<SubCardDocument, "capabilities" | "attestation_level" | "valid_until">> = {}, policy: Uint8Array | null = FIXTURE_POLICY_BYTES) {
   const root = generateKeypair(), holder = generateKeypair(), sub = generateKeypair(), app = generateKeypair(), appRoot = generateKeypair();
   const subDoc = makeSubCardDoc(holder.publicKey, holder.secretKey, app.publicKey, app.secretKey, sub.publicKey, overrides);
   const primaryDoc = makeCardDoc(holder.publicKey, root.secretKey, holder.secretKey, new Uint8Array(), [b64(root)]);
@@ -30,6 +30,7 @@ function world(overrides: Partial<Pick<SubCardDocument, "capabilities" | "attest
   };
   const ipfs: IpfsProvider = {
     fetch: vi.fn().mockImplementation(async (cid: string) => {
+      if (cid === FIXTURE_POLICY_CID) return policy ? policy : Promise.reject(new Error("policy unavailable"));
       const e = docs[cid.slice(2)];
       if (!e) throw new Error(`no ${cid}`);
       return encryptForCard(e[0].publicKey, new TextEncoder().encode(JSON.stringify(e[1])));
@@ -111,5 +112,31 @@ describe("Stage 7: recipient set", () => {
     const unconfigured = new CardVerifier(base);
     expect((await unconfigured.verifyEnvelope(w.envelope(payload([me])))).signatures[0]!.addressed_to_verifier).toBe(false);
     expect((await unconfigured.verifyEnvelope(w.envelope(payload([me])), { verifierCardAddress: me })).signatures[0]!.addressed_to_verifier).toBe(true);
+  });
+});
+
+describe("Stage 2 step 13a: scope attenuation (D25)", () => {
+  const policy = (limit: unknown) => new TextEncoder().encode(JSON.stringify({ field_definitions: {}, subcard_capabilities: limit }));
+  it("capabilities beyond the primary card's policy subcard_capabilities → SUBCARD_SCOPE_EXCEEDED", async () => {
+    const w = world({ capabilities: ["note", "card_offer_accept"] }, policy(["note"]));
+    const r = await verifyStage2(w.sub.publicKey, w.rpc, w.ipfs, w.cfg);
+    expect(r.scope_clean).toBe(false);
+    expect(codes(r)).toEqual(["SUBCARD_SCOPE_EXCEEDED"]);
+  });
+  it("capabilities within the limit pass; a policy without the field limits nothing", async () => {
+    for (const p of [policy(["note", "card_offer_accept"]), FIXTURE_POLICY_BYTES]) {
+      const w = world({ capabilities: ["note", "card_offer_accept"] }, p);
+      expect((await verifyStage2(w.sub.publicKey, w.rpc, w.ipfs, w.cfg)).scope_clean).toBe(true);
+    }
+  });
+  it("an empty limit allows no capabilities", async () => {
+    const w = world({ capabilities: ["note"] }, policy([]));
+    expect(codes(await verifyStage2(w.sub.publicKey, w.rpc, w.ipfs, w.cfg))).toEqual(["SUBCARD_SCOPE_EXCEEDED"]);
+  });
+  it("a policy that can't be read fails closed → POLICY_FETCH_FAILED", async () => {
+    const w = world({}, null);
+    const r = await verifyStage2(w.sub.publicKey, w.rpc, w.ipfs, w.cfg);
+    expect(r.scope_clean).toBe(false);
+    expect(codes(r)).toEqual(["POLICY_FETCH_FAILED"]);
   });
 });

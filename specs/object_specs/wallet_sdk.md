@@ -302,6 +302,8 @@ function countersignSubCardRequest(options: CountersignSubCardRequestOptions): P
 
 Signs the request with the wallet's `primarySecretKey` — producing the `holder_signature` that completes the `SubCardDocument`. **Critical invariant** (from the original spec): requires `decision.approvedCapabilities` to **exactly** match `consentData.requestedCapabilities` — silently narrowing `capabilities` would make the stored document's own `app_signature` fail verification later. Returns `{ countersigned: false, reason }` if the approved set does not match, never a partial signature.
 
+**Scope limit (D25, added 2026-12-11):** before countersigning, the wallet refuses with `SUBCARD_SCOPE_EXCEEDED` if any requested or approved capability is outside the primary card's policy `subcard_capabilities` (`subcards.md` Step 3). The caller supplies the policy (it already reads it for the consent screen). The device sub-card path (§5.4) applies the same check.
+
 **Self-signing exception:** This module is not used at all when the requesting app is the wallet itself — `wallet/deviceSubCard.ts` (§5.4) handles that entire path via the collapse pattern (calling App SDK's request/consent/countersign back-to-back internally, since the wallet is both requester and granter).
 
 `registerSubCard: RegisterSubCardFn` is an injected stub for real press-submission, standing in until App SDK's `createPressSubCardRegistrar` (`app_sdk.md` §7.3) is wired in as the real implementation.

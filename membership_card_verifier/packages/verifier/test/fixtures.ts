@@ -36,6 +36,10 @@ export function encryptForCard(pubkey: Uint8Array, plaintext: Uint8Array): Uint8
  */
 export const TEST_PRESS = generateKeypair();
 export const TEST_PRESS_ADDRESS = "00000000000000000000000000000000000000000000000000000000000000aa";
+/** The policy_id makeCardDoc gives every fixture card, and a policy snapshot for it with no sub-card scope limit (D25). */
+export const FIXTURE_POLICY_CID = "QmFakePolicyCID";
+export const FIXTURE_POLICY_BYTES = new TextEncoder().encode(JSON.stringify({ field_definitions: {} }));
+
 export const TEST_PRESS_AUTH = {
   press_public_key: "",
   mldsa44_key_hash: "0x" + TEST_PRESS.address,

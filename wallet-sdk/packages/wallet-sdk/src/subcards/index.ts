@@ -14,6 +14,7 @@ export {
 } from './consent.js';
 export {
   countersignSubCardRequest,
+  subcardScopeExcess,
   type ConsentDecision,
   type CountersignSubCardRequestOptions,
   type CountersignSubCardRequestOutcome,

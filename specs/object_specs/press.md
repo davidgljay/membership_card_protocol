@@ -679,6 +679,7 @@ Read `press:open_offer:<offer_id>` from KV and return the document byte-for-byte
 5b. **Login service scope rule (added 2026-11-08).** If `branch == "login_service"`, reject with `P-26` unless `subCardDoc.app_card == subCardDoc.holder_primary_card` (`subcards.md §Server Cards`) — a login service card may only authorize its own server cards.
 5a. **DNS admin card check (Fix #2).** Read `DnsAdminCardKeys[primary_card_address]` via the press's registry contract RPC connection (`GetDnsAdminCardKey(primary_card_address)`, `registry_contract.md §5`). If non-zero (the primary card is a DNS admin card), confirm the request supplied `adminSecpPayload`/`adminSecpSignature`, that `adminSecpPayload` encodes `sub_card_address`/`sub_card_doc_cid` matching this registration, and pass both through unmodified to `registerSubCardOnChain` for on-chain RIP-7212 verification — the press does not verify the secp256r1 signature itself; the contract does. If the primary card is not a DNS admin card, pass explicit zero-value/empty `admin_secp_payload`/`admin_secp_signature` to `registerSubCardOnChain`.
 6. Confirm `attestation_level` is `"T2"` unless the governing policy explicitly accepts `"T1"`, or is `"S1"` on a server card (`branch == "login_service"` and step 5b passed). If `"T2"`, verify `attestation_proof` against `hash(recipient_pubkey)`. Reject `"S1"` on any other sub-card with `P-27`.
+6a. **Scope limit (added 2026-12-11, D25).** Read the primary card's `policy_id` and fetch that policy snapshot. If it carries `subcard_capabilities`, reject with `P-32` unless every entry of `subCardDoc.capabilities` is in it (`subcards.md` Step 5).
 7. Call `checkRateLimits('register_sub_card', holder_card_address, policy_address)`.
 8. Call `checkRateLimits('register_sub_card_app', app_card_address, policy_address)`.
 9. Post the completed `SubCardDocument` to IPFS via `pinToIPFS` → `sub_card_doc_cid`.
@@ -996,6 +997,7 @@ Press-side error codes (not on-chain reverts). Returned in the HTTP response bod
 | `P-29` | `preferred_services` malformed on a policy card issuance or update. Added 2026-11-08. |
 | `P-30` | Published open offer names a different press: `offer.press_card` ≠ `PRESS_CARD_CID`. Added 2026-12-06. |
 | `P-31` | Open offer under a policy without `allow_open_offers: true` (publication or claim). Added 2026-12-06. |
+| `P-32` | Sub-card scope exceeds the primary card's policy: a `capabilities` entry not in the policy's `subcard_capabilities` (`subcards.md` Step 5). Added 2026-12-11 (D25). |
 
 **On-chain revert codes this spec surfaces (Fix #2).** These are contract-side reverts (`registry_contract.md §8`), not press-generated codes, but `registerSubCardOnChain` (§5.4) explicitly forwards them to the caller rather than retrying:
 

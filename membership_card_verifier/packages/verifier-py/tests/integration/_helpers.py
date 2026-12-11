@@ -1,6 +1,8 @@
 import base64
 from unittest.mock import AsyncMock
 
+from tests.fixtures import FIXTURE_POLICY_BYTES, FIXTURE_POLICY_CID
+
 from tests.fixtures import TEST_PRESS_AUTH, sign
 
 
@@ -42,6 +44,8 @@ def mock_ipfs(responses: dict[str, bytes] | None = None) -> AsyncMock:
     async def _fetch(cid: str) -> bytes:
         if cid in responses:
             return responses[cid]
+        if cid == FIXTURE_POLICY_CID:
+            return FIXTURE_POLICY_BYTES
         raise Exception(f"CID not found: {cid}")
 
     ipfs.fetch.side_effect = _fetch

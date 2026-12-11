@@ -531,6 +531,7 @@ describe("policy_match", () => {
         if (cid === PARENT_CID) return Promise.resolve(encParentDoc);
         if (cid === APP_CID) return Promise.resolve(encAppDoc);
         if (cid === POLICY_CID) return Promise.resolve(policyBytes);
+        if (cid === "QmAltPolicy") return Promise.resolve(policyBytes); // the primary's policy: Stage 2 reads its sub-card scope (D25)
         return Promise.reject(new Error(`CID not found: ${cid}`));
       }),
     };

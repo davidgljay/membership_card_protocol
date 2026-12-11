@@ -354,6 +354,9 @@ describe('discoverEligibleRooms against a real CardVerifier (no mocked verifier 
           [PRIMARY_CID]: encPrimaryDoc,
           [PARENT_CID]: encParentDoc,
           [APP_CID]: encAppDoc,
+          // D25: Stage 2 step 13a reads the primary card's policy snapshot
+          // (plain JSON) for subcard_capabilities; absent means no limit.
+          [policyId]: new TextEncoder().encode(JSON.stringify({ field_definitions: {} })),
         };
         const doc = docs[cid];
         if (!doc) throw new Error(`CID not found: ${cid}`);

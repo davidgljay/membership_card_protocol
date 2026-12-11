@@ -41,6 +41,8 @@ export async function verifyStage2(
     nowMs?: number;
     /** Internal: the notary adapters' unsigned card worlds turn the D24 checks off (G12). Default on. */
     checkCardSignatures?: boolean;
+    /** Internal: the notary contributor adapter's worlds have no policy snapshots, so it turns step 13a off (G12). Default on. */
+    checkScopeAttenuation?: boolean;
   }
 ): Promise<Stage2Result> {
   const errors: VerificationError[] = [];
@@ -201,6 +203,29 @@ export async function verifyStage2(
   if (!subCardEntry.active) {
     errors.push({ stage: 2, code: "SUB_CARD_INACTIVE", message: "Sub-card is not active on-chain" });
     return { scope_clean: false, signer_card: signerCard, app_card_chain_valid: false, errors };
+  }
+
+  // Step 13a (§7.2, D25): scope attenuation. The sub-card's capabilities must be within its primary
+  // card's policy `subcard_capabilities` (absent: no limit). The snapshot at `policy_id` is immutable and
+  // governed the card at registration. Fail closed: a limit that can't be read can't be checked.
+  if (config.checkScopeAttenuation !== false) {
+    let limit: unknown;
+    try {
+      const policy = JSON.parse(new TextDecoder().decode(await ipfs.fetch(String(primaryCardDoc.policy_id)))) as Record<string, unknown>;
+      limit = policy["subcard_capabilities"];
+    } catch (e) {
+      errors.push({ stage: 2, code: "POLICY_FETCH_FAILED", message: `Primary card policy ${String(primaryCardDoc.policy_id)} could not be read for the scope check: ${String(e)}` });
+      return { scope_clean: false, signer_card: signerCard, app_card_chain_valid: false, errors };
+    }
+    if (limit !== undefined) {
+      const allowed = Array.isArray(limit) ? limit : [];
+      const caps = Array.isArray(subCardDoc.capabilities) ? subCardDoc.capabilities : [];
+      const excess = caps.filter((c) => !allowed.includes(c));
+      if (excess.length > 0) {
+        errors.push({ stage: 2, code: "SUBCARD_SCOPE_EXCEEDED", message: `Sub-card capabilities outside the primary card's policy subcard_capabilities: ${excess.join(", ")}` });
+        return { scope_clean: false, signer_card: signerCard, app_card_chain_valid: false, errors };
+      }
+    }
   }
 
   // Step 13: verify app_signature using app_card_pubkey

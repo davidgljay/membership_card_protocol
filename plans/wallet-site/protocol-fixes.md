@@ -37,6 +37,7 @@ Spec changes wait for David's approval of a change summary (Checkpoint B). Contr
 ### G1: the verifier chain walk (the "ancestry-chain gap"): PARTIAL
 - **Update 2026-12-11:** the root's revocation and the ancestry-array comparison are FIXED in both ports (`ANCESTRY_MISMATCH`; a truncated start array is allowed). Per-hop signatures are G-SIG. Step 3e (attenuation) and the shared vectors are still open.
 - **Update 2026-12-11 (later):** `card_validation.spec.ts`'s Stage 3 `todo` is now two live tests: a member → branch → trusted root chain of real cards reaches the root, and a chain under an untrusted card doesn't. **Step 3e can't be built as written:** no spec defines a card's or sub-card's "scope", so "the sub-card's registered scope does not exceed the primary card's scope" has nothing to compare. It also sits in the card chain walk, where there's no sub-card. Needs a spec decision (see the open question in the thread).
+- **Update 2026-12-11 (D25):** step 3e is DONE as a sub-card check. Scope means capabilities: a policy may set `subcard_capabilities`, and a sub-card's `capabilities` must be a subset of its primary card's policy's list. Both verifiers check it at Stage 2 step 13a (`SUBCARD_SCOPE_EXCEEDED`, fail closed with `POLICY_FETCH_FAILED`), the press refuses registration with `P-32`, and the wallet SDK refuses to countersign. Shared vector PMC-11. Step 3e is removed from Stage 3.
 - **Code:**
   - TS: `membership_card_verifier/packages/verifier/src/stages/stage3.ts:61-118`.
   - Python: `verifier-py/src/membership_card_verifier/stages/stage3.py:61-118`.
@@ -158,6 +159,7 @@ Spec changes wait for David's approval of a change summary (Checkpoint B). Contr
 - **Detail:** the notary adapters (`verifier/src/notary/policy.ts`, `contributor.ts`) and the enclave's own read (`notary/runtime/crates/notary-cards`) work over a `CardWorld` that carries no PressAuthorizations, and the shared vectors in `notary/vectors/cards/` are unsigned. The TS adapters pass `checkCardSignatures: false` to Stage 3 so they stay in step with the Rust enclave.
 - **Fix:** add press authorizations to `CardWorld`, sign the generated vectors (`gen-notary-conformance.ts`), and port the D24 checks to `notary-cards`. Then drop the opt-out.
 - **Spec impact:** notary_lifecycle.md Appendix A.7 should name the signature checks.
+- **D25 too (2026-12-11):** the contributor adapter also opts out of Stage 2 step 13a (`checkScopeAttenuation: false`), because the generated worlds carry no policy snapshots at real CIDs. Fix alongside the signatures: put each primary card's policy in the world at its CID, regenerate, port the check to `notary-cards`, then drop this opt-out too.
 
 ### G13: the DNS press is bootstrapped with an all-zero ML-DSA hash: OPEN
 - **Detail:** `contracts/scripts/setup_dns.sh` authorizes the DNS press with `MLDSA_HASH` of zeros. Under D24 every card that press writes fails the press-key check.

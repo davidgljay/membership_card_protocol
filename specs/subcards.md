@@ -127,6 +127,8 @@ The wallet presents a consent screen showing:
 
 The user approves or denies.
 
+**Scope limit (added 2026-12-11, D25).** Before showing the screen, the wallet reads the primary card's policy. If the policy carries `subcard_capabilities` (`protocol-objects.md` §2) and the request asks for a message type outside it, the wallet refuses the request and tells the user why. This applies to the wallet's own device sub-cards too.
+
 **Wallet self-signing exception.** When the requesting app is the wallet itself (i.e. `app_card` is the wallet's own card), this step is skipped. The user already trusts the wallet with their primary key; additional consent is not required.
 
 ### Step 4: Wallet Countersigns
@@ -140,6 +142,8 @@ The completed `SubCardDocument` is submitted to an approved press for the primar
 1. Fetches the `SubCardDocument` from IPFS (or receives it directly) and verifies `app_signature` against `app_card_pubkey`.
 2. Applies the binding check: confirms `keccak256(app_card_pubkey)` equals the `app_card` pointer address. A mismatch is a hard rejection.
 3. Walks the `app_card` chain using `app_card_pubkey` (deriving `HKDF-SHA3-256(app_card_pubkey, info="card-content-v1")` to decrypt the app card, then continuing via the app card's `ancestry_pubkeys`) to confirm it reaches the governance authority's app-certification policy root. Rejects the registration request if the chain does not reach a trusted root.
+
+4. **Scope limit (added 2026-12-11, D25).** Confirms the sub-card's `capabilities` are within the primary card's policy `subcard_capabilities`, when the policy has that field. Otherwise it rejects with `P-32`.
 
 This press-side check is an **early gate**, not the only one: runtime verifiers also walk the `app_card` chain on every sub-card signature (`card_verifier.md §7.2` step 16, `protocol-objects.md §16`). *(Corrected 2026-11-08: this paragraph previously said runtime verifiers do not re-walk the chain, contradicting the verifier spec.)* The press also enforces the login service scope rule here (§Server Cards).
 
@@ -378,6 +382,7 @@ The wallet is the enforcement point. It:
 - [ ] The on-chain `SubCardEntry` for every registered sub-card carries `sub_card_doc_cid` — the CID of the IPFS `SubCardDocument` containing the app card address, app card pubkey, app signature, and holder signature.
 - [ ] Verifiers reject sub-card signatures on message types not present in the sub-card's `capabilities` whitelist.
 - [ ] Verifiers reject sub-card signatures where `valid_until` has passed.
+- [ ] A sub-card whose `capabilities` exceed its primary card's policy `subcard_capabilities` is refused by the wallet, rejected by the press (`P-32`), and rejected by every verifier (`SUBCARD_SCOPE_EXCEEDED`). A policy without the field limits nothing (D25).
 - [ ] Revoking a sub-card does not affect the holder's primary card or other sub-cards held by other apps.
 - [ ] A user can list all active sub-cards for a given primary card from the wallet UI.
 - [ ] A wallet that discovers a blocking annotation for an app automatically revokes all that app's sub-cards on next sync and notifies the user.

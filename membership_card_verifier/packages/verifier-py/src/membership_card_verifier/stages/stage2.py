@@ -315,6 +315,35 @@ async def verify_stage2(
             errors=errors,
         )
 
+    # Step 13a (§7.2, D25): scope attenuation. The sub-card's capabilities must be within its primary
+    # card's policy `subcard_capabilities` (absent: no limit). The snapshot at `policy_id` is immutable and
+    # governed the card at registration. Fail closed: a limit that can't be read can't be checked.
+    try:
+        policy = json.loads((await ipfs.fetch(str(primary_card_doc.get("policy_id")))).decode("utf-8"))
+        limit = policy.get("subcard_capabilities") if isinstance(policy, dict) else None
+    except Exception as e:
+        errors.append(
+            VerificationError(
+                stage=2,
+                code="POLICY_FETCH_FAILED",
+                message=f"Primary card policy {primary_card_doc.get('policy_id')} could not be read for the scope check: {e}",
+            )
+        )
+        return Stage2Result(scope_clean=False, signer_card=signer_card, app_card_chain_valid=False, errors=errors)
+    if limit is not None:
+        allowed = limit if isinstance(limit, list) else []
+        caps = sub_card_doc.get("capabilities")
+        excess = [c for c in (caps if isinstance(caps, list) else []) if c not in allowed]
+        if excess:
+            errors.append(
+                VerificationError(
+                    stage=2,
+                    code="SUBCARD_SCOPE_EXCEEDED",
+                    message=f"Sub-card capabilities outside the primary card's policy subcard_capabilities: {', '.join(map(str, excess))}",
+                )
+            )
+            return Stage2Result(scope_clean=False, signer_card=signer_card, app_card_chain_valid=False, errors=errors)
+
     # Step 13: verify app_signature using app_card_pubkey
     app_signature = sub_card_doc["app_signature"]
     sub_card_doc_without_sigs = {

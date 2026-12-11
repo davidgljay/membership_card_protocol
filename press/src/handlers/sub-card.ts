@@ -10,6 +10,8 @@ import { keccak256, fromBase64url } from '../functions/crypto.js';
 import { mlDsa44Verify } from '@membership-card-protocol/verifier';
 import { checkRateLimits, recordWrite } from '../functions/predicates.js';
 import { fetchPolicyCard } from '../functions/issuance.js';
+import { adapters } from '../functions/login.js';
+import { readCardFields } from '@membership-card-protocol/verifier';
 import type {
   SubCardRegistrationRequest,
   SubCardRegistrationResponse,
@@ -128,6 +130,9 @@ export async function handleSubCardRegister(
     console.warn('[press] Sub-card has T1 attestation — policy check deferred to Phase 4');
   }
 
+  // 6a. Scope limit (D25; subcards.md Step 5, press.md P-32).
+  await assertSubCardScope(ctx, doc);
+
   // 7. Rate limits.
   const holderAddress = doc.holder_primary_card;
   const appCardAddress = doc.app_card;
@@ -179,6 +184,40 @@ export async function handleSubCardRegister(
   await recordWrite(ctx.kv, 'register_sub_card_app', appCardAddress, 'app_card', policyCid, policy);
 
   return { sub_card_doc_cid: subCardDocCid, tx_hash: txHash };
+}
+
+/**
+ * press.md processSubCardRegistration step 6a (D25): a sub-card may carry only
+ * the capabilities its primary card's policy allows in `subcard_capabilities`.
+ * Absent means no limit; an empty list allows none. Fails closed: if the
+ * primary card's policy can't be read, the registration is refused.
+ */
+export async function assertSubCardScope(
+  ctx: PressContext,
+  doc: { holder_primary_card_pubkey: string; capabilities?: unknown }
+): Promise<void> {
+  let limit: unknown;
+  try {
+    const primary = await readCardFields(doc.holder_primary_card_pubkey, adapters(ctx));
+    const policyId = primary?.fields['policy_id'];
+    if (typeof policyId !== 'string' || policyId === '') throw new Error('primary card has no readable policy_id');
+    limit = (await fetchPolicyCard(ctx.ipfs, policyId))['subcard_capabilities'];
+  } catch (e) {
+    throw Object.assign(
+      new Error(`P-32: Could not read the primary card's policy to check sub-card scope: ${e instanceof Error ? e.message : String(e)}`),
+      { pressCode: 'P-32' }
+    );
+  }
+  if (limit === undefined) return;
+  const allowed = Array.isArray(limit) ? limit : [];
+  const caps = Array.isArray(doc.capabilities) ? doc.capabilities : [];
+  const excess = caps.filter((c) => !allowed.includes(c));
+  if (excess.length > 0) {
+    throw Object.assign(
+      new Error(`P-32: Sub-card capabilities exceed the primary card's policy subcard_capabilities: ${excess.join(', ')}`),
+      { pressCode: 'P-32' }
+    );
+  }
 }
 
 // ---------------------------------------------------------------------------
