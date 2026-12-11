@@ -249,3 +249,70 @@ async def test_no_history_mismatch_when_self_reported_history_matches_onchain_re
     ]
     result = await verify_stage4(chain, SIGNING_TIME, rpc, BASE_CONFIG)
     assert not any(e.code == "HISTORY_MISMATCH" for e in result.errors)
+
+
+# ── Step 5a: expires_at (card_verifier.md §7.4; G10, matches the TS port) ──
+
+
+def _rpc_card1():
+    return mock_rpc({"0xcard1": []}, {"0xcard1": "QmGenesis"})
+
+
+async def test_past_expires_at_not_currently_valid_but_valid_before_it():
+    chain = [chain_link("0xcard1", {"policy_id": "QmP", "expires_at": "2026-07-01T00:00:00Z"})]
+    r = await verify_stage4(chain, SIGNING_TIME, _rpc_card1(), BASE_CONFIG)
+    assert r.revocation.status == "revoked"
+    assert r.revocation.code is None
+    assert r.revocation.reason == "expired"
+    assert r.revocation.effective_date == "2026-07-01T00:00:00.000Z"
+    assert r.was_valid_at_signing_time is True
+    assert r.is_currently_valid is False
+
+
+async def test_signed_after_expires_at_is_not_trusted():
+    chain = [chain_link("0xcard1", {"policy_id": "QmP", "expires_at": "2026-05-01T00:00:00Z"})]
+    r = await verify_stage4(chain, SIGNING_TIME, _rpc_card1(), BASE_CONFIG)
+    assert r.was_valid_at_signing_time is False
+
+
+async def test_future_expiry_leaves_card_valid_and_not_revoked():
+    chain = [chain_link("0xcard1", {"policy_id": "QmP", "expires_at": "2999-01-01T00:00:00Z"})]
+    r = await verify_stage4(chain, SIGNING_TIME, _rpc_card1(), BASE_CONFIG)
+    assert r.revocation.status == "not_revoked"
+    assert r.revocation.reason is None
+    assert r.is_currently_valid is True
+
+
+async def test_ancestor_expiry_governs_the_chain():
+    chain = [
+        chain_link("0xcard1", {"policy_id": "QmP"}),
+        chain_link("0xparent", {"policy_id": "QmQ", "expires_at": "2026-07-01T00:00:00Z"}),
+    ]
+    rpc = mock_rpc({"0xcard1": [], "0xparent": []}, {"0xcard1": "A", "0xparent": "B"})
+    r = await verify_stage4(chain, SIGNING_TIME, rpc, BASE_CONFIG)
+    assert r.revocation.reason == "expired"
+    assert r.is_currently_valid is False
+
+
+async def test_earlier_of_8xx_and_expiry_governs():
+    events = {
+        "0xcard1": [
+            CardChainEvent(cid="QmGenesis", timestamp="2026-01-01T00:00:00Z"),
+            CardChainEvent(cid="QmRev", timestamp="2026-06-15T00:00:00Z"),
+        ]
+    }
+    base = {"entry_type": "revocation", "code": 800, "history": ["QmGenesis"],
+            "revocation": {"effective_date": "2026-06-15T00:00:00Z"}}
+    r = await verify_stage4([chain_link("0xcard1", {**base, "expires_at": "2026-09-01T00:00:00Z"})],
+                            SIGNING_TIME, mock_rpc(events), BASE_CONFIG)
+    assert (r.revocation.status, r.revocation.code, r.revocation.reason) == ("revoked", 800, None)
+    r2 = await verify_stage4([chain_link("0xcard1", {**base, "expires_at": "2026-06-10T00:00:00Z"})],
+                             SIGNING_TIME, mock_rpc(events), BASE_CONFIG)
+    assert (r2.revocation.status, r2.revocation.reason, r2.revocation.effective_date) == (
+        "revoked", "expired", "2026-06-10T00:00:00.000Z")
+
+
+async def test_unparsable_expires_at_is_ignored():
+    chain = [chain_link("0xcard1", {"policy_id": "QmP", "expires_at": "tomorrow"})]
+    r = await verify_stage4(chain, SIGNING_TIME, _rpc_card1(), BASE_CONFIG)
+    assert r.revocation.status == "not_revoked"

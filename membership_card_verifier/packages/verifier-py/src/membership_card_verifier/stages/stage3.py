@@ -87,9 +87,28 @@ async def verify_stage3(
 
         if is_next_root:
             chain_addresses.append(next_address)
-            # Note: the root's CardDocument is not fetched/decrypted here (no new I/O per
-            # the plan's constraint), so it is not added to `chain` — only to
-            # `chain_card_addresses`, which already tracked addresses-only.
+            # G1 (protocol-fixes.md): the root's revocation must reach Stage 4, so
+            # the root joins `chain` too. A configured root that has no CardEntry
+            # (a bare address in `trusted_roots`) has nothing to revoke.
+            root_entry = await rpc.get_card_entry(next_address)
+            if root_entry and root_entry.exists:
+                root_key = hkdf_sha3_256(next_pubkey_bytes, "card-content-v1")
+                try:
+                    root_doc = await decrypt_card_head(root_entry.log_head_cid, root_key, ipfs)
+                except Exception as e:
+                    code = e.code if isinstance(e, CardProtocolError) else "DECRYPTION_FAILED"
+                    errors.append(
+                        VerificationError(stage=3, code=code, message=f"Trusted root {next_address}: {e}")
+                    )
+                    return Stage3Result(
+                        chain_reaches_trusted_root=False,
+                        chain_card_addresses=chain_addresses,
+                        chain=chain,
+                        errors=errors,
+                    )
+                chain.append(
+                    ChainLink(card_address=next_address, public_key=next_pubkey_b64, card_content=root_doc)
+                )
             return Stage3Result(
                 chain_reaches_trusted_root=True,
                 chain_card_addresses=chain_addresses,
@@ -144,6 +163,33 @@ async def verify_stage3(
                 chain=chain,
                 errors=errors,
             )
+
+        # G1 (protocol-fixes.md): the start card's `ancestry_pubkeys` lists the
+        # whole chain, so every entry past this hop must agree with this
+        # ancestor's own array. A shorter start array (the press's open-offer
+        # path writes only the issuer) is not a mismatch.
+        start_ancestry = start_card_doc.get("ancestry_pubkeys", [])
+        ancestor_ancestry = ancestor_doc.get("ancestry_pubkeys", []) or []
+        hop = len(chain)  # this ancestor is start_ancestry[hop - 1]
+        if len(start_ancestry) >= hop and start_ancestry[hop - 1] == next_pubkey_b64:
+            claimed_rest = start_ancestry[hop:]
+            agrees = len(claimed_rest) <= len(ancestor_ancestry) and all(
+                k == ancestor_ancestry[i] for i, k in enumerate(claimed_rest)
+            )
+            if not agrees:
+                errors.append(
+                    VerificationError(
+                        stage=3,
+                        code="ANCESTRY_MISMATCH",
+                        message=f"ancestry_pubkeys of {start_card_address} disagree with ancestor {next_address}'s own ancestry",
+                    )
+                )
+                return Stage3Result(
+                    chain_reaches_trusted_root=False,
+                    chain_card_addresses=chain_addresses,
+                    chain=chain,
+                    errors=errors,
+                )
 
         chain_addresses.append(next_address)
         chain.append(

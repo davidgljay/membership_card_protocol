@@ -21,6 +21,23 @@ class Stage4Result:
     errors: list[VerificationError]
 
 
+def _iso_ms(value: str) -> Optional[str]:
+    """Normalize an ISO 8601 date to JS `toISOString()` form, or None if unparseable."""
+    try:
+        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    dt = dt.astimezone(timezone.utc)
+    return dt.strftime("%Y-%m-%dT%H:%M:%S.") + f"{dt.microsecond // 1000:03d}Z"
+
+
+def _iso_ms_now() -> str:
+    dt = datetime.now(timezone.utc)
+    return dt.strftime("%Y-%m-%dT%H:%M:%S.") + f"{dt.microsecond // 1000:03d}Z"
+
+
 async def verify_stage4(
     chain: list[ChainLink],
     signing_timestamp: str,
@@ -82,7 +99,8 @@ async def verify_stage4(
 
     per_card = [await _fetch_one(link) for link in chain]
 
-    earliest_revocation: Optional[tuple[int, str]] = None
+    # (code, effective_date, expired); code is None for an `expires_at` lapse.
+    earliest_revocation: Optional[tuple[Optional[int], str, bool]] = None
     any_content_available = False
     any_content_unavailable = False
 
@@ -147,7 +165,7 @@ async def verify_stage4(
                 )
             if effective_date:
                 if earliest_revocation is None or effective_date < earliest_revocation[1]:
-                    earliest_revocation = (code, effective_date)
+                    earliest_revocation = (code, effective_date, False)
         elif is_log_entry and entry_type == "field_update":
             log_updates.append(
                 LogUpdate(
@@ -158,6 +176,16 @@ async def verify_stage4(
                 )
             )
         # Else: genesis CardDocument, never updated — not revoked, no field updates.
+
+        # Step 5a (card_verifier.md §7.4, G10 in plans/wallet-site/protocol-fixes.md):
+        # `expires_at` is a quiet lapse, recorded only once it has passed. The
+        # earliest date among 8xx/9xx revocations and expiries governs. Matches
+        # the TS port, including its millisecond ISO format.
+        expires_at = content.get("expires_at")
+        expiry = _iso_ms(expires_at) if isinstance(expires_at, str) else None
+        if expiry is not None and expiry <= _iso_ms_now():
+            if earliest_revocation is None or expiry < earliest_revocation[1]:
+                earliest_revocation = (None, expiry, True)
 
     data_freshness = int(time.time() - fetched_at)
     is_stale = data_freshness > freshness_window
@@ -204,8 +232,8 @@ async def verify_stage4(
             errors=errors,
         )
 
-    code, effective_date = earliest_revocation
-    is_8xx = 800 <= code <= 899
+    rev_code, effective_date, expired = earliest_revocation
+    is_8xx = expired or (rev_code is not None and 800 <= rev_code <= 899)
     status: Literal["revoked", "loud_revocation"] = "revoked" if is_8xx else "loud_revocation"
 
     was_valid_at_signing = signing_timestamp < effective_date
@@ -216,9 +244,10 @@ async def verify_stage4(
     return Stage4Result(
         revocation=RevocationStatus(
             status=status,
-            code=code,
+            code=rev_code,
             effective_date=effective_date,
             data_freshness_seconds=data_freshness,
+            reason="expired" if expired else None,
         ),
         was_valid_at_signing_time=was_valid_at_signing,
         is_currently_valid=is_currently_valid,

@@ -270,6 +270,8 @@ class RevocationStatus:
     code: Optional[int] = None
     effective_date: Optional[str] = None
     data_freshness_seconds: int = 0
+    # "expired" when the governing date is the card's `expires_at` (card_verifier.md §7.4 step 5a).
+    reason: Optional[Literal["expired"]] = None
 
 
 @dataclass
