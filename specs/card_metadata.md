@@ -176,7 +176,7 @@ Example — share the unit number only with cards issued under the building's po
 - The wallet MUST evaluate the predicate against recipients' verified chains (§7 of `card_protocol_spec.md`), not against display names or claims.
 - If any recipient fails the predicate, or the wallet cannot verify a recipient's chain, the field is **unchecked** for that use. The holder may still check it manually; the wallet SHOULD warn that it falls outside the field's audience.
 - For login, the "recipient" is the requester's card (`requester_card`).
-- One attachment goes to every recipient of an envelope, so a group message with one out-of-audience recipient drops the field for the whole group. Per-recipient attachments are **[OQ-3]**.
+- One attachment goes to every recipient of an envelope, so a group message with one out-of-audience recipient drops the field for the whole group. This is deliberate (decided in **[OQ-3]**): it never over-shares. Per-recipient attachments could be added later as a refinement without breaking this rule.
 
 #### 5. The metadata attachment
 
@@ -314,7 +314,7 @@ A `ForwardPackage` (`protocol-objects.md §5.1`) MUST NOT carry the `metadata` a
 
 - **[OQ-1] Naming.** "Card metadata" collides with older loose use of the phrase for the card document. Alternatives: "holder details", "card profile", "attached details". The object names (`CardMetadataAttachment`, `metadata_requests`) follow whichever term is chosen.
 - **[OQ-2] Integrity model. — Resolved 2026-12-11:** detached signed attachment (§5). Alternatives considered and rejected: unsigned sibling data (a forwarder or relay could alter it); metadata inside the payload (can't be stripped after signing, and rides along with every forward); a hash commitment in the payload with detached values (shows recipients that something was withheld).
-- **[OQ-3] Mixed-audience groups.** One attachment per envelope means a group message drops an audience-scoped field for everyone if any recipient is out of scope. Should the sender instead produce per-recipient attachments inside each recipient's encryption layer (ADR-007 already encrypts per sub-card)? That's more precise and more complex.
+- **[OQ-3] Mixed-audience groups. — Resolved 2026-12-11:** one attachment per envelope. A field is dropped for the whole group if any recipient is outside its audience, unless the holder checks it manually (§4). Rejected for now: per-recipient attachments inside each recipient's encryption layer.
 - **[OQ-4] Admin-required vs optional. — Resolved 2026-12-11:** there is no "required". Every metadata request, from an admin or a login site, is optional with a stated purpose, and nothing gates issuance or login on metadata. Rejected: never gating while keeping a "required" label, and letting targeted-offer issuers hold the card back until required fields arrive.
 - **[OQ-5] Where offer-level requests live. — Resolved 2026-12-11:** nowhere. Requests are declared only on the policy card. Rejected: requests inside the signed offer, which would become a permanent field on the issued card, and requests in the delivery wrapper, which the issuer's signature wouldn't cover. Per-offer requests can be revisited if a real need appears.
 - **[OQ-6] When to attach.** Should the protocol specify when attachments are sent (first contact, login, on change), or leave it to wallets and just define the object and the rules for stripping and forwarding?
