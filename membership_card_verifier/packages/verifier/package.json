@@ -42,10 +42,10 @@
   "dependencies": {
     "@noble/curves": "^2.5.0",
     "@noble/hashes": "^2.5.0",
-    "@noble/post-quantum": "^0.5.4"
+    "@noble/post-quantum": "^0.7.1"
   },
   "devDependencies": {
-    "@types/node": "^26.0.0",
+    "@types/node": "^26.6.11",
     "typescript": "^5.8.3",
     "vitest": "^3.2.4"
   }

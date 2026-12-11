@@ -37,7 +37,7 @@
   },
   "devDependencies": {
     "@membership-card-protocol/verifier": "workspace:*",
-    "@types/node": "^26.0.0",
+    "@types/node": "^26.6.11",
     "typescript": "^5.8.3",
     "vitest": "^3.2.4"
   }
