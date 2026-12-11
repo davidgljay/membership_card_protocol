@@ -1,4 +1,4 @@
-> **Superseded 2026-08-10.** Retained for reference. Canonical name is Membership Card Protocol.
+> **Superseded.** The naming was superseded on 2026-08-10 (the canonical name is Membership Card Protocol), and the visual rules on 2026-12-02 by `design_briefs/visual_guide/guide.md` §4. The stack, expanded-view and card-flip ideas below are still useful background for the wallet work.
 
 # Card Design Guide
 
