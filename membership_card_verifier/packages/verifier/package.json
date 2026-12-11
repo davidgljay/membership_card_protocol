@@ -40,7 +40,7 @@
     "check:notary-conformance": "pnpm build && node --experimental-strip-types scripts/gen-notary-conformance.ts --check"
   },
   "dependencies": {
-    "@noble/curves": "^1.9.0",
+    "@noble/curves": "^2.5.0",
     "@noble/hashes": "^1.7.2",
     "@noble/post-quantum": "^0.7.1"
   },
