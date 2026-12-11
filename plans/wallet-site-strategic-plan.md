@@ -52,6 +52,7 @@
 | D25 | **Scope attenuation means capabilities.** A policy may list `subcard_capabilities`, the message types its cards' sub-cards may carry; absent means no limit. The wallet, the press (`P-32`) and both verifiers (`SUBCARD_SCOPE_EXCEEDED`, Stage 2 step 13a) enforce it. Replaces the undefined step 3e. Summary: `plans/wallet-site/spec-change-scope-attenuation.md`. | 12-11 |
 | D26 | **iOS builds use an Apple Developer account in Relationality Lab's name, started now.** David requests RLab's D-U-N-S number and submits Apple's organization enrollment this week; no interim personal account. iOS work stays on the simulator until enrollment clears (Checkpoint N if it isn't approved by Jan 9). Open Question 7, Apple half. | 12-11 |
 | D27 | **David holds the mainnet governance keys at launch: three hardware keys, 2-of-3, on each governance body** (RootPolicyBody, PressRegistryBody, DnsGovernanceBody). Interim; other holders rotate in later through governance. Open Question 1. | 12-11 |
+| D28 | **The card login router lives at `login.membershipcard.io`** for now, separate from `my.membershipcard.io`. A neutral domain can replace it later; that only changes the router URL login services are configured with. Open Question 4. | 12-11 |
 
 ## Goals
 
@@ -186,7 +187,7 @@ QR scanning and push notifications are v1.1.
 1. ~~**Mainnet governance keys.**~~ **Decided 2026-12-11 (D27): David, 3 hardware keys, 2-of-3, interim.** Who holds the multi-sig keys for the RootPolicyBody, PressRegistryBody and DnsGovernanceBody, and how many? The deploy README asks for at least 3 keys with a majority quorum. Until there are other key holders, is David holding 3 hardware keys acceptable as an interim step?
 2. ~~**Contract changes before mainnet.** Should the `master` → `primary` rename of on-chain fields ride the first mainnet deploy?~~ **Decided 2026-12-07 (D22): yes.**
 3. **Unclaimed invites.** If someone never claims a personal link, does it still count toward its tier? **Recommended: links expire after 30 days, and an expired link's slot goes back to the tier still open, so tiers always reflect cards actually held.**
-4. **Login router domain.** The router needs a protocol-neutral domain separate from my.membershipcard.io. **Recommended: `login.membershipcard.io` for now.**
+4. ~~**Login router domain.**~~ **Decided 2026-12-11 (D28): `login.membershipcard.io`.** The router needs a protocol-neutral domain separate from my.membershipcard.io. **Recommended: `login.membershipcard.io` for now.**
 5. **Outside security reviewer.** Who reviews the site, the wallet-service and the contract delta before more than 100 holders? This needs a budget line.
 6. **Gas budget.** Each write is roughly $0.10, so 10,000 cards plus their sub-cards is about $1–3k of ETH on Arbitrum One over time. RLab funds the press's gas balance.
 7. **Developer accounts.** *Apple half decided 2026-12-11 (D26): RLab organization enrollment, started now.* iOS builds need an Apple Developer Program membership, in Relationality Lab's name if it's to publish later (enrolling an organization needs a D-U-N-S number and can take a couple of weeks). Android needs a Google Play Console account and an Expo (EAS) account. **Recommended: start Apple's organization enrollment this week**, because it has the longest lead time of anything in Phase 0.
