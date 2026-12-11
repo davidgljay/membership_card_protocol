@@ -172,7 +172,7 @@ jobs:
       - name: Keep the host logs on failure
         if: failure()
         run: cp /tmp/notary-three-logs.txt "$RUNNER_TEMP/" 2>/dev/null || true
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: failure()
         with:
           name: notary-three-logs
