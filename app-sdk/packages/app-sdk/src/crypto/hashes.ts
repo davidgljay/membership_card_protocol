@@ -1,5 +1,5 @@
-import { keccak_256, sha3_256 } from '@noble/hashes/sha3';
-import { hkdf } from '@noble/hashes/hkdf';
+import { keccak_256, sha3_256 } from '@noble/hashes/sha3.js';
+import { hkdf } from '@noble/hashes/hkdf.js';
 
 /**
  * keccak256, used for on-chain address derivation from a public key
