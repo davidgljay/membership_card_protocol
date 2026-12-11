@@ -159,6 +159,7 @@ Spec changes wait for David's approval of a change summary (Checkpoint B). Contr
 - **Detail:** the notary adapters (`verifier/src/notary/policy.ts`, `contributor.ts`) and the enclave's own read (`notary/runtime/crates/notary-cards`) work over a `CardWorld` that carries no PressAuthorizations, and the shared vectors in `notary/vectors/cards/` are unsigned. The TS adapters pass `checkCardSignatures: false` to Stage 3 so they stay in step with the Rust enclave.
 - **Fix:** add press authorizations to `CardWorld`, sign the generated vectors (`gen-notary-conformance.ts`), and port the D24 checks to `notary-cards`. Then drop the opt-out.
 - **Spec impact:** notary_lifecycle.md Appendix A.7 should name the signature checks.
+- **D25 too (2026-12-11):** the contributor adapter also opts out of Stage 2 step 13a (`checkScopeAttenuation: false`), because the generated worlds carry no policy snapshots at real CIDs. Fix alongside the signatures: put each primary card's policy in the world at its CID, regenerate, port the check to `notary-cards`, then drop this opt-out too.
 
 ### G13: the DNS press is bootstrapped with an all-zero ML-DSA hash: OPEN
 - **Detail:** `contracts/scripts/setup_dns.sh` authorizes the DNS press with `MLDSA_HASH` of zeros. Under D24 every card that press writes fails the press-key check.

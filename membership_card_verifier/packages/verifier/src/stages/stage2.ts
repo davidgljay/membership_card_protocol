@@ -41,6 +41,8 @@ export async function verifyStage2(
     nowMs?: number;
     /** Internal: the notary adapters' unsigned card worlds turn the D24 checks off (G12). Default on. */
     checkCardSignatures?: boolean;
+    /** Internal: the notary contributor adapter's worlds have no policy snapshots, so it turns step 13a off (G12). Default on. */
+    checkScopeAttenuation?: boolean;
   }
 ): Promise<Stage2Result> {
   const errors: VerificationError[] = [];
@@ -206,7 +208,7 @@ export async function verifyStage2(
   // Step 13a (§7.2, D25): scope attenuation. The sub-card's capabilities must be within its primary
   // card's policy `subcard_capabilities` (absent: no limit). The snapshot at `policy_id` is immutable and
   // governed the card at registration. Fail closed: a limit that can't be read can't be checked.
-  {
+  if (config.checkScopeAttenuation !== false) {
     let limit: unknown;
     try {
       const policy = JSON.parse(new TextDecoder().decode(await ipfs.fetch(String(primaryCardDoc.policy_id)))) as Record<string, unknown>;
