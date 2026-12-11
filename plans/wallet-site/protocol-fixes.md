@@ -145,7 +145,7 @@ Spec changes wait for David's approval of a change summary (Checkpoint B). Contr
 - **Proving test:** the 0.1 runtime spike, per target. **Feed this into the 0.1 spike brief: it is the most likely Checkpoint A failure.**
 
 ### G10: the Python verifier lacks the card `expires_at` check: FIXED 2026-12-11
-- Python Stage 4 now lapses on `expires_at` with `reason: "expired"` (`tests/stages/test_stage4.py`). The shared vector is still to do.
+- Python Stage 4 now lapses on `expires_at` with `reason: "expired"` (`tests/stages/test_stage4.py`). Shared vector PMC-09 (expired primary card) added 2026-12-11, with PMC-10 (a T1 sub-card under the default levels, G3).
 - **Detail:** TS Stage 4 rejects lapsed cards (`stage4.ts:142-152`, 2026-11-11). Python Stage 4 has no `expires_at` check, so the two ports disagree.
 - **Fix:** port the check to Python.
 - **Proving test:** a shared conformance vector with an expired card.

@@ -77,7 +77,7 @@ function makeCardDoc(recipientPubkey, issuerSk, holderSk, ancestryPubkeys, extra
   return { ...pressed, press_signature: sign(press.secretKey, pressed) };
 }
 
-function makeSubCardDoc(holderPubkey, holderSk, appPubkey, appSk, recipientPubkey) {
+function makeSubCardDoc(holderPubkey, holderSk, appPubkey, appSk, recipientPubkey, overrides = {}) {
   const base = {
     holder_primary_card: keccak256(holderPubkey),
     holder_primary_card_pubkey: b64url(holderPubkey),
@@ -87,6 +87,7 @@ function makeSubCardDoc(holderPubkey, holderSk, appPubkey, appSk, recipientPubke
     recipient_pubkey: b64url(recipientPubkey),
     issued_at: "2026-06-20T00:00:00Z",
     attestation_level: "T2",
+    ...overrides,
   };
   const appSig = sign(appSk, base);
   const holderSigInput = { ...base, app_signature: appSig };
@@ -406,6 +407,54 @@ for (const [id, description, mutate] of [
       signature_policy_match: s0.policy_match,
       chain: s0.chain,
       chain_reaches_trusted_root: false,
+      error_codes: s0.errors.map((e) => e.code),
+    },
+  });
+}
+
+// --- PMC-09 / PMC-10: G10 (the card's expires_at) and G3 (the sub-card's attestation level). ---
+for (const [id, description, mutate, check] of [
+  ["PMC-09", "G10: the primary card's expires_at has passed -> not currently valid, nor at signing time", (ds) => {
+    const expired = makeCardDoc(holder.publicKey, parent.secretKey, holder.secretKey, [b64url(parent.publicKey)], {
+      active_subcards: [b64url(sub.publicKey)],
+      user_type: "admin",
+      expires_at: "2026-01-01T00:00:00Z",
+    });
+    ds.ipfs[PRIMARY_CID] = b64url(encryptForCard(holder.publicKey, Buffer.from(JSON.stringify(expired), "utf-8")));
+  }, (s0) => s0.is_currently_valid === false && s0.was_valid_at_signing_time === false && s0.chain_reaches_trusted_root === true],
+  ["PMC-10", "G3: a T1 sub-card under the default accepted levels ([\"T2\"]) -> ATTESTATION_LEVEL_INSUFFICIENT", (ds) => {
+    const t1 = makeSubCardDoc(holder.publicKey, holder.secretKey, app.publicKey, app.secretKey, sub.publicKey, { attestation_level: "T1" });
+    ds.ipfs[SUB_CID] = b64url(encryptForCard(sub.publicKey, Buffer.from(JSON.stringify(t1), "utf-8")));
+  }, (s0) => s0.scope_clean === false && s0.errors.some((e) => e.code === "ATTESTATION_LEVEL_INSUFFICIENT")],
+]) {
+  const ds = JSON.parse(JSON.stringify(providerDataset));
+  mutate(ds);
+  const { rpc, ipfs } = buildProviders(ds);
+  const verifier = new CardVerifier({
+    rpc,
+    ipfs,
+    trustedRoots: [root.address],
+    appCertificationRoot: appCertRoot.address,
+    loginServiceCertificationRoot: '5e'.repeat(32),
+    returnChain: true,
+  });
+  const result = await verifier.verifyEnvelope(envelope);
+  const s0 = result.signatures[0];
+  if (!check(s0)) throw new Error(`${id}: unexpected result ${JSON.stringify({ ...s0, chain: undefined })}`);
+  cases.push({
+    id,
+    description,
+    provider_dataset: ds,
+    envelope,
+    config: { trusted_roots: [root.address], app_certification_root: appCertRoot.address, return_chain: true, conditions: null },
+    expected: {
+      envelope_policy_match: result.policy_match,
+      signature_policy_match: s0.policy_match,
+      chain: s0.chain,
+      chain_reaches_trusted_root: s0.chain_reaches_trusted_root,
+      scope_clean: s0.scope_clean,
+      is_currently_valid: s0.is_currently_valid,
+      was_valid_at_signing_time: s0.was_valid_at_signing_time,
       error_codes: s0.errors.map((e) => e.code),
     },
   });

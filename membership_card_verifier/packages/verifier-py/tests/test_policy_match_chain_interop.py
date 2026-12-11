@@ -171,6 +171,9 @@ async def test_policy_match_and_chain_match_ts_output(case: dict) -> None:
         assert result.signatures[0].chain_reaches_trusted_root == expected["chain_reaches_trusted_root"]
     if "error_codes" in expected:
         assert [e.code for e in result.signatures[0].errors] == expected["error_codes"]
+    for key in ("scope_clean", "is_currently_valid", "was_valid_at_signing_time"):
+        if key in expected:
+            assert getattr(result.signatures[0], key) == expected[key], key
 
 
 async def test_policy_match_envelope_level_or_matches_ts_output() -> None:
