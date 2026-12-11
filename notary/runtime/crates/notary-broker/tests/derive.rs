@@ -271,7 +271,9 @@ fn derived_cards_are_offered_countersigned_released_in_a_batch_and_registered() 
         }
         // all three signatures: issuer (offer), holder (offer + D), press (everything else)
         let ok = |key: &[u8], doc: &Value, sig: &Value| notary_crypto::mldsa_verify(key, &jcs::canonical(doc).unwrap(), &b64u::decode(sig.as_str().unwrap()).unwrap());
-        assert!(ok(h.d.public_key(), &jcs::without_fields(&card, &["holder_signature", "press_signature", "protocol_version"]), &card["holder_signature"]));
+        assert!(ok(h.d.public_key(), &jcs::without_fields(&card, &["holder_signature", "press_signature", "protocol_version", "press_pubkey"]), &card["holder_signature"]));
+        // D24: the press key is in the card, and it is K_id (the notary card is the press)
+        assert_eq!(card["press_pubkey"], b64u::encode(&kid).as_str());
         assert!(ok(&kid, &jcs::without_fields(&card, &["press_signature"]), &card["press_signature"]), "press_signature by K_id");
         assert_eq!(card["issuer_card"], card["press_card"]);
         assert_eq!(formats::cid_of_bytes(enc), cid);

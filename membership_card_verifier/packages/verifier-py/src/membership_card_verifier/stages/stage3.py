@@ -18,6 +18,11 @@ def _b64url_encode(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).decode("utf-8").rstrip("=")
 
 
+def _looks_derived(doc: dict) -> bool:
+    """A notary-issued derived card, by its own fields (issuer_card == press_card and a dup_tag)."""
+    return isinstance(doc.get("press_card"), str) and doc.get("issuer_card") == doc.get("press_card") and isinstance(doc.get("dup_tag"), str)
+
+
 @dataclass
 class Stage3Result:
     chain_reaches_trusted_root: bool
@@ -208,11 +213,13 @@ async def verify_stage3(
         # G1 (protocol-fixes.md): the start card's `ancestry_pubkeys` lists the
         # whole chain, so every entry past this hop must agree with this
         # ancestor's own array. A shorter start array (the press's open-offer
-        # path writes only the issuer) is not a mismatch.
+        # path writes only the issuer) is not a mismatch. A derived card
+        # (protocol-objects.md §2.2) is exempt: its array is [notary card key,
+        # template key], not a lineage, and Stage 5 step 3a checks that shape.
         start_ancestry = start_card_doc.get("ancestry_pubkeys", [])
         ancestor_ancestry = ancestor_doc.get("ancestry_pubkeys", []) or []
         hop = len(chain)  # this ancestor is start_ancestry[hop - 1]
-        if len(start_ancestry) >= hop and start_ancestry[hop - 1] == next_pubkey_b64:
+        if not _looks_derived(start_card_doc) and len(start_ancestry) >= hop and start_ancestry[hop - 1] == next_pubkey_b64:
             claimed_rest = start_ancestry[hop:]
             agrees = len(claimed_rest) <= len(ancestor_ancestry) and all(
                 k == ancestor_ancestry[i] for i, k in enumerate(claimed_rest)

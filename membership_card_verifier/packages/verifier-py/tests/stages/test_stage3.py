@@ -116,14 +116,14 @@ async def test_trusted_root_that_cannot_be_decrypted_is_a_hard_reject():
     assert result.errors
 
 
-def _ancestry_world(start_ancestry):
+def _ancestry_world(start_ancestry, extra=None):
     """holder <- parent <- grandparent <- root (trusted)."""
     root, grandparent, parent, holder, press = (generate_keypair() for _ in range(5))
     gp_doc = make_card_doc(grandparent.public_key, root.secret_key, grandparent.secret_key, press.secret_key, [_b64(root.public_key)])
     p_doc = make_card_doc(parent.public_key, grandparent.secret_key, parent.secret_key, press.secret_key,
                           [_b64(grandparent.public_key), _b64(root.public_key)])
     holder_doc = make_card_doc(holder.public_key, parent.secret_key, holder.secret_key, press.secret_key,
-                               start_ancestry([parent, grandparent, root]))
+                               start_ancestry([parent, grandparent, root]), extra)
     heads = {parent.address: "QmP", grandparent.address: "QmGP"}
     rpc = mock_rpc()
     rpc.get_card_entry.side_effect = lambda a: _entry(heads[a]) if a in heads else None
@@ -150,6 +150,17 @@ async def test_ancestry_later_entry_differing_from_ancestor_is_rejected():
     result = await _ancestry_world(lambda ks: [_b64(ks[0].public_key), _b64(forged.public_key), _b64(ks[2].public_key)])
     assert result.chain_reaches_trusted_root is False
     assert any(e.code == "ANCESTRY_MISMATCH" for e in result.errors)
+
+
+async def test_derived_card_ancestry_is_not_compared():
+    # A derived card's [notary card, template] array is not a lineage; Stage 5 step 3a checks it.
+    template = generate_keypair()
+    result = await _ancestry_world(
+        lambda ks: [_b64(ks[0].public_key), _b64(template.public_key)],
+        {"press_card": "issuer-is-press", "issuer_card": "issuer-is-press", "dup_tag": "AAAA"},
+    )
+    assert not any(e.code == "ANCESTRY_MISMATCH" for e in result.errors)
+    assert result.chain_reaches_trusted_root is True
 
 
 async def test_ancestry_longer_than_real_chain_is_rejected():

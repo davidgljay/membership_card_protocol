@@ -457,6 +457,7 @@ Every derived card also carries `expires_at` (§1), the end of its period.
 - `issuer_card` and `press_card` are the issuing notary card (§20), and its enclave-held key signs both `issuer_signature` and `press_signature`.
 - `recipient_pubkey` is a fresh key the holder generates for this card.
 - `ancestry_pubkeys` is `[<notary card public key>, <T's public key>]`.
+- `press_pubkey` (§1, D24) is the notary card's own key, the same as `ancestry_pubkeys[0]`: the notary card is the press. Its `PressAuthorizations` entry under T carries that key's hash.
 
 **Other fields:**
 - `T.auditors` is absent. No `PressIssuanceRecord` is sent for derived cards (§11 exception).

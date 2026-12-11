@@ -49,8 +49,9 @@ pub(crate) fn pinned_blocks(derive: &BTreeMap<(String, String), Book>) -> BTreeS
 /// Fields a derived card may never project: they are protocol fields, and several (keys, signatures, the sub-card list)
 /// identify the holder. A job naming one is refused when it is created.
 pub const RESERVED_FIELDS: &[&str] = &[
-    "active_subcards", "ancestry_pubkeys", "dup_tag", "expires_at", "holder_signature", "issued_at", "issuer_card", "issuer_signature", "past_keys", "policy_id",
-    "press_card", "press_signature", "projected", "protocol_version", "recipient_pubkey", "source_policy", "supersedes", "supersession_note",
+    "active_subcards", "ancestry_pubkeys", "claim_signature", "dup_tag", "expires_at", "holder_signature", "issued_at", "issuer_card", "issuer_signature",
+    "open_offer", "past_keys", "policy_id", "press_card", "press_pubkey", "press_signature", "projected", "protocol_version", "recipient_pubkey", "source_policy",
+    "supersedes", "supersession_note",
 ];
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -792,13 +793,15 @@ impl Broker {
         }
     }
 
-    /// The registered card: the countersigned offer, `protocol_version`, and `press_signature` by `K_id` over everything else.
+    /// The registered card: the countersigned offer, `protocol_version`, `press_pubkey` (`K_id`, the notary card being the
+    /// press, protocol-objects §1, D24), and `press_signature` by `K_id` over everything else.
     fn finish_card(&self, card: &str, rec: &Rec, holder_signature: &str, version: &str) -> Option<Value> {
         let ident = self.keys.identity(card)?;
         let mut c = rec.offer.clone();
         c["recipient_pubkey"] = json!(b64u::encode(&rec.d_pub));
         c["holder_signature"] = json!(holder_signature);
         c["protocol_version"] = json!(version);
+        c["press_pubkey"] = json!(b64u::encode(ident.id.public_key()));
         let sig = ident.id.sign(&jcs::canonical(&c).ok()?);
         c["press_signature"] = json!(b64u::encode(&sig));
         Some(c)

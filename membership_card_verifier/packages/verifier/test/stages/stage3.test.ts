@@ -89,7 +89,7 @@ describe("stage3 — chain walk", () => {
 
   describe("start card ancestry_pubkeys vs the resolved chain (G1)", () => {
     // holder <- parent <- grandparent <- root (trusted)
-    function world(startAncestry: (k: ReturnType<typeof generateKeypair>[]) => string[]) {
+    function world(startAncestry: (k: ReturnType<typeof generateKeypair>[]) => string[], extra: Record<string, unknown> = {}) {
       const root = generateKeypair();
       const grandparent = generateKeypair();
       const parent = generateKeypair();
@@ -98,7 +98,7 @@ describe("stage3 — chain walk", () => {
       const gpDoc = makeCardDoc(grandparent.publicKey, root.secretKey, grandparent.secretKey, press.secretKey, [b64(root.publicKey)]);
       const pDoc = makeCardDoc(parent.publicKey, grandparent.secretKey, parent.secretKey, press.secretKey, [b64(grandparent.publicKey), b64(root.publicKey)]);
       const holderDoc = makeCardDoc(holder.publicKey, parent.secretKey, holder.secretKey, press.secretKey,
-        startAncestry([parent, grandparent, root]));
+        startAncestry([parent, grandparent, root]), extra);
       const heads: Record<string, string> = { [parent.address]: "QmP", [grandparent.address]: "QmGP" };
       const rpc = mockRpc({ getCardEntry: vi.fn().mockImplementation(async (a: string) => (heads[a] ? entry(heads[a]!) : null)) });
       const ipfs = mockIpfs({
@@ -124,6 +124,15 @@ describe("stage3 — chain walk", () => {
       const r = await world((k) => [b64(k[0]!.publicKey), b64(forged.publicKey), b64(k[2]!.publicKey)]).run();
       expect(r.chain_reaches_trusted_root).toBe(false);
       expect(r.errors.some((e) => e.code === "ANCESTRY_MISMATCH")).toBe(true);
+    });
+
+    it("a derived card's [notary card, template] array is not compared (Stage 5 step 3a checks it)", async () => {
+      const template = generateKeypair();
+      const r = await world((k) => [b64(k[0]!.publicKey), b64(template.publicKey)], {
+        press_card: "issuer-is-press", issuer_card: "issuer-is-press", dup_tag: "AAAA",
+      }).run();
+      expect(r.errors.filter((e) => e.code === "ANCESTRY_MISMATCH")).toEqual([]);
+      expect(r.chain_reaches_trusted_root).toBe(true);
     });
 
     it("rejects a start array longer than the real chain", async () => {

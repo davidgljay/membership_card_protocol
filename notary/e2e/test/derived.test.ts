@@ -53,9 +53,9 @@ function rpc(c: typeof chain) {
   return {
     getCardEntry: async (a: string) => entry(a),
     isPolicyAuthorizer: async (a: string) => [...c.policyCards.values()].includes(a),
-    getPressAuthorization: async (policy: string, press: string) => { const p = c.pressAuth(policy, press); return p ? { press_public_key: p.press_public_key, mldsa44_key_hash: "", active: p.active, authorized_at: "2027-01-01T00:00:00Z", revoked_at: null } : null; },
+    getPressAuthorization: async (policy: string, press: string) => { const p = c.pressAuth(policy, press); return p ? { press_public_key: p.press_public_key, mldsa44_key_hash: p.mldsa44_key_hash, active: p.active, authorized_at: "2027-01-01T00:00:00Z", revoked_at: null } : null; },
     getSubCardEntry: async () => null,
-    getCardEventLog: async (a: string) => (c.card(a)?.events ?? []).map((e: { cid: string; timestamp: string }) => ({ cid: e.cid, timestamp: e.timestamp })),
+    getCardEventLog: async (a: string) => (c.card(a)?.events ?? []).map((e: { cid: string; timestamp: string; press_address: string }) => ({ cid: e.cid, timestamp: e.timestamp, press_address: e.press_address })),
     getEasAnnotations: async () => [],
     getGovernanceKeyset: async () => ({ keys: members.map((m) => m.xy), quorum: 4, version: 1, key_scheme: 0 as const }),
     getNotaryLogAnchors: async () => [], // the fixture has no EAS anchors: algorithm E must fail closed
@@ -76,7 +76,7 @@ beforeAll(() => {
   const card = { ...notary.offer, genesis_request: requestCid, operator_host_pubkey: notary.request.operator_host_pubkey, issued_at: new Date(fx.now_ms + 1000).toISOString(), ancestry_pubkeys: [fx.template_pubkey] };
   chain.registerCard({ address: fx.notary_card, policy: "notary-card-policy", press: "11".repeat(32), head_cid: chain.pin(seal(kid, card)) });
   // AuthorizePress(T, notary card, chain_pubkey): the simulated registry's entry, created in test setup
-  chain.authorizePress(T_ADDR, fx.notary_card, chainKey);
+  chain.authorizePress(T_ADDR, fx.notary_card, chainKey, hex(keccak_256(kid)));
   verifier = new CardVerifier({ rpc: rpc(chain) as never, ipfs: { fetch: async (cid: string) => { const b = chain.ipfs.get(cid); if (!b) throw new Error(`no ${cid}`); return b; } }, trustedRoots: [] });
 });
 
@@ -178,7 +178,7 @@ describe("CardVerifier Stage 5 step 3a (card_verifier.md §7.5; F4a): the notary
     for (const [cid, b] of chain.ipfs) c2.ipfs.set(cid, b);
     for (const e of chain.events) c2.registerCard({ address: e.cardAddress, policy: e.policyAddress, press: e.pressAddress, head_cid: e.headCid });
     for (const [k, v] of chain.policyCards) c2.policyCards.set(k, v);
-    c2.authorizePress(T_ADDR, fx.notary_card, chainKey);
+    c2.authorizePress(T_ADDR, fx.notary_card, chainKey, hex(keccak_256(kid)));
     for (const [k, list, value] of [[RT, "accepted_runtimes", runtimes], [PR, "program_allowlist", programs]] as const) {
       const doc = { [list]: value, ancestry_pubkeys: [fx.template_pubkey], issued_at: "2026-01-01T00:00:00Z", list_approval: approval(list, k.addr, value), policy_id: fx.template_policy_id, recipient_pubkey: k.b64 };
       c2.registerCard({ address: k.addr, policy: "lists-policy", press: "22".repeat(32), head_cid: c2.pin(seal(k.publicKey, doc)) });
@@ -209,7 +209,7 @@ describe("CardVerifier Stage 5 step 3a (card_verifier.md §7.5; F4a): the notary
       c3.registerCard({ address: e.cardAddress, policy: e.policyAddress, press: e.pressAddress, head_cid: head });
     }
     for (const [k, v] of c2.policyCards) c3.policyCards.set(k, v);
-    c3.authorizePress(T_ADDR, fx.notary_card, chainKey);
+    c3.authorizePress(T_ADDR, fx.notary_card, chainKey, hex(keccak_256(kid)));
     return c3;
   };
   it("refuses a notary card whose issuer_card is not the card behind the notary policy it serves", async () => {

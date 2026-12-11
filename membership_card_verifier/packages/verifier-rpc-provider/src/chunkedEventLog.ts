@@ -126,9 +126,13 @@ export async function getCardEventLogChunked(
   registeredLogs.sort((a, b) => sortKey(a) - sortKey(b));
   headUpdatedLogs.sort((a, b) => sortKey(a) - sortKey(b));
 
+  // `press_address` (bytes32, both events) is the press that wrote the object:
+  // the verifier checks a card's genesis press key against it (D24). Passed
+  // through in the contract's own form, the same as CardEntry.last_press_address.
   const toEvent = (args: Record<string, unknown>, cidField: string): CardChainEvent => ({
     cid: cidBytesToString(args[cidField] as Uint8Array),
     timestamp: new Date(Number(args["timestamp"]) * 1000).toISOString(),
+    ...(typeof args["press_address"] === "string" ? { press_address: args["press_address"] } : {}),
   });
 
   const genesis = registeredLogs.length > 0 ? [toEvent(registeredLogs[0]!.args, "initial_log_cid")] : [];

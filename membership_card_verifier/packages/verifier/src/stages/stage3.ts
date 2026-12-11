@@ -20,6 +20,12 @@ export interface Stage3Result {
   errors: VerificationError[];
 }
 
+/** A notary-issued derived card, by its own fields (`issuer_card == press_card` and a `dup_tag`). */
+function looksDerived(doc: CardDocument): boolean {
+  const d = doc as unknown as Record<string, unknown>;
+  return typeof d["press_card"] === "string" && d["issuer_card"] === d["press_card"] && typeof d["dup_tag"] === "string";
+}
+
 export async function verifyStage3(
   startCardDoc: CardDocument,
   startCardAddress: string,
@@ -170,10 +176,13 @@ export async function verifyStage3(
     // chain, so every entry past this hop must agree with this ancestor's own
     // array. A shorter start array (the press's open-offer path writes only the
     // issuer) is not a mismatch: the walk continues on the ancestor's own array.
+    // A derived card (protocol-objects.md §2.2) is exempt: its array is
+    // [notary card key, template key], not a lineage, and Stage 5 step 3a
+    // checks that shape instead.
     const startAncestry = startCardDoc.ancestry_pubkeys;
     const ancestorAncestry = ancestorDoc.ancestry_pubkeys ?? [];
     const hop = chain.length; // this ancestor is start.ancestry_pubkeys[hop - 1]
-    if (startAncestry[hop - 1] === nextPubkeyB64) {
+    if (!looksDerived(startCardDoc) && startAncestry[hop - 1] === nextPubkeyB64) {
       const claimedRest = startAncestry.slice(hop);
       const overlap = Math.min(claimedRest.length, ancestorAncestry.length);
       const agrees =

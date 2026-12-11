@@ -35,8 +35,10 @@ from membership_card_verifier.types import CardEntry, EnvelopeVerificationResult
 from tests.fixtures import (  # noqa: E402
     encrypt_for_card,
     generate_keypair,
+    TEST_PRESS_AUTH,
     make_card_doc,
     make_sub_card_doc,
+    resign_card_doc,
     sign,
 )
 from tests.integration._helpers import b64url, mock_ipfs, mock_rpc  # noqa: E402
@@ -64,6 +66,7 @@ def _build_join_attestation_fixture():
     )
     parent_doc["policy_id"] = POLICY_CID
     parent_doc["status"] = "active"
+    resign_card_doc(parent_doc)  # D24: the fields are part of the signed card
     PARENT_CID = "QmParent"
 
     holder_doc = make_card_doc(
@@ -76,6 +79,7 @@ def _build_join_attestation_fixture():
     holder_doc["policy_id"] = POLICY_CID
     holder_doc["status"] = "active"
     holder_doc["active_subcards"] = [b64url(sub.public_key)]
+    resign_card_doc(holder_doc)
     PRIMARY_CID = "QmPrimary"
 
     sub_doc = make_sub_card_doc(
@@ -117,7 +121,7 @@ def _build_join_attestation_fixture():
     )
     press_entry = PressAuthEntry(
         press_public_key=press.public_key.hex(),
-        mldsa44_key_hash="0x",
+        mldsa44_key_hash=TEST_PRESS_AUTH.mldsa44_key_hash,
         active=True,
         authorized_at="2026-01-01T00:00:00Z",
         revoked_at=None,

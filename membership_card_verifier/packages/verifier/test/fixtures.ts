@@ -80,7 +80,7 @@ export function makeCardDoc(
     protocol_version: "0.1",
     press_pubkey: Buffer.from(TEST_PRESS.publicKey).toString("base64url"),
   };
-  const doc = { ...pressed, press_signature: sign(TEST_PRESS.secretKey, pressed) } as CardDocument;
+  const doc = { ...pressed, press_signature: sign(TEST_PRESS.secretKey, pressed) } as unknown as CardDocument;
   SIGNERS.set(doc, { issuerSk, holderSk });
   return doc;
 }

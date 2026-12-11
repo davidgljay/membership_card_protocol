@@ -1001,7 +1001,7 @@ The package distinguishes three classes of error:
 | `LOGIN_SERVICE_SCOPE` | 2 | The sub-card's `app_card` is a login-service-branch card but differs from `holder_primary_card` (Stage 2 step 16f) — a login service card posing as a wallet app. Hard reject, `scope_clean: false`. Added 2026-11-08. |
 | `CHAIN_DEPTH_EXCEEDED` | 2, 3 | Walk exceeded `config.maxChainDepth` |
 | `INVALID_CARD_SIGNATURE` | 3 | A card in the chain has an issuer, holder, claim or press signature that does not verify, or a press key whose hash does not match `PressAuthorizations` (§7.3 step 3d, `protocol-objects.md` §1.0a). The message names the card and the signature. Added 2026-12-11 (D24). |
-| `ANCESTRY_MISMATCH` | 3 | The start card's `ancestry_pubkeys` disagrees with a resolved ancestor's own array. A shorter start array is not a mismatch. Added 2026-12-11 (G1). |
+| `ANCESTRY_MISMATCH` | 3 | The start card's `ancestry_pubkeys` disagrees with a resolved ancestor's own array. A shorter start array is not a mismatch. Not checked for a derived card (`protocol-objects.md` §2.2), whose array is `[notary card key, template key]`; Stage 5 step 3a checks that shape. Added 2026-12-11 (G1). |
 | `STALE_REVOCATION_DATA` | 4 | Revocation data exceeds `config.revocationFreshnessWindowSeconds` |
 | `HISTORY_MISMATCH` | 4 | A `LogEntry`'s self-reported `history` (+ own head CID) does not match, in count or order, the ground-truth CID sequence replayed from `getCardEventLog` — indicates a press misreporting or truncating provenance |
 | `NO_ONCHAIN_EVENT_FOR_HEAD` | 4 | No on-chain event (`CardRegistered`/`CardHeadUpdated`) matches the chain member's current `log_head_cid`; the effective date falls back to the IPFS content's self-reported value |
