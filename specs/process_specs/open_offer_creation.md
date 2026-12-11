@@ -21,8 +21,9 @@ Open offers are only permitted when the policy card has `allow_open_offers: true
 | Actor | Role |
 |---|---|
 | **Issuer** | The card holder creating and signing the open offer |
-| **Wallet service** | Hosts the signed offer and generates the claim link; handles acceptance submissions |
-| **Press** | Named in the offer; validates and issues cards at claim time |
+| **Issuer's tool** | The issuer's wallet app or an issuing tool; publishes the offer and builds the claim link |
+| **Press** | Named in the offer; hosts the signed offer (`press.md §5.2`), and validates and issues cards at claim time |
+| **Login router** | Forwards a claim link to the recipient's registered wallet (`login_router.md §3a`) |
 | **Recipients** | Any bearer who follows the claim link and submits a claim |
 
 ---
@@ -33,7 +34,7 @@ Open offers are only permitted when the policy card has `allow_open_offers: true
 - The press sub-card pointer named in the offer appears in the policy's `approved_presses`.
 - The issuer's card chain satisfies the policy's `requester_predicate` (if set).
 - The issuer has a sub-card signing key available on their device.
-- The wallet service is running and accessible by recipients.
+- The press named in the offer is running and reachable by recipients, directly or through its OHTTP gateway.
 
 ---
 
@@ -87,15 +88,17 @@ Open offers are only permitted when the policy card has `allow_open_offers: true
 
 ### Phase 3: Publishing
 
-> **Open architecture question.** Steps 7–9 describe the wallet service as the component that stores the offer and serves the hosted-form claim link. Neither `wallet.md` nor `press.md` currently defines a hosting endpoint or claim-link-resolution mechanism for `OpenCardOffer` documents — which component (wallet service, press, or a new component) actually owns this is undecided. See `wallet.md`'s own `OQ-WALLET-6` for the same gap documented from the wallet-service side. This spec's use of "wallet service" below is the working assumption, not a settled design; once decided, the hosting/claim-link-serving endpoint should be added to whichever component owns it and these steps updated to cite it.
+7. The issuer's tool submits the signed `OpenCardOffer` to the press named in `offer.press_card`: `POST /open-offer` (`press.md §5.2 publishOpenOffer`). The press checks the offer, pins it to IPFS, stores it, and returns `{ offer_id, offer_cid }`. If the press rejects the offer (`P-05`, `P-07`, `P-30`, `P-31`, `P-02`/`P-04`, `P-18`), the issuer fixes it and resubmits.
 
-7. The issuer submits the signed `OpenCardOffer` document to a wallet service via HTTPS POST.
+8. The issuer's tool builds the **claim link**. The protocol does not fix which wallet a recipient uses, so the hosted form goes through the login router, which forwards it to the recipient's own wallet:
+   - **Hosted form:** `https://<router>/offer#o=<offer_id>&p=<press origin>&w=<wallet service origin>&wallet_hint=<issuer's wallet app card>`.
+     - `o` is the offer ID, and `p` is the origin of the press that hosts it.
+     - `w` is optional: the wallet service a recipient who has no wallet yet is set up with. If it is absent, the wallet app's own default is used.
+     - `wallet_hint` is optional: the wallet app that handles the link when the recipient's browser has no registered wallet, normally the issuer's own.
+     - All parameters are in the URL fragment, so the router's host never receives them.
+   - **Short form:** `mcard://claim?o=<base64url of offer>&w=<wallet service origin>`, carrying the whole offer inline. It is suitable for QR codes and opens whichever installed wallet app handles the `mcard:` scheme.
 
-8. The wallet service stores the offer and generates a **claim link**:
-   - Short form: `mcard://claim?o=<base64url of offer>` (suitable for QR codes and deep links).
-   - Hosted form: a wallet-service URL that serves the offer JSON on demand (suitable for long offers).
-
-9. The wallet service returns the claim link to the issuer.
+9. The issuer's tool shows the claim link to the issuer.
 
 ### Phase 4: Distribution
 
@@ -117,7 +120,7 @@ The Arbitrum One acceptance counter for this offer (`OpenOfferUseCounts[offer_id
 
 ## Postconditions
 
-- A signed `OpenCardOffer` document is stored on the wallet service.
+- A signed `OpenCardOffer` document is stored by the press named in it and pinned to IPFS.
 - A claim link is available for distribution.
 - The Arbitrum One counter for this offer is not yet initialized (lazy; created on first claim).
 - Any recipient who follows the claim link and submits a valid claim will receive a card, subject to the stated constraints.
@@ -128,11 +131,11 @@ The Arbitrum One acceptance counter for this offer (`OpenOfferUseCounts[offer_id
 
 | Condition | Resolution |
 |---|---|
-| Policy card has `allow_open_offers: false` | The press will reject all claims; the issuer must update the policy to set `allow_open_offers: true` before creating the offer |
+| Policy card has `allow_open_offers: false` | The press rejects publication and all claims (`P-31`); the issuer must update the policy to set `allow_open_offers: true` before creating the offer |
 | `proposed_fields` missing a required field | Issuer must add the missing field before signing |
 | Field value violates policy type or validation constraint | Issuer must correct the value before signing |
 | `expires_at` is already in the past | Issuer must set a future expiry or set it to null |
-| Both `max_acceptances` and `expires_at` are null | Wallet service requires explicit acknowledgment before publishing; issuer must confirm the unconstrained offer is intentional |
+| Both `max_acceptances` and `expires_at` are null | The issuer's tool requires explicit acknowledgment before publishing; issuer must confirm the unconstrained offer is intentional |
 | Press sub-card pointer not in `approved_presses` | Claims under this offer will be rejected by the press; issuer must use a valid press pointer |
 
 ---
@@ -152,3 +155,5 @@ The Arbitrum One acceptance counter for this offer (`OpenOfferUseCounts[offer_id
 **Changelog:** Fix #3 / Fix #5 (`plans/spec-consistency/inconsistencies/phase-1-consolidated-fixes.md`) — updated the superseded `RegistryEntry` citation to `CardEntry (on-chain)` and corrected `openOfferUseCounts` to the PascalCase `OpenOfferUseCounts` used by `registry_contract.md §3.5`.
 
 **Changelog:** Fix #14 (`plans/spec-consistency/inconsistencies/phase-2-consolidated-fixes.md`) — flagged Phase 3 steps 7–9 as depending on an undecided open-offer hosting/claim-link architecture question; cross-referenced `wallet.md`'s `OQ-WALLET-6`.
+
+**Changelog (2026-12-06, wallet v1 D18):** Phase 3 rewritten. The press named in the offer hosts it (`POST /open-offer`, `press.md §5.2`), and the hosted claim link goes through the login router's `/offer` route (`login_router.md §3a`) instead of a wallet-service URL. Closes the open architecture question and `wallet.md` OQ-WALLET-6.

@@ -33,6 +33,7 @@ So this initiative is mostly **revising §8 and wiring existing primitives toget
 - **Response modes:** `form_post` (same-device default) and **`mcard_message`** — the wallet sends the signed response as a card message to the server card (cross-device; replaces `direct_post`). One-time-code handoff binds the browser. Measure message delivery latency from day one; may consolidate to messaging-only later.
 - **Static sites:** out of scope. Every login site has a server holding a server card.
 - **Wallet-initiated login:** the wallet opens the site's start URL; the site creates the request and routes via the router with `wallet_hint`; the wallet signs without a prompt only if the request matches a short-lived, single-use pending login it started.
+- **Holder details (added 2026-12-11, `specs/holder_details.md`):** a site may ask for holder details (name, photo, unit, etc.) with an optional top-level `details_requests` on the request, each with a stated purpose. This is kept separate from `dcql_query`, because details aren't claims of the presented card. Every request is optional, so a login with a valid card and no details is complete. Shared details come back as a `HolderDetailsAttachment` beside the signed response, bound to its message ID: a `holder_details` form field with `form_post`, and the envelope attachment with `mcard_message`.
 - **Service discovery:** `preferred_services` is a field on the **card policy**, updated through normal policy updates. Inherited from ancestor policies; **a policy that sets its own list replaces** the inherited one. The wallet shows a service only if the service's `/.well-known/membership-login` confirms it accepts the card.
 
 ## Goals
@@ -79,6 +80,7 @@ So this initiative is mostly **revising §8 and wiring existing primitives toget
   - [x] `card_protocol_spec.md §8`, `protocol-objects.md §8–9`, and `messaging_protocol.md §13–14` are revised to the decisions above, and every other spec they touch is updated in the same pass. — `plans/card-login-spec-changes.md` lists every touched spec.
   - [x] A change summary is reviewed and approved by David before any code is written. — approved at CP2 (`card-login-spec-changes.md`).
   - [x] A `card_login` spec suite exists in `dev-tests/` and `integration_tests/`, with every test naming the spec section it verifies. — `integration_tests/suites/core/card_login.spec.ts` (14 live tests) and `dev-tests/suites/core/card_login.spec.ts` (skipped until Sepolia provisioning, CP4).
+  - [ ] *(Added 2026-12-11, holder details.)* Login carries `details_requests` on the request and an optional `holder_details` attachment on the response, in both response modes (`card_protocol_spec.md §8`, `protocol-objects.md §8–9, §36`, `process_specs/card_login.md`). Specified but not yet implemented.
 
 ## Open Questions
 
