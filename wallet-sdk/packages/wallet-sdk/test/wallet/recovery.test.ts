@@ -424,16 +424,16 @@ describe('recovery', () => {
     // The legitimate holder still has their original, working device: it
     // can decrypt its own local keyring (using the same reproducible
     // derivation `setupWallet.test.ts`'s first test already relies on) to
-    // recover the master key and sign the cancellation.
+    // recover the primary key and sign the cancellation.
     const attestationObject = new TextEncoder().encode('device-bound-attestation');
     const devicePasskeyOutput = passkeyOutputFromPrf(attestationObject);
     const account = state.accounts.get(result.cardHash)!;
     const decryptionKey = deriveDecryptionKey(devicePasskeyOutput, account.serviceSecret);
     const storedBlob = state.keyringBlobsById.get(account.keyringId)!;
     const entries = decryptKeyring(base64UrlToBytes(storedBlob), decryptionKey);
-    const masterSecretKey = entries.find((e) => e.cardAddress === result.cardHash)!.privateKey;
+    const primarySecretKey = entries.find((e) => e.cardAddress === result.cardHash)!.privateKey;
 
-    const cancelResult = await cancelRecovery(transport, initiation.recoveryId, masterSecretKey);
+    const cancelResult = await cancelRecovery(transport, initiation.recoveryId, primarySecretKey);
     expect(cancelResult.cancelled).toBe(true);
 
     const releaseOutcome = await releaseRecoveryKey(transport, initiation.recoveryId);
@@ -527,7 +527,7 @@ describe('recovery', () => {
     });
 
     expect(recovered.cardHash).toBe(cardHash);
-    expect(recovered.masterPublicKey).toEqual(originalSetup.masterPublicKey);
+    expect(recovered.primaryPublicKey).toEqual(originalSetup.primaryPublicKey);
     expect(recovered.keyringId).toBeTruthy();
     expect(recovered.keyringId).not.toBe(released.keyringId);
     expect(state.keyringUpdateCalls).toBeGreaterThanOrEqual(2); // provisional + final
@@ -595,7 +595,7 @@ describe('recovery', () => {
       yubiKeyPin: '1234',
     });
 
-    expect(recovered.masterPublicKey).toEqual(originalSetup.masterPublicKey);
+    expect(recovered.primaryPublicKey).toEqual(originalSetup.primaryPublicKey);
     expect(recoveryYubiKeyProvider.deriveWrappingKey).toHaveBeenCalledWith('1234');
     expect(state.accounts.get(originalSetup.cardHash)!.keyringId).toBe(recovered.keyringId);
   });
@@ -677,7 +677,7 @@ describe('recovery', () => {
 
       // Confirmed against the stub press: each request landed at the
       // correct press, and each signature verifies against the RECOVERED
-      // master public key — never a sub-card key.
+      // primary public key — never a sub-card key.
       expect(state.subCardDeregistrations).toHaveLength(2);
       const [reqA, reqB] = state.subCardDeregistrations;
       expect(reqA!.baseUrl).toBe('https://press-a.example');
@@ -686,8 +686,8 @@ describe('recovery', () => {
       for (const req of state.subCardDeregistrations) {
         const sigPayload = req.body.sig_payload as { op: string; sub_card_address: string };
         expect(sigPayload.op).toBe('deregister_sub_card');
-        const signature = base64UrlToBytes(req.body.master_signature as string);
-        expect(mlDsa44Verify(recovered.masterPublicKey, canonicalize(sigPayload), signature)).toBe(true);
+        const signature = base64UrlToBytes(req.body.primary_signature as string);
+        expect(mlDsa44Verify(recovered.primaryPublicKey, canonicalize(sigPayload), signature)).toBe(true);
       }
     });
 

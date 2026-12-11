@@ -94,7 +94,7 @@ const setupResult = await WalletSDK.setupWallet({
   capabilities: ['send-mail', 'receive-mail'],
 });
 
-console.log('Primary card:', setupResult.masterCardHash);
+console.log('Primary card:', setupResult.primaryCardHash);
 console.log('Keyring ID:', setupResult.keyringId);
 console.log('Device sub-card:', setupResult.deviceSubCard.subCardPublicKey);
 
@@ -104,7 +104,7 @@ const recoveryResult = await WalletSDK.recoverWallet({
   ...providers,
   cardVerifier: verifier,
   transport,
-  cardHash: setupResult.masterCardHash,
+  cardHash: setupResult.primaryCardHash,
   backupId: setupResult.backupId,
   walletServiceBaseUrl: 'https://wallet.example',
   pressBaseUrl: 'https://press.example',
@@ -134,7 +134,7 @@ if (!approvedOffer.approved) {
 const result = await WalletSDK.acceptTargetedOffer({
   approvedOffer,
   decryptionKey, // obtained from your auth flow
-  masterPublicKey,
+  primaryPublicKey,
   holderCardHash,
   secureKeyProvider,
   storageProvider,
@@ -175,7 +175,7 @@ const approved = {
 const result = await WalletSDK.countersignSubCardRequest({
   consentData,
   decision: approved,
-  masterSecretKey,
+  primarySecretKey,
   registerSubCard, // submission function
 });
 

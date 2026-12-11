@@ -25,7 +25,7 @@ vi.mock('../../src/crypto/mldsa.js', async (importOriginal) => {
 import { acceptTargetedOfferAndCountersign, acceptOpenOfferAndCountersign } from '../../src/offers/countersign.js';
 
 const DECRYPTION_KEY = new Uint8Array(32).fill(7);
-const MASTER_CARD_ADDRESS = 'aa'.repeat(32);
+const PRIMARY_CARD_ADDRESS = 'aa'.repeat(32);
 
 function makeFakeStorageProvider(initialBlob?: Uint8Array): StorageProvider & { store: Map<string, Uint8Array> } {
   const store = new Map<string, Uint8Array>();
@@ -46,8 +46,8 @@ function makeFakeStorageProvider(initialBlob?: Uint8Array): StorageProvider & { 
 }
 
 function makeInitialKeyringBlob(): Uint8Array {
-  const master = mlDsa44GenerateKeypair();
-  return encryptKeyring([{ cardAddress: MASTER_CARD_ADDRESS, privateKey: master.secretKey }], DECRYPTION_KEY);
+  const primary = mlDsa44GenerateKeypair();
+  return encryptKeyring([{ cardAddress: PRIMARY_CARD_ADDRESS, privateKey: primary.secretKey }], DECRYPTION_KEY);
 }
 
 function makeApprovedTargetedOffer(): ApprovedTargetedOffer {
@@ -118,12 +118,12 @@ describe('acceptTargetedOfferAndCountersign', () => {
     // the sign.
     expect(callOrder).toEqual(['write', 'sign']);
 
-    // The stored keyring now contains both the original master entry and
+    // The stored keyring now contains both the original primary entry and
     // the new card's entry.
     const finalBlob = storageProvider.store.get('keyring')!;
     const entries = decryptKeyring(finalBlob, DECRYPTION_KEY);
     expect(entries).toHaveLength(2);
-    expect(entries[0]!.cardAddress).toBe(MASTER_CARD_ADDRESS);
+    expect(entries[0]!.cardAddress).toBe(PRIMARY_CARD_ADDRESS);
     expect(entries[1]!.cardAddress).toBe(keccak256(result.newCardPublicKey));
 
     // The countersignature verifies against the new key over offer + recipient_pubkey.

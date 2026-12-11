@@ -24,7 +24,7 @@ import type { Hex } from 'viem';
 
 /**
  * Codes 510 (sub-card addition), 511 (removal), and 512 (rotation) update the
- * `active_subcards` field on the updater's own master card. Per
+ * `active_subcards` field on the updater's own primary card. Per
  * `protocol-objects.md §1.1` and `process_specs/card_updates.md`
  * ("Sub-Card Directory Updates"), authorization for these three codes is
  * hardcoded to the target card's own holder key and is NOT subject to the

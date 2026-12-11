@@ -8,8 +8,8 @@ pub type Doc = Map<String, Value>;
 
 #[derive(Debug, Clone)]
 pub struct Stage2 {
-    pub master_doc: Doc,
-    pub master_pubkey: Vec<u8>,
+    pub primary_doc: Doc,
+    pub primary_pubkey: Vec<u8>,
     pub sub_doc: Doc,
 }
 
@@ -62,10 +62,10 @@ pub fn stage2(src: &dyn CardSource, signer_pk: &[u8], roots: &Roots<'_>) -> Resu
         return Err("ADDRESS_BINDING_MISMATCH");
     }
     // steps 7–8
-    let master_entry = src.card(&holder).ok_or("CARD_NOT_FOUND")?;
-    let master_doc = decrypt_card_head(src, &master_entry.log_head_cid, &content_key(&holder_pk)).ok_or("DECRYPTION_FAILED")?;
+    let primary_entry = src.card(&holder).ok_or("CARD_NOT_FOUND")?;
+    let primary_doc = decrypt_card_head(src, &primary_entry.log_head_cid, &content_key(&holder_pk)).ok_or("DECRYPTION_FAILED")?;
     // step 9
-    let listed = master_doc
+    let listed = primary_doc
         .get("active_subcards")
         .and_then(Value::as_array)
         .is_some_and(|a| a.iter().filter_map(Value::as_str).any(|k| address_of(&b64_lenient(k)) == signer));
@@ -73,7 +73,7 @@ pub fn stage2(src: &dyn CardSource, signer_pk: &[u8], roots: &Roots<'_>) -> Resu
         return Err("SUB_CARD_NOT_IN_ACTIVE_DIRECTORY");
     }
     // step 10
-    let reg = src.subcard(&signer).filter(|s| s.master_card_address == holder).ok_or("ADDRESS_BINDING_MISMATCH")?;
+    let reg = src.subcard(&signer).filter(|s| s.primary_card_address == holder).ok_or("ADDRESS_BINDING_MISMATCH")?;
     // step 11: holder signature over the document without holder_signature
     let sub_v = Value::Object(sub.clone());
     let verify = |pk: &[u8], obj: &Value, sig: Option<&str>| -> bool {
@@ -136,7 +136,7 @@ pub fn stage2(src: &dyn CardSource, signer_pk: &[u8], roots: &Roots<'_>) -> Resu
     if str_field(&sub, "attestation_level") == Some("S1") && !(is_login && self_scoped) {
         return Err("ATTESTATION_LEVEL_INSUFFICIENT");
     }
-    Ok(Stage2 { master_doc, master_pubkey: holder_pk, sub_doc: sub })
+    Ok(Stage2 { primary_doc, primary_pubkey: holder_pk, sub_doc: sub })
 }
 
 #[derive(Debug, Clone)]

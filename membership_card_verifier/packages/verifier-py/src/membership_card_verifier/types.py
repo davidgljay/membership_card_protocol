@@ -83,7 +83,7 @@ class PressAuthEntry:
 
 @dataclass
 class SubCardEntry:
-    master_card_address: str
+    primary_card_address: str
     registration_log_head: str
     sub_card_doc_cid: str
     active: bool

@@ -83,9 +83,9 @@ impl CardOracle for Oracle {
     fn contributor_policy_state(&self, policy: &str) -> Option<(String, u64)> {
         (policy == "bafkreisource").then(|| ("bafkreisourcestate".to_string(), 7))
     }
-    fn contributor_from_snapshot(&self, master: &str, _: &str, policies: &[String]) -> bool {
+    fn contributor_from_snapshot(&self, primary: &str, _: &str, policies: &[String]) -> bool {
         // cards starting with '9' stand for a card the host supplied outside any snapshot
-        policies == ["bafkreisource"] && !master.starts_with('9')
+        policies == ["bafkreisource"] && !primary.starts_with('9')
     }
     fn on_snapshot(&mut self, _: &str, _: &Value) {}
     fn on_updates(&mut self, _: &str, _: &Value) {}

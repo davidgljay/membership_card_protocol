@@ -41,9 +41,9 @@ import type { SignedOpenCardOffer } from './openOffer.js';
  * durable local write Phase 2 Step 2.1 established. Phase 2 never built (or
  * needed) a synchronous per-card federation-replicated write; the wallet
  * service only ever receives a full keyring blob rotation at the specific,
- * infrequent, master-key-authenticated moments Phase 2 covers (initial
+ * infrequent, primary-key-authenticated moments Phase 2 covers (initial
  * setup, recovery re-registration) — routing every single accepted card
- * through that same heavyweight, master-key-signing flow would be a much
+ * through that same heavyweight, primary-key-signing flow would be a much
  * larger scope change than this step asks for. A queued sync of routine
  * keyring growth to the wallet service (the other option this step's plan
  * text allows for) is not built here.

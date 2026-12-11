@@ -28,7 +28,7 @@ const LOGIC_ABI = parseAbi([
 const STORAGE_ABI = parseAbi([
   "function getCardEntry(bytes32 card_address) external view returns ((uint8[] log_head_cid, bytes32 policy_address, bytes32 last_press_address, bytes32 forward_to, bool exists) r)",
   "function getPressAuthorization(bytes32 policy_address, bytes32 press_address) external view returns ((uint8[] press_public_key, bytes32 mldsa44_key_hash, uint8 key_scheme, bool active, uint64 next_sequence, uint64 authorized_at, uint64 revoked_at) r)",
-  "function getSubCardEntry(bytes32 sub_card_address) external view returns ((bytes32 master_card_address, uint8[] registration_log_head, uint8[] sub_card_doc_cid, bool active, uint64 registered_at, uint64 deregistered_at) r)",
+  "function getSubCardEntry(bytes32 sub_card_address) external view returns ((bytes32 primary_card_address, uint8[] registration_log_head, uint8[] sub_card_doc_cid, bool active, uint64 registered_at, uint64 deregistered_at) r)",
 ]);
 const EAS_ABI = parseAbi([
   "function attest((bytes32 schema, (address recipient, uint64 expirationTime, bool revocable, bytes32 refUID, bytes data, uint256 value) data) request) external payable returns (bytes32)",
@@ -36,8 +36,8 @@ const EAS_ABI = parseAbi([
 const EVENTS = parseAbi([
   "event CardRegistered(bytes32 indexed card_address, bytes32 indexed policy_address, bytes32 press_address, bytes initial_log_cid, uint64 timestamp)",
   "event CardHeadUpdated(bytes32 indexed card_address, bytes prev_log_cid, bytes new_log_cid, bytes32 press_address, uint64 timestamp)",
-  "event SubCardRegistered(bytes32 indexed sub_card_address, bytes32 indexed master_address, bytes sub_card_doc_cid, uint64 timestamp)",
-  "event SubCardDeregistered(bytes32 indexed sub_card_address, bytes32 master_address, uint64 timestamp)",
+  "event SubCardRegistered(bytes32 indexed sub_card_address, bytes32 indexed primary_address, bytes sub_card_doc_cid, uint64 timestamp)",
+  "event SubCardDeregistered(bytes32 indexed sub_card_address, bytes32 primary_address, uint64 timestamp)",
 ]);
 
 export interface RpcChainConfig {
@@ -100,8 +100,8 @@ export function rpcChain(c: RpcChainConfig, injected?: { publicClient?: PublicCl
     async protocolVersion() { try { return (await publicClient.readContract({ address: logic, abi: LOGIC_ABI, functionName: "getProtocolVersion" })) as string; } catch { return null; } },
     async subcard(address) {
       const r = (await publicClient.readContract({ address: storage, abi: STORAGE_ABI, functionName: "getSubCardEntry", args: [hex32(address)] })) as unknown as
-        { master_card_address: Hex; sub_card_doc_cid: readonly number[]; registered_at: bigint; active: boolean };
-      return r.registered_at === 0n ? null : { master_card_address: noPrefix(r.master_card_address), sub_card_doc_cid: toText(r.sub_card_doc_cid), active: r.active };
+        { primary_card_address: Hex; sub_card_doc_cid: readonly number[]; registered_at: bigint; active: boolean };
+      return r.registered_at === 0n ? null : { primary_card_address: noPrefix(r.primary_card_address), sub_card_doc_cid: toText(r.sub_card_doc_cid), active: r.active };
     },
     events: async () => null,
   };
@@ -128,9 +128,9 @@ export function rpcChain(c: RpcChainConfig, injected?: { publicClient?: PublicCl
         ...registered.map((l) => ({ kind: "CardRegistered" as const, policyAddress: policy, cardAddress: noPrefix(l.args.card_address!), headCid: cidText(l.args.initial_log_cid!), pressAddress: noPrefix(l.args.press_address!), block: Number(l.blockNumber), timestamp: isoOf(l.args.timestamp!) })),
         ...updated.map((l) => ({ kind: "CardHeadUpdated" as const, policyAddress: policy, cardAddress: noPrefix(l.args.card_address!), headCid: cidText(l.args.new_log_cid!), pressAddress: noPrefix(l.args.press_address!), block: Number(l.blockNumber), timestamp: isoOf(l.args.timestamp!) })),
       ];
-      const subLogs = (await publicClient.getLogs({ address: logic, event: EVENTS[2], fromBlock: 0n, toBlock: "latest" })).filter((l) => cards.has(noPrefix(l.args.master_address!)));
+      const subLogs = (await publicClient.getLogs({ address: logic, event: EVENTS[2], fromBlock: 0n, toBlock: "latest" })).filter((l) => cards.has(noPrefix(l.args.primary_address!)));
       const unreg = new Set((await publicClient.getLogs({ address: logic, event: EVENTS[3], fromBlock: 0n, toBlock: "latest" })).map((l) => noPrefix(l.args.sub_card_address!)));
-      const subcards: SubCardEvent[] = subLogs.map((l) => ({ masterCard: noPrefix(l.args.master_address!), subCard: noPrefix(l.args.sub_card_address!), subCardDocCid: cidText(l.args.sub_card_doc_cid!), active: !unreg.has(noPrefix(l.args.sub_card_address!)), block: Number(l.blockNumber) }));
+      const subcards: SubCardEvent[] = subLogs.map((l) => ({ primaryCard: noPrefix(l.args.primary_address!), subCard: noPrefix(l.args.sub_card_address!), subCardDocCid: cidText(l.args.sub_card_doc_cid!), active: !unreg.has(noPrefix(l.args.sub_card_address!)), block: Number(l.blockNumber) }));
       const block = Number(await publicClient.getBlockNumber());
       const pe = await entry(policy);
       return { events, subcards, block, policyHead: pe ? toText(pe.log_head_cid) : null };

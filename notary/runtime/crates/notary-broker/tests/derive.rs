@@ -43,7 +43,7 @@ fn template(over: Value) -> (Vec<u8>, Value) {
 }
 
 /// A source card the oracle will show: `member` byte, the field values, and the root key (the same root key under two
-/// card pointers is one master card across a key rotation).
+/// card pointers is one primary card across a key rotation).
 fn source(root: u8, fields: Value) -> SourceCard {
     let root_key = root_key_of(root);
     SourceCard { address: pointer(root), pubkey: source_pubkey(root), root_key_hash: notary_crypto::sha256(&root_key), root_key, policy_id: SOURCE.into(), fields: fields.as_object().unwrap().clone() }
@@ -331,7 +331,7 @@ fn a_second_card_for_one_source_card_and_period_is_refused_as_a_duplicate() {
     let r = w.request(&again, p);
     assert_eq!((r["status"].as_str(), r["reject_reason"].as_str()), (Some("rejected"), Some("DERIVE_DUPLICATE")));
     assert!(r.get("derived_offer").is_none());
-    // the same master card after a key rotation has another pointer and the same root key: the same tag
+    // the same primary card after a key rotation has another pointer and the same root key: the same tag
     w.net.oracle.0.lock().unwrap().sources.insert(pointer(100), source(1, json!({ "level": "gold", "policy_id": SOURCE })));
     let rotated = Holder::new(100);
     assert_eq!(w.request(&rotated, p)["reject_reason"], "DERIVE_DUPLICATE", "a key rotation doesn't make a fresh source card");

@@ -4,13 +4,13 @@
 //!
 //! ## Key design decisions
 //!
-//! Neither operation verifies the ML-DSA-44 master signature on-chain. The press
-//! verifies these off-chain before submitting. The master signature and app-chain
+//! Neither operation verifies the ML-DSA-44 primary signature on-chain. The press
+//! verifies these off-chain before submitting. The primary signature and app-chain
 //! verification are press-side responsibilities (see §4.3 spec notes). The
 //! contract only checks:
 //! - Card existence.
 //! - Press authorization via the write gate (§6.1).
-//! - registration_log_head matches the master card's current head (for RegisterSubCard).
+//! - registration_log_head matches the primary card's current head (for RegisterSubCard).
 //!
 //! ## Audit trail
 //!
@@ -45,24 +45,24 @@ use stylus_sdk::alloy_primitives::keccak256;
 
 // ─── §4.3 RegisterSubCard ────────────────────────────────────────────────────
 
-/// Register a new sub-card under a master card.
+/// Register a new sub-card under a primary card.
 ///
 /// Preconditions (§4.3):
-/// 1. master_card_address must exist in CardEntries.
+/// 1. primary_card_address must exist in CardEntries.
 /// 2. sub_card_address must not already be in SubCardRegistrations with active == true.
-/// 3. registration_log_head must match CardEntries[master_card].log_head_cid at call time.
+/// 3. registration_log_head must match CardEntries[primary_card].log_head_cid at call time.
 /// 4. Press authorization (write gate §6.1).
-/// 5. If master is a DNS admin card (DnsAdminCardKeys[master] != zero):
+/// 5. If primary is a DNS admin card (DnsAdminCardKeys[primary] != zero):
 ///    - admin_secp_signature must be non-zero and valid (E-47).
 ///    - admin_secp_payload must encode the correct sub_card_address and sub_card_doc_cid (E-47).
-///    If master is not a DNS admin card:
+///    If primary is not a DNS admin card:
 ///    - admin_secp_signature and admin_secp_payload must be empty/zero (E-47).
 ///
-/// The ML-DSA-44 master signature is NOT verified on-chain (press-side, E-22).
+/// The ML-DSA-44 primary signature is NOT verified on-chain (press-side, E-22).
 pub fn register_sub_card(
     contract: &mut LogicContract,
     sub_card_address: B256,
-    master_card_address: B256,
+    primary_card_address: B256,
     registration_log_head: Vec<u8>,
     sub_card_doc_cid: Vec<u8>,
     press_address: B256,
@@ -74,26 +74,26 @@ pub fn register_sub_card(
     let storage_addr = contract.storage_contract.get();
     let storage = IStorage::new(storage_addr);
 
-    // ── Check 1: master_card_address must exist (E-02) ────────────────────────
-    let (master_cid, master_policy, _last_press, _fwd, master_exists) = storage
-        .get_card_entry(static_call_ctx(), master_card_address)
+    // ── Check 1: primary_card_address must exist (E-02) ────────────────────────
+    let (primary_cid, primary_policy, _last_press, _fwd, primary_exists) = storage
+        .get_card_entry(static_call_ctx(), primary_card_address)
         .map_err(|e| e.encode())?;
-    if !master_exists {
+    if !primary_exists {
         return Err(errors::make_error(errors::CARD_NOT_FOUND));
     }
 
     // ── Check 2: sub_card_address must not already be active (E-11) ──────────
-    let (_sub_master, _sub_reg_head, _sub_doc, sub_active, _sub_reg_at, sub_dereg_at) = storage
+    let (_sub_primary, _sub_reg_head, _sub_doc, sub_active, _sub_reg_at, sub_dereg_at) = storage
         .get_sub_card_entry(static_call_ctx(), sub_card_address)
         .map_err(|e| e.encode())?;
     if sub_active {
         return Err(errors::make_error(errors::SUB_CARD_ALREADY_ACTIVE));
     }
 
-    // ── Check 3: registration_log_head must match master's current head ───────
+    // ── Check 3: registration_log_head must match primary's current head ───────
     // This ensures the sub-card snapshot is current and prevents a holder from
-    // registering a sub-card claiming authority the master no longer holds.
-    if master_cid.as_slice() != registration_log_head.as_slice() {
+    // registering a sub-card claiming authority the primary no longer holds.
+    if primary_cid.as_slice() != registration_log_head.as_slice() {
         return Err(errors::make_error(errors::STALE_REGISTRATION_LOG_HEAD));
     }
 
@@ -106,30 +106,30 @@ pub fn register_sub_card(
     }
 
     // ── Check 5: DNS admin card secp256r1 check (E-47) ───────────────────────
-    // If DnsAdminCardKeys[master_card_address] is non-zero, the master is a DNS
+    // If DnsAdminCardKeys[primary_card_address] is non-zero, the primary is a DNS
     // admin card and requires on-chain secp256r1 authorization.
     let dns_admin_key_bytes = {
         let s = IStorage::new(storage_addr);
-        s.get_dns_admin_card_key(static_call_ctx(), master_card_address)
+        s.get_dns_admin_card_key(static_call_ctx(), primary_card_address)
             .map_err(|e| e.encode())?
     };
-    let is_dns_admin_master = dns_admin_key_bytes.len() == 64;
+    let is_dns_admin_primary = dns_admin_key_bytes.len() == 64;
 
-    if is_dns_admin_master {
+    if is_dns_admin_primary {
         // Signature and payload must both be present.
         if admin_secp_signature.len() != 64 || admin_secp_payload.is_empty() {
             return Err(errors::make_error(errors::INVALID_ADMIN_CARD_SIGNATURE));
         }
 
         // The admin payload must be an `admin_authorize_sub_card` payload whose
-        // sub_card_address, master_card_address and sub_card_doc_cid equal the
+        // sub_card_address, primary_card_address and sub_card_doc_cid equal the
         // calldata (§4.3, E-47). Before 2026-11-15 the contract only checked the
         // fields were present, so an admin signature for one sub-card could be
         // submitted for another.
         if !protocol_types::calldata_binding::admin_authorize_sub_card(
             &admin_secp_payload,
             sub_card_address.as_slice(),
-            master_card_address.as_slice(),
+            primary_card_address.as_slice(),
             &sub_card_doc_cid,
         ) {
             return Err(errors::make_error(errors::INVALID_ADMIN_CARD_SIGNATURE));
@@ -144,7 +144,7 @@ pub fn register_sub_card(
             return Err(errors::make_error(errors::INVALID_ADMIN_CARD_SIGNATURE));
         }
     } else {
-        // For non-DNS-admin masters, admin_secp_signature must be exactly
+        // For non-DNS-admin primarys, admin_secp_signature must be exactly
         // bytes[64](0) (registry_contract.md §4.3) — not merely empty.
         // `Vec::is_empty()` only checks length == 0, which a genuine
         // caller-supplied bytes[64](0) sentinel (length 64, all zero) never
@@ -158,10 +158,10 @@ pub fn register_sub_card(
     }
 
     // ── Check 6: Press authorization via write gate (E-03 through E-07) ──────
-    // The write gate uses the master card's policy for authorization.
+    // The write gate uses the primary card's policy for authorization.
     run_write_gate(
         contract,
-        master_policy,
+        primary_policy,
         press_address,
         &press_sig_payload,
         &press_signature,
@@ -172,7 +172,7 @@ pub fn register_sub_card(
     require_bound(protocol_types::calldata_binding::register_sub_card(
         &press_sig_payload,
         sub_card_address.as_slice(),
-        master_card_address.as_slice(),
+        primary_card_address.as_slice(),
         &registration_log_head,
         &sub_card_doc_cid,
         press_address.as_slice(),
@@ -185,7 +185,7 @@ pub fn register_sub_card(
         .set_sub_card_entry(
             static_call_ctx(),
             sub_card_address,
-            master_card_address,
+            primary_card_address,
             registration_log_head.clone().into(),
             sub_card_doc_cid.clone().into(),
             true,  // active
@@ -197,7 +197,7 @@ pub fn register_sub_card(
     // Emit SubCardRegistered event (§7).
     evm::log(crate::SubCardRegistered {
         sub_card_address,
-        master_address: master_card_address,
+        primary_address: primary_card_address,
         sub_card_doc_cid: sub_card_doc_cid.into(),
         timestamp: ts,
     });
@@ -211,7 +211,7 @@ pub fn register_sub_card(
 ///
 /// Preconditions (§4.4):
 /// 1. sub_card_address must exist in SubCardRegistrations with active == true (E-10).
-/// 2. Press authorization via write gate, using the master card's policy.
+/// 2. Press authorization via write gate, using the primary card's policy.
 ///
 /// The ML-DSA-44 holder signature is NOT verified on-chain (press-side only).
 ///
@@ -239,12 +239,12 @@ pub fn deregister_sub_card(
     let storage = IStorage::new(storage_addr);
 
     // ── Check 1: sub_card must exist and be active (E-10) ────────────────────
-    let (master_card_address, reg_head, doc_cid, sub_active, reg_at, _dereg_at) = storage
+    let (primary_card_address, reg_head, doc_cid, sub_active, reg_at, _dereg_at) = storage
         .get_sub_card_entry(static_call_ctx(), sub_card_address)
         .map_err(|e| e.encode())?;
 
-    // Check if the entry exists at all (master_card_address == zero means no entry).
-    if master_card_address == B256::ZERO {
+    // Check if the entry exists at all (primary_card_address == zero means no entry).
+    if primary_card_address == B256::ZERO {
         return Err(errors::make_error(errors::SUB_CARD_NOT_FOUND));
     }
     if !sub_active {
@@ -252,18 +252,18 @@ pub fn deregister_sub_card(
         return Err(errors::make_error(errors::SUB_CARD_NOT_FOUND));
     }
 
-    // ── Check 2: Get master card's policy for write gate ─────────────────────
-    let (_master_cid, master_policy, _last_press, _fwd, master_exists) = storage
-        .get_card_entry(static_call_ctx(), master_card_address)
+    // ── Check 2: Get primary card's policy for write gate ─────────────────────
+    let (_primary_cid, primary_policy, _last_press, _fwd, primary_exists) = storage
+        .get_card_entry(static_call_ctx(), primary_card_address)
         .map_err(|e| e.encode())?;
-    if !master_exists {
+    if !primary_exists {
         return Err(errors::make_error(errors::CARD_NOT_FOUND));
     }
 
     // ── Check 3: Press authorization via write gate (E-03 through E-07) ──────
     run_write_gate(
         contract,
-        master_policy,
+        primary_policy,
         press_address,
         &press_sig_payload,
         &press_signature,
@@ -284,7 +284,7 @@ pub fn deregister_sub_card(
         .set_sub_card_entry(
             static_call_ctx(),
             sub_card_address,
-            master_card_address,
+            primary_card_address,
             reg_head.into(),
             doc_cid.into(),
             false, // active = false
@@ -296,7 +296,7 @@ pub fn deregister_sub_card(
     // Emit SubCardDeregistered event (§7).
     evm::log(crate::SubCardDeregistered {
         sub_card_address,
-        master_address: master_card_address,
+        primary_address: primary_card_address,
         timestamp: ts,
     });
 

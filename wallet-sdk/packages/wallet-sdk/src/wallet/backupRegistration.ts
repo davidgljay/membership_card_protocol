@@ -53,7 +53,7 @@ export interface RegisterBackupOptions {
   wrappingKey: Uint8Array;
   keyringId: string;
   notificationChannels: NotificationChannels;
-  /** ML-DSA-44 master public key — `wallet-service/src/routes/recovery/[recovery_id]/cancel.post.ts`'s doc confirms the cancellation credential is the master card key (OQ-WS-6), not a separately generated keypair. */
+  /** ML-DSA-44 primary public key — `wallet-service/src/routes/recovery/[recovery_id]/cancel.post.ts`'s doc confirms the cancellation credential is the primary card key (OQ-WS-6), not a separately generated keypair. */
   cancellationPubkey: Uint8Array;
 }
 

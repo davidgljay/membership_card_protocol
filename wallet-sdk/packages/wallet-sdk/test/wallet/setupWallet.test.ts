@@ -348,7 +348,7 @@ describe('setupWallet', () => {
     expect(bytesToBase64Url(stored!)).toBe(finalBlobOnServer);
 
     // The stored blob decrypts under the real decryption_key (derived the
-    // same way `setupWallet` derives it) to reveal the master private key
+    // same way `setupWallet` derives it) to reveal the primary private key
     // for this card_hash — confirming the final persisted state is
     // protected by the dual-factor key, not the provisional passkey-only
     // key.
@@ -461,7 +461,7 @@ describe('setupWallet', () => {
     expect(decryptKeyring(stored, realDecryptionKey)[0]!.cardAddress).toBe(result.cardHash);
   });
 
-  it('does not expose the master private key on the returned result object', async () => {
+  it('does not expose the primary private key on the returned result object', async () => {
     const attestationObject = new TextEncoder().encode('yet-another-attestation-object');
     const credentialId = new TextEncoder().encode('yet-another-credential-id');
     const fixedServiceSecret = new Uint8Array(32).fill(99);
@@ -484,12 +484,12 @@ describe('setupWallet', () => {
     // Structural check: enumerate every own-property of the result and
     // confirm none of them is (or contains, for nested values) more bytes
     // than the known-public fields should carry. The only Uint8Array-valued
-    // fields on WalletSetupResult are `masterPublicKey`, `passkeyCredentialId`,
+    // fields on WalletSetupResult are `primaryPublicKey`, `passkeyCredentialId`,
     // and `subCardPublicKey` — all public by design — plus `subCardDocument`,
     // a plain object of base64url strings, not raw bytes, so it's excluded
     // from this Uint8Array-specific check entirely (it's covered separately
     // below and by the "no plaintext service_secret" test's shape).
-    const allowedBinaryFields = new Set(['masterPublicKey', 'passkeyCredentialId', 'subCardPublicKey']);
+    const allowedBinaryFields = new Set(['primaryPublicKey', 'passkeyCredentialId', 'subCardPublicKey']);
     for (const [key, value] of Object.entries(result)) {
       if (value instanceof Uint8Array) {
         expect(allowedBinaryFields.has(key)).toBe(true);
@@ -497,10 +497,10 @@ describe('setupWallet', () => {
     }
 
     // Confirm the module's public exports contain no function that could
-    // return or accept a master secret key.
+    // return or accept a primary secret key.
     const walletModule = await import('../../src/wallet/index.js');
-    expect(Object.keys(walletModule)).not.toContain('masterSecretKey');
-    expect(Object.keys(walletModule)).not.toContain('getMasterPrivateKey');
+    expect(Object.keys(walletModule)).not.toContain('primarySecretKey');
+    expect(Object.keys(walletModule)).not.toContain('getPrimaryPrivateKey');
   });
 
   describe('device sub-card generation and registration', () => {
@@ -539,7 +539,7 @@ describe('setupWallet', () => {
 
       // The document's fields are correctly wired.
       expect(doc.holder_primary_card).toBe(result.cardHash);
-      expect(doc.holder_primary_card_pubkey).toBe(bytesToBase64Url(result.masterPublicKey));
+      expect(doc.holder_primary_card_pubkey).toBe(bytesToBase64Url(result.primaryPublicKey));
       expect(doc.app_card).toBe(walletAppCard.cardPointer);
       expect(doc.app_card_pubkey).toBe(bytesToBase64Url(walletAppCard.publicKey));
       expect(doc.capabilities).toEqual(CAPABILITIES);
@@ -554,11 +554,11 @@ describe('setupWallet', () => {
       ).toBe(true);
       const withAppSignature = { ...withoutSignatures, app_signature: appSig };
       expect(
-        mlDsa44Verify(result.masterPublicKey, canonicalize(withAppSignature), base64UrlToBytes(holderSig))
+        mlDsa44Verify(result.primaryPublicKey, canonicalize(withAppSignature), base64UrlToBytes(holderSig))
       ).toBe(true);
     });
 
-    it('routine signing after setup uses the device sub-card key, not the master key', async () => {
+    it('routine signing after setup uses the device sub-card key, not the primary key', async () => {
       const attestationObject = new TextEncoder().encode('routine-signing-attestation-object');
       const credentialId = new TextEncoder().encode('routine-signing-credential-id');
       const fixedServiceSecret = new Uint8Array(32).fill(13);
@@ -581,8 +581,8 @@ describe('setupWallet', () => {
       // A "routine operation" (e.g. signing a message) after setup goes
       // through secureKeyProvider.sign(subCardKeyId, ...) — the only key
       // material this test's harness has any access to at all, since the
-      // master key was cleared inside setupWallet before returning
-      // (already proven by the "does not expose the master private key"
+      // primary key was cleared inside setupWallet before returning
+      // (already proven by the "does not expose the primary private key"
       // test above; this test is about which key routine signing *uses*,
       // not just which key is hidden).
       const message = new TextEncoder().encode('routine operation payload');
@@ -631,7 +631,7 @@ describe('setupWallet', () => {
       expect(registration.body.type).toBe('synced_passkey');
       expect(registration.body.keyring_id).toBe(result.keyringId);
       expect(registration.body.notification_channels).toEqual(NOTIFICATION_CHANNELS);
-      expect(registration.body.cancellation_pubkey).toBe(bytesToBase64Url(result.masterPublicKey));
+      expect(registration.body.cancellation_pubkey).toBe(bytesToBase64Url(result.primaryPublicKey));
 
       // The wallet service never sees decryption_key: the wire body's
       // wrapped_blob is opaque ciphertext, distinct from decryption_key's

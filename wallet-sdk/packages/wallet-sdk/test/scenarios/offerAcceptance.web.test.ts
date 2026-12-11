@@ -36,7 +36,7 @@ if (!globalThis.crypto.subtle) {
 }
 
 const DECRYPTION_KEY = new Uint8Array(32).fill(7);
-const MASTER_CARD_ADDRESS = 'aa'.repeat(32);
+const PRIMARY_CARD_ADDRESS = 'aa'.repeat(32);
 
 function makeApprovedTargetedOffer(): ApprovedTargetedOffer {
   const issuer = mlDsa44GenerateKeypair();
@@ -79,11 +79,11 @@ describe('acceptTargetedOfferAndCountersign end-to-end (real IndexedDBStoragePro
     const storageProvider = new IndexedDBStorageProvider('scenario-offer-acceptance');
 
     // Seed the keyring exactly as setupWallet would have left it: one
-    // entry (the master key), encrypted under DECRYPTION_KEY, written to
+    // entry (the primary key), encrypted under DECRYPTION_KEY, written to
     // the real IndexedDB-backed store this provider wraps.
-    const master = mlDsa44GenerateKeypair();
+    const primary = mlDsa44GenerateKeypair();
     const initialBlob = encryptKeyring(
-      [{ cardAddress: MASTER_CARD_ADDRESS, privateKey: master.secretKey }],
+      [{ cardAddress: PRIMARY_CARD_ADDRESS, privateKey: primary.secretKey }],
       DECRYPTION_KEY
     );
     await storageProvider.set('keyring', initialBlob);

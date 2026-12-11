@@ -15,7 +15,7 @@ import type { Pool } from 'pg';
 import { findAccountByCardHash, updateServiceSecretAndKeyring, updateKeyringOnly } from '../../server/db/accounts.js';
 import { insertKeyringBlob } from '../../server/db/keyrings.js';
 import { consumeChallenge } from '../../server/db/challenges.js';
-import { verifyMasterCardSignature } from '../auth/master-card-signature.js';
+import { verifyPrimaryCardSignature } from '../auth/primary-card-signature.js';
 import { invalidateSessionsForCard } from '../auth/session-token.js';
 import { keccak256OfBase64Url } from '../crypto.js';
 import { getSecretsService } from '../../server/utils/secrets.js';
@@ -71,9 +71,9 @@ export async function handleKeyringUpdate(params: {
   }
 
   const challengeBytes = new Uint8Array(Buffer.from(challenge, 'base64url'));
-  const validSignature = verifyMasterCardSignature(challengeBytes, signature, account.master_pubkey);
+  const validSignature = verifyPrimaryCardSignature(challengeBytes, signature, account.primary_pubkey);
   if (!validSignature) {
-    return { ok: false, statusCode: 401, statusMessage: 'Invalid master card key signature.' };
+    return { ok: false, statusCode: 401, statusMessage: 'Invalid primary card key signature.' };
   }
 
   const newKeyringId = keccak256OfBase64Url(newEncryptedKeyringBlob);

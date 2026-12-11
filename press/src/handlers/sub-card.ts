@@ -150,15 +150,15 @@ export async function handleSubCardRegister(
   const subCardDocCid = await ctx.ipfs.pinToIPFS(docBytes);
 
   // 10. Register on-chain.
-  const masterCardAddress = doc.holder_primary_card as Hex;
-  const masterEntry = await ctx.registry.getCardEntry(masterCardAddress);
+  const primaryCardAddress = doc.holder_primary_card as Hex;
+  const primaryEntry = await ctx.registry.getCardEntry(primaryCardAddress);
   const subCardPubBytes = fromBase64url(doc.recipient_pubkey);
   const subCardAddress = ('0x' + Buffer.from(keccak256(subCardPubBytes)).toString('hex')) as Hex;
 
   const txHash = await ctx.registry.registerSubCard({
     subCardAddress,
-    masterCardAddress,
-    registrationLogHead: masterEntry.log_head_cid,
+    primaryCardAddress,
+    registrationLogHead: primaryEntry.log_head_cid,
     subCardDocCid: new TextEncoder().encode(subCardDocCid),
     adminSecpPayload: body.admin_secp_payload
       ? new TextEncoder().encode(body.admin_secp_payload)
@@ -200,9 +200,9 @@ export async function handleSubCardDeregister(
     );
   }
 
-  // 2. Fetch master card's public key.
-  const masterAddress = subEntry.master_card_address as Hex;
-  const masterEntry = await ctx.registry.getCardEntry(masterAddress);
+  // 2. Fetch primary card's public key.
+  const primaryAddress = subEntry.primary_card_address as Hex;
+  const primaryEntry = await ctx.registry.getCardEntry(primaryAddress);
 
   // Fetch the SubCardDocument from IPFS to get holder_primary_card_pubkey.
   const cidStr = new TextDecoder().decode(subEntry.sub_card_doc_cid);
@@ -210,18 +210,18 @@ export async function handleSubCardDeregister(
   const subDoc = JSON.parse(new TextDecoder().decode(subDocBytes)) as {
     holder_primary_card_pubkey: string;
   };
-  const masterPubkey = fromBase64url(subDoc.holder_primary_card_pubkey);
+  const primaryPubkey = fromBase64url(subDoc.holder_primary_card_pubkey);
 
-  // 3. Verify master signature over sig_payload.
+  // 3. Verify primary signature over sig_payload.
   const sigPayloadBytes = canonicalize(body.sig_payload as unknown as Record<string, unknown>);
   const sigValid = mlDsa44Verify(
-    masterPubkey,
+    primaryPubkey,
     sigPayloadBytes,
-    fromBase64url(body.master_signature)
+    fromBase64url(body.primary_signature)
   );
   if (!sigValid) {
     throw Object.assign(
-      new Error('P-14: Invalid master_signature on deregistration request'),
+      new Error('P-14: Invalid primary_signature on deregistration request'),
       { pressCode: 'P-14' }
     );
   }
@@ -241,7 +241,7 @@ export async function handleSubCardDeregister(
   const txHash = await ctx.registry.deregisterSubCard({
     subCardAddress,
     sigPayload: sigPayloadBytes,
-    signature: fromBase64url(body.master_signature),
+    signature: fromBase64url(body.primary_signature),
   });
 
   return { tx_hash: txHash };

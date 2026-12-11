@@ -35,11 +35,11 @@ pub struct RecipientTarget {
     pub kem_public_key: Vec<u8>,
 }
 
-/// What B5–B8 established about a presented source card, for a derived-card job (step 6.4): the master card's root key
+/// What B5–B8 established about a presented source card, for a derived-card job (step 6.4): the primary card's root key
 /// (the `dup_tag` input), the policy it was issued under, and its current field values (what the job may project).
 #[derive(Debug, Clone, PartialEq)]
 pub struct SourceCard {
-    /// The master card's pointer (the input's `contributor_card`) and its current `recipient_pubkey`: a sealed link keeps
+    /// The primary card's pointer (the input's `contributor_card`) and its current `recipient_pubkey`: a sealed link keeps
     /// both, to read the source card's later log entries (step 6.5).
     pub address: String,
     pub pubkey: Vec<u8>,
@@ -96,19 +96,19 @@ pub trait CardOracle {
     fn policy_card_count(&self, _policy: &str) -> Option<usize> {
         None
     }
-    /// 6.1, private outputs: the sub-cards of a recipient card, each with its verified ML-KEM-768 public key. `master_pubkey` is
+    /// 6.1, private outputs: the sub-cards of a recipient card, each with its verified ML-KEM-768 public key. `primary_pubkey` is
     /// the recipient's ML-DSA-44 key from the signed job (`keccak256` of it is the card pointer). Each sub-card is verified as a
     /// contributor's signing sub-card is (SubCardDocument signatures, active flag, app-card chain); a sub-card with no
     /// `kem_pubkey` is left out. `Err` if the card can't be read.
-    fn recipient_targets(&mut self, io: &mut dyn HostIo, master_pubkey: &[u8]) -> Result<Vec<RecipientTarget>, &'static str>;
+    fn recipient_targets(&mut self, io: &mut dyn HostIo, primary_pubkey: &[u8]) -> Result<Vec<RecipientTarget>, &'static str>;
     /// The full version history of a governance list card (oldest first), for algorithm L.
     fn list_history(&mut self, io: &mut dyn HostIo, list_card: &str) -> Option<Vec<ListVersion>>;
     /// The state this runtime holds for a contributor policy: the policy card's head the snapshot was built against and
     /// the newest block applied (`protocol-objects.md §27`, `contributor_policies`). `None` without a snapshot.
     fn contributor_policy_state(&self, policy: &str) -> Option<(String, u64)>;
-    /// 6.0a: whether the contributor's master card and signing sub-card come from a snapshot of one of `policies`
+    /// 6.0a: whether the contributor's primary card and signing sub-card come from a snapshot of one of `policies`
     /// (runtime §9, `fetch`: a contributor's own cards are never read through the per-card fallback).
-    fn contributor_from_snapshot(&self, master_card: &str, sub_card: &str, policies: &[String]) -> bool;
+    fn contributor_from_snapshot(&self, primary_card: &str, sub_card: &str, policies: &[String]) -> bool;
     /// Template-scope handoff check P3 (D9, decided by David 2026-11-21) for the peer that proved it holds `id_pubkey`:
     /// its notary card verifies, names `T` as `issuer_card` and is in `T.approved_notaries` at T's current head, and
     /// `AuthorizePress(T, card)` is active with the card's `chain_pubkey`. Read like any registry state (limit L4). Fails

@@ -220,7 +220,7 @@ describe('wallet_backup_and_recovery.md (live dev deployment)', () => {
       expect(sharedSetup.keyringId).toBeTruthy();
       expect(sharedSetup.sessionToken).toBeTruthy();
       expect(sharedSetup.expiresAt).toBeTruthy();
-      expect(keccak256(sharedSetup.masterPublicKey)).toBe(sharedSetup.cardHash);
+      expect(keccak256(sharedSetup.primaryPublicKey)).toBe(sharedSetup.cardHash);
 
       const blob = await fetchKeyringBlob(bypassTransport(), sharedSetup.keyringId);
       expect(blob.length).toBeGreaterThan(0);
@@ -235,7 +235,7 @@ describe('wallet_backup_and_recovery.md (live dev deployment)', () => {
       expect(sharedSetup.subCardRegistered).toBe(true);
     });
 
-    it('Steps 11-13: registers a synced-passkey backup (default, automatic) with the holder\'s master key as cancellation_pubkey', async () => {
+    it('Steps 11-13: registers a synced-passkey backup (default, automatic) with the holder\'s primary key as cancellation_pubkey', async () => {
       expect(sharedSetup.syncedPasskeyBackupId).toBeTruthy();
       expect(sharedSetup.yubiKeyBackupId).toBeUndefined();
 
@@ -247,7 +247,7 @@ describe('wallet_backup_and_recovery.md (live dev deployment)', () => {
       const body = (await res.json()) as { type?: string; keyring_id?: string; cancellation_pubkey?: string };
       expect(body.type).toBe('synced_passkey');
       expect(body.keyring_id).toBe(sharedSetup.keyringId);
-      expect(body.cancellation_pubkey).toBe(bytesToBase64Url(sharedSetup.masterPublicKey));
+      expect(body.cancellation_pubkey).toBe(bytesToBase64Url(sharedSetup.primaryPublicKey));
     });
 
     it('Error path: POST /accounts/{card_hash}/backups rejects a registration with no notification channel', async () => {
@@ -260,7 +260,7 @@ describe('wallet_backup_and_recovery.md (live dev deployment)', () => {
           wrapped_blob: bytesToBase64Url(wrappedBlob),
           keyring_id: sharedSetup.keyringId,
           notification_channels: {},
-          cancellation_pubkey: bytesToBase64Url(sharedSetup.masterPublicKey),
+          cancellation_pubkey: bytesToBase64Url(sharedSetup.primaryPublicKey),
         }),
       });
       expect(res.status).toBe(400);
@@ -418,8 +418,8 @@ describe('wallet_backup_and_recovery.md (live dev deployment)', () => {
       ).rejects.toThrow(/returned status 409/);
     }, 30_000);
 
-    it('Steps 4-5: a cancellation signed by the registered master card key aborts recovery; a wrong-key attempt is rejected and leaves the window pending', async () => {
-      const masterKeypair = mlDsa44GenerateKeypair();
+    it('Steps 4-5: a cancellation signed by the registered primary card key aborts recovery; a wrong-key attempt is rejected and leaves the window pending', async () => {
+      const primaryKeypair = mlDsa44GenerateKeypair();
       const backup = await registerBackup({
         transport: bypassTransport(),
         sessionToken: sharedSetup.sessionToken,
@@ -429,7 +429,7 @@ describe('wallet_backup_and_recovery.md (live dev deployment)', () => {
         wrappingKey: crypto.getRandomValues(new Uint8Array(32)),
         keyringId: sharedSetup.keyringId,
         notificationChannels: { email: `holder-cancel-${Date.now()}@example.com` },
-        cancellationPubkey: masterKeypair.publicKey,
+        cancellationPubkey: primaryKeypair.publicKey,
       });
       const initiation = await initiateRecovery(bypassTransport(), sharedSetup.cardHash, backup.backupId);
 
@@ -438,7 +438,7 @@ describe('wallet_backup_and_recovery.md (live dev deployment)', () => {
       const stillPending = await releaseRecoveryKey(bypassTransport(), initiation.recoveryId);
       expect(stillPending.status).toBe('too_early');
 
-      const cancelResult = await cancelRecovery(bypassTransport(), initiation.recoveryId, masterKeypair.secretKey);
+      const cancelResult = await cancelRecovery(bypassTransport(), initiation.recoveryId, primaryKeypair.secretKey);
       expect(cancelResult.cancelled).toBe(true);
 
       const releaseOutcome = await releaseRecoveryKey(bypassTransport(), initiation.recoveryId);
@@ -493,7 +493,7 @@ describe('wallet_backup_and_recovery.md (live dev deployment)', () => {
       });
 
       expect(recovered.cardHash).toBe(sharedSetup.cardHash);
-      expect(bytesToBase64Url(recovered.masterPublicKey)).toBe(bytesToBase64Url(sharedSetup.masterPublicKey));
+      expect(bytesToBase64Url(recovered.primaryPublicKey)).toBe(bytesToBase64Url(sharedSetup.primaryPublicKey));
       expect(recovered.keyringId).not.toBe(sharedSetup.keyringId);
       expect(recovered.subCardRegistered).toBe(true);
       expect(recovered.subCardDocument.holder_primary_card).toBe(sharedSetup.cardHash);

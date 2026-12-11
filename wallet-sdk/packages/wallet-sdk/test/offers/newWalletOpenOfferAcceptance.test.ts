@@ -312,7 +312,7 @@ describe('acceptOpenOfferForNewWallet', () => {
       mlDsa44Verify(result.newCardPublicKey, canonicalize(claimBody.claim_payload), recipientSig)
     ).toBe(true);
 
-    // The keyring now holds both the wallet's master key and the new card's key.
+    // The keyring now holds both the wallet's primary key and the new card's key.
     const account = state.accounts.get(result.walletSetup.cardHash)!;
     const devicePasskeyOutput = passkeyOutputFromPrf(attestationObject);
     const decryptionKey = deriveDecryptionKey(devicePasskeyOutput, account.serviceSecret);

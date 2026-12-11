@@ -2,7 +2,7 @@
  * A viem-backed RegistryContract for EthersRpcProvider, shared by the card
  * login suite. Unlike the inline adapters in older suites, it normalizes
  * every address to lowercase hex without 0x — the form the verifier compares
- * against (Stage 2 compares master_card_address to keccak256 output) — and
+ * against (Stage 2 compares primary_card_address to keccak256 output) — and
  * adds getDomainRegistration (card_verifier.md §4.1).
  */
 import { parseAbi, type Hex, type PublicClient } from 'viem';
@@ -11,7 +11,7 @@ import type { RegistryContract } from '@membership-card-protocol/verifier-rpc-pr
 const STORAGE_ABI = parseAbi([
   'function getCardEntry(bytes32 card_address) external view returns ((uint8[] log_head_cid, bytes32 policy_address, bytes32 last_press_address, bytes32 forward_to, bool exists) r)',
   'function getPressAuthorization(bytes32 policy_address, bytes32 press_address) external view returns ((uint8[] press_public_key, bytes32 mldsa44_key_hash, uint8 key_scheme, bool active, uint64 next_sequence, uint64 authorized_at, uint64 revoked_at) r)',
-  'function getSubCardEntry(bytes32 sub_card_address) external view returns ((bytes32 master_card_address, uint8[] registration_log_head, uint8[] sub_card_doc_cid, bool active, uint64 registered_at, uint64 deregistered_at) r)',
+  'function getSubCardEntry(bytes32 sub_card_address) external view returns ((bytes32 primary_card_address, uint8[] registration_log_head, uint8[] sub_card_doc_cid, bool active, uint64 registered_at, uint64 deregistered_at) r)',
 ]);
 const CARD_REGISTERED_EVENT = parseAbi([
   'event CardRegistered(bytes32 indexed card_address, bytes32 indexed policy_address, bytes32 press_address, bytes initial_log_cid, uint64 timestamp)',
@@ -55,11 +55,11 @@ export function createRegistryContract(client: PublicClient, storageAddress: Hex
     },
     async getSubCardEntry(subCardAddress) {
       const t = (await client.readContract({ address: storageAddress, abi: STORAGE_ABI, functionName: 'getSubCardEntry', args: [hex0x(subCardAddress)] })) as unknown as {
-        master_card_address: Hex; registration_log_head: readonly number[]; sub_card_doc_cid: readonly number[]; active: boolean; registered_at: bigint; deregistered_at: bigint;
+        primary_card_address: Hex; registration_log_head: readonly number[]; sub_card_doc_cid: readonly number[]; active: boolean; registered_at: bigint; deregistered_at: bigint;
       };
-      if (norm(t.master_card_address) === ZERO) return null;
+      if (norm(t.primary_card_address) === ZERO) return null;
       return {
-        master_card_address: norm(t.master_card_address),
+        primary_card_address: norm(t.primary_card_address),
         registration_log_head: cid(t.registration_log_head),
         sub_card_doc_cid: cid(t.sub_card_doc_cid),
         active: t.active,

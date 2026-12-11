@@ -58,7 +58,7 @@ const LOGIC_ABI = parseAbi([
   'function registerCard(bytes32 card_address, uint8[] initial_log_cid, bytes32 policy_address, bytes32 press_address, uint8[] press_sig_payload, uint8[] press_signature) external',
   'function updateCardHead(bytes32 card_address, uint8[] new_log_cid, uint8[] prev_log_cid, bytes32 press_address, uint8[] press_sig_payload, uint8[] press_signature) external',
   'function claimOpenOffer(bytes32 offer_id, uint64 max_acceptances, uint64 expires_at, bytes32 card_address, uint8[] initial_log_cid, bytes32 policy_address, bytes32 press_address, uint8[] press_sig_payload, uint8[] press_signature) external',
-  'function registerSubCard(bytes32 sub_card_address, bytes32 master_card_address, uint8[] registration_log_head, uint8[] sub_card_doc_cid, bytes32 press_address, uint8[] press_sig_payload, uint8[] press_signature, uint8[] admin_secp_payload, uint8[] admin_secp_signature) external',
+  'function registerSubCard(bytes32 sub_card_address, bytes32 primary_card_address, uint8[] registration_log_head, uint8[] sub_card_doc_cid, bytes32 press_address, uint8[] press_sig_payload, uint8[] press_signature, uint8[] admin_secp_payload, uint8[] admin_secp_signature) external',
   'function deregisterSubCard(bytes32 sub_card_address, bytes32 press_address, uint8[] press_sig_payload, uint8[] press_signature, uint8[] sig_payload, uint8[] signature) external',
   'function batchUpdateCardHeads(bytes32 policy_address, bytes32 press_address, bytes32[] card_addresses, uint8[][] prev_log_cids, uint8[][] new_log_cids, uint8[] press_sig_payload, uint8[] press_signature) external',
   'function getProtocolVersion() external view returns (string)',
@@ -92,7 +92,7 @@ const STORAGE_ABI = parseAbi([
   'function getCardEntry(bytes32 card_address) external view returns ((uint8[] log_head_cid, bytes32 policy_address, bytes32 last_press_address, bytes32 forward_to, bool exists) r)',
   'function getPressAuthorization(bytes32 policy_address, bytes32 press_address) external view returns ((uint8[] press_public_key, bytes32 mldsa44_key_hash, uint8 key_scheme, bool active, uint64 next_sequence, uint64 authorized_at, uint64 revoked_at) r)',
   'function getOpenOfferCount(bytes32 offer_id) external view returns (uint64)',
-  'function getSubCardEntry(bytes32 sub_card_address) external view returns ((bytes32 master_card_address, uint8[] registration_log_head, uint8[] sub_card_doc_cid, bool active, uint64 registered_at, uint64 deregistered_at) r)',
+  'function getSubCardEntry(bytes32 sub_card_address) external view returns ((bytes32 primary_card_address, uint8[] registration_log_head, uint8[] sub_card_doc_cid, bool active, uint64 registered_at, uint64 deregistered_at) r)',
   'function policyExists(bytes32 policy_address) external view returns (bool)',
 ]);
 
@@ -103,7 +103,7 @@ const E08_STALE_PREV_CID = 'STALE_PREV_CID';
 // A zero bytes32 forward_to means "no forward" (never set) — same sentinel
 // used elsewhere in press for an absent bytes32.
 const ZERO_BYTES32 = ('0x' + '00'.repeat(32)) as Hex;
-// admin_secp_signature must be exactly bytes[64](0) when the master card is
+// admin_secp_signature must be exactly bytes[64](0) when the primary card is
 // not a DNS admin card (`registry_contract.md §4.3`) — the contract rejects
 // any other all-zero-length value for that slot.
 const ZERO_ADMIN_SECP_SIGNATURE = new Uint8Array(64);
@@ -131,7 +131,7 @@ export interface PressAuthEntry {
 }
 
 export interface SubCardEntry {
-  master_card_address: Hex;
+  primary_card_address: Hex;
   registration_log_head: Uint8Array;
   sub_card_doc_cid: Uint8Array;
   active: boolean;
@@ -219,12 +219,12 @@ export interface ClaimOpenOfferParams {
 
 export interface RegisterSubCardParams {
   subCardAddress: Hex;
-  masterCardAddress: Hex;
+  primaryCardAddress: Hex;
   registrationLogHead: Uint8Array;
   subCardDocCid: Uint8Array;
-  /** Empty when the master card is not a DNS admin card (the common case). */
+  /** Empty when the primary card is not a DNS admin card (the common case). */
   adminSecpPayload?: Uint8Array;
-  /** Must be exactly 64 bytes when present; omit for a non-DNS-admin master. */
+  /** Must be exactly 64 bytes when present; omit for a non-DNS-admin primary. */
   adminSecpSignature?: Uint8Array;
 }
 
@@ -506,7 +506,7 @@ export function createRegistryClient(config: PressConfig): RegistryClient {
       args: [subCardAddress],
     });
     const tuple = result as unknown as {
-      master_card_address: Hex;
+      primary_card_address: Hex;
       registration_log_head: readonly number[];
       sub_card_doc_cid: readonly number[];
       active: boolean;
@@ -514,7 +514,7 @@ export function createRegistryClient(config: PressConfig): RegistryClient {
       deregistered_at: bigint;
     };
     return {
-      master_card_address: tuple.master_card_address,
+      primary_card_address: tuple.primary_card_address,
       registration_log_head: toUint8Array(tuple.registration_log_head),
       sub_card_doc_cid: toUint8Array(tuple.sub_card_doc_cid),
       active: tuple.active,
@@ -705,11 +705,11 @@ export function createRegistryClient(config: PressConfig): RegistryClient {
     params = {
       ...params,
       subCardAddress: normalizeHex(params.subCardAddress),
-      masterCardAddress: normalizeHex(params.masterCardAddress),
+      primaryCardAddress: normalizeHex(params.primaryCardAddress),
     };
-    // Sub-card registration uses the master card's policy. Look it up.
-    const masterEntry = await getCardEntry(params.masterCardAddress);
-    const policyAddress = masterEntry.policy_address;
+    // Sub-card registration uses the primary card's policy. Look it up.
+    const primaryEntry = await getCardEntry(params.primaryCardAddress);
+    const policyAddress = primaryEntry.policy_address;
     const adminSecpPayload = params.adminSecpPayload ?? new Uint8Array(0);
     const adminSecpSignature = params.adminSecpSignature ?? ZERO_ADMIN_SECP_SIGNATURE;
 
@@ -720,7 +720,7 @@ export function createRegistryClient(config: PressConfig): RegistryClient {
           'register_sub_card',
           {
             sub_card_address: toBase64url(hexToBytes(params.subCardAddress)),
-            master_card_address: toBase64url(hexToBytes(params.masterCardAddress)),
+            primary_card_address: toBase64url(hexToBytes(params.primaryCardAddress)),
             registration_log_head: toBase64url(params.registrationLogHead),
             sub_card_doc_cid: toBase64url(params.subCardDocCid),
           },
@@ -728,7 +728,7 @@ export function createRegistryClient(config: PressConfig): RegistryClient {
         );
         return [
           params.subCardAddress,
-          params.masterCardAddress,
+          params.primaryCardAddress,
           Array.from(params.registrationLogHead),
           Array.from(params.subCardDocCid),
           pressAddress,
@@ -745,8 +745,8 @@ export function createRegistryClient(config: PressConfig): RegistryClient {
   async function deregisterSubCard(params: DeregisterSubCardParams): Promise<Hex> {
     params = { ...params, subCardAddress: normalizeHex(params.subCardAddress) };
     const subEntry = await getSubCardEntry(params.subCardAddress);
-    const masterEntry = await getCardEntry(subEntry.master_card_address);
-    const policyAddress = masterEntry.policy_address;
+    const primaryEntry = await getCardEntry(subEntry.primary_card_address);
+    const policyAddress = primaryEntry.policy_address;
 
     return submitWithRetry(
       'deregisterSubCard',

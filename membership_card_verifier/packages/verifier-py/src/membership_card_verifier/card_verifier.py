@@ -238,7 +238,7 @@ class CardVerifier:
         errors: list[VerificationError] = []
 
         # Stage 1 is skipped for verify_card
-        # Stage 2: fetch card entry and master card doc starting from the given address
+        # Stage 2: fetch card entry and primary card doc starting from the given address
         card_entry = await self.config.rpc.get_card_entry(card_address)
         if not card_entry or not card_entry.exists:
             return self._skipped_result(
@@ -252,7 +252,7 @@ class CardVerifier:
 
         # For verify_card, we skip the sub-card doc path and go straight to the chain walk.
         # We need the card's CardDocument to start the chain walk.
-        # The card IS the "master" card — derive content key from recipient_pubkey (unknown here).
+        # The card IS the "primary" card — derive content key from recipient_pubkey (unknown here).
         # Per spec §6.2: Stage 2 is skipped (scope_clean: "skipped"), start from Stage 3 directly.
         # We still need a CardDocument to pass to Stage 3. We fetch log_head_cid from IPFS,
         # but we can't decrypt it without the pubkey. So we use a fallback: for verify_card,
@@ -379,7 +379,7 @@ class CardVerifier:
         )
         errors.extend(stage2.errors)
 
-        if stage2.scope_clean is False and not stage2.master_card_doc:
+        if stage2.scope_clean is False and not stage2.primary_card_doc:
             # Hard rejection: skip stages 3-5. No CardDocument was ever resolved, so
             # there is no chain data to compute policy_match from beyond "not found".
             return self._build_result(
@@ -399,13 +399,13 @@ class CardVerifier:
             )
 
         # Stage 3
-        # The walk starts from the master card's own document, so it must also start from
-        # the master card's own address — not stage2.signer_card, which identifies the
+        # The walk starts from the primary card's own document, so it must also start from
+        # the primary card's own address — not stage2.signer_card, which identifies the
         # sub-card that actually signed (used below for the result's signer_card field).
-        # A sub-card has no ancestry of its own; only the master does.
-        assert stage2.master_card_doc is not None
-        start_doc = stage2.master_card_doc
-        start_pubkey = stage2.master_card_pubkey
+        # A sub-card has no ancestry of its own; only the primary does.
+        assert stage2.primary_card_doc is not None
+        start_doc = stage2.primary_card_doc
+        start_pubkey = stage2.primary_card_pubkey
         assert start_pubkey is not None
         start_address = keccak256(start_pubkey)
         stage3 = await verify_stage3(

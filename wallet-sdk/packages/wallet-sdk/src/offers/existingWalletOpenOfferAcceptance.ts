@@ -8,7 +8,7 @@ import type { SignedOpenCardOffer, Scip, ObliviousProtocolTransport, StorageProv
  * `open_offer_acceptance_existing_wallet.md` end-to-end — an existing card
  * holder adds a new card to their existing wallet. Per that spec's own
  * "Difference from New Wallet Flow" table: wallet setup is skipped
- * entirely, the passkey and master keypair already exist, and only the
+ * entirely, the passkey and primary keypair already exist, and only the
  * keyring update (countersign) and claim submission are new work —
  * everything else the new-wallet flow does is simply not part of this
  * flow.

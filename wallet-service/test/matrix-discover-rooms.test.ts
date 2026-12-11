@@ -251,7 +251,7 @@ describe('createCardChainVerifier (Step 16c production wiring gap)', () => {
  * `CardVerifier` class end-to-end (not a mock of its methods), with a real
  * multi-hop card chain fixture — mirrors client-sdk's (corrected)
  * discovery.test.ts and matrix-policy-module's Python
- * test_chain_context.py exactly (root -> parent -> master -> sub, sub
+ * test_chain_context.py exactly (root -> parent -> primary -> sub, sub
  * signs, plus a separate app/appCertRoot certification chain, since
  * verifyEnvelope's Stage 2 requires the signer to resolve as a sub-card).
  */
@@ -278,7 +278,7 @@ describe('discoverEligibleRooms against a real CardVerifier (no mocked verifier 
     (holderDoc as Record<string, unknown>)['policy_id'] = policyId;
     (holderDoc as Record<string, unknown>)['status'] = status;
     (holderDoc as Record<string, unknown>)['active_subcards'] = [Buffer.from(sub.publicKey).toString('base64url')];
-    const MASTER_CID = 'QmMaster';
+    const PRIMARY_CID = 'QmPrimary';
 
     const subDoc = makeSubCardDoc(holder.publicKey, holder.secretKey, app.publicKey, app.secretKey, sub.publicKey);
     const SUB_CID = 'QmSub';
@@ -289,7 +289,7 @@ describe('discoverEligibleRooms against a real CardVerifier (no mocked verifier 
     const APP_CID = 'QmApp';
 
     const encSubDoc = encryptForCard(sub.publicKey, Buffer.from(JSON.stringify(subDoc)));
-    const encMasterDoc = encryptForCard(holder.publicKey, Buffer.from(JSON.stringify(holderDoc)));
+    const encPrimaryDoc = encryptForCard(holder.publicKey, Buffer.from(JSON.stringify(holderDoc)));
     const encParentDoc = encryptForCard(parent.publicKey, Buffer.from(JSON.stringify(parentDoc)));
     const encAppDoc = encryptForCard(app.publicKey, Buffer.from(JSON.stringify(appDoc)));
 
@@ -297,7 +297,7 @@ describe('discoverEligibleRooms against a real CardVerifier (no mocked verifier 
       async getCardEntry(address: string) {
         const entries: Record<string, { log_head_cid: string }> = {
           [sub.address]: { log_head_cid: SUB_CID },
-          [holder.address]: { log_head_cid: MASTER_CID },
+          [holder.address]: { log_head_cid: PRIMARY_CID },
           [parent.address]: { log_head_cid: PARENT_CID },
           [app.address]: { log_head_cid: APP_CID },
         };
@@ -326,7 +326,7 @@ describe('discoverEligibleRooms against a real CardVerifier (no mocked verifier 
       async getSubCardEntry(address: string) {
         if (address !== sub.address) return null;
         return {
-          master_card_address: holder.address,
+          primary_card_address: holder.address,
           registration_log_head: '0x',
           sub_card_doc_cid: SUB_CID,
           active: true,
@@ -346,7 +346,7 @@ describe('discoverEligibleRooms against a real CardVerifier (no mocked verifier 
       async fetch(cid: string) {
         const docs: Record<string, Uint8Array> = {
           [SUB_CID]: encSubDoc,
-          [MASTER_CID]: encMasterDoc,
+          [PRIMARY_CID]: encPrimaryDoc,
           [PARENT_CID]: encParentDoc,
           [APP_CID]: encAppDoc,
         };

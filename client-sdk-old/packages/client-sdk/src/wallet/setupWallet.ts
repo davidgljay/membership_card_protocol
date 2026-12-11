@@ -20,7 +20,7 @@ import type { YubiKeyProvider } from '../providers/YubiKeyProvider.js';
 
 /**
  * Initial wallet setup (`wallet_backup_and_recovery.md §Process 1`, Steps
- * 1–14): generate the master ML-DSA-44 keypair, create the device-bound
+ * 1–14): generate the primary ML-DSA-44 keypair, create the device-bound
  * passkey, exchange with the wallet service to obtain `service_secret`,
  * derive `decryption_key`, initialize + persist the encrypted keyring,
  * register synced-passkey and (opt-in) YubiKey backups (Steps 11–14,
@@ -29,7 +29,7 @@ import type { YubiKeyProvider } from '../providers/YubiKeyProvider.js';
  * from this point on (Step 10).
  *
  * Steps 7–9 and 11–14 are performed inline here, in the same function,
- * rather than as separately callable steps: `decryption_key` and the master
+ * rather than as separately callable steps: `decryption_key` and the primary
  * private key are local variables scoped to this function's body
  * specifically so neither is ever exposed via any SDK-facing return value
  * (see the "Security-critical structural note" below) — splitting device
@@ -52,7 +52,7 @@ import type { YubiKeyProvider } from '../providers/YubiKeyProvider.js';
  *
  * Resolution (mirrors the two-call shape the wallet-service plan already
  * defines for the structurally identical post-recovery case, Step 2.4):
- *   1. `POST /accounts/challenge` → sign with the master key → `POST
+ *   1. `POST /accounts/challenge` → sign with the primary key → `POST
  *      /accounts`, submitting the keyring encrypted under a **provisional**
  *      key derived from `device_passkey_output` alone (no `service_secret`
  *      folded in yet — this provisional ciphertext is never the wallet's
@@ -65,7 +65,7 @@ import type { YubiKeyProvider } from '../providers/YubiKeyProvider.js';
  *      replace the provisional blob via `POST
  *      /accounts/{card_hash}/keyring/challenge` + `PUT
  *      /accounts/{card_hash}/keyring` (Step 2.4's keyring-rotation
- *      endpoint — authenticated the same way, by the master key signing a
+ *      endpoint — authenticated the same way, by the primary key signing a
  *      challenge, which this function still holds at this point), passing
  *      `rotate_service_secret: false`. The final `keyring_id` this call
  *      returns is what this function reports; `service_secret` is
@@ -95,7 +95,7 @@ import type { YubiKeyProvider } from '../providers/YubiKeyProvider.js';
  * as a transient value inside this one exchange, superseded before this
  * function returns.
  *
- * Security-critical structural note: the master private key is generated
+ * Security-critical structural note: the primary private key is generated
  * inside this function, used only to sign wallet-service challenges and to
  * populate the one keyring entry it initializes, and is never returned,
  * logged, or stored anywhere outside the encrypted keyring blob.
@@ -135,7 +135,7 @@ export interface WalletSetupOptions<T = void> {
    * Optional hook run after the keyring, backups, and device sub-card are
    * all established — still inside this function's body, i.e. while
    * `decryptionKey` is still valid, before the `finally` block clears
-   * `masterSecretKey`. Exists for flows that need exactly one more
+   * `primarySecretKey`. Exists for flows that need exactly one more
    * keyring-touching operation as part of the *same* continuous wallet
    * creation (Phase 3 Step 3.4's "claim the open offer that prompted this
    * wallet's creation" — `open_offer_acceptance_new_wallet.md` describes
@@ -149,17 +149,17 @@ export interface WalletSetupOptions<T = void> {
 }
 
 export interface WalletSetupResult<T = void> {
-  /** keccak256 address of the master public key — the holder's card_hash / on-chain identity. */
+  /** keccak256 address of the primary public key — the holder's card_hash / on-chain identity. */
   cardHash: string;
-  /** Raw ML-DSA-44 master public key bytes. Public; safe to expose. */
-  masterPublicKey: Uint8Array;
+  /** Raw ML-DSA-44 primary public key bytes. Public; safe to expose. */
+  primaryPublicKey: Uint8Array;
   accountId: string | number;
   keyringId: string;
   sessionToken: string;
   expiresAt: string;
   /** WebAuthn credential ID for the device-bound passkey created in Step 2. Public identifier, not secret. */
   passkeyCredentialId: Uint8Array;
-  /** Raw ML-DSA-44 public key of the device sub-card generated in Step 7. Public; safe to expose. Routine signing uses `secureKeyProvider.sign(subCardKeyId, ...)`, never the master key. */
+  /** Raw ML-DSA-44 public key of the device sub-card generated in Step 7. Public; safe to expose. Routine signing uses `secureKeyProvider.sign(subCardKeyId, ...)`, never the primary key. */
   subCardPublicKey: Uint8Array;
   /** `SecureKeyProvider` key identifier the device sub-card was generated under. */
   subCardKeyId: string;
@@ -214,13 +214,13 @@ export async function setupWallet<T = void>(options: WalletSetupOptions<T>): Pro
   } = options;
   const storageKey = options.storageKey ?? 'keyring';
 
-  // --- Step 1: generate the master ML-DSA-44 keypair (spec Step 1).
+  // --- Step 1: generate the primary ML-DSA-44 keypair (spec Step 1).
   // Private key is held in this local variable only, for the remainder of
   // this function. ---
-  const masterKeypair = mlDsa44GenerateKeypair();
-  const masterPublicKey = masterKeypair.publicKey;
-  const cardHash = keccak256(masterPublicKey);
-  let masterSecretKey: Uint8Array | undefined = masterKeypair.secretKey;
+  const primaryKeypair = mlDsa44GenerateKeypair();
+  const primaryPublicKey = primaryKeypair.publicKey;
+  const cardHash = keccak256(primaryPublicKey);
+  let primarySecretKey: Uint8Array | undefined = primaryKeypair.secretKey;
 
   try {
     // --- Step 2: device-bound passkey (spec Step 2). ---
@@ -246,10 +246,10 @@ export async function setupWallet<T = void>(options: WalletSetupOptions<T>): Pro
     }
     const devicePasskeyOutput = passkeyOutputFromPrf(registration.prfOutput);
 
-    // Master key signs the wallet-service challenge, proving control of the
-    // newly generated master key (`plans/wallet-service/
+    // Primary key signs the wallet-service challenge, proving control of the
+    // newly generated primary key (`plans/wallet-service/
     // implementation-plan.md §Step 2.2`).
-    const accountSignature = mlDsa44Sign(masterSecretKey, accountsChallengeBytes);
+    const accountSignature = mlDsa44Sign(primarySecretKey, accountsChallengeBytes);
 
     // --- Provisional keyring: encrypted under `device_passkey_output`
     // alone, solely to satisfy `POST /accounts`'s required
@@ -258,7 +258,7 @@ export async function setupWallet<T = void>(options: WalletSetupOptions<T>): Pro
     // step exists and why it is safe: this ciphertext is superseded before
     // `setupWallet` returns and is never the wallet's resting state. ---
     const provisionalKeyringBlob = encryptKeyring(
-      [{ cardAddress: cardHash, privateKey: masterSecretKey }],
+      [{ cardAddress: cardHash, privateKey: primarySecretKey }],
       devicePasskeyOutput
     );
 
@@ -270,7 +270,7 @@ export async function setupWallet<T = void>(options: WalletSetupOptions<T>): Pro
         challenge: accountsChallenge.challenge,
         signature: bytesToBase64Url(accountSignature),
         card_hash: cardHash,
-        master_pubkey: bytesToBase64Url(masterPublicKey),
+        primary_pubkey: bytesToBase64Url(primaryPublicKey),
         webauthn_credential_id: bytesToBase64Url(registration.credentialId),
         // Judgment call: `PasskeyProvider.register()` (Step 1.2, already
         // committed) returns the raw WebAuthn `attestationObject`, not a
@@ -300,7 +300,7 @@ export async function setupWallet<T = void>(options: WalletSetupOptions<T>): Pro
     // (Step 2.4), which also mints the `service_secret` this setup
     // ultimately reports and returns a fresh `keyring_id`. ---
     const finalKeyringBlob = encryptKeyring(
-      [{ cardAddress: cardHash, privateKey: masterSecretKey }],
+      [{ cardAddress: cardHash, privateKey: primarySecretKey }],
       decryptionKey
     );
 
@@ -310,7 +310,7 @@ export async function setupWallet<T = void>(options: WalletSetupOptions<T>): Pro
       `/accounts/${cardHash}/keyring/challenge`
     );
     const keyringChallengeBytes = base64UrlToBytes(keyringChallenge.challenge);
-    const keyringSignature = mlDsa44Sign(masterSecretKey, keyringChallengeBytes);
+    const keyringSignature = mlDsa44Sign(primarySecretKey, keyringChallengeBytes);
 
     const keyringUpdateResponse = await requestJson<KeyringUpdateResponseBody>(
       transport,
@@ -341,7 +341,7 @@ export async function setupWallet<T = void>(options: WalletSetupOptions<T>): Pro
     // (`backupRegistration.ts`; `wallet_backup_and_recovery.md §Process 1`).
     // Always performed — the spec describes this path as automatic/default,
     // unlike the opt-in YubiKey path below. Uses `decryptionKey` while it's
-    // still in scope, same rationale as Steps 7–9's use of `masterSecretKey`.
+    // still in scope, same rationale as Steps 7–9's use of `primarySecretKey`.
     //
     // Judgment call: `PasskeyProvider` (Step 1.2) has no parameter
     // distinguishing a device-bound credential (Step 2's `register()` call
@@ -385,7 +385,7 @@ export async function setupWallet<T = void>(options: WalletSetupOptions<T>): Pro
       wrappingKey: syncedPasskeyOutput,
       keyringId: keyringUpdateResponse.keyring_id,
       notificationChannels,
-      cancellationPubkey: masterPublicKey,
+      cancellationPubkey: primaryPublicKey,
     });
 
     // --- Step 14: opt-in YubiKey backup registration, only if a
@@ -405,13 +405,13 @@ export async function setupWallet<T = void>(options: WalletSetupOptions<T>): Pro
         wrappingKey: yubiKeyWrappingKey,
         keyringId: keyringUpdateResponse.keyring_id,
         notificationChannels,
-        cancellationPubkey: masterPublicKey,
+        cancellationPubkey: primaryPublicKey,
       });
       yubiKeyBackupId = yubiKeyBackup.backupId;
     }
 
     // --- Steps 7–9: device sub-card generation and registration
-    // (`deviceSubCard.ts`). Uses `masterSecretKey` while it's still in
+    // (`deviceSubCard.ts`). Uses `primarySecretKey` while it's still in
     // scope, before the `finally` block below clears it — matching Step
     // 8's "accessed from the keyring... cleared after signing" (the key
     // never left this function's scope in the first place, so "accessed
@@ -420,8 +420,8 @@ export async function setupWallet<T = void>(options: WalletSetupOptions<T>): Pro
     const deviceSubCard = await registerDeviceSubCard({
       secureKeyProvider,
       cardHash,
-      masterPublicKey,
-      masterSecretKey,
+      primaryPublicKey,
+      primarySecretKey,
       walletAppCard,
       registerSubCard,
       capabilities,
@@ -429,7 +429,7 @@ export async function setupWallet<T = void>(options: WalletSetupOptions<T>): Pro
     });
 
     // --- Optional post-setup hook (see WalletSetupOptions' doc) — still
-    // runs inside this try block, before the finally clears masterSecretKey,
+    // runs inside this try block, before the finally clears primarySecretKey,
     // so decryptionKey is valid for the hook's entire execution. ---
     const postSetupHookResult = (
       postSetupHook ? await postSetupHook(decryptionKey) : undefined
@@ -437,7 +437,7 @@ export async function setupWallet<T = void>(options: WalletSetupOptions<T>): Pro
 
     return {
       cardHash,
-      masterPublicKey,
+      primaryPublicKey,
       accountId: accountsCreateResponse.account_id,
       keyringId: keyringUpdateResponse.keyring_id,
       sessionToken: accountsCreateResponse.session_token,
@@ -452,11 +452,11 @@ export async function setupWallet<T = void>(options: WalletSetupOptions<T>): Pro
       postSetupHookResult,
     };
   } finally {
-    // --- Step 6: clear the master private key from memory after the
+    // --- Step 6: clear the primary private key from memory after the
     // keyring is posted, regardless of success or failure. ---
-    if (masterSecretKey) {
-      masterSecretKey.fill(0);
+    if (primarySecretKey) {
+      primarySecretKey.fill(0);
     }
-    masterSecretKey = undefined;
+    primarySecretKey = undefined;
   }
 }

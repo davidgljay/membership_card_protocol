@@ -40,7 +40,7 @@ function keypair(seedByte) {
 
 const root = keypair(0x01);
 const parent = keypair(0x02);
-const holder = keypair(0x03); // the "master" card
+const holder = keypair(0x03); // the "primary" card
 const sub = keypair(0x04); // the signer for envelope cases
 const app = keypair(0x05);
 const appCertRoot = keypair(0x06);
@@ -99,10 +99,10 @@ function makeSubCardDoc(holderPubkey, holderSk, appPubkey, appSk, recipientPubke
   return { ...holderSigInput, holder_signature: holderSig };
 }
 
-// --- Build the chain: root (trusted) <- parent <- holder (master) <- sub (signer) ---
+// --- Build the chain: root (trusted) <- parent <- holder (primary) <- sub (signer) ---
 const POLICY_CID = "QmInteropPolicyCID";
 const parentDoc = makeCardDoc(parent.publicKey, root.secretKey, parent.secretKey, press.secretKey, [b64url(root.publicKey)]);
-const masterDoc = {
+const primaryDoc = {
   ...makeCardDoc(holder.publicKey, parent.secretKey, holder.secretKey, press.secretKey, [b64url(parent.publicKey)]),
   active_subcards: [b64url(sub.publicKey)],
   user_type: "admin",
@@ -111,12 +111,12 @@ const subDoc = makeSubCardDoc(holder.publicKey, holder.secretKey, app.publicKey,
 const appCardDoc = makeCardDoc(app.publicKey, appCertRoot.secretKey, app.secretKey, press.secretKey, [b64url(appCertRoot.publicKey)]);
 
 const PARENT_CID = "QmParentCID";
-const MASTER_CID = "QmMasterCID";
+const PRIMARY_CID = "QmPrimaryCID";
 const SUB_CID = "QmSubCID";
 const APP_CID = "QmAppCID";
 
 const encParentDoc = encryptForCard(parent.publicKey, Buffer.from(JSON.stringify(parentDoc), "utf-8"));
-const encMasterDoc = encryptForCard(holder.publicKey, Buffer.from(JSON.stringify(masterDoc), "utf-8"));
+const encPrimaryDoc = encryptForCard(holder.publicKey, Buffer.from(JSON.stringify(primaryDoc), "utf-8"));
 const encSubDoc = encryptForCard(sub.publicKey, Buffer.from(JSON.stringify(subDoc), "utf-8"));
 const encAppDoc = encryptForCard(app.publicKey, Buffer.from(JSON.stringify(appCardDoc), "utf-8"));
 
@@ -124,7 +124,7 @@ const encAppDoc = encryptForCard(app.publicKey, Buffer.from(JSON.stringify(appCa
 const providerDataset = {
   card_entries: {
     [sub.address]: { log_head_cid: SUB_CID, policy_address: "0x" + "f".repeat(64), last_press_address: press.address, forward_to: null, exists: true },
-    [holder.address]: { log_head_cid: MASTER_CID, policy_address: "0x" + "f".repeat(64), last_press_address: press.address, forward_to: null, exists: true },
+    [holder.address]: { log_head_cid: PRIMARY_CID, policy_address: "0x" + "f".repeat(64), last_press_address: press.address, forward_to: null, exists: true },
     [parent.address]: { log_head_cid: PARENT_CID, policy_address: "0x" + "f".repeat(64), last_press_address: press.address, forward_to: null, exists: true },
     [app.address]: { log_head_cid: APP_CID, policy_address: "0x" + "f".repeat(64), last_press_address: press.address, forward_to: null, exists: true },
   },
@@ -141,7 +141,7 @@ const providerDataset = {
   },
   sub_card_entries: {
     [sub.address]: {
-      master_card_address: holder.address,
+      primary_card_address: holder.address,
       registration_log_head: "0x",
       sub_card_doc_cid: SUB_CID,
       active: true,
@@ -151,7 +151,7 @@ const providerDataset = {
   },
   ipfs: {
     [PARENT_CID]: b64url(encParentDoc),
-    [MASTER_CID]: b64url(encMasterDoc),
+    [PRIMARY_CID]: b64url(encPrimaryDoc),
     [SUB_CID]: b64url(encSubDoc),
     [APP_CID]: b64url(encAppDoc),
   },
@@ -191,7 +191,7 @@ const holder2 = keypair(0x13);
 const sub2 = keypair(0x14);
 const app2 = keypair(0x15);
 
-const masterDoc2 = {
+const primaryDoc2 = {
   ...makeCardDoc(holder2.publicKey, parent.secretKey, holder2.secretKey, press.secretKey, [b64url(parent.publicKey)]),
   active_subcards: [b64url(sub2.publicKey)],
   user_type: "member", // deliberately non-matching, so only the first signer satisfies conditions
@@ -199,24 +199,24 @@ const masterDoc2 = {
 const subDoc2 = makeSubCardDoc(holder2.publicKey, holder2.secretKey, app2.publicKey, app2.secretKey, sub2.publicKey);
 const appCardDoc2 = makeCardDoc(app2.publicKey, appCertRoot.secretKey, app2.secretKey, press.secretKey, [b64url(appCertRoot.publicKey)]);
 
-const MASTER2_CID = "QmMaster2CID";
+const PRIMARY2_CID = "QmPrimary2CID";
 const SUB2_CID = "QmSub2CID";
 const APP2_CID = "QmApp2CID";
-const encMasterDoc2 = encryptForCard(holder2.publicKey, Buffer.from(JSON.stringify(masterDoc2), "utf-8"));
+const encPrimaryDoc2 = encryptForCard(holder2.publicKey, Buffer.from(JSON.stringify(primaryDoc2), "utf-8"));
 const encSubDoc2 = encryptForCard(sub2.publicKey, Buffer.from(JSON.stringify(subDoc2), "utf-8"));
 const encAppDoc2 = encryptForCard(app2.publicKey, Buffer.from(JSON.stringify(appCardDoc2), "utf-8"));
 
 const envelopeDataset = JSON.parse(JSON.stringify(providerDataset)); // deep clone
 Object.assign(envelopeDataset.card_entries, {
-  [holder2.address]: { log_head_cid: MASTER2_CID, policy_address: "0x" + "f".repeat(64), last_press_address: press.address, forward_to: null, exists: true },
+  [holder2.address]: { log_head_cid: PRIMARY2_CID, policy_address: "0x" + "f".repeat(64), last_press_address: press.address, forward_to: null, exists: true },
   [sub2.address]: { log_head_cid: SUB2_CID, policy_address: "0x" + "f".repeat(64), last_press_address: press.address, forward_to: null, exists: true },
   [app2.address]: { log_head_cid: APP2_CID, policy_address: "0x" + "f".repeat(64), last_press_address: press.address, forward_to: null, exists: true },
 });
 Object.assign(envelopeDataset.sub_card_entries, {
-  [sub2.address]: { master_card_address: holder2.address, registration_log_head: "0x", sub_card_doc_cid: SUB2_CID, active: true, registered_at: "2026-01-01T00:00:00Z", deregistered_at: null },
+  [sub2.address]: { primary_card_address: holder2.address, registration_log_head: "0x", sub_card_doc_cid: SUB2_CID, active: true, registered_at: "2026-01-01T00:00:00Z", deregistered_at: null },
 });
 Object.assign(envelopeDataset.ipfs, {
-  [MASTER2_CID]: b64url(encMasterDoc2),
+  [PRIMARY2_CID]: b64url(encPrimaryDoc2),
   [SUB2_CID]: b64url(encSubDoc2),
   [APP2_CID]: b64url(encAppDoc2),
 });
@@ -316,7 +316,7 @@ await buildCase("PMC-04", "no conditions supplied -> null, chain still returned"
   altParentDoc.policy_id = POLICY_CID;
   altParentDoc.user_type = "member"; // doesn't match the field_match condition
 
-  const altMasterDoc = {
+  const altPrimaryDoc = {
     ...makeCardDoc(holder.publicKey, parent.secretKey, holder.secretKey, press.secretKey, [b64url(parent.publicKey)]),
     active_subcards: [b64url(sub.publicKey)],
     policy_id: "QmAltPolicyCID", // different from POLICY_CID
@@ -324,18 +324,18 @@ await buildCase("PMC-04", "no conditions supplied -> null, chain still returned"
   };
 
   const alt_providerDataset = JSON.parse(JSON.stringify(providerDataset)); // deep clone
-  const ALTMASTER_CID = "QmAltMasterCID";
+  const ALTPRIMARY_CID = "QmAltPrimaryCID";
   const ALTPARENT_CID = "QmAltParentCID";
 
-  const encAltMasterDoc = encryptForCard(holder.publicKey, Buffer.from(JSON.stringify(altMasterDoc), "utf-8"));
+  const encAltPrimaryDoc = encryptForCard(holder.publicKey, Buffer.from(JSON.stringify(altPrimaryDoc), "utf-8"));
   const encAltParentDoc = encryptForCard(parent.publicKey, Buffer.from(JSON.stringify(altParentDoc), "utf-8"));
 
   Object.assign(alt_providerDataset.card_entries, {
-    [holder.address]: { log_head_cid: ALTMASTER_CID, policy_address: "0x" + "f".repeat(64), last_press_address: press.address, forward_to: null, exists: true },
+    [holder.address]: { log_head_cid: ALTPRIMARY_CID, policy_address: "0x" + "f".repeat(64), last_press_address: press.address, forward_to: null, exists: true },
     [parent.address]: { log_head_cid: ALTPARENT_CID, policy_address: "0x" + "f".repeat(64), last_press_address: press.address, forward_to: null, exists: true },
   });
   Object.assign(alt_providerDataset.ipfs, {
-    [ALTMASTER_CID]: b64url(encAltMasterDoc),
+    [ALTPRIMARY_CID]: b64url(encAltPrimaryDoc),
     [ALTPARENT_CID]: b64url(encAltParentDoc),
   });
 

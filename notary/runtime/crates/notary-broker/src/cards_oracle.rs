@@ -164,7 +164,7 @@ impl CardSource for Source<'_> {
         let bytes = self.io.borrow_mut().fetch(&format!("subcard:{address}"))?;
         let v: Value = serde_json::from_slice(&bytes).ok()?;
         Some(SubCardEntry {
-            master_card_address: v.get("master_card_address")?.as_str()?.into(),
+            primary_card_address: v.get("primary_card_address")?.as_str()?.into(),
             sub_card_doc_cid: v.get("sub_card_doc_cid")?.as_str()?.into(),
             active: v.get("active")?.as_bool()?,
         })
@@ -236,11 +236,11 @@ impl CardOracle for SnapshotOracle {
 
     fn source_card(&mut self, io: &mut dyn HostIo, input: &Value, notary: &Value, params: &Value, now_ms: i64) -> Result<SourceCard, &'static str> {
         match self.run_contributor(io, input, notary, params, now_ms) {
-            ContributorResult::Ok { root_key_hash, root_key, master_doc, .. } => {
-                let policy_id = master_doc.get("policy_id").and_then(Value::as_str).unwrap_or_default().to_string();
+            ContributorResult::Ok { root_key_hash, root_key, primary_doc, .. } => {
+                let policy_id = primary_doc.get("policy_id").and_then(Value::as_str).unwrap_or_default().to_string();
                 let address = input.get("contributor_card").and_then(Value::as_str).unwrap_or_default().to_string();
-                let pubkey = master_doc.get("recipient_pubkey").and_then(Value::as_str).map(notary_cards::support::b64_lenient).unwrap_or_default();
-                Ok(SourceCard { address, pubkey, root_key, root_key_hash, policy_id, fields: master_doc })
+                let pubkey = primary_doc.get("recipient_pubkey").and_then(Value::as_str).map(notary_cards::support::b64_lenient).unwrap_or_default();
+                Ok(SourceCard { address, pubkey, root_key, root_key_hash, policy_id, fields: primary_doc })
             }
             ContributorResult::Err { code, .. } => Err(code),
         }
@@ -337,19 +337,19 @@ impl CardOracle for SnapshotOracle {
         }
     }
 
-    fn recipient_targets(&mut self, io: &mut dyn HostIo, master_pubkey: &[u8]) -> Result<Vec<RecipientTarget>, &'static str> {
+    fn recipient_targets(&mut self, io: &mut dyn HostIo, primary_pubkey: &[u8]) -> Result<Vec<RecipientTarget>, &'static str> {
         use notary_cards::support::{address_of, b64_lenient, content_key, decrypt_card_head};
         let src = Source { cache: &self.cache, io: RefCell::new(io), evidence: BTreeMap::new(), snap: &self.snap };
         let roots = self.roots();
-        let address = address_of(master_pubkey);
+        let address = address_of(primary_pubkey);
         let entry = src.card(&address).ok_or("RECIPIENT_UNREADABLE")?;
-        let head = decrypt_card_head(&src, &entry.log_head_cid, &content_key(master_pubkey)).ok_or("RECIPIENT_UNREADABLE")?;
+        let head = decrypt_card_head(&src, &entry.log_head_cid, &content_key(primary_pubkey)).ok_or("RECIPIENT_UNREADABLE")?;
         let mut out = vec![];
         for key in head.get("active_subcards").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
             let sub_pk = b64_lenient(key);
-            // the sub-card must verify, and be this recipient's own (its holder signature is by the recipient's master key)
+            // the sub-card must verify, and be this recipient's own (its holder signature is by the recipient's primary key)
             let Ok(s2) = notary_cards::stages::stage2(&src, &sub_pk, &roots) else { continue };
-            if address_of(&s2.master_pubkey) != address {
+            if address_of(&s2.primary_pubkey) != address {
                 continue;
             }
             let Some(kem) = s2.sub_doc.get("kem_pubkey").and_then(Value::as_str).map(b64_lenient).filter(|k| k.len() == notary_messaging::KEM_PUBLIC_KEY_LEN) else { continue };
@@ -384,14 +384,14 @@ impl CardOracle for SnapshotOracle {
         }
         for s in msg.get("subcards").and_then(Value::as_array).into_iter().flatten() {
             let (Some(m), Some(sub), Some(cid), Some(active)) = (
-                s.get("master_card").and_then(Value::as_str),
+                s.get("primary_card").and_then(Value::as_str),
                 s.get("sub_card").and_then(Value::as_str),
                 s.get("sub_card_doc_cid").and_then(Value::as_str),
                 s.get("active").and_then(Value::as_bool),
             ) else {
                 continue;
             };
-            self.snap.subcards.insert(sub.into(), SubCardEntry { master_card_address: m.into(), sub_card_doc_cid: cid.into(), active });
+            self.snap.subcards.insert(sub.into(), SubCardEntry { primary_card_address: m.into(), sub_card_doc_cid: cid.into(), active });
             self.snap.subcard_policy.insert(sub.into(), policy.into());
         }
         for h in msg.get("heads").and_then(Value::as_array).into_iter().flatten() {
@@ -406,9 +406,9 @@ impl CardOracle for SnapshotOracle {
         self.snap.policy_state.get(policy).filter(|(head, _)| !head.is_empty()).cloned()
     }
 
-    fn contributor_from_snapshot(&self, master_card: &str, sub_card: &str, policies: &[String]) -> bool {
+    fn contributor_from_snapshot(&self, primary_card: &str, sub_card: &str, policies: &[String]) -> bool {
         let from = |m: &BTreeMap<String, String>, k: &str| m.get(k).is_some_and(|p| policies.contains(p));
-        from(&self.snap.card_policy, master_card) && from(&self.snap.subcard_policy, sub_card)
+        from(&self.snap.card_policy, primary_card) && from(&self.snap.subcard_policy, sub_card)
     }
 
     fn on_updates(&mut self, policy: &str, msg: &Value) {

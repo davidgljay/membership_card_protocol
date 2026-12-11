@@ -36,7 +36,7 @@ export function simChain(baseUrl: string) {
     },
   };
   const chain: ChainReader = {
-    // notary_host.md §8 shapes: `card_head:` → { head_cid, events }; `subcard:` → { master_card_address, sub_card_doc_cid, active }
+    // notary_host.md §8 shapes: `card_head:` → { head_cid, events }; `subcard:` → { primary_card_address, sub_card_doc_cid, active }
     async cardHead(address) { const c = (await get(`/registry/card/${address}`)) as Json | null; return c ? canonicalNotary({ events: c["events"], head_cid: c["head_cid"] }) : null; },
     pressAuth: (policy, press) => get(`/registry/press/${policy}/${press}`),
     protocolVersion: async () => { const r = (await get("/registry/protocol-version")) as Json | null; return r ? String(r["version"]) : null; },

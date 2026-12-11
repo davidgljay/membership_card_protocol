@@ -1,9 +1,9 @@
 /**
- * masterCardSignatureAuth (implementation-plan.md §Step 1.4, OQ-WS-1,
+ * primaryCardSignatureAuth (implementation-plan.md §Step 1.4, OQ-WS-1,
  * OQ-WS-6). Used for recovery re-registration, keyring rotation
  * challenge/response, and recovery cancellation — any flow where the
  * device may not yet have a session token and must prove control of the
- * master card key directly.
+ * primary card key directly.
  *
  * NOTE: @noble/post-quantum has no independent security audit at time of
  * writing (mirrors the note in press/src/functions/crypto.ts). Acceptable
@@ -19,17 +19,17 @@ function fromBase64Url(str: string): Uint8Array {
 
 /**
  * Verifies that `signatureB64` is a valid ML-DSA-44 signature over
- * `challenge` under `masterPubkeyB64` (base64url-encoded pubkey, as stored
- * in holder_accounts.master_pubkey).
+ * `challenge` under `primaryPubkeyB64` (base64url-encoded pubkey, as stored
+ * in holder_accounts.primary_pubkey).
  */
-export function verifyMasterCardSignature(
+export function verifyPrimaryCardSignature(
   challenge: Uint8Array,
   signatureB64: string,
-  masterPubkeyB64: string
+  primaryPubkeyB64: string
 ): boolean {
   try {
     const signature = fromBase64Url(signatureB64);
-    const publicKey = fromBase64Url(masterPubkeyB64);
+    const publicKey = fromBase64Url(primaryPubkeyB64);
     // @noble/post-quantum API: verify(sig, msg, publicKey)
     return ml_dsa44.verify(signature, challenge, publicKey);
   } catch {

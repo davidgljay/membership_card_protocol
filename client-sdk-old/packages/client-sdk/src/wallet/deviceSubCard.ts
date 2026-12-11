@@ -66,14 +66,14 @@ export interface RegisterDeviceSubCardOptions {
   /** `holder_primary_card` — the holder's card_hash. */
   cardHash: string;
   /** `holder_primary_card_pubkey`. */
-  masterPublicKey: Uint8Array;
+  primaryPublicKey: Uint8Array;
   /**
    * Used once, synchronously, to produce `holder_signature`. Caller retains
    * ownership of this value's lifecycle (accessed from the keyring,
    * cleared after use — `wallet_backup_and_recovery.md §Process 1` Step 8);
    * this function does not clear or retain it.
    */
-  masterSecretKey: Uint8Array;
+  primarySecretKey: Uint8Array;
   walletAppCard: WalletAppCardIdentity;
   registerSubCard: RegisterSubCardFn;
   /** Whitelist of message-type strings this sub-card may sign. Left to the caller — the device sub-card's routine-operation scope is a product decision, not something this step hardcodes. */
@@ -113,8 +113,8 @@ export async function registerDeviceSubCard(
   const {
     secureKeyProvider,
     cardHash,
-    masterPublicKey,
-    masterSecretKey,
+    primaryPublicKey,
+    primarySecretKey,
     walletAppCard,
     registerSubCard,
     capabilities,
@@ -129,7 +129,7 @@ export async function registerDeviceSubCard(
 
   const unsignedFields: SubCardDocumentFields = {
     holder_primary_card: cardHash,
-    holder_primary_card_pubkey: bytesToBase64Url(masterPublicKey),
+    holder_primary_card_pubkey: bytesToBase64Url(primaryPublicKey),
     app_card: walletAppCard.cardPointer,
     app_card_pubkey: bytesToBase64Url(walletAppCard.publicKey),
     capabilities,
@@ -144,9 +144,9 @@ export async function registerDeviceSubCard(
   const appSignature = await walletAppCard.sign(canonicalize(unsignedFields));
   const withAppSignature = { ...unsignedFields, app_signature: bytesToBase64Url(appSignature) };
 
-  // Step 8: holder_signature, via the master key accessed from the keyring
+  // Step 8: holder_signature, via the primary key accessed from the keyring
   // — no consent prompt (wallet self-signing exception).
-  const holderSignature = mlDsa44Sign(masterSecretKey, canonicalize(withAppSignature));
+  const holderSignature = mlDsa44Sign(primarySecretKey, canonicalize(withAppSignature));
   const document: SignedSubCardDocument = {
     ...withAppSignature,
     holder_signature: bytesToBase64Url(holderSignature),

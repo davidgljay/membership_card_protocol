@@ -39,7 +39,7 @@ import type {
  * reason to be bundled with the rest. `fetchKeyringBlob` is a thin,
  * single-purpose fetch. `recoverWallet` is the one large orchestrating
  * function, mirroring `setupWallet.ts`'s own structure and its "keep
- * `decryption_key`/master secret key function-scoped" invariant: it accepts
+ * `decryption_key`/primary secret key function-scoped" invariant: it accepts
  * an already-released `wrappedBlob`/`keyringId` (obtained by polling
  * `releaseRecoveryKey` beforehand — polling/backoff is the caller's
  * concern, not this module's) and performs unwrap → fetch → decrypt →
@@ -48,9 +48,9 @@ import type {
  * describes Steps 6–11 with no natural break point.
  *
  * The batch deregistration (`subCardDeregistration.ts`) is folded into this
- * same function, right after the master key is recovered and before
+ * same function, right after the primary key is recovered and before
  * re-registration, rather than exposed as a separately callable step: it
- * needs `masterSecretKey` (the only valid signer,
+ * needs `primarySecretKey` (the only valid signer,
  * `subcards.md §Authorization for Deregistration`), which — like
  * `decryptionKey` — never crosses this function's return boundary.
  */
@@ -111,31 +111,31 @@ interface CancelRecoveryResponseBody {
 /**
  * `POST /recovery/{recovery_id}/cancel` (`wallet_backup_and_recovery.md
  * §Process 2a/2b` Steps 4–5 / 3–4; `plans/wallet-service/implementation-
- * plan.md §Step 3.4`). The cancellation credential is the master card key
+ * plan.md §Step 3.4`). The cancellation credential is the primary card key
  * (OQ-WS-6, resolved — see `wallet-service/server/routes/recovery/
  * [recovery_id]/cancel.post.ts`'s doc): `challenge` is `recoveryId`'s own
  * UTF-8 bytes, base64url; `signature` is an ML-DSA-44 signature over those
  * bytes, verified server-side against the `cancellation_pubkey` registered
- * with the backup (`masterPublicKey`, per `backupRegistration.ts`'s doc).
+ * with the backup (`primaryPublicKey`, per `backupRegistration.ts`'s doc).
  *
- * Judgment call: `masterSecretKey` is taken as a direct parameter, the same
+ * Judgment call: `primarySecretKey` is taken as a direct parameter, the same
  * shape `deviceSubCard.ts`'s `registerDeviceSubCard` uses — the caller
  * (the legitimate holder, whose own device/passkey/session is still
  * intact; this is precisely the "attacker initiated recovery, holder still
  * has their device" threat model `wallet_backup_and_recovery.md`'s
  * Security notes describe) is responsible for however it reconstructs its
- * own master key to authorize this call. Building a general "unlock this
- * wallet's master key" primitive is out of this step's scope — no prior
+ * own primary key to authorize this call. Building a general "unlock this
+ * wallet's primary key" primitive is out of this step's scope — no prior
  * step has needed one, since routine signing uses the device sub-card key
- * (`deviceSubCard.ts`), never the master key.
+ * (`deviceSubCard.ts`), never the primary key.
  */
 export async function cancelRecovery(
   transport: ObliviousProtocolTransport,
   recoveryId: string,
-  masterSecretKey: Uint8Array
+  primarySecretKey: Uint8Array
 ): Promise<CancelRecoveryResult> {
   const challengeBytes = new TextEncoder().encode(recoveryId);
-  const signature = mlDsa44Sign(masterSecretKey, challengeBytes);
+  const signature = mlDsa44Sign(primarySecretKey, challengeBytes);
 
   const response = await requestJson<CancelRecoveryResponseBody>(
     transport,
@@ -249,7 +249,7 @@ export interface RecoverWalletOptions {
 
 export interface RecoverWalletResult {
   cardHash: string;
-  masterPublicKey: Uint8Array;
+  primaryPublicKey: Uint8Array;
   /** New `keyring_id`, minted by re-registration (Process 3 Step 10). */
   keyringId: string;
   /** WebAuthn credential ID for the new device-bound passkey created during re-registration. */
@@ -268,7 +268,7 @@ export interface RecoverWalletResult {
  * restoring the dual-factor encryption model with a fresh `decryption_key`
  * and `keyring_id`.
  *
- * `decryptionKey` and the recovered master secret key are local variables
+ * `decryptionKey` and the recovered primary secret key are local variables
  * scoped to this function's body only, for the same reason `setupWallet`
  * scopes them — see that function's doc comment.
  */
@@ -326,22 +326,22 @@ export async function recoverWallet(options: RecoverWalletOptions): Promise<Reco
   // whichever federation member `transport` is configured to reach. ---
   const encryptedKeyringBlob = await fetchKeyringBlob(transport, keyringId);
 
-  // --- Step 9 (both): decrypt. The full wallet — master key and any other
+  // --- Step 9 (both): decrypt. The full wallet — primary key and any other
   // keyring entries — is now accessible. ---
   const entries = decryptKeyring(encryptedKeyringBlob, decryptionKey);
-  const masterEntry = entries.find((entry) => entry.cardAddress === cardHash);
-  if (!masterEntry) {
+  const primaryEntry = entries.find((entry) => entry.cardAddress === cardHash);
+  if (!primaryEntry) {
     throw new Error(`recoverWallet: decrypted keyring has no entry for card_hash ${cardHash}.`);
   }
-  let masterSecretKey: Uint8Array | undefined = masterEntry.privateKey;
-  const masterPublicKey = mlDsa44GetPublicKey(masterSecretKey);
-  if (keccak256(masterPublicKey) !== cardHash) {
-    throw new Error('recoverWallet: recovered master key does not match the expected card_hash.');
+  let primarySecretKey: Uint8Array | undefined = primaryEntry.privateKey;
+  const primaryPublicKey = mlDsa44GetPublicKey(primarySecretKey);
+  if (keccak256(primaryPublicKey) !== cardHash) {
+    throw new Error('recoverWallet: recovered primary key does not match the expected card_hash.');
   }
 
   try {
     // --- Batch-deregister sub-cards active before the loss, signed by the
-    // freshly recovered master key — before re-registration, matching
+    // freshly recovered primary key — before re-registration, matching
     // `subcards.md`'s own ordering ("the holder should deregister all
     // existing sub-cards" as the first post-recovery action, ahead of "each
     // app should be prompted to re-request"). Skipped entirely if the
@@ -350,7 +350,7 @@ export async function recoverWallet(options: RecoverWalletOptions): Promise<Reco
     if (previouslyActiveSubCards && previouslyActiveSubCards.length > 0) {
       subCardDeregistrations = await deregisterSubCardsAfterRecovery(
         transport,
-        masterSecretKey,
+        primarySecretKey,
         previouslyActiveSubCards
       );
     }
@@ -362,7 +362,7 @@ export async function recoverWallet(options: RecoverWalletOptions): Promise<Reco
     // it must submit to obtain it). Unlike `setupWallet`, there is no `POST
     // /accounts/challenge` + `POST /accounts` pair here — the account
     // already exists; `keyring/challenge` + `PUT keyring`, authenticated by
-    // the recovered master key, is the entire re-registration mechanism:
+    // the recovered primary key, is the entire re-registration mechanism:
     // the provisional call mints a genuinely new `service_secret`
     // (`rotate_service_secret` defaults to `true`, appropriate here since
     // recovery should invalidate whatever secret the lost/compromised
@@ -388,7 +388,7 @@ export async function recoverWallet(options: RecoverWalletOptions): Promise<Reco
       `/accounts/${cardHash}/keyring/challenge`
     );
     const provisionalChallengeBytes = base64UrlToBytes(provisionalChallenge.challenge);
-    const provisionalSignature = mlDsa44Sign(masterSecretKey, provisionalChallengeBytes);
+    const provisionalSignature = mlDsa44Sign(primarySecretKey, provisionalChallengeBytes);
     const provisionalUpdate = await requestJson<KeyringUpdateResponseBody>(
       transport,
       'PUT',
@@ -410,7 +410,7 @@ export async function recoverWallet(options: RecoverWalletOptions): Promise<Reco
       `/accounts/${cardHash}/keyring/challenge`
     );
     const finalChallengeBytes = base64UrlToBytes(finalChallenge.challenge);
-    const finalSignature = mlDsa44Sign(masterSecretKey, finalChallengeBytes);
+    const finalSignature = mlDsa44Sign(primarySecretKey, finalChallengeBytes);
     const finalUpdate = await requestJson<KeyringUpdateResponseBody>(transport, 'PUT', `/accounts/${cardHash}/keyring`, {
       challenge: finalChallenge.challenge,
       signature: bytesToBase64Url(finalSignature),
@@ -436,8 +436,8 @@ export async function recoverWallet(options: RecoverWalletOptions): Promise<Reco
     const deviceSubCard = await registerDeviceSubCard({
       secureKeyProvider,
       cardHash,
-      masterPublicKey,
-      masterSecretKey,
+      primaryPublicKey,
+      primarySecretKey,
       walletAppCard,
       registerSubCard,
       cardVerifier,
@@ -447,7 +447,7 @@ export async function recoverWallet(options: RecoverWalletOptions): Promise<Reco
 
     return {
       cardHash,
-      masterPublicKey,
+      primaryPublicKey,
       keyringId: finalUpdate.keyring_id,
       passkeyCredentialId: newPasskeyRegistration.credentialId,
       subCardPublicKey: deviceSubCard.subCardPublicKey,
@@ -457,9 +457,9 @@ export async function recoverWallet(options: RecoverWalletOptions): Promise<Reco
       ...(subCardDeregistrations ? { subCardDeregistrations } : {}),
     };
   } finally {
-    if (masterSecretKey) {
-      masterSecretKey.fill(0);
+    if (primarySecretKey) {
+      primarySecretKey.fill(0);
     }
-    masterSecretKey = undefined;
+    primarySecretKey = undefined;
   }
 }

@@ -83,7 +83,7 @@ describe('press.md §5.4 — sub-card registration (login service rules)', () =>
   it('P-15: app card chain does not pass through PRESS_APP_CERTIFICATION_ROOT', async () => {
     expect(await codeOf(handleSubCardRegister(makeCtx({ chain: ['cc'.repeat(32)] }), subCardBody(OTHER, SERVICE, 'T2')))).toBe('P-15');
   });
-  it('P-26: login service card as app_card for another master', async () => {
+  it('P-26: login service card as app_card for another primary', async () => {
     expect(await codeOf(handleSubCardRegister(makeCtx({ chain: [LOGIN_ROOT, APP_ROOT] }), subCardBody(OTHER, SERVICE, 'T2')))).toBe('P-26');
   });
   it('P-27: S1 on a sub-card that is not a server card', async () => {

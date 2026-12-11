@@ -35,7 +35,7 @@ export interface RegistryContract {
     revoked_at: string | null;
   } | null>;
   getSubCardEntry(subCardAddress: string): Promise<{
-    master_card_address: string;
+    primary_card_address: string;
     registration_log_head: string;
     sub_card_doc_cid: string;
     active: boolean;

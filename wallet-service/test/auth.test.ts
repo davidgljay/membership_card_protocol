@@ -8,7 +8,7 @@ import {
   sessionTokenId,
   invalidateSessionsForCard,
 } from '../src/auth/session-token.js';
-import { verifyMasterCardSignature, generateChallenge } from '../src/auth/master-card-signature.js';
+import { verifyPrimaryCardSignature, generateChallenge } from '../src/auth/primary-card-signature.js';
 import { verifyPeerWalletSignature } from '../src/auth/peer-wallet-signature.js';
 import type { KvStore } from '../src/kv.js';
 
@@ -120,14 +120,14 @@ describe('sessionTokenAuth', () => {
   });
 });
 
-describe('masterCardSignatureAuth', () => {
+describe('primaryCardSignatureAuth', () => {
   it('accepts a valid ML-DSA-44 signature over the challenge', () => {
     const seed = crypto.getRandomValues(new Uint8Array(32));
     const keys = ml_dsa44.keygen(seed);
     const challenge = generateChallenge();
     const signature = ml_dsa44.sign(challenge, keys.secretKey);
 
-    const ok = verifyMasterCardSignature(
+    const ok = verifyPrimaryCardSignature(
       challenge,
       Buffer.from(signature).toString('base64url'),
       Buffer.from(keys.publicKey).toString('base64url')
@@ -143,7 +143,7 @@ describe('masterCardSignatureAuth', () => {
     const challenge = generateChallenge();
     const signature = ml_dsa44.sign(challenge, keysA.secretKey);
 
-    const ok = verifyMasterCardSignature(
+    const ok = verifyPrimaryCardSignature(
       challenge,
       Buffer.from(signature).toString('base64url'),
       Buffer.from(keysB.publicKey).toString('base64url')
@@ -158,7 +158,7 @@ describe('masterCardSignatureAuth', () => {
     const otherChallenge = generateChallenge();
     const signature = ml_dsa44.sign(challenge, keys.secretKey);
 
-    const ok = verifyMasterCardSignature(
+    const ok = verifyPrimaryCardSignature(
       otherChallenge,
       Buffer.from(signature).toString('base64url'),
       Buffer.from(keys.publicKey).toString('base64url')

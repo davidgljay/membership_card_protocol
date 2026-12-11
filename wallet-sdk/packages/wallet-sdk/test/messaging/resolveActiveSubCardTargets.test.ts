@@ -5,7 +5,7 @@ import type { CardDocument } from '@membership-card-protocol/app-sdk';
 
 describe('resolveActiveSubCardTargets', () => {
   it('returns empty array for card with no active_subcards field', () => {
-    const masterCard: CardDocument = {
+    const primaryCard: CardDocument = {
       policy_id: 'QmTest',
       issuer_card: '0x' + 'a'.repeat(64),
       press_card: '0x' + 'b'.repeat(64),
@@ -18,12 +18,12 @@ describe('resolveActiveSubCardTargets', () => {
       holder_signature: 'test',
     };
 
-    const result = resolveActiveSubCardTargets(masterCard);
+    const result = resolveActiveSubCardTargets(primaryCard);
     expect(result).toEqual([]);
   });
 
   it('returns empty array for card with empty active_subcards', () => {
-    const masterCard: CardDocument = {
+    const primaryCard: CardDocument = {
       policy_id: 'QmTest',
       issuer_card: '0x' + 'a'.repeat(64),
       press_card: '0x' + 'b'.repeat(64),
@@ -37,7 +37,7 @@ describe('resolveActiveSubCardTargets', () => {
       holder_signature: 'test',
     };
 
-    const result = resolveActiveSubCardTargets(masterCard);
+    const result = resolveActiveSubCardTargets(primaryCard);
     expect(result).toEqual([]);
   });
 
@@ -46,7 +46,7 @@ describe('resolveActiveSubCardTargets', () => {
     const pubkeyB64 = Buffer.from(pubkeyBytes).toString('base64url');
     const expectedAddress = keccak256(pubkeyBytes);
 
-    const masterCard: CardDocument = {
+    const primaryCard: CardDocument = {
       policy_id: 'QmTest',
       issuer_card: '0x' + 'a'.repeat(64),
       press_card: '0x' + 'b'.repeat(64),
@@ -60,7 +60,7 @@ describe('resolveActiveSubCardTargets', () => {
       holder_signature: 'test',
     };
 
-    const result = resolveActiveSubCardTargets(masterCard);
+    const result = resolveActiveSubCardTargets(primaryCard);
     expect(result).toHaveLength(1);
     expect(result[0]!.pubkey).toBe(pubkeyB64);
     expect(result[0]!.address).toBe(expectedAddress);
@@ -72,7 +72,7 @@ describe('resolveActiveSubCardTargets', () => {
     const pubkey1B64 = Buffer.from(pubkey1).toString('base64url');
     const pubkey2B64 = Buffer.from(pubkey2).toString('base64url');
 
-    const masterCard: CardDocument = {
+    const primaryCard: CardDocument = {
       policy_id: 'QmTest',
       issuer_card: '0x' + 'a'.repeat(64),
       press_card: '0x' + 'b'.repeat(64),
@@ -86,7 +86,7 @@ describe('resolveActiveSubCardTargets', () => {
       holder_signature: 'test',
     };
 
-    const result = resolveActiveSubCardTargets(masterCard);
+    const result = resolveActiveSubCardTargets(primaryCard);
     expect(result).toHaveLength(2);
     expect(result[0]!.pubkey).toBe(pubkey1B64);
     expect(result[1]!.pubkey).toBe(pubkey2B64);
@@ -98,7 +98,7 @@ describe('resolveActiveSubCardTargets', () => {
     const validPubkey = new Uint8Array(56).fill(1);
     const validB64 = Buffer.from(validPubkey).toString('base64url');
 
-    const masterCard: CardDocument = {
+    const primaryCard: CardDocument = {
       policy_id: 'QmTest',
       issuer_card: '0x' + 'a'.repeat(64),
       press_card: '0x' + 'b'.repeat(64),
@@ -112,7 +112,7 @@ describe('resolveActiveSubCardTargets', () => {
       holder_signature: 'test',
     };
 
-    const result = resolveActiveSubCardTargets(masterCard);
+    const result = resolveActiveSubCardTargets(primaryCard);
     // Should successfully decode both valid entries
     expect(result).toHaveLength(2);
     expect(result[0]!.pubkey).toBe(validB64);
@@ -120,7 +120,7 @@ describe('resolveActiveSubCardTargets', () => {
   });
 
   it('treats non-array active_subcards as no sub-cards', () => {
-    const masterCard = {
+    const primaryCard = {
       policy_id: 'QmTest',
       issuer_card: '0x' + 'a'.repeat(64),
       press_card: '0x' + 'b'.repeat(64),
@@ -134,7 +134,7 @@ describe('resolveActiveSubCardTargets', () => {
       holder_signature: 'test',
     } as unknown as CardDocument;
 
-    const result = resolveActiveSubCardTargets(masterCard);
+    const result = resolveActiveSubCardTargets(primaryCard);
     expect(result).toEqual([]);
   });
 
@@ -142,7 +142,7 @@ describe('resolveActiveSubCardTargets', () => {
     const pubkeyBytes = new Uint8Array(56).fill(255);
     const pubkeyB64 = Buffer.from(pubkeyBytes).toString('base64url');
 
-    const masterCard: CardDocument = {
+    const primaryCard: CardDocument = {
       policy_id: 'QmTest',
       issuer_card: '0x' + 'a'.repeat(64),
       press_card: '0x' + 'b'.repeat(64),
@@ -156,7 +156,7 @@ describe('resolveActiveSubCardTargets', () => {
       holder_signature: 'test',
     };
 
-    const result = resolveActiveSubCardTargets(masterCard);
+    const result = resolveActiveSubCardTargets(primaryCard);
     expect(result[0]!.address).toMatch(/^[0-9a-f]{64}$/);
   });
 });

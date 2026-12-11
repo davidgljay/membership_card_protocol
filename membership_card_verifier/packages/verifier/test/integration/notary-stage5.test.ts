@@ -12,22 +12,22 @@ import type { RpcProvider, IpfsProvider, SignedMessageEnvelope, VerifierConfig }
 
 const b64 = (k: Uint8Array) => Buffer.from(k).toString("base64url");
 
-function world(masterExtra: Record<string, unknown>, notary?: VerifierConfig["notary"]) {
+function world(primaryExtra: Record<string, unknown>, notary?: VerifierConfig["notary"]) {
   const root = generateKeypair(), holder = generateKeypair(), sub = generateKeypair(), app = generateKeypair(), appRoot = generateKeypair(), press = generateKeypair();
-  const POLICY = "QmPolicy", MASTER = "QmMaster", SUB = "QmSub", APP = "QmApp";
-  const masterDoc = makeCardDoc(holder.publicKey, root.secretKey, holder.secretKey, press.secretKey, [b64(root.publicKey)], masterExtra);
-  masterDoc.policy_id = POLICY;
-  masterDoc.active_subcards = [b64(sub.publicKey)];
+  const POLICY = "QmPolicy", PRIMARY = "QmPrimary", SUB = "QmSub", APP = "QmApp";
+  const primaryDoc = makeCardDoc(holder.publicKey, root.secretKey, holder.secretKey, press.secretKey, [b64(root.publicKey)], primaryExtra);
+  primaryDoc.policy_id = POLICY;
+  primaryDoc.active_subcards = [b64(sub.publicKey)];
   const subDoc = makeSubCardDoc(holder.publicKey, holder.secretKey, app.publicKey, app.secretKey, sub.publicKey);
   const appDoc = makeCardDoc(app.publicKey, appRoot.secretKey, app.secretKey, press.secretKey, [b64(appRoot.publicKey)]);
   const enc = (k: Uint8Array, d: unknown) => encryptForCard(k, new TextEncoder().encode(JSON.stringify(d)));
-  const docs: Record<string, Uint8Array> = { [SUB]: enc(sub.publicKey, subDoc), [MASTER]: enc(holder.publicKey, masterDoc), [APP]: enc(app.publicKey, appDoc), [POLICY]: new TextEncoder().encode(JSON.stringify({ field_definitions: {} })) };
+  const docs: Record<string, Uint8Array> = { [SUB]: enc(sub.publicKey, subDoc), [PRIMARY]: enc(holder.publicKey, primaryDoc), [APP]: enc(app.publicKey, appDoc), [POLICY]: new TextEncoder().encode(JSON.stringify({ field_definitions: {} })) };
   const entry = (cid: string) => ({ log_head_cid: cid, policy_address: "0x" + "f".repeat(64), last_press_address: press.address, forward_to: null, exists: true });
   const rpc: RpcProvider = {
-    getCardEntry: vi.fn().mockImplementation(async (a: string) => (a === sub.address ? entry(SUB) : a === holder.address ? entry(MASTER) : a === app.address ? entry(APP) : null)),
+    getCardEntry: vi.fn().mockImplementation(async (a: string) => (a === sub.address ? entry(SUB) : a === holder.address ? entry(PRIMARY) : a === app.address ? entry(APP) : null)),
     isPolicyAuthorizer: vi.fn().mockImplementation(async (a: string) => a === root.address),
     getPressAuthorization: vi.fn().mockResolvedValue({ press_public_key: Buffer.from(press.publicKey).toString("hex"), mldsa44_key_hash: "0x", active: true, authorized_at: "2026-01-01T00:00:00Z", revoked_at: null }),
-    getSubCardEntry: vi.fn().mockImplementation(async (a: string) => (a === sub.address ? { master_card_address: holder.address, registration_log_head: "0x", sub_card_doc_cid: SUB, active: true, registered_at: "2026-01-01T00:00:00Z", deregistered_at: null } : null)),
+    getSubCardEntry: vi.fn().mockImplementation(async (a: string) => (a === sub.address ? { primary_card_address: holder.address, registration_log_head: "0x", sub_card_doc_cid: SUB, active: true, registered_at: "2026-01-01T00:00:00Z", deregistered_at: null } : null)),
     getCardEventLog: vi.fn().mockResolvedValue([]),
     getEasAnnotations: vi.fn().mockResolvedValue([]),
   };

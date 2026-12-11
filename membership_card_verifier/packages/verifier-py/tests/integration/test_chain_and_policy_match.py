@@ -6,7 +6,7 @@ Mirrors the TS test file chain-and-policy-match.test.ts, testing:
 - partial chain on failure
 - envelope-level OR aggregation across signers
 - plain-string and regex field_match
-- master-vs-signer address correctness
+- primary-vs-signer address correctness
 """
 
 import asyncio
@@ -91,12 +91,12 @@ class TestReturnChain:
         """Chain should be absent from result when return_chain is False/None."""
         # Create minimal verifier
         rpc = make_mock_rpc(
-            {"0xmaster": "QmMaster"},
+            {"0xprimary": "QmPrimary"},
             ["0xroot"],
         )
         ipfs = make_mock_ipfs(
             {
-                "QmMaster": {
+                "QmPrimary": {
                     "policy_id": "QmPolicy",
                     "ancestry_pubkeys": ["Ly9yb290X3B1YmtleQ"],  # base64url encoded
                 }
@@ -304,44 +304,44 @@ class TestPolicyMatch:
         assert result == PolicyMatchResult(matched=False, reason="field_mismatch")
 
 
-class TestMasterVsSignerAddress:
-    """Tests specifically for the master-vs-signer address bug fix.
+class TestPrimaryVsSignerAddress:
+    """Tests specifically for the primary-vs-signer address bug fix.
 
     The bug was that Stage 3 chain walk started from signer_card (the sub-card)
-    but used master_card_doc, causing a mismatch where chain[0].card_address
+    but used primary_card_doc, causing a mismatch where chain[0].card_address
     didn't correspond to chain[0].card_content's actual owner.
 
-    The fix: start from master's own address derived from its pubkey.
+    The fix: start from primary's own address derived from its pubkey.
     """
 
     def test_chain_first_link_has_correct_address(self):
-        """chain[0].card_address should be master's address, not signer's."""
+        """chain[0].card_address should be primary's address, not signer's."""
         from membership_card_verifier.crypto import keccak256
 
         # Simulate Stage 3 behavior
-        master_pubkey_bytes = b"master_public_key_bytes"
-        master_address = keccak256(master_pubkey_bytes)
+        primary_pubkey_bytes = b"primary_public_key_bytes"
+        primary_address = keccak256(primary_pubkey_bytes)
         signer_pubkey_bytes = b"sub_card_pubkey"
         signer_address = keccak256(signer_pubkey_bytes)
 
-        # The chain should start with master's address, not signer's
-        assert master_address != signer_address
+        # The chain should start with primary's address, not signer's
+        assert primary_address != signer_address
 
         # If we were using the old (buggy) code, chain[0].card_address would be signer_address
-        # but card_content would be from master's document.
-        # The fix ensures chain[0].card_address == master_address
+        # but card_content would be from primary's document.
+        # The fix ensures chain[0].card_address == primary_address
 
         # This test verifies the addresses are distinct and would catch
         # the bug if we accidentally use signer_address as the start.
         from membership_card_verifier.types import ChainLink
 
-        master_doc = {"policy_id": "QmPolicy", "issued_at": "2026-01-01"}
+        primary_doc = {"policy_id": "QmPolicy", "issued_at": "2026-01-01"}
         correct_link = ChainLink(
-            card_address=master_address,
+            card_address=primary_address,
             public_key="encoded_pubkey",
-            card_content=master_doc,
+            card_content=primary_doc,
         )
 
         # This is what the fix produces: address matches the document's owner
-        assert correct_link.card_address == master_address
-        assert correct_link.card_content == master_doc
+        assert correct_link.card_address == primary_address
+        assert correct_link.card_content == primary_doc

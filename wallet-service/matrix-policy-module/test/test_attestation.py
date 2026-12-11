@@ -2,7 +2,7 @@
 plus full join-attestation verification against a real-crypto fixture built
 the same way test_chain_context.py's is (same helpers, same chain shape —
 verify_envelope's Stage 2 expects the signer to be a sub-card, per
-messaging_protocol.md, so a single-hop "master card signs directly" fixture
+messaging_protocol.md, so a single-hop "primary card signs directly" fixture
 doesn't work here). Built locally rather than reusing that module's fixture
 directly, since this one needs matrix_user_id/card_hash/server_name to be
 correct *before* signing — verify_join_attestation checks those fields
@@ -72,10 +72,10 @@ def test_derive_matrix_user_id_shape() -> None:
 
 # ---- full verify_join_attestation flow ----
 #
-# root (trusted) <- holder (master, holds the card the attestation is about)
+# root (trusted) <- holder (primary, holds the card the attestation is about)
 # <- sub (the actual signer) <- app — the same minimal shape
 # test_chain_context.py's fixture uses, since verify_envelope's Stage 2
-# requires the signer to resolve as a sub-card, not a bare master card.
+# requires the signer to resolve as a sub-card, not a bare primary card.
 
 
 def _build_attestation_fixture(
@@ -94,7 +94,7 @@ def _build_attestation_fixture(
     holder_doc["policy_id"] = "QmRoomPolicy"
     holder_doc["status"] = "active"
     holder_doc["active_subcards"] = [b64url(sub.public_key)]
-    MASTER_CID = "QmMaster"
+    PRIMARY_CID = "QmPrimary"
 
     sub_doc = make_sub_card_doc(
         holder.public_key, holder.secret_key, app.public_key, app.secret_key, sub.public_key
@@ -107,7 +107,7 @@ def _build_attestation_fixture(
     APP_CID = "QmApp"
 
     enc_sub_doc = encrypt_for_card(sub.public_key, json.dumps(sub_doc).encode("utf-8"))
-    enc_master_doc = encrypt_for_card(holder.public_key, json.dumps(holder_doc).encode("utf-8"))
+    enc_primary_doc = encrypt_for_card(holder.public_key, json.dumps(holder_doc).encode("utf-8"))
     enc_app_doc = encrypt_for_card(app.public_key, json.dumps(app_card_doc).encode("utf-8"))
 
     # card_hash for a join attestation is the *signer's* card (the sub-card) —
@@ -142,7 +142,7 @@ def _build_attestation_fixture(
     async def get_card_entry(addr: str):
         return {
             sub.address: make_card_entry(SUB_CID),
-            holder.address: make_card_entry(MASTER_CID),
+            holder.address: make_card_entry(PRIMARY_CID),
             app.address: make_card_entry(APP_CID),
         }.get(addr)
 
@@ -160,7 +160,7 @@ def _build_attestation_fixture(
         get_press_authorization=press_entry,
         get_sub_card_entry=get_sub_card_entry,
     )
-    ipfs = mock_ipfs({SUB_CID: enc_sub_doc, MASTER_CID: enc_master_doc, APP_CID: enc_app_doc})
+    ipfs = mock_ipfs({SUB_CID: enc_sub_doc, PRIMARY_CID: enc_primary_doc, APP_CID: enc_app_doc})
 
     verifier = CardVerifier(
         VerifierConfig(
@@ -175,11 +175,11 @@ def _build_attestation_fixture(
     return envelope, verifier, card_hash, resolved_matrix_user_id
 
 
-def _sub_card_entry(master_address: str, sub_cid: str):
+def _sub_card_entry(primary_address: str, sub_cid: str):
     from membership_card_verifier.types import SubCardEntry
 
     return SubCardEntry(
-        master_card_address=master_address,
+        primary_card_address=primary_address,
         registration_log_head="0x",
         sub_card_doc_cid=sub_cid,
         active=True,

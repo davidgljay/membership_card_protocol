@@ -90,12 +90,12 @@
     "b5_login_service_scope"
    ]
   },
-  "B5.master_exists": {
+  "B5.primary_exists": {
    "accept": [
     "ok"
    ],
    "reject": [
-    "b5_master_card_missing"
+    "b5_primary_card_missing"
    ]
   },
   "B5.recipient_binding": {
@@ -115,12 +115,12 @@
     "b5_signer_not_a_subcard"
    ]
   },
-  "B5.registration_master": {
+  "B5.registration_primary": {
    "accept": [
     "ok"
    ],
    "reject": [
-    "b5_registration_other_master"
+    "b5_registration_other_primary"
    ]
   },
   "B5.valid_until": {
@@ -170,7 +170,7 @@
     "b7_not_yet_expired"
    ],
    "reject": [
-    "b7_master_expired"
+    "b7_primary_expired"
    ]
   },
   "B7.history": {
@@ -189,7 +189,7 @@
     "b7_field_update_not_revoked"
    ],
    "reject": [
-    "b7_master_revoked_8xx",
+    "b7_primary_revoked_8xx",
     "b7_ancestor_revoked_9xx"
    ]
   },

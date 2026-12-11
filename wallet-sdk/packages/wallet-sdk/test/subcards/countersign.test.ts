@@ -115,7 +115,7 @@ describe('countersignSubCardRequest', () => {
     const outcome = await countersignSubCardRequest({
       consentData: consent,
       decision: { approved: true, approvedCapabilities: ['auth_response'] },
-      masterSecretKey: holder.secretKey,
+      primarySecretKey: holder.secretKey,
       registerSubCard,
     });
 
@@ -138,7 +138,7 @@ describe('countersignSubCardRequest', () => {
     const outcome = await countersignSubCardRequest({
       consentData: consent,
       decision: { approved: true, approvedCapabilities: consent.grantableCapabilities }, // narrower than requested
-      masterSecretKey: holder.secretKey,
+      primarySecretKey: holder.secretKey,
       registerSubCard,
     });
 
@@ -155,7 +155,7 @@ describe('countersignSubCardRequest', () => {
     const outcome = await countersignSubCardRequest({
       consentData: consent,
       decision: { approved: false, approvedCapabilities: [] },
-      masterSecretKey: holder.secretKey,
+      primarySecretKey: holder.secretKey,
       registerSubCard,
     });
 
@@ -169,7 +169,7 @@ describe('self-signing exception (device sub-card collapse)', () => {
   it("registers the wallet's own device sub-card by going through the ordinary request/validate/consent/countersign pipeline, self-authorized", async () => {
     const secureKeyProvider = makeFakeSecureKeyProvider();
     const walletAppCard = makeFakeAppCard(); // stands in for the wallet's own app card
-    const master = mlDsa44GenerateKeypair();
+    const primary = mlDsa44GenerateKeypair();
     const registerSubCard = vi.fn(async (_doc: SignedSubCardDocument) => ({ registered: true }));
 
     const walletAppCardAddress = keccak256(walletAppCard.publicKey);
@@ -183,9 +183,9 @@ describe('self-signing exception (device sub-card collapse)', () => {
 
     const result = await registerDeviceSubCard({
       secureKeyProvider,
-      cardHash: keccak256(master.publicKey),
-      masterPublicKey: master.publicKey,
-      masterSecretKey: master.secretKey,
+      cardHash: keccak256(primary.publicKey),
+      primaryPublicKey: primary.publicKey,
+      primarySecretKey: primary.secretKey,
       walletAppCard,
       registerSubCard,
       cardVerifier,
@@ -204,6 +204,6 @@ describe('self-signing exception (device sub-card collapse)', () => {
       mlDsa44Verify(walletAppCard.publicKey, canonicalize(withoutSignatures), base64UrlToBytes(app_signature))
     ).toBe(true);
     const withAppSig = { ...withoutSignatures, app_signature };
-    expect(mlDsa44Verify(master.publicKey, canonicalize(withAppSig), base64UrlToBytes(holder_signature))).toBe(true);
+    expect(mlDsa44Verify(primary.publicKey, canonicalize(withAppSig), base64UrlToBytes(holder_signature))).toBe(true);
   });
 });

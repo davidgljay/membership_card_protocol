@@ -152,7 +152,7 @@ impl CardOracle for Oracle {
         if s.revoked.contains(card) {
             return Err("INPUT_CARD_REVOKED");
         }
-        // the master card is the one the input names (a rotated key's card has its own pointer)
+        // the primary card is the one the input names (a rotated key's card has its own pointer)
         s.sources.get(card).cloned().map(|mut c| {
             c.address = card.to_string();
             c

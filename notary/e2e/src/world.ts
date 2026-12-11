@@ -54,7 +54,7 @@ export function encrypt(forPub: Uint8Array, obj: unknown, nonceSeed: string, can
 export interface ChainWrites {
   pin(bytes: Uint8Array): Promise<string>;
   registerCard(c: { address: string; policy: string; press: string; head_cid: string }): Promise<unknown>;
-  registerSub(s: { master_card: string; sub_card: string; sub_card_doc_cid: string; active: boolean }): Promise<unknown>;
+  registerSub(s: { primary_card: string; sub_card: string; sub_card_doc_cid: string; active: boolean }): Promise<unknown>;
   /** Records which card is a policy's own card (the registry's `RegisterPolicy`), so a snapshot can name the policy's head. */
   registerPolicy(policy_id: string, address: string): Promise<unknown>;
 }
@@ -245,7 +245,7 @@ export async function registerWorld(c: ChainWrites, nContributors: number) {
       holder_primary_card_pubkey: m.b64, issued_at: ISSUED_AT, kem_pubkey: b64uEncode(kemKeypair(i).publicKey), recipient_pubkey: s.b64, valid_until: "2099-01-01T00:00:00.000Z" };
     const withApp = { ...unsigned, app_signature: signBytes(K.app, canonicalize(unsigned)) };
     const sub = { ...withApp, holder_signature: signBytes(m, canonicalize(withApp)) };
-    await c.registerSub({ master_card: m.addr, sub_card: s.addr, sub_card_doc_cid: await c.pin(canonicalNotary(sub)), active: true });
+    await c.registerSub({ primary_card: m.addr, sub_card: s.addr, sub_card_doc_cid: await c.pin(canonicalNotary(sub)), active: true });
   }
   return { policyGenesisCid };
 }

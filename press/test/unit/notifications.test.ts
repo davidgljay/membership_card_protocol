@@ -19,9 +19,9 @@ function addressOf(pubkeyB64: string): string {
 
 describe('content builders', () => {
   it('buildSubcardSiblingAddedContent matches messaging_protocol.md §9 shape', () => {
-    const content = buildSubcardSiblingAddedContent('master-ptr', 'new-pk', 'bafycid', '2026-01-01T00:00:00Z');
+    const content = buildSubcardSiblingAddedContent('primary-ptr', 'new-pk', 'bafycid', '2026-01-01T00:00:00Z');
     expect(content).toEqual({
-      master_card: 'master-ptr',
+      primary_card: 'primary-ptr',
       new_pubkey: 'new-pk',
       log_entry_cid: 'bafycid',
       timestamp: '2026-01-01T00:00:00Z',
@@ -29,9 +29,9 @@ describe('content builders', () => {
   });
 
   it('buildSubcardSiblingRemovedContent matches messaging_protocol.md §10 shape', () => {
-    const content = buildSubcardSiblingRemovedContent('master-ptr', 'removed-pk', 'bafycid', '2026-01-01T00:00:00Z');
+    const content = buildSubcardSiblingRemovedContent('primary-ptr', 'removed-pk', 'bafycid', '2026-01-01T00:00:00Z');
     expect(content).toEqual({
-      master_card: 'master-ptr',
+      primary_card: 'primary-ptr',
       removed_pubkey: 'removed-pk',
       log_entry_cid: 'bafycid',
       timestamp: '2026-01-01T00:00:00Z',
@@ -39,9 +39,9 @@ describe('content builders', () => {
   });
 
   it('buildSubcardSiblingRotatedContent matches messaging_protocol.md §11 shape', () => {
-    const content = buildSubcardSiblingRotatedContent('master-ptr', 'old-pk', 'new-pk', 'bafycid', '2026-01-01T00:00:00Z');
+    const content = buildSubcardSiblingRotatedContent('primary-ptr', 'old-pk', 'new-pk', 'bafycid', '2026-01-01T00:00:00Z');
     expect(content).toEqual({
-      master_card: 'master-ptr',
+      primary_card: 'primary-ptr',
       old_pubkey: 'old-pk',
       new_pubkey: 'new-pk',
       log_entry_cid: 'bafycid',
@@ -107,7 +107,7 @@ describe('notifySubcardSiblings', () => {
       return { ok: true, status: 200 } as Response;
     }) as unknown as typeof fetch;
 
-    const content = buildSubcardSiblingAddedContent('master', 'new-pk', 'cid', 'ts');
+    const content = buildSubcardSiblingAddedContent('primary', 'new-pk', 'cid', 'ts');
     const result = await notifySubcardSiblings('subcard_sibling_added', [pkA, pkB], content);
 
     expect(result.failed).toEqual([]);
@@ -127,7 +127,7 @@ describe('notifySubcardSiblings', () => {
       return { ok: true, status: 200 } as Response;
     }) as unknown as typeof fetch;
 
-    const content = buildSubcardSiblingRemovedContent('master', 'removed-pk', 'cid', 'ts');
+    const content = buildSubcardSiblingRemovedContent('primary', 'removed-pk', 'cid', 'ts');
     const result = await notifySubcardSiblings('subcard_sibling_removed', [pkA, pkB], content);
 
     expect(result.failed).toEqual([addressOf(pkA)]);
@@ -139,7 +139,7 @@ describe('notifySubcardSiblings', () => {
       throw new Error('network unreachable');
     }) as unknown as typeof fetch;
 
-    const content = buildSubcardSiblingRotatedContent('master', 'old-pk', 'new-pk', 'cid', 'ts');
+    const content = buildSubcardSiblingRotatedContent('primary', 'old-pk', 'new-pk', 'cid', 'ts');
     const result = await expect(
       notifySubcardSiblings('subcard_sibling_rotated', [pkA], content)
     ).resolves.toBeDefined();
@@ -148,7 +148,7 @@ describe('notifySubcardSiblings', () => {
 
   it('returns empty results for an empty recipient list (no-op)', async () => {
     global.fetch = vi.fn() as unknown as typeof fetch;
-    const content = buildSubcardSiblingAddedContent('master', 'new-pk', 'cid', 'ts');
+    const content = buildSubcardSiblingAddedContent('primary', 'new-pk', 'cid', 'ts');
     const result = await notifySubcardSiblings('subcard_sibling_added', [], content);
     expect(result).toEqual({ notified: [], failed: [] });
     expect(global.fetch).not.toHaveBeenCalled();

@@ -1,6 +1,6 @@
 """Full end-to-end integration test.
 
-Scenario: a sub-card signs an envelope. The sub-card's master card has one ancestor
+Scenario: a sub-card signs an envelope. The sub-card's primary card has one ancestor
 which is a trusted root. No revocations. Policy has no required fields. Press is authorized.
 
 All crypto is real (no mocking of crypto primitives). Only RPC and IPFS are mocked.
@@ -17,10 +17,10 @@ from tests.integration._helpers import b64url, mock_ipfs, mock_rpc
 
 
 async def test_verifies_a_sub_card_signed_envelope_end_to_end():
-    # Build the trust chain: root <- parent <- master <- sub-card
+    # Build the trust chain: root <- parent <- primary <- sub-card
     root = generate_keypair()  # trusted root (in PolicyAuthorizerKeys)
     parent = generate_keypair()  # parent card
-    holder = generate_keypair()  # master card holder (primary card)
+    holder = generate_keypair()  # primary card holder (primary card)
     sub = generate_keypair()  # sub-card (the signer)
     app = generate_keypair()  # app that requested the sub-card
     app_cert_root = generate_keypair()  # app-certification policy root
@@ -40,16 +40,16 @@ async def test_verifies_a_sub_card_signed_envelope_end_to_end():
     parent_doc["policy_id"] = POLICY_CID
     PARENT_CID = "QmParent"
 
-    master_doc = make_card_doc(
+    primary_doc = make_card_doc(
         holder.public_key,
         parent.secret_key,
         holder.secret_key,
         press.secret_key,
         [b64url(parent.public_key)],
     )
-    master_doc["policy_id"] = POLICY_CID
-    master_doc["active_subcards"] = [b64url(sub.public_key)]
-    MASTER_CID = "QmMaster"
+    primary_doc["policy_id"] = POLICY_CID
+    primary_doc["active_subcards"] = [b64url(sub.public_key)]
+    PRIMARY_CID = "QmPrimary"
 
     sub_doc = make_sub_card_doc(
         holder.public_key, holder.secret_key, app.public_key, app.secret_key, sub.public_key
@@ -66,7 +66,7 @@ async def test_verifies_a_sub_card_signed_envelope_end_to_end():
     APP_CID = "QmApp"
 
     enc_sub_doc = encrypt_for_card(sub.public_key, json.dumps(sub_doc).encode("utf-8"))
-    enc_master_doc = encrypt_for_card(holder.public_key, json.dumps(master_doc).encode("utf-8"))
+    enc_primary_doc = encrypt_for_card(holder.public_key, json.dumps(primary_doc).encode("utf-8"))
     enc_parent_doc = encrypt_for_card(parent.public_key, json.dumps(parent_doc).encode("utf-8"))
     enc_app_doc = encrypt_for_card(app.public_key, json.dumps(app_card_doc).encode("utf-8"))
 
@@ -83,7 +83,7 @@ async def test_verifies_a_sub_card_signed_envelope_end_to_end():
     }
 
     sub_card_entry = SubCardEntry(
-        master_card_address=holder.address,
+        primary_card_address=holder.address,
         registration_log_head="0x",
         sub_card_doc_cid=SUB_CID,
         active=True,
@@ -112,7 +112,7 @@ async def test_verifies_a_sub_card_signed_envelope_end_to_end():
         if addr == sub.address:
             return make_card_entry(SUB_CID)
         if addr == holder.address:
-            return make_card_entry(MASTER_CID)
+            return make_card_entry(PRIMARY_CID)
         if addr == parent.address:
             return make_card_entry(PARENT_CID)
         if addr == app.address:
@@ -134,7 +134,7 @@ async def test_verifies_a_sub_card_signed_envelope_end_to_end():
     ipfs = mock_ipfs(
         {
             SUB_CID: enc_sub_doc,
-            MASTER_CID: enc_master_doc,
+            PRIMARY_CID: enc_primary_doc,
             PARENT_CID: enc_parent_doc,
             APP_CID: enc_app_doc,
             POLICY_CID: policy_bytes,
@@ -184,16 +184,16 @@ async def test_rejects_sub_card_whose_app_card_does_not_chain_to_app_certificati
     policy_bytes = json.dumps(policy_doc).encode("utf-8")
     POLICY_CID = "QmPolicy"
 
-    master_doc = make_card_doc(
+    primary_doc = make_card_doc(
         holder.public_key,
         root.secret_key,
         holder.secret_key,
         press.secret_key,
         [b64url(root.public_key)],
     )
-    master_doc["policy_id"] = POLICY_CID
-    master_doc["active_subcards"] = [b64url(sub.public_key)]
-    MASTER_CID = "QmMaster"
+    primary_doc["policy_id"] = POLICY_CID
+    primary_doc["active_subcards"] = [b64url(sub.public_key)]
+    PRIMARY_CID = "QmPrimary"
 
     sub_doc = make_sub_card_doc(
         holder.public_key, holder.secret_key, app.public_key, app.secret_key, sub.public_key
@@ -207,7 +207,7 @@ async def test_rejects_sub_card_whose_app_card_does_not_chain_to_app_certificati
     APP_CID = "QmApp"
 
     enc_sub_doc = encrypt_for_card(sub.public_key, json.dumps(sub_doc).encode("utf-8"))
-    enc_master_doc = encrypt_for_card(holder.public_key, json.dumps(master_doc).encode("utf-8"))
+    enc_primary_doc = encrypt_for_card(holder.public_key, json.dumps(primary_doc).encode("utf-8"))
     enc_app_doc = encrypt_for_card(app.public_key, json.dumps(app_card_doc).encode("utf-8"))
 
     payload = {"message": "hello", "protocol_version": "0.1", "timestamp": "2026-06-20T00:00:00Z"}
@@ -219,7 +219,7 @@ async def test_rejects_sub_card_whose_app_card_does_not_chain_to_app_certificati
     }
 
     sub_card_entry = SubCardEntry(
-        master_card_address=holder.address,
+        primary_card_address=holder.address,
         registration_log_head="0x",
         sub_card_doc_cid=SUB_CID,
         active=True,
@@ -240,7 +240,7 @@ async def test_rejects_sub_card_whose_app_card_does_not_chain_to_app_certificati
         if addr == sub.address:
             return make_card_entry(SUB_CID)
         if addr == holder.address:
-            return make_card_entry(MASTER_CID)
+            return make_card_entry(PRIMARY_CID)
         if addr == app.address:
             return make_card_entry(APP_CID)
         return None
@@ -260,7 +260,7 @@ async def test_rejects_sub_card_whose_app_card_does_not_chain_to_app_certificati
     ipfs = mock_ipfs(
         {
             SUB_CID: enc_sub_doc,
-            MASTER_CID: enc_master_doc,
+            PRIMARY_CID: enc_primary_doc,
             APP_CID: enc_app_doc,
             POLICY_CID: policy_bytes,
         }

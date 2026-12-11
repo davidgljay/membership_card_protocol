@@ -59,7 +59,7 @@ const POLICY_ADDRESS = 'cc'.repeat(32);
 const PRESS_CARD = 'dd'.repeat(32);
 const PRESS_BASE_URL = 'https://press.example';
 const RECIPIENT_DECRYPTION_KEY = new Uint8Array(32).fill(11);
-const RECIPIENT_MASTER_CARD_ADDRESS = 'ee'.repeat(32);
+const RECIPIENT_PRIMARY_CARD_ADDRESS = 'ee'.repeat(32);
 
 const fakeIpfs: IpfsProvider = {
   fetch: async () => {
@@ -103,9 +103,9 @@ describe('targeted offer acceptance and press finalization', () => {
 
     // --- Recipient reviews and countersigns (this package), against their
     // own existing keyring. ---
-    const master = mlDsa44GenerateKeypair();
+    const primary = mlDsa44GenerateKeypair();
     const initialBlob = encryptKeyring(
-      [{ cardAddress: RECIPIENT_MASTER_CARD_ADDRESS, privateKey: master.secretKey }],
+      [{ cardAddress: RECIPIENT_PRIMARY_CARD_ADDRESS, privateKey: primary.secretKey }],
       RECIPIENT_DECRYPTION_KEY
     );
     const storageProvider = makeFakeStorageProvider(initialBlob);
@@ -121,7 +121,7 @@ describe('targeted offer acceptance and press finalization', () => {
     expect(acceptResult.approved).toBe(true);
     if (!acceptResult.approved) throw new Error('unreachable');
 
-    // Recipient's keyring now holds the new card's key alongside the master.
+    // Recipient's keyring now holds the new card's key alongside the primary.
     const recipientEntries = decryptKeyring(storageProvider.store.get('keyring')!, RECIPIENT_DECRYPTION_KEY);
     expect(recipientEntries).toHaveLength(2);
     expect(recipientEntries[1]!.cardAddress).toBe(keccak256(acceptResult.newCardPublicKey));
@@ -245,9 +245,9 @@ describe('targeted offer acceptance and press finalization', () => {
     const issuerAddress = keccak256(issuer.publicKey);
     const rpc = makeHappyPathRpc(issuerAddress);
     const cardVerifier = createCardVerifier({ rpc, ipfs: fakeIpfs, appCertificationRoot: issuerAddress, loginServiceCertificationRoot: '5e'.repeat(32), trustedRoots: [issuerAddress] });
-    const master = mlDsa44GenerateKeypair();
+    const primary = mlDsa44GenerateKeypair();
     const initialBlob = encryptKeyring(
-      [{ cardAddress: RECIPIENT_MASTER_CARD_ADDRESS, privateKey: master.secretKey }],
+      [{ cardAddress: RECIPIENT_PRIMARY_CARD_ADDRESS, privateKey: primary.secretKey }],
       RECIPIENT_DECRYPTION_KEY
     );
     const storageProvider = makeFakeStorageProvider(initialBlob);

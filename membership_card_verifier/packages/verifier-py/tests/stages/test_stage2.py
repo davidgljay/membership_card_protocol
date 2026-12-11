@@ -43,7 +43,7 @@ def mock_ipfs(responses: dict[str, bytes] | None = None) -> AsyncMock:
     return ipfs
 
 
-class TestStage2SubCardToMasterLink:
+class TestStage2SubCardToPrimaryLink:
     @pytest.mark.asyncio
     async def test_card_not_found_returns_scope_clean_false(self):
         sub = generate_keypair()
@@ -122,7 +122,7 @@ class TestStage2SubCardToMasterLink:
         assert result.errors[0].code == "ADDRESS_BINDING_MISMATCH"
 
     @pytest.mark.asyncio
-    async def test_sub_card_not_in_master_registry_returns_scope_clean_false(self):
+    async def test_sub_card_not_in_primary_registry_returns_scope_clean_false(self):
         sub = generate_keypair()
         holder = generate_keypair()
         app = generate_keypair()
@@ -136,20 +136,20 @@ class TestStage2SubCardToMasterLink:
             app.secret_key,
             sub.public_key,
         )
-        master_doc = make_card_doc(
+        primary_doc = make_card_doc(
             holder.public_key,
             issuer.secret_key,
             holder.secret_key,
             press.secret_key,
         )
         import base64
-        master_doc["active_subcards"] = [
+        primary_doc["active_subcards"] = [
             base64.urlsafe_b64encode(sub.public_key).decode("ascii").rstrip("=")
         ]
 
         enc_sub_doc = encrypt_for_card(sub.public_key, json.dumps(sub_doc).encode("utf-8"))
-        enc_master_doc = encrypt_for_card(
-            holder.public_key, json.dumps(master_doc).encode("utf-8")
+        enc_primary_doc = encrypt_for_card(
+            holder.public_key, json.dumps(primary_doc).encode("utf-8")
         )
 
         async def get_card_entry_impl(addr: str):
@@ -164,7 +164,7 @@ class TestStage2SubCardToMasterLink:
             if addr == holder.address:
                 return CardEntry(
                     exists=True,
-                    log_head_cid="QmMaster",
+                    log_head_cid="QmPrimary",
                     policy_address="0x",
                     last_press_address="0x",
                     forward_to=None,
@@ -175,7 +175,7 @@ class TestStage2SubCardToMasterLink:
             get_card_entry=AsyncMock(side_effect=get_card_entry_impl),
             get_sub_card_entry=AsyncMock(
                 return_value=SubCardEntry(
-                    master_card_address="0xdifferent",
+                    primary_card_address="0xdifferent",
                     registration_log_head="0x",
                     sub_card_doc_cid="QmSub",
                     active=True,
@@ -184,7 +184,7 @@ class TestStage2SubCardToMasterLink:
                 )
             ),
         )
-        ipfs = mock_ipfs({"QmSub": enc_sub_doc, "QmMaster": enc_master_doc})
+        ipfs = mock_ipfs({"QmSub": enc_sub_doc, "QmPrimary": enc_primary_doc})
         result = await verify_stage2(
             sub.public_key,
             rpc,
@@ -215,14 +215,14 @@ class TestStage2SubCardToMasterLink:
             wrong_app_signer.secret_key,
             sub.public_key,
         )
-        master_doc = make_card_doc(
+        primary_doc = make_card_doc(
             holder.public_key,
             issuer.secret_key,
             holder.secret_key,
             press.secret_key,
         )
         import base64
-        master_doc["active_subcards"] = [
+        primary_doc["active_subcards"] = [
             base64.urlsafe_b64encode(sub.public_key).decode("ascii").rstrip("=")
         ]
         # App card would otherwise chain cleanly to cert_root — if the
@@ -236,8 +236,8 @@ class TestStage2SubCardToMasterLink:
         )
 
         enc_sub_doc = encrypt_for_card(sub.public_key, json.dumps(sub_doc).encode("utf-8"))
-        enc_master_doc = encrypt_for_card(
-            holder.public_key, json.dumps(master_doc).encode("utf-8")
+        enc_primary_doc = encrypt_for_card(
+            holder.public_key, json.dumps(primary_doc).encode("utf-8")
         )
         enc_app_doc = encrypt_for_card(app.public_key, json.dumps(app_card_doc).encode("utf-8"))
 
@@ -253,7 +253,7 @@ class TestStage2SubCardToMasterLink:
             if addr == holder.address:
                 return CardEntry(
                     exists=True,
-                    log_head_cid="QmMaster",
+                    log_head_cid="QmPrimary",
                     policy_address="0x",
                     last_press_address="0x",
                     forward_to=None,
@@ -272,7 +272,7 @@ class TestStage2SubCardToMasterLink:
             get_card_entry=AsyncMock(side_effect=get_card_entry_impl),
             get_sub_card_entry=AsyncMock(
                 return_value=SubCardEntry(
-                    master_card_address=holder.address,
+                    primary_card_address=holder.address,
                     registration_log_head="0x",
                     sub_card_doc_cid="QmSub",
                     active=True,
@@ -284,7 +284,7 @@ class TestStage2SubCardToMasterLink:
         ipfs = mock_ipfs(
             {
                 "QmSub": enc_sub_doc,
-                "QmMaster": enc_master_doc,
+                "QmPrimary": enc_primary_doc,
                 "QmApp": enc_app_doc,
             }
         )
@@ -313,20 +313,20 @@ class TestStage2SubCardToMasterLink:
             app.secret_key,
             sub.public_key,
         )
-        master_doc = make_card_doc(
+        primary_doc = make_card_doc(
             holder.public_key,
             issuer.secret_key,
             holder.secret_key,
             press.secret_key,
         )
         import base64
-        master_doc["active_subcards"] = [
+        primary_doc["active_subcards"] = [
             base64.urlsafe_b64encode(sub.public_key).decode("ascii").rstrip("=")
         ]
 
         enc_sub_doc = encrypt_for_card(sub.public_key, json.dumps(sub_doc).encode("utf-8"))
-        enc_master_doc = encrypt_for_card(
-            holder.public_key, json.dumps(master_doc).encode("utf-8")
+        enc_primary_doc = encrypt_for_card(
+            holder.public_key, json.dumps(primary_doc).encode("utf-8")
         )
 
         async def get_card_entry_impl(addr: str):
@@ -341,7 +341,7 @@ class TestStage2SubCardToMasterLink:
             if addr == holder.address:
                 return CardEntry(
                     exists=True,
-                    log_head_cid="QmMaster",
+                    log_head_cid="QmPrimary",
                     policy_address="0x",
                     last_press_address="0x",
                     forward_to=None,
@@ -352,7 +352,7 @@ class TestStage2SubCardToMasterLink:
             get_card_entry=AsyncMock(side_effect=get_card_entry_impl),
             get_sub_card_entry=AsyncMock(
                 return_value=SubCardEntry(
-                    master_card_address=holder.address,
+                    primary_card_address=holder.address,
                     registration_log_head="0x",
                     sub_card_doc_cid="QmSub",
                     active=False,
@@ -361,7 +361,7 @@ class TestStage2SubCardToMasterLink:
                 )
             ),
         )
-        ipfs = mock_ipfs({"QmSub": enc_sub_doc, "QmMaster": enc_master_doc})
+        ipfs = mock_ipfs({"QmSub": enc_sub_doc, "QmPrimary": enc_primary_doc})
         result = await verify_stage2(
             sub.public_key,
             rpc,
@@ -372,7 +372,7 @@ class TestStage2SubCardToMasterLink:
         assert any(e.code == "SUB_CARD_INACTIVE" for e in result.errors)
 
     @pytest.mark.asyncio
-    async def test_happy_path_returns_scope_clean_true_with_master_card_doc(self):
+    async def test_happy_path_returns_scope_clean_true_with_primary_card_doc(self):
         sub = generate_keypair()
         holder = generate_keypair()
         app = generate_keypair()
@@ -387,14 +387,14 @@ class TestStage2SubCardToMasterLink:
             app.secret_key,
             sub.public_key,
         )
-        master_doc = make_card_doc(
+        primary_doc = make_card_doc(
             holder.public_key,
             issuer.secret_key,
             holder.secret_key,
             press.secret_key,
         )
         import base64
-        master_doc["active_subcards"] = [
+        primary_doc["active_subcards"] = [
             base64.urlsafe_b64encode(sub.public_key).decode("ascii").rstrip("=")
         ]
         app_card_doc = make_card_doc(
@@ -406,8 +406,8 @@ class TestStage2SubCardToMasterLink:
         )
 
         enc_sub_doc = encrypt_for_card(sub.public_key, json.dumps(sub_doc).encode("utf-8"))
-        enc_master_doc = encrypt_for_card(
-            holder.public_key, json.dumps(master_doc).encode("utf-8")
+        enc_primary_doc = encrypt_for_card(
+            holder.public_key, json.dumps(primary_doc).encode("utf-8")
         )
         enc_app_doc = encrypt_for_card(app.public_key, json.dumps(app_card_doc).encode("utf-8"))
 
@@ -423,7 +423,7 @@ class TestStage2SubCardToMasterLink:
             if addr == holder.address:
                 return CardEntry(
                     exists=True,
-                    log_head_cid="QmMaster",
+                    log_head_cid="QmPrimary",
                     policy_address="0x",
                     last_press_address="0x",
                     forward_to=None,
@@ -442,7 +442,7 @@ class TestStage2SubCardToMasterLink:
             get_card_entry=AsyncMock(side_effect=get_card_entry_impl),
             get_sub_card_entry=AsyncMock(
                 return_value=SubCardEntry(
-                    master_card_address=holder.address,
+                    primary_card_address=holder.address,
                     registration_log_head="0x",
                     sub_card_doc_cid="QmSub",
                     active=True,
@@ -454,7 +454,7 @@ class TestStage2SubCardToMasterLink:
         ipfs = mock_ipfs(
             {
                 "QmSub": enc_sub_doc,
-                "QmMaster": enc_master_doc,
+                "QmPrimary": enc_primary_doc,
                 "QmApp": enc_app_doc,
             }
         )
@@ -465,7 +465,7 @@ class TestStage2SubCardToMasterLink:
             SimpleNamespace(app_certification_root=cert_root.address, login_service_certification_root="5e" * 32, max_chain_depth=None),
         )
         assert result.scope_clean is True
-        assert result.master_card_doc is not None
+        assert result.primary_card_doc is not None
         assert result.app_card_chain_valid is True
 
 
@@ -486,14 +486,14 @@ class TestStage2AppCardChainWalk:
             app.secret_key,
             sub.public_key,
         )
-        master_doc = make_card_doc(
+        primary_doc = make_card_doc(
             holder.public_key,
             issuer.secret_key,
             holder.secret_key,
             press.secret_key,
         )
         import base64
-        master_doc["active_subcards"] = [
+        primary_doc["active_subcards"] = [
             base64.urlsafe_b64encode(sub.public_key).decode("ascii").rstrip("=")
         ]
         app_card_doc = make_card_doc(
@@ -505,8 +505,8 @@ class TestStage2AppCardChainWalk:
         )
 
         enc_sub_doc = encrypt_for_card(sub.public_key, json.dumps(sub_doc).encode("utf-8"))
-        enc_master_doc = encrypt_for_card(
-            holder.public_key, json.dumps(master_doc).encode("utf-8")
+        enc_primary_doc = encrypt_for_card(
+            holder.public_key, json.dumps(primary_doc).encode("utf-8")
         )
         enc_app_doc = encrypt_for_card(app.public_key, json.dumps(app_card_doc).encode("utf-8"))
 
@@ -522,7 +522,7 @@ class TestStage2AppCardChainWalk:
             if addr == holder.address:
                 return CardEntry(
                     exists=True,
-                    log_head_cid="QmMaster",
+                    log_head_cid="QmPrimary",
                     policy_address="0x",
                     last_press_address="0x",
                     forward_to=None,
@@ -541,7 +541,7 @@ class TestStage2AppCardChainWalk:
             get_card_entry=AsyncMock(side_effect=get_card_entry_impl),
             get_sub_card_entry=AsyncMock(
                 return_value=SubCardEntry(
-                    master_card_address=holder.address,
+                    primary_card_address=holder.address,
                     registration_log_head="0x",
                     sub_card_doc_cid="QmSub",
                     active=True,
@@ -553,7 +553,7 @@ class TestStage2AppCardChainWalk:
         ipfs = mock_ipfs(
             {
                 "QmSub": enc_sub_doc,
-                "QmMaster": enc_master_doc,
+                "QmPrimary": enc_primary_doc,
                 "QmApp": enc_app_doc,
             }
         )
@@ -585,14 +585,14 @@ class TestStage2AppCardChainWalk:
             app.secret_key,
             sub.public_key,
         )
-        master_doc = make_card_doc(
+        primary_doc = make_card_doc(
             holder.public_key,
             issuer.secret_key,
             holder.secret_key,
             press.secret_key,
         )
         import base64
-        master_doc["active_subcards"] = [
+        primary_doc["active_subcards"] = [
             base64.urlsafe_b64encode(sub.public_key).decode("ascii").rstrip("=")
         ]
         app_card_doc = make_card_doc(
@@ -615,8 +615,8 @@ class TestStage2AppCardChainWalk:
         )
 
         enc_sub_doc = encrypt_for_card(sub.public_key, json.dumps(sub_doc).encode("utf-8"))
-        enc_master_doc = encrypt_for_card(
-            holder.public_key, json.dumps(master_doc).encode("utf-8")
+        enc_primary_doc = encrypt_for_card(
+            holder.public_key, json.dumps(primary_doc).encode("utf-8")
         )
         enc_app_doc = encrypt_for_card(app.public_key, json.dumps(app_card_doc).encode("utf-8"))
         enc_intermediate_doc = encrypt_for_card(
@@ -635,7 +635,7 @@ class TestStage2AppCardChainWalk:
             if addr == holder.address:
                 return CardEntry(
                     exists=True,
-                    log_head_cid="QmMaster",
+                    log_head_cid="QmPrimary",
                     policy_address="0x",
                     last_press_address="0x",
                     forward_to=None,
@@ -662,7 +662,7 @@ class TestStage2AppCardChainWalk:
             get_card_entry=AsyncMock(side_effect=get_card_entry_impl),
             get_sub_card_entry=AsyncMock(
                 return_value=SubCardEntry(
-                    master_card_address=holder.address,
+                    primary_card_address=holder.address,
                     registration_log_head="0x",
                     sub_card_doc_cid="QmSub",
                     active=True,
@@ -674,7 +674,7 @@ class TestStage2AppCardChainWalk:
         ipfs = mock_ipfs(
             {
                 "QmSub": enc_sub_doc,
-                "QmMaster": enc_master_doc,
+                "QmPrimary": enc_primary_doc,
                 "QmApp": enc_app_doc,
                 "QmIntermediate": enc_intermediate_doc,
             }
@@ -706,14 +706,14 @@ class TestStage2AppCardChainWalk:
             app.secret_key,
             sub.public_key,
         )
-        master_doc = make_card_doc(
+        primary_doc = make_card_doc(
             holder.public_key,
             issuer.secret_key,
             holder.secret_key,
             press.secret_key,
         )
         import base64
-        master_doc["active_subcards"] = [
+        primary_doc["active_subcards"] = [
             base64.urlsafe_b64encode(sub.public_key).decode("ascii").rstrip("=")
         ]
         app_card_doc = make_card_doc(
@@ -725,8 +725,8 @@ class TestStage2AppCardChainWalk:
         )
 
         enc_sub_doc = encrypt_for_card(sub.public_key, json.dumps(sub_doc).encode("utf-8"))
-        enc_master_doc = encrypt_for_card(
-            holder.public_key, json.dumps(master_doc).encode("utf-8")
+        enc_primary_doc = encrypt_for_card(
+            holder.public_key, json.dumps(primary_doc).encode("utf-8")
         )
         enc_app_doc = encrypt_for_card(app.public_key, json.dumps(app_card_doc).encode("utf-8"))
 
@@ -742,7 +742,7 @@ class TestStage2AppCardChainWalk:
             if addr == holder.address:
                 return CardEntry(
                     exists=True,
-                    log_head_cid="QmMaster",
+                    log_head_cid="QmPrimary",
                     policy_address="0x",
                     last_press_address="0x",
                     forward_to=None,
@@ -761,7 +761,7 @@ class TestStage2AppCardChainWalk:
             get_card_entry=AsyncMock(side_effect=get_card_entry_impl),
             get_sub_card_entry=AsyncMock(
                 return_value=SubCardEntry(
-                    master_card_address=holder.address,
+                    primary_card_address=holder.address,
                     registration_log_head="0x",
                     sub_card_doc_cid="QmSub",
                     active=True,
@@ -773,7 +773,7 @@ class TestStage2AppCardChainWalk:
         ipfs = mock_ipfs(
             {
                 "QmSub": enc_sub_doc,
-                "QmMaster": enc_master_doc,
+                "QmPrimary": enc_primary_doc,
                 "QmApp": enc_app_doc,
             }
         )
@@ -803,17 +803,17 @@ class TestStage2AppCardChainWalk:
             app.secret_key,
             sub.public_key,
         )
-        master_doc = make_card_doc(
+        primary_doc = make_card_doc(
             holder.public_key,
             issuer.secret_key,
             holder.secret_key,
             press.secret_key,
         )
-        master_doc["active_subcards"] = []
+        primary_doc["active_subcards"] = []
 
         enc_sub_doc = encrypt_for_card(sub.public_key, json.dumps(sub_doc).encode("utf-8"))
-        enc_master_doc = encrypt_for_card(
-            holder.public_key, json.dumps(master_doc).encode("utf-8")
+        enc_primary_doc = encrypt_for_card(
+            holder.public_key, json.dumps(primary_doc).encode("utf-8")
         )
 
         async def get_card_entry_impl(addr: str):
@@ -828,7 +828,7 @@ class TestStage2AppCardChainWalk:
             if addr == holder.address:
                 return CardEntry(
                     exists=True,
-                    log_head_cid="QmMaster",
+                    log_head_cid="QmPrimary",
                     policy_address="0x",
                     last_press_address="0x",
                     forward_to=None,
@@ -839,7 +839,7 @@ class TestStage2AppCardChainWalk:
             get_card_entry=AsyncMock(side_effect=get_card_entry_impl),
             get_sub_card_entry=AsyncMock(
                 return_value=SubCardEntry(
-                    master_card_address=holder.address,
+                    primary_card_address=holder.address,
                     registration_log_head="0x",
                     sub_card_doc_cid="QmSub",
                     active=True,
@@ -848,7 +848,7 @@ class TestStage2AppCardChainWalk:
                 )
             ),
         )
-        ipfs = mock_ipfs({"QmSub": enc_sub_doc, "QmMaster": enc_master_doc})
+        ipfs = mock_ipfs({"QmSub": enc_sub_doc, "QmPrimary": enc_primary_doc})
         result = await verify_stage2(
             sub.public_key,
             rpc,

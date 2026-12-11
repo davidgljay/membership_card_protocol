@@ -26,8 +26,8 @@ class Stage2Result:
     signer_card: str
     app_card_chain_valid: bool | Literal["skipped"]
     errors: list[VerificationError] = field(default_factory=list)
-    master_card_doc: Optional[dict[str, Any]] = None
-    master_card_pubkey: Optional[bytes] = None
+    primary_card_doc: Optional[dict[str, Any]] = None
+    primary_card_pubkey: Optional[bytes] = None
     # Set once the app card chain walk completes (step 16f).
     app_card_branch: Optional[Literal["login_service", "other"]] = None
     # The decrypted SubCardDocument, when the signer is a sub-card.
@@ -153,17 +153,17 @@ async def verify_stage2(
             errors=errors,
         )
 
-    # Step 7: derive master card content key
-    master_content_key = hkdf_sha3_256(holder_pubkey_bytes, "card-content-v1")
+    # Step 7: derive primary card content key
+    primary_content_key = hkdf_sha3_256(holder_pubkey_bytes, "card-content-v1")
 
-    # Step 8: fetch and decrypt master card document
-    master_card_entry = await rpc.get_card_entry(holder_card_address)
-    if not master_card_entry or not master_card_entry.exists:
+    # Step 8: fetch and decrypt primary card document
+    primary_card_entry = await rpc.get_card_entry(holder_card_address)
+    if not primary_card_entry or not primary_card_entry.exists:
         errors.append(
             VerificationError(
                 stage=2,
                 code="CARD_NOT_FOUND",
-                message=f"Master card not found: {holder_card_address}",
+                message=f"Primary card not found: {holder_card_address}",
             )
         )
         return Stage2Result(
@@ -173,9 +173,9 @@ async def verify_stage2(
             errors=errors,
         )
 
-    master_card_doc: dict[str, Any]
+    primary_card_doc: dict[str, Any]
     try:
-        master_card_doc = await decrypt_card_head(master_card_entry.log_head_cid, master_content_key, ipfs)
+        primary_card_doc = await decrypt_card_head(primary_card_entry.log_head_cid, primary_content_key, ipfs)
     except CardProtocolError as e:
         errors.append(
             VerificationError(stage=2, code=e.code, message=str(e))
@@ -199,8 +199,8 @@ async def verify_stage2(
             errors=errors,
         )
 
-    # Step 9: confirm sub-card appears in master's active_subcards field
-    active_subcards_array = master_card_doc.get("active_subcards") or []
+    # Step 9: confirm sub-card appears in primary's active_subcards field
+    active_subcards_array = primary_card_doc.get("active_subcards") or []
     found_in_active_subcards = False
     for subcard_pubkey_b64 in active_subcards_array:
         try:
@@ -216,7 +216,7 @@ async def verify_stage2(
             VerificationError(
                 stage=2,
                 code="SUB_CARD_NOT_IN_ACTIVE_DIRECTORY",
-                message=f"Sub-card {signer_card} not found in master card's active_subcards directory",
+                message=f"Sub-card {signer_card} not found in primary card's active_subcards directory",
             )
         )
         return Stage2Result(
@@ -226,14 +226,14 @@ async def verify_stage2(
             errors=errors,
         )
 
-    # Step 10: confirm sub-card appears in master's registrations (via on-chain SubCardEntry)
+    # Step 10: confirm sub-card appears in primary's registrations (via on-chain SubCardEntry)
     sub_card_entry = await rpc.get_sub_card_entry(signer_card)
-    if not sub_card_entry or sub_card_entry.master_card_address != holder_card_address:
+    if not sub_card_entry or sub_card_entry.primary_card_address != holder_card_address:
         errors.append(
             VerificationError(
                 stage=2,
                 code="ADDRESS_BINDING_MISMATCH",
-                message="Sub-card on-chain entry does not link to expected master card",
+                message="Sub-card on-chain entry does not link to expected primary card",
             )
         )
         return Stage2Result(
@@ -243,7 +243,7 @@ async def verify_stage2(
             errors=errors,
         )
 
-    # Step 11: verify master card holder's ML-DSA-44 signature on sub-card registration
+    # Step 11: verify primary card holder's ML-DSA-44 signature on sub-card registration
     holder_signature = sub_card_doc["holder_signature"]
     sub_card_doc_without_holder_sig = {
         k: v for k, v in sub_card_doc.items() if k != "holder_signature"
@@ -503,7 +503,7 @@ async def verify_stage2(
                 stage=2,
                 code="LOGIN_SERVICE_SCOPE",
                 message=(
-                    f"app_card {app_card_address} is a login service card but the sub-card's master is "
+                    f"app_card {app_card_address} is a login service card but the sub-card's primary is "
                     f"{holder_card_address}; a login service card may only authorize its own server cards"
                 ),
             )
@@ -534,8 +534,8 @@ async def verify_stage2(
     return Stage2Result(
         scope_clean=True,
         signer_card=signer_card,
-        master_card_doc=master_card_doc,
-        master_card_pubkey=holder_pubkey_bytes,
+        primary_card_doc=primary_card_doc,
+        primary_card_pubkey=holder_pubkey_bytes,
         app_card_chain_valid=True,
         app_card_branch=app_card_branch,
         sub_card_doc=sub_card_doc,

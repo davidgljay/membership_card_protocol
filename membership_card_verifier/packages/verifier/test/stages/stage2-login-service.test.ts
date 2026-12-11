@@ -9,9 +9,9 @@ const b64 = (k: Kp) => Buffer.from(k.publicKey).toString("base64url");
 const enc = (k: Kp, doc: unknown) => encryptForCard(k.publicKey, new TextEncoder().encode(JSON.stringify(doc)));
 
 /**
- * Builds: root ← branch node ← app card (the certifying card), a master card,
- * and a sub-card of the master certified by the app card. When `selfScoped`,
- * the app card IS the master (a server card).
+ * Builds: root ← branch node ← app card (the certifying card), a primary card,
+ * and a sub-card of the primary certified by the app card. When `selfScoped`,
+ * the app card IS the primary (a server card).
  */
 function scenario(opts: { selfScoped: boolean; attestation?: SubCardDocument["attestation_level"] }) {
   const root = generateKeypair();
@@ -26,12 +26,12 @@ function scenario(opts: { selfScoped: boolean; attestation?: SubCardDocument["at
   });
   const appDoc = makeCardDoc(app.publicKey, branch.secretKey, app.secretKey, press.secretKey, [b64(branch)]);
   const branchDoc = makeCardDoc(branch.publicKey, root.secretKey, branch.secretKey, press.secretKey, [b64(root)]);
-  const masterDoc = opts.selfScoped ? appDoc : makeCardDoc(holder.publicKey, root.secretKey, holder.secretKey, press.secretKey);
-  masterDoc.active_subcards = [b64(sub)];
+  const primaryDoc = opts.selfScoped ? appDoc : makeCardDoc(holder.publicKey, root.secretKey, holder.secretKey, press.secretKey);
+  primaryDoc.active_subcards = [b64(sub)];
 
   const docs: Record<string, [Kp, unknown]> = {
     [sub.address]: [sub, subDoc],
-    [holder.address]: [holder, masterDoc],
+    [holder.address]: [holder, primaryDoc],
     [app.address]: [app, appDoc],
     [branch.address]: [branch, branchDoc],
   };
@@ -41,7 +41,7 @@ function scenario(opts: { selfScoped: boolean; attestation?: SubCardDocument["at
     ),
     isPolicyAuthorizer: vi.fn().mockResolvedValue(false),
     getPressAuthorization: vi.fn().mockResolvedValue(null),
-    getSubCardEntry: vi.fn().mockResolvedValue({ master_card_address: holder.address, registration_log_head: "0x", sub_card_doc_cid: "QmSub", active: true, registered_at: "2026-01-01T00:00:00Z", deregistered_at: null } as SubCardEntry),
+    getSubCardEntry: vi.fn().mockResolvedValue({ primary_card_address: holder.address, registration_log_head: "0x", sub_card_doc_cid: "QmSub", active: true, registered_at: "2026-01-01T00:00:00Z", deregistered_at: null } as SubCardEntry),
     getCardEventLog: vi.fn().mockResolvedValue([]),
     getEasAnnotations: vi.fn().mockResolvedValue([]),
   };
@@ -65,7 +65,7 @@ describe("stage2 §7.2 step 16f — login service branch", () => {
     expect(r.sub_card_doc?.attestation_level).toBe("S1");
   });
 
-  it("login service card as app_card for another master → LOGIN_SERVICE_SCOPE (login service card posing as an app)", async () => {
+  it("login service card as app_card for another primary → LOGIN_SERVICE_SCOPE (login service card posing as an app)", async () => {
     const s = scenario({ selfScoped: false });
     const r = await verifyStage2(s.sub.publicKey, s.rpc, s.ipfs, { appCertificationRoot: s.root.address, loginServiceCertificationRoot: s.branch.address });
     expect(r.scope_clean).toBe(false);

@@ -10,8 +10,8 @@
  *   PUT  /ipfs                       raw bytes → { cid }              GET /ipfs/:cid → bytes
  *   POST /registry/card              { address, policy, press, head_cid } → { block, timestamp }
  *   GET  /registry/card/:address     → { head_cid, events: [{ cid, timestamp }], policy, press }
- *   POST /registry/subcard           { master_card, sub_card, sub_card_doc_cid, active }
- *   GET  /registry/subcard/:address  → { master_card_address, sub_card_doc_cid, active }
+ *   POST /registry/subcard           { primary_card, sub_card, sub_card_doc_cid, active }
+ *   GET  /registry/subcard/:address  → { primary_card_address, sub_card_doc_cid, active }
  *   POST /deliver                    a routing envelope the host delivered   GET /delivered → all of them
  *   POST /registry/policy            { policy_id, address }  (the policy's own card)
  *   GET  /registry/events?policy=P   → { events: RegistryEvent[], subcards: SubCardEvent[], block, policy_head }
@@ -32,7 +32,7 @@ const iso = (ms: number) => new Date(ms).toISOString();
 
 export interface Block { number: number; hash: string; header_rlp: string; timestamp: number }
 interface RegEvent { kind: "CardRegistered" | "CardHeadUpdated"; policyAddress: string; cardAddress: string; headCid: string; pressAddress: string; block: number; timestamp: string }
-interface SubEvent { masterCard: string; subCard: string; subCardDocCid: string; active: boolean; block: number }
+interface SubEvent { primaryCard: string; subCard: string; subCardDocCid: string; active: boolean; block: number }
 
 export function createSimChain(o: { blockMs?: number; startMs?: number } = {}) {
   const ipfs = new Map<string, Uint8Array>();
@@ -114,14 +114,14 @@ export function createSimChain(o: { blockMs?: number; startMs?: number } = {}) {
       const last = evs[evs.length - 1]!;
       return { head_cid: last.headCid, events: evs.map((e) => ({ cid: e.headCid, timestamp: e.timestamp })), policy: last.policyAddress, press: last.pressAddress };
     },
-    registerSub(s: { master_card: string; sub_card: string; sub_card_doc_cid: string; active: boolean }) {
+    registerSub(s: { primary_card: string; sub_card: string; sub_card_doc_cid: string; active: boolean }) {
       const b = mine();
-      subs.push({ masterCard: s.master_card, subCard: s.sub_card, subCardDocCid: s.sub_card_doc_cid, active: s.active, block: b.number });
+      subs.push({ primaryCard: s.primary_card, subCard: s.sub_card, subCardDocCid: s.sub_card_doc_cid, active: s.active, block: b.number });
       return { block: b.number };
     },
     sub(address: string) {
       const s = [...subs].reverse().find((x) => x.subCard === address);
-      return s ? { master_card_address: s.masterCard, sub_card_doc_cid: s.subCardDocCid, active: s.active } : null;
+      return s ? { primary_card_address: s.primaryCard, sub_card_doc_cid: s.subCardDocCid, active: s.active } : null;
     },
     anchor(a: { scope_id: string; seq: number; record_cid: string }) {
       const b = mine();
@@ -139,8 +139,8 @@ export function createSimChain(o: { blockMs?: number; startMs?: number } = {}) {
         c.log_head_cid = e.headCid; c.last_press_address = e.pressAddress; c.events.push({ cid: e.headCid, timestamp: e.timestamp });
         cards[e.cardAddress] = c;
       }
-      const subcards: Record<string, { master_card_address: string; sub_card_doc_cid: string; active: boolean }> = {};
-      for (const s of subs) subcards[s.subCard] = { master_card_address: s.masterCard, sub_card_doc_cid: s.subCardDocCid, active: s.active };
+      const subcards: Record<string, { primary_card_address: string; sub_card_doc_cid: string; active: boolean }> = {};
+      for (const s of subs) subcards[s.subCard] = { primary_card_address: s.primaryCard, sub_card_doc_cid: s.subCardDocCid, active: s.active };
       const ip: Record<string, string> = {};
       for (const [k, v] of ipfs) ip[k] = b64u(v);
       return { cards, subcards, ipfs: ip };

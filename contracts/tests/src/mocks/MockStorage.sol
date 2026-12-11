@@ -41,7 +41,7 @@ contract MockStorage {
     }
 
     struct SubCardEntry {
-        bytes32 master_card_address;
+        bytes32 primary_card_address;
         bytes registration_log_head;
         bytes sub_card_doc_cid;
         bool active;
@@ -186,7 +186,7 @@ contract MockStorage {
     {
         SubCardEntry storage e = sub_card_registrations_map[sub_card_address];
         return (
-            e.master_card_address,
+            e.primary_card_address,
             e.registration_log_head,
             e.sub_card_doc_cid,
             e.active,
@@ -314,7 +314,7 @@ contract MockStorage {
 
     function set_sub_card_entry(
         bytes32 sub_card_address,
-        bytes32 master_card_address,
+        bytes32 primary_card_address,
         bytes calldata registration_log_head,
         bytes calldata sub_card_doc_cid,
         bool active,
@@ -328,7 +328,7 @@ contract MockStorage {
         if (sub_card_doc_cid.length > MAX_CID_LEN) revert CidTooLong();
 
         SubCardEntry storage e = sub_card_registrations_map[sub_card_address];
-        e.master_card_address = master_card_address;
+        e.primary_card_address = primary_card_address;
         e.registration_log_head = registration_log_head;
         e.sub_card_doc_cid = sub_card_doc_cid;
         e.active = active;

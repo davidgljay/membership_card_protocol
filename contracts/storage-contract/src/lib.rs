@@ -132,9 +132,9 @@ pub struct StoragePressAuthEntry {
 /// Security: `deregistered_at` is write-once-non-zero (enforced by set_sub_card_entry).
 #[storage]
 pub struct StorageSubCardEntry {
-    /// Registry address of the master card.
-    pub master_card_address: StorageB256,
-    /// Log head CID of master card at registration time (for scope checks).
+    /// Registry address of the primary card.
+    pub primary_card_address: StorageB256,
+    /// Log head CID of primary card at registration time (for scope checks).
     pub registration_log_head: StorageBytes,
     /// CID of the SubCardDocument on IPFS. Max 64 bytes.
     pub sub_card_doc_cid: StorageBytes,
@@ -488,13 +488,13 @@ impl StorageContract {
         sub_card_address: B256,
     ) -> Result<(B256, Vec<u8>, Vec<u8>, bool, u64, u64), Vec<u8>> {
         let entry = self.sub_card_registrations.getter(sub_card_address);
-        let master = entry.master_card_address.get();
+        let primary = entry.primary_card_address.get();
         let reg_head = entry.registration_log_head.get_bytes();
         let doc_cid = entry.sub_card_doc_cid.get_bytes();
         let active = entry.active.get();
         let reg_at = entry.registered_at.get().to::<u64>();
         let dereg_at = entry.deregistered_at.get().to::<u64>();
-        Ok((master, reg_head, doc_cid, active, reg_at, dereg_at))
+        Ok((primary, reg_head, doc_cid, active, reg_at, dereg_at))
     }
 
     /// Get the current acceptance count for an open offer.
@@ -708,7 +708,7 @@ impl StorageContract {
     pub fn set_sub_card_entry(
         &mut self,
         sub_card_address: B256,
-        master_card_address: B256,
+        primary_card_address: B256,
         registration_log_head: Vec<u8>,
         sub_card_doc_cid: Vec<u8>,
         active: bool,
@@ -735,7 +735,7 @@ impl StorageContract {
         }
 
         let mut entry = self.sub_card_registrations.setter(sub_card_address);
-        entry.master_card_address.set(master_card_address);
+        entry.primary_card_address.set(primary_card_address);
         entry.registration_log_head.set_bytes(reg_head_bytes);
         entry.sub_card_doc_cid.set_bytes(doc_cid_bytes);
         entry.active.set(active);

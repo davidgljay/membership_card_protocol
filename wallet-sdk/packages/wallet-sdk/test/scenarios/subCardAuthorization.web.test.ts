@@ -30,12 +30,12 @@ import { WebCryptoSecureKeyProvider } from '@membership-card-protocol/sdk-provid
  * `.sign` round-trip through actual IndexedDB storage and actual
  * non-extractable `CryptoKey` wrapping, not a fake in-memory Map.
  *
- * The holder's own master key is *not* routed through `SecureKeyProvider`
- * in this package's design — `wallet_sdk.md §10` is explicit that master-key
+ * The holder's own primary key is *not* routed through `SecureKeyProvider`
+ * in this package's design — `wallet_sdk.md §10` is explicit that primary-key
  * custody has no `SecureKeyProvider` abstraction (`countersignSubCardRequest`
- * takes a direct `masterSecretKey: Uint8Array`, mirroring
+ * takes a direct `primarySecretKey: Uint8Array`, mirroring
  * `subCardDeregistration.ts`'s no-signer-substitution pattern) — so this
- * scenario keeps the master key as a raw in-memory keypair, matching how
+ * scenario keeps the primary key as a raw in-memory keypair, matching how
  * every other wallet-sdk call site (and its own unit tests) already does.
  */
 
@@ -130,13 +130,13 @@ describe('Sub-card authorization pipeline end-to-end (real WebCryptoSecureKeyPro
       walletGrantableCapabilities: ['auth_response'],
     });
 
-    // Step 4: countersign with the holder's master key (never routed
+    // Step 4: countersign with the holder's primary key (never routed
     // through SecureKeyProvider — see this file's doc comment).
     const registerSubCard = vi.fn(async (_doc: SignedSubCardDocument) => ({ registered: true }));
     const outcome = await countersignSubCardRequest({
       consentData,
       decision: { approved: true, approvedCapabilities: consentData.requestedCapabilities },
-      masterSecretKey: holder.secretKey,
+      primarySecretKey: holder.secretKey,
       registerSubCard,
     });
 
@@ -149,7 +149,7 @@ describe('Sub-card authorization pipeline end-to-end (real WebCryptoSecureKeyPro
     // verifies against the sub-card key the real WebCryptoSecureKeyProvider
     // generated (via appCard.sign, which uses the app's own governance key
     // — not the sub-card key itself, matching requestSubCard's actual
-    // signing model), and holder_signature verifies against the master key.
+    // signing model), and holder_signature verifies against the primary key.
     const doc = outcome.document;
     const { app_signature, holder_signature, ...withoutSignatures } = doc;
     expect(mlDsa44Verify(appCard.publicKey, canonicalize(withoutSignatures), base64UrlToBytes(app_signature))).toBe(

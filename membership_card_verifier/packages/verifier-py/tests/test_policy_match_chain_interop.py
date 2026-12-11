@@ -78,7 +78,7 @@ class DatasetRpcProvider:
         if raw is None:
             return None
         return SubCardEntry(
-            master_card_address=raw["master_card_address"],
+            primary_card_address=raw["primary_card_address"],
             registration_log_head=raw["registration_log_head"],
             sub_card_doc_cid=raw["sub_card_doc_cid"],
             active=raw["active"],

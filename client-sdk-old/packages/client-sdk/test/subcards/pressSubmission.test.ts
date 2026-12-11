@@ -87,13 +87,13 @@ describe('createPressSubCardRegistrar', () => {
 
     const secureKeyProvider = makeFakeSecureKeyProvider();
     const walletAppCard = makeFakeWalletAppCard();
-    const master = mlDsa44GenerateKeypair();
+    const primary = mlDsa44GenerateKeypair();
 
     const result = await registerDeviceSubCard({
       secureKeyProvider,
-      cardHash: keccak256(master.publicKey),
-      masterPublicKey: master.publicKey,
-      masterSecretKey: master.secretKey,
+      cardHash: keccak256(primary.publicKey),
+      primaryPublicKey: primary.publicKey,
+      primarySecretKey: primary.secretKey,
       walletAppCard,
       registerSubCard,
       capabilities: ['auth_response'],

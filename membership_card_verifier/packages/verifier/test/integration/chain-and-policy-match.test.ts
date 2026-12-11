@@ -1,7 +1,7 @@
 /**
  * Tests for the `returnChain` and `conditions` (policy_match) features added on top
  * of the existing pipeline. Reuses the same trust-chain shape as full-pipeline.test.ts:
- * root (trusted) ← parent ← master ← sub-card (the signer).
+ * root (trusted) ← parent ← primary ← sub-card (the signer).
  */
 import { describe, it, expect, vi } from "vitest";
 import { ml_dsa44 } from "@noble/post-quantum/ml-dsa.js";
@@ -18,7 +18,7 @@ import type {
 } from "../../src/types.js";
 
 function buildScenario(
-  masterExtra: Record<string, unknown> = {},
+  primaryExtra: Record<string, unknown> = {},
   sharedAppCertRoot?: ReturnType<typeof generateKeypair>,
   cidPrefix = ""
 ) {
@@ -44,17 +44,17 @@ function buildScenario(
   parentDoc.policy_id = POLICY_CID;
   const PARENT_CID = `${cidPrefix}QmParent`;
 
-  const masterDoc = makeCardDoc(
+  const primaryDoc = makeCardDoc(
     holder.publicKey,
     parent.secretKey,
     holder.secretKey,
     press.secretKey,
     [Buffer.from(parent.publicKey).toString("base64url")],
-    masterExtra
+    primaryExtra
   );
-  masterDoc.policy_id = POLICY_CID;
-  masterDoc.active_subcards = [Buffer.from(sub.publicKey).toString("base64url")];
-  const MASTER_CID = `${cidPrefix}QmMaster`;
+  primaryDoc.policy_id = POLICY_CID;
+  primaryDoc.active_subcards = [Buffer.from(sub.publicKey).toString("base64url")];
+  const PRIMARY_CID = `${cidPrefix}QmPrimary`;
 
   const subDoc = makeSubCardDoc(holder.publicKey, holder.secretKey, app.publicKey, app.secretKey, sub.publicKey);
   const SUB_CID = `${cidPrefix}QmSub`;
@@ -69,7 +69,7 @@ function buildScenario(
   const APP_CID = `${cidPrefix}QmApp`;
 
   const encSubDoc = encryptForCard(sub.publicKey, new TextEncoder().encode(JSON.stringify(subDoc)));
-  const encMasterDoc = encryptForCard(holder.publicKey, new TextEncoder().encode(JSON.stringify(masterDoc)));
+  const encPrimaryDoc = encryptForCard(holder.publicKey, new TextEncoder().encode(JSON.stringify(primaryDoc)));
   const encParentDoc = encryptForCard(parent.publicKey, new TextEncoder().encode(JSON.stringify(parentDoc)));
   const encAppDoc = encryptForCard(app.publicKey, new TextEncoder().encode(JSON.stringify(appCardDoc)));
 
@@ -86,7 +86,7 @@ function buildScenario(
   };
 
   const subCardEntry: SubCardEntry = {
-    master_card_address: holder.address,
+    primary_card_address: holder.address,
     registration_log_head: "0x",
     sub_card_doc_cid: SUB_CID,
     active: true,
@@ -109,7 +109,7 @@ function buildScenario(
   const rpc: RpcProvider = {
     getCardEntry: vi.fn().mockImplementation((addr: string) => {
       if (addr === sub.address) return Promise.resolve(makeCardEntry(SUB_CID));
-      if (addr === holder.address) return Promise.resolve(makeCardEntry(MASTER_CID));
+      if (addr === holder.address) return Promise.resolve(makeCardEntry(PRIMARY_CID));
       if (addr === parent.address) return Promise.resolve(makeCardEntry(PARENT_CID));
       if (addr === app.address) return Promise.resolve(makeCardEntry(APP_CID));
       return Promise.resolve(null);
@@ -126,7 +126,7 @@ function buildScenario(
   const ipfs: IpfsProvider = {
     fetch: vi.fn().mockImplementation((cid: string) => {
       if (cid === SUB_CID) return Promise.resolve(encSubDoc);
-      if (cid === MASTER_CID) return Promise.resolve(encMasterDoc);
+      if (cid === PRIMARY_CID) return Promise.resolve(encPrimaryDoc);
       if (cid === PARENT_CID) return Promise.resolve(encParentDoc);
       if (cid === APP_CID) return Promise.resolve(encAppDoc);
       if (cid === POLICY_CID) return Promise.resolve(policyBytes);
@@ -134,7 +134,7 @@ function buildScenario(
     }),
   };
 
-  return { rpc, ipfs, envelope, root, parent, holder, sub, appCertRoot, POLICY_CID, MASTER_CID, PARENT_CID };
+  return { rpc, ipfs, envelope, root, parent, holder, sub, appCertRoot, POLICY_CID, PRIMARY_CID, PARENT_CID };
 }
 
 describe("returnChain", () => {
@@ -146,8 +146,8 @@ describe("returnChain", () => {
     expect("chain" in sig0).toBe(false);
   });
 
-  it("returns the walked chain (master then parent, root excluded) when returnChain is true", async () => {
-    const { rpc, ipfs, envelope, root, holder, parent, appCertRoot, MASTER_CID, PARENT_CID } = buildScenario();
+  it("returns the walked chain (primary then parent, root excluded) when returnChain is true", async () => {
+    const { rpc, ipfs, envelope, root, holder, parent, appCertRoot, PRIMARY_CID, PARENT_CID } = buildScenario();
     const verifier = new CardVerifier({
       rpc,
       ipfs,
@@ -160,13 +160,13 @@ describe("returnChain", () => {
     const sig0 = result.signatures[0]!;
     expect(sig0.chain).toBeDefined();
     expect(sig0.chain).toHaveLength(2);
-    // The chain walk starts from the master card's own document and address (a
+    // The chain walk starts from the primary card's own document and address (a
     // sub-card has no ancestry of its own), so the first hop's card_address must
     // correspond to the same card as its card_content.
     expect(sig0.chain![0]!.card_address).toBe(holder.address);
     expect(sig0.chain![1]!.card_address).toBe(parent.address);
     expect(sig0.chain![0]!.card_content["policy_id"]).toBeDefined();
-    void MASTER_CID;
+    void PRIMARY_CID;
     void PARENT_CID;
   });
 
@@ -185,7 +185,7 @@ describe("returnChain", () => {
     expect(sig0.chain).toBeDefined();
     expect(sig0.chain!.length).toBe(2);
 
-    // First hop: master card
+    // First hop: primary card
     const firstHop = sig0.chain![0]!;
     expect(firstHop.card_address).toBe(holder.address);
     expect(firstHop.public_key).toBeDefined();
@@ -210,11 +210,11 @@ describe("returnChain", () => {
   });
 
   it("returns partial chain when walk fails mid-way (e.g., IPFS fetch error)", async () => {
-    const { rpc, ipfs, envelope, root, holder, parent, appCertRoot, MASTER_CID, PARENT_CID } = buildScenario();
+    const { rpc, ipfs, envelope, root, holder, parent, appCertRoot, PRIMARY_CID, PARENT_CID } = buildScenario();
     // Mock the IPFS provider to fail when fetching the parent card, simulating a mid-walk failure
     const failingIpfs: IpfsProvider = {
       fetch: vi.fn().mockImplementation((cid: string) => {
-        if (cid === MASTER_CID || cid === "QmPolicy") {
+        if (cid === PRIMARY_CID || cid === "QmPolicy") {
           return (ipfs.fetch as (c: string) => Promise<Uint8Array>)(cid);
         }
         if (cid === PARENT_CID) {
@@ -238,7 +238,7 @@ describe("returnChain", () => {
     const sig0 = result.signatures[0]!;
     // Partial chain should still be returned even though the walk failed
     expect(sig0.chain).toBeDefined();
-    // We got the master card before the failure, so at least one link
+    // We got the primary card before the failure, so at least one link
     expect(sig0.chain!.length).toBeGreaterThanOrEqual(1);
     expect(sig0.chain![0]!.card_address).toBe(holder.address);
     // The chain walk should have failed; chain_reaches_trusted_root should be false
@@ -381,7 +381,7 @@ describe("policy_match", () => {
       conditions: { policy_id: POLICY_CID, field_match: { user_type: "admin" } },
     });
 
-    // verifyCard takes a bare card address (holder's master card address)
+    // verifyCard takes a bare card address (holder's primary card address)
     const result = await verifier.verifyCard(holder.address);
     // When returnChain is true, chain field is present but always empty for verifyCard
     // (no pubkey available from address alone, so no CardDocument can be decrypted)
@@ -413,7 +413,7 @@ describe("policy_match", () => {
   it("chain with one link matching different policy_id and second matching target but failing field_match -> field_mismatch", async () => {
     // This test ensures that sawPolicyIdMatch is correctly set only when the target
     // policy_id matches, not when other links match different policy_ids.
-    // Chain structure: master (QmAltPolicy) -> parent (QmPolicy, user_type=member)
+    // Chain structure: primary (QmAltPolicy) -> parent (QmPolicy, user_type=member)
     // Conditions: { policy_id: QmPolicy, field_match: { user_type: "admin" } }
     // Expected: field_mismatch (parent matches policy_id but field fails)
 
@@ -441,17 +441,17 @@ describe("policy_match", () => {
     parentDoc.user_type = "member"; // fails field_match condition
     const PARENT_CID = "QmParentAlt";
 
-    // Master card has different policy_id (won't match target)
-    const masterDoc = makeCardDoc(
+    // Primary card has different policy_id (won't match target)
+    const primaryDoc = makeCardDoc(
       holder.publicKey,
       parent.secretKey,
       holder.secretKey,
       press.secretKey,
       [Buffer.from(parent.publicKey).toString("base64url")]
     );
-    masterDoc.policy_id = "QmAltPolicy"; // different from POLICY_CID
-    masterDoc.active_subcards = [Buffer.from(sub.publicKey).toString("base64url")];
-    const MASTER_CID = "QmMasterAlt";
+    primaryDoc.policy_id = "QmAltPolicy"; // different from POLICY_CID
+    primaryDoc.active_subcards = [Buffer.from(sub.publicKey).toString("base64url")];
+    const PRIMARY_CID = "QmPrimaryAlt";
 
     const subDoc = makeSubCardDoc(holder.publicKey, holder.secretKey, app.publicKey, app.secretKey, sub.publicKey);
     const SUB_CID = "QmSubAlt";
@@ -466,7 +466,7 @@ describe("policy_match", () => {
     const APP_CID = "QmAppAlt";
 
     const encSubDoc = encryptForCard(sub.publicKey, new TextEncoder().encode(JSON.stringify(subDoc)));
-    const encMasterDoc = encryptForCard(holder.publicKey, new TextEncoder().encode(JSON.stringify(masterDoc)));
+    const encPrimaryDoc = encryptForCard(holder.publicKey, new TextEncoder().encode(JSON.stringify(primaryDoc)));
     const encParentDoc = encryptForCard(parent.publicKey, new TextEncoder().encode(JSON.stringify(parentDoc)));
     const encAppDoc = encryptForCard(app.publicKey, new TextEncoder().encode(JSON.stringify(appCardDoc)));
 
@@ -483,7 +483,7 @@ describe("policy_match", () => {
     };
 
     const subCardEntry: SubCardEntry = {
-      master_card_address: holder.address,
+      primary_card_address: holder.address,
       registration_log_head: "0x",
       sub_card_doc_cid: SUB_CID,
       active: true,
@@ -506,7 +506,7 @@ describe("policy_match", () => {
     const rpc: RpcProvider = {
       getCardEntry: vi.fn().mockImplementation((addr: string) => {
         if (addr === sub.address) return Promise.resolve(makeCardEntry(SUB_CID));
-        if (addr === holder.address) return Promise.resolve(makeCardEntry(MASTER_CID));
+        if (addr === holder.address) return Promise.resolve(makeCardEntry(PRIMARY_CID));
         if (addr === parent.address) return Promise.resolve(makeCardEntry(PARENT_CID));
         if (addr === app.address) return Promise.resolve(makeCardEntry(APP_CID));
         return Promise.resolve(null);
@@ -523,7 +523,7 @@ describe("policy_match", () => {
     const ipfs: IpfsProvider = {
       fetch: vi.fn().mockImplementation((cid: string) => {
         if (cid === SUB_CID) return Promise.resolve(encSubDoc);
-        if (cid === MASTER_CID) return Promise.resolve(encMasterDoc);
+        if (cid === PRIMARY_CID) return Promise.resolve(encPrimaryDoc);
         if (cid === PARENT_CID) return Promise.resolve(encParentDoc);
         if (cid === APP_CID) return Promise.resolve(encAppDoc);
         if (cid === POLICY_CID) return Promise.resolve(policyBytes);
@@ -631,11 +631,11 @@ describe("verifyCard with pubkey", () => {
     // Call verifyCard with the holder's correct pubkey
     const result = await verifier.verifyCard(holder.address, { pubkey: holderPubkeyB64url });
 
-    // Chain should be populated with the real walk (master then parent)
+    // Chain should be populated with the real walk (primary then parent)
     expect(result.chain).toBeDefined();
     expect(result.chain).toHaveLength(2);
 
-    // First hop: master card (holder)
+    // First hop: primary card (holder)
     expect(result.chain![0]!.card_address).toBe(holder.address);
     expect(result.chain![0]!.public_key).toBeDefined();
     expect(typeof result.chain![0]!.public_key).toBe("string");

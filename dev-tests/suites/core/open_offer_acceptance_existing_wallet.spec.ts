@@ -7,7 +7,7 @@
  * `card_offering_and_acceptance.spec.ts`).
  *
  * Key difference from the new-wallet flow: wallet setup is skipped
- * entirely -- the recipient already has an active passkey, master keypair,
+ * entirely -- the recipient already has an active passkey, primary keypair,
  * and device sub-card; this suite only covers key generation for the new
  * card, claim assembly/countersigning, submission, and press validation
  * (identical at the press level to the new-wallet flow).

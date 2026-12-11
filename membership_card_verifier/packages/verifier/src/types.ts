@@ -88,7 +88,7 @@ export interface PressAuthEntry {
 }
 
 export interface SubCardEntry {
-  master_card_address: string;
+  primary_card_address: string;
   registration_log_head: string;
   sub_card_doc_cid: string;
   active: boolean;

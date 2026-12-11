@@ -85,7 +85,7 @@ const LOGIC_ABI = parseAbi([
   // ── Read operations ───────────────────────────────────────────────────────
   'function getCardEntry(bytes32 card_address) external view returns ((uint8[] log_head_cid, bytes32 policy_address, bytes32 last_press_address, bytes32 forward_to, bool exists) r)',
   'function cardExists(bytes32 card_address) external view returns (bool)',
-  'function getSubCardEntry(bytes32 sub_card_address) external view returns ((bytes32 master_card_address, uint8[] registration_log_head, uint8[] sub_card_doc_cid, bool active, uint64 registered_at, uint64 deregistered_at) r)',
+  'function getSubCardEntry(bytes32 sub_card_address) external view returns ((bytes32 primary_card_address, uint8[] registration_log_head, uint8[] sub_card_doc_cid, bool active, uint64 registered_at, uint64 deregistered_at) r)',
   'function getDomainRegistration(uint8[] domain) external view returns (bytes32 admin_card_address, uint64 registered_at, uint8 fraud_risk, uint64 suspension_expires_at, bool exists)',
   'function getGovernanceKeyset(uint8 body_id) external view returns ((uint8[] keys_flat, uint8 key_count, uint8 quorum, uint32 version, uint8 key_scheme) r)',
   'function getPressAuthorization(bytes32 policy_address, bytes32 press_address) external view returns ((uint8[] press_public_key, bytes32 mldsa44_key_hash, uint8 key_scheme, bool active, uint64 next_sequence, uint64 authorized_at, uint64 revoked_at) r)',
@@ -117,7 +117,7 @@ export interface CardEntry {
 }
 
 export interface SubCardEntry {
-  masterCardAddress: Hex;
+  primaryCardAddress: Hex;
   registrationLogHead: Uint8Array;
   subCardDocCid: Uint8Array;
   active: boolean;
@@ -351,7 +351,7 @@ export function createDnsGovRegistryClient(config: GovScriptConfig): DnsGovRegis
       args: [subCardAddress],
     });
     const r = result as {
-      master_card_address: Hex;
+      primary_card_address: Hex;
       registration_log_head: readonly number[];
       sub_card_doc_cid: readonly number[];
       active: boolean;
@@ -359,7 +359,7 @@ export function createDnsGovRegistryClient(config: GovScriptConfig): DnsGovRegis
       deregistered_at: bigint;
     };
     return {
-      masterCardAddress: r.master_card_address,
+      primaryCardAddress: r.primary_card_address,
       registrationLogHead: new Uint8Array(r.registration_log_head),
       subCardDocCid: new Uint8Array(r.sub_card_doc_cid),
       active: r.active,

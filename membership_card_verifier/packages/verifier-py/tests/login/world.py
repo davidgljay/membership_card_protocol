@@ -70,9 +70,9 @@ class _Rpc:
     async def get_sub_card_entry(self, addr: str) -> Optional[SubCardEntry]:
         k = self.w.keys
         if addr == k["server"].address:
-            return SubCardEntry(master_card_address=k["service"].address, registration_log_head="0x", sub_card_doc_cid="QmServer", active=True, registered_at="2026-01-01T00:00:00Z")
+            return SubCardEntry(primary_card_address=k["service"].address, registration_log_head="0x", sub_card_doc_cid="QmServer", active=True, registered_at="2026-01-01T00:00:00Z")
         if addr == k["device"].address:
-            return SubCardEntry(master_card_address=k["user"].address, registration_log_head="0x", sub_card_doc_cid="QmDevice", active=True, registered_at="2026-01-01T00:00:00Z")
+            return SubCardEntry(primary_card_address=k["user"].address, registration_log_head="0x", sub_card_doc_cid="QmDevice", active=True, registered_at="2026-01-01T00:00:00Z")
         return None
 
     async def get_card_event_log(self, card_address: str) -> list[Any]:

@@ -19,7 +19,7 @@ export interface RegistryEvent {
   /** Block timestamp, ISO 8601. */
   timestamp: string;
 }
-export interface SubCardEvent { masterCard: string; subCard: string; subCardDocCid: string; active: boolean; block: number }
+export interface SubCardEvent { primaryCard: string; subCard: string; subCardDocCid: string; active: boolean; block: number }
 
 export interface Snapshot {
   policy_address: string;
@@ -27,7 +27,7 @@ export interface Snapshot {
   /** The policy card's head the snapshot was built against (runtime §9; recorded in the notarization's `contributor_policies`). */
   policy_head_cid?: string;
   entries: { address: string; head_cid: string; last_press: string; events: { cid: string; timestamp: string }[] }[];
-  subcards: { master_card: string; sub_card: string; sub_card_doc_cid: string; active: boolean }[];
+  subcards: { primary_card: string; sub_card: string; sub_card_doc_cid: string; active: boolean }[];
   heads: { cid: string; bytes: string }[];
 }
 
@@ -40,11 +40,11 @@ export function buildSnapshot(policy: string, events: RegistryEvent[], subcards:
   }
   const addrs = [...cur.keys()].sort();
   const subs = new Map<string, SubCardEvent>();
-  for (const s of [...subcards].filter((x) => x.block <= atBlock).sort((a, b) => a.block - b.block)) subs.set(`${s.masterCard}:${s.subCard}`, s);
+  for (const s of [...subcards].filter((x) => x.block <= atBlock).sort((a, b) => a.block - b.block)) subs.set(`${s.primaryCard}:${s.subCard}`, s);
   return {
     policy_address: policy, at_block: atBlock, ...(policyHead ? { policy_head_cid: policyHead } : {}),
     entries: addrs.map((a) => ({ address: a, head_cid: cur.get(a)!.head, last_press: cur.get(a)!.press, events: cur.get(a)!.events })),
-    subcards: [...subs.values()].filter((s) => cur.has(s.masterCard)).map((s) => ({ master_card: s.masterCard, sub_card: s.subCard, sub_card_doc_cid: s.subCardDocCid, active: s.active })),
+    subcards: [...subs.values()].filter((s) => cur.has(s.primaryCard)).map((s) => ({ primary_card: s.primaryCard, sub_card: s.subCard, sub_card_doc_cid: s.subCardDocCid, active: s.active })),
     heads: addrs.map((a) => ({ cid: cur.get(a)!.head, bytes: Buffer.from(heads.get(cur.get(a)!.head) ?? new Uint8Array()).toString("base64url") })),
   };
 }

@@ -133,7 +133,7 @@ describe('handleUpdate — active_subcards directory codes (510/511/512)', () =>
     }
   );
 
-  it('does not allow an issuer/other card to add itself as an active sub-card on someone else’s master card', async () => {
+  it('does not allow an issuer/other card to add itself as an active sub-card on someone else’s primary card', async () => {
     const ctx = makeCtx();
     // Attacker (OTHER) tries to submit a code-510 intent targeting the holder's card,
     // signed with their own key, claiming to be the updater — this must fail at the
@@ -173,8 +173,8 @@ describe('handleUpdate — sibling sub-card notification dispatch', () => {
 
   /** Encrypt a minimal CardDocument the way the press's ADR-006 scheme does, so
    * handleUpdate's pre-update decrypt (deriveContentKey(HOLDER_PK) + AES-GCM)
-   * succeeds exactly as it would against a real master card on IPFS. */
-  function encryptMasterDoc(activeSubcards: string[]): Promise<Uint8Array> {
+   * succeeds exactly as it would against a real primary card on IPFS. */
+  function encryptPrimaryDoc(activeSubcards: string[]): Promise<Uint8Array> {
     const doc = { active_subcards: activeSubcards };
     const key = deriveContentKey(HOLDER_PK);
     return aes256gcmEncrypt(key, new TextEncoder().encode(JSON.stringify(doc)));
@@ -187,7 +187,7 @@ describe('handleUpdate — sibling sub-card notification dispatch', () => {
 
     const ctx = makeCtx({
       ipfs: {
-        fetchFromIPFS: vi.fn().mockResolvedValue(await encryptMasterDoc([existingA, existingB])),
+        fetchFromIPFS: vi.fn().mockResolvedValue(await encryptPrimaryDoc([existingA, existingB])),
         pinToIPFS: vi.fn().mockResolvedValue('bafybeinewentry'),
       } as unknown as PressContext['ipfs'],
     });
@@ -215,7 +215,7 @@ describe('handleUpdate — sibling sub-card notification dispatch', () => {
 
     const ctx = makeCtx({
       ipfs: {
-        fetchFromIPFS: vi.fn().mockResolvedValue(await encryptMasterDoc([remaining, removed])),
+        fetchFromIPFS: vi.fn().mockResolvedValue(await encryptPrimaryDoc([remaining, removed])),
         pinToIPFS: vi.fn().mockResolvedValue('bafybeinewentry'),
       } as unknown as PressContext['ipfs'],
     });
@@ -246,7 +246,7 @@ describe('handleUpdate — sibling sub-card notification dispatch', () => {
 
     const ctx = makeCtx({
       ipfs: {
-        fetchFromIPFS: vi.fn().mockResolvedValue(await encryptMasterDoc([remaining, oldSub])),
+        fetchFromIPFS: vi.fn().mockResolvedValue(await encryptPrimaryDoc([remaining, oldSub])),
         pinToIPFS: vi.fn().mockResolvedValue('bafybeinewentry'),
       } as unknown as PressContext['ipfs'],
     });
@@ -272,7 +272,7 @@ describe('handleUpdate — sibling sub-card notification dispatch', () => {
   it('still returns a successful result even when notification dispatch throws', async () => {
     const ctx = makeCtx({
       ipfs: {
-        fetchFromIPFS: vi.fn().mockResolvedValue(await encryptMasterDoc([])),
+        fetchFromIPFS: vi.fn().mockResolvedValue(await encryptPrimaryDoc([])),
         pinToIPFS: vi.fn().mockResolvedValue('bafybeinewentry'),
       } as unknown as PressContext['ipfs'],
     });

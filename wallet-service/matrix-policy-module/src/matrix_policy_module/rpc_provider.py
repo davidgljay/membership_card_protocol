@@ -82,7 +82,7 @@ _REGISTRY_ABI: list[dict[str, Any]] = [
         "stateMutability": "view",
         "inputs": [{"name": "sub_card_address", "type": "bytes32"}],
         "outputs": [
-            {"name": "master_card_address", "type": "bytes32"},
+            {"name": "primary_card_address", "type": "bytes32"},
             {"name": "registration_log_head", "type": "bytes"},
             {"name": "sub_card_doc_cid", "type": "bytes"},
             {"name": "active", "type": "bool"},
@@ -218,9 +218,9 @@ class Web3RpcProvider:
             result = await self._contract.functions.GetSubCardEntry(sub_card_address).call()
         except Exception:
             return None
-        master_card_address, registration_log_head, sub_card_doc_cid, active, registered_at, deregistered_at = result
+        primary_card_address, registration_log_head, sub_card_doc_cid, active, registered_at, deregistered_at = result
         return SubCardEntry(
-            master_card_address=master_card_address,
+            primary_card_address=primary_card_address,
             registration_log_head=_cid_bytes_to_string(registration_log_head),
             sub_card_doc_cid=_cid_bytes_to_string(sub_card_doc_cid),
             active=active,

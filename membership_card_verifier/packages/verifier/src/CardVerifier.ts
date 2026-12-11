@@ -179,7 +179,7 @@ export class CardVerifier {
     const errors: VerificationError[] = [];
 
     // Stage 1 is skipped for verifyCard
-    // Stage 2: fetch card entry and master card doc starting from the given address
+    // Stage 2: fetch card entry and primary card doc starting from the given address
     const cardEntry = await this.config.rpc.getCardEntry(cardAddress);
     if (!cardEntry || !cardEntry.exists) {
       return this.#skippedResult(cardAddress, [
@@ -189,7 +189,7 @@ export class CardVerifier {
 
     // For verifyCard, we skip the sub-card doc path and go straight to the chain walk.
     // We need the card's CardDocument to start the chain walk.
-    // The card IS the "master" card — derive content key from recipient_pubkey (unknown here).
+    // The card IS the "primary" card — derive content key from recipient_pubkey (unknown here).
     // Per spec §6.2: Stage 2 is skipped (scope_clean: "skipped"), start from Stage 3 directly.
     // We still need a CardDocument to pass to Stage 3. We fetch log_head_cid from IPFS,
     // but we can't decrypt it without the pubkey. So we use a fallback: for verifyCard,
@@ -308,7 +308,7 @@ export class CardVerifier {
     });
     errors.push(...stage2.errors);
 
-    if (stage2.scope_clean === false && !stage2.master_card_doc) {
+    if (stage2.scope_clean === false && !stage2.primary_card_doc) {
       // Hard rejection: skip stages 3–5. No CardDocument was ever resolved, so
       // there is no chain data to compute policy_match from beyond "not found".
       return { ...this.#buildResult(signerCard, signatureValid, stage2.scope_clean, "skipped", stage2.app_card_chain_valid, errors, {
@@ -322,12 +322,12 @@ export class CardVerifier {
     }
 
     // Stage 3
-    // The walk starts from the master card's own document, so it must also start from
-    // the master card's own address — not stage2.signer_card, which identifies the
+    // The walk starts from the primary card's own document, so it must also start from
+    // the primary card's own address — not stage2.signer_card, which identifies the
     // sub-card that actually signed (used below for the result's signer_card field).
-    // A sub-card has no ancestry of its own; only the master does.
-    const startDoc = stage2.master_card_doc!;
-    const startPubkey = stage2.master_card_pubkey!;
+    // A sub-card has no ancestry of its own; only the primary does.
+    const startDoc = stage2.primary_card_doc!;
+    const startPubkey = stage2.primary_card_pubkey!;
     const startAddress = keccak256(startPubkey);
     const stage3 = await verifyStage3(
       startDoc,

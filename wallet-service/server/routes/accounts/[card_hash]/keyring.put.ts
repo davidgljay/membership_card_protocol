@@ -1,9 +1,9 @@
 /**
  * PUT /accounts/{card_hash}/keyring — implementation-plan.md §Step 2.4.
  * Replaces the holder's keyring blob after recovery re-registration.
- * Authenticated with masterCardSignatureAuth: holder signs the challenge
+ * Authenticated with primaryCardSignatureAuth: holder signs the challenge
  * from POST /accounts/{card_hash}/keyring/challenge with the recovered
- * master card key. By default issues a new service_secret (old one is
+ * primary card key. By default issues a new service_secret (old one is
  * invalidated by being overwritten) and invalidates all previously issued
  * session tokens for this card_hash.
  *

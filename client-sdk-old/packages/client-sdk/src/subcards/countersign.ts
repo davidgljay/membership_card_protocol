@@ -49,8 +49,8 @@ export interface ConsentDecision {
 export interface CountersignSubCardRequestOptions {
   consentData: SubCardConsentData;
   decision: ConsentDecision;
-  /** The holder's primary card key. Caller-supplied, same shape as every other place in this package that needs it (`recovery.ts`'s `cancelRecovery`, `subCardDeregistration.ts`) — this package has no general "unlock the wallet's master key" primitive. */
-  masterSecretKey: Uint8Array;
+  /** The holder's primary card key. Caller-supplied, same shape as every other place in this package that needs it (`recovery.ts`'s `cancelRecovery`, `subCardDeregistration.ts`) — this package has no general "unlock the wallet's primary key" primitive. */
+  primarySecretKey: Uint8Array;
   /** Stands in for Step 4.4's real press-submission flow, same injected-callback pattern as `deviceSubCard.ts`'s `registerDeviceSubCard`. */
   registerSubCard: RegisterSubCardFn;
 }
@@ -78,7 +78,7 @@ export async function countersignSubCardRequest(
   }
 
   const request = options.consentData.validatedRequest.request;
-  const holderSignature = mlDsa44Sign(options.masterSecretKey, canonicalize(request));
+  const holderSignature = mlDsa44Sign(options.primarySecretKey, canonicalize(request));
   const document: SignedSubCardDocument = { ...request, holder_signature: bytesToBase64Url(holderSignature) };
 
   const { registered } = await options.registerSubCard(document);

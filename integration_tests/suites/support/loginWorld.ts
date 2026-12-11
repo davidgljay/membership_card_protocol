@@ -176,9 +176,9 @@ export async function buildLoginWorld(options: { run?: string } = {}): Promise<L
     return postSubCardAddedToDirectory({
       transport: directTransport,
       pressBaseUrl: PRESS_BASE_URL,
-      masterCardPointer: card.address,
-      masterSecretKey: card.secretKey,
-      masterPublicKey: card.pubkey,
+      primaryCardPointer: card.address,
+      primarySecretKey: card.secretKey,
+      primaryPublicKey: card.pubkey,
       currentActiveSubcards: current ?? null,
       newSubCardPublicKey: newPubkey,
     });

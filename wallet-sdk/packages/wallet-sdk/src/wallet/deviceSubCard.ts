@@ -45,14 +45,14 @@ export interface RegisterDeviceSubCardOptions {
   /** `holder_primary_card` — the holder's card_hash. */
   cardHash: string;
   /** `holder_primary_card_pubkey`. */
-  masterPublicKey: Uint8Array;
+  primaryPublicKey: Uint8Array;
   /**
    * Used once, synchronously, to countersign the request. Caller retains
    * ownership of this value's lifecycle (accessed from the keyring,
    * cleared after use — `wallet_backup_and_recovery.md §Process 1` Step 8);
    * this function does not clear or retain it.
    */
-  masterSecretKey: Uint8Array;
+  primarySecretKey: Uint8Array;
   /** The wallet's own governance-certified app identity — the requester side of this self-request. */
   walletAppCard: WalletAppCardIdentity;
   registerSubCard: RegisterSubCardFn;
@@ -93,8 +93,8 @@ export async function registerDeviceSubCard(
   const {
     secureKeyProvider,
     cardHash,
-    masterPublicKey,
-    masterSecretKey,
+    primaryPublicKey,
+    primarySecretKey,
     walletAppCard,
     registerSubCard,
     capabilities,
@@ -110,7 +110,7 @@ export async function registerDeviceSubCard(
     subCardKeyId,
     appCard: walletAppCard,
     holderPrimaryCard: cardHash,
-    holderPrimaryCardPubkey: masterPublicKey,
+    holderPrimaryCardPubkey: primaryPublicKey,
     capabilities,
     attestationLevel: 'T1',
     ...(validUntil ? { validUntil } : {}),
@@ -139,7 +139,7 @@ export async function registerDeviceSubCard(
   const outcome = await countersignSubCardRequest({
     consentData,
     decision: { approved: true, approvedCapabilities: consentData.requestedCapabilities },
-    masterSecretKey,
+    primarySecretKey,
     registerSubCard,
   });
 

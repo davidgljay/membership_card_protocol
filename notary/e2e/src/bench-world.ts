@@ -28,7 +28,7 @@ const world = chain.world();
 const entries = Object.entries(world.cards).filter(([, c]) => c.policy_address === IDS.sourcePolicy).map(([address, c]) => ({ address, head_cid: c.log_head_cid, last_press: c.last_press_address, events: c.events }));
 const snapshot = {
   policy_address: IDS.sourcePolicy, at_block: chain.blocks.length, policy_head_cid: chain.card(K.sourcePolicy.addr)?.head_cid, entries,
-  subcards: Object.entries(world.subcards).map(([sub, s]) => ({ master_card: s.master_card_address, sub_card: sub, sub_card_doc_cid: s.sub_card_doc_cid, active: s.active })),
+  subcards: Object.entries(world.subcards).map(([sub, s]) => ({ primary_card: s.primary_card_address, sub_card: sub, sub_card_doc_cid: s.sub_card_doc_cid, active: s.active })),
   // `heads` (the head bytes) are filled in by the benchmark from `world.ipfs`
 };
 writeFileSync(out, JSON.stringify({

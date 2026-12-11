@@ -138,7 +138,7 @@ export async function runScenario(config: HarnessConfig): Promise<ScenarioResult
     // setupWallet's own internal device sub-card registration (Steps 7-9)
     // used cardHash — setupWallet's freshly-generated, never-on-chain
     // wallet account identity — as holder_primary_card, so it's expected
-    // to fail RegisterSubCard's on-chain "master must exist" check
+    // to fail RegisterSubCard's on-chain "primary must exist" check
     // (P-16/CardNotFound territory) every time; that's not what this
     // step is testing. Sub-card registration should be tied to a real,
     // registered *membership card* (protocol-objects.md's holder_primary_
@@ -151,8 +151,8 @@ export async function runScenario(config: HarnessConfig): Promise<ScenarioResult
     const deviceSubCardResult = await registerDeviceSubCard({
       secureKeyProvider,
       cardHash: config.holderMembershipCardAddress,
-      masterPublicKey: holderMembershipPublicKey,
-      masterSecretKey: holderMembershipSecretKey,
+      primaryPublicKey: holderMembershipPublicKey,
+      primarySecretKey: holderMembershipSecretKey,
       walletAppCard,
       registerSubCard,
       capabilities: ['card_offer_accept'],

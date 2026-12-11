@@ -203,7 +203,7 @@ SUB_ADDR="0x$(echo -n 'dev_sub_card_v1' | openssl dgst -sha256 -binary | xxd -p 
 SUB_DOC_CID=$(make_cid "dev_sub_card_doc_v1")
 
 # Get current head of card[0] (after the update)
-MASTER_CID=$(cast call $LOGIC "get_card_entry(bytes32)(bytes,bytes32,bytes32,bytes32,bool)" \
+PRIMARY_CID=$(cast call $LOGIC "get_card_entry(bytes32)(bytes,bytes32,bytes32,bytes32,bool)" \
     "$FIRST_CARD_ADDR" --rpc-url "$ARBITRUM_SEPOLIA_RPC" 2>/dev/null | awk 'NR==1{print $1}')
 
 PAYLOAD="{\"op\":\"register_sub_card\",\"sequence\":$SEQ}"
@@ -212,7 +212,7 @@ PAYLOAD_HEX="0x$(hex_encode "$PAYLOAD")"
 
 TX=$(cast send $LOGIC \
     "register_sub_card(bytes32,bytes32,bytes,bytes,bytes32,bytes,bytes,bytes,bytes)" \
-    "$SUB_ADDR" "$FIRST_CARD_ADDR" "${MASTER_CID:-$NEW_CID}" "$SUB_DOC_CID" "$PRESS_ADDR" \
+    "$SUB_ADDR" "$FIRST_CARD_ADDR" "${PRIMARY_CID:-$NEW_CID}" "$SUB_DOC_CID" "$PRESS_ADDR" \
     "$PAYLOAD_HEX" "$SIG" \
     "0x" "0x" \
     --private-key "$PRIVATE_KEY" \
@@ -230,7 +230,7 @@ with open('$STATE_FILE', 'r') as f:
 
 state['cards'] = $CARD_ENTRIES
 state['sub_card_address'] = '$SUB_ADDR'
-state['sub_card_master'] = '$FIRST_CARD_ADDR'
+state['sub_card_primary'] = '$FIRST_CARD_ADDR'
 
 with open('$STATE_FILE', 'w') as f:
     json.dump(state, f, indent=2)

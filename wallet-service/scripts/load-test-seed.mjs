@@ -17,7 +17,7 @@ await fetch(`${BASE}/accounts`, {
     challenge: ch.challenge,
     signature: Buffer.from(sig).toString('base64url'),
     card_hash: cardHash,
-    master_pubkey: Buffer.from(keys.publicKey).toString('base64url'),
+    primary_pubkey: Buffer.from(keys.publicKey).toString('base64url'),
     webauthn_credential_id: Buffer.from(crypto.getRandomValues(new Uint8Array(16))).toString('base64url'),
     webauthn_public_key: Buffer.from('fake-cose-public-key').toString('base64url'),
     encrypted_keyring_blob: Buffer.from('load-test-blob').toString('base64url'),

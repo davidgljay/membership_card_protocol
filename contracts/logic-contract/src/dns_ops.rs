@@ -23,7 +23,7 @@
 //!
 //! - SetPolicyAddress runs the standard write gate (§6.1) against DnsGovernancePolicyAddress.
 //!   The press sequence counter for that policy is incremented on success.
-//! - RegisterSubCard on a DNS admin master card requires an additional secp256r1 signature
+//! - RegisterSubCard on a DNS admin primary card requires an additional secp256r1 signature
 //!   (AdminAuthorizeSubCardPayload, §4.3 precondition 5). That check lives in subcard_ops.rs.
 //! - GovernanceSetPolicyAddress bypasses the suspension check (E-39) intentionally — governance
 //!   must be able to correct state even when a domain is suspended.
@@ -278,7 +278,7 @@ pub fn deregister_domain(
 /// 4. admin_card_address == DomainRegistrations[domain].admin_card_address (E-46).
 /// 5. If sub_card_address != zero:
 ///      SubCardRegistrations[sub_card_address].active == true
-///      AND master_card_address == admin_card_address (E-45).
+///      AND primary_card_address == admin_card_address (E-45).
 /// 6. Press authorized under DnsGovernancePolicyAddress (write gate, §6.1).
 /// 7. policy_card_address exists in CardEntries (E-41).
 #[allow(clippy::too_many_arguments)]
@@ -334,10 +334,10 @@ pub fn set_policy_address(
 
     // Check 5: sub-card binding (E-45) — one-hop only.
     if sub_card_address != B256::ZERO {
-        let (master, _reg_head, _doc, sc_active, _reg_at, _dereg_at) = storage
+        let (primary, _reg_head, _doc, sc_active, _reg_at, _dereg_at) = storage
             .get_sub_card_entry(static_call_ctx(), sub_card_address)
             .map_err(|e| e.encode())?;
-        if !sc_active || master != admin_card_address {
+        if !sc_active || primary != admin_card_address {
             return Err(errors::make_error(errors::SUB_CARD_NOT_DOMAIN_ADMIN_SUBCARD));
         }
     }

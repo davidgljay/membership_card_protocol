@@ -9,12 +9,12 @@ import "./mocks/MockVerifier.sol";
 /// @title Sub-Card Operations Tests (§4.3, §4.4)
 ///
 /// @dev These tests cover RegisterSubCard and DeregisterSubCard for non-DNS-admin
-///      master cards. The new `admin_secp_payload` and `admin_secp_signature` parameters
-///      are passed as empty (new bytes(0)) since none of the master cards in this suite
+///      primary cards. The new `admin_secp_payload` and `admin_secp_signature` parameters
+///      are passed as empty (new bytes(0)) since none of the primary cards in this suite
 ///      have DnsAdminCardKeys entries.
 ///
 ///      Tests for the admin secp256r1 check (§4.3 precondition 5) — which fires when the
-///      master card IS a registered DNS admin card — live in DnsOps.t.sol:
+///      primary card IS a registered DNS admin card — live in DnsOps.t.sol:
 ///        test_register_sub_card_dns_admin_requires_secp_sig
 ///        test_register_sub_card_dns_admin_valid_secp_sig_succeeds
 ///        test_register_sub_card_non_dns_admin_no_secp_sig_succeeds
@@ -26,7 +26,7 @@ contract SubCardOpsTest is Test {
 
     bytes constant DEPLOYER_KEY = hex"0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f40";
 
-    bytes32 constant MASTER_CARD = keccak256("master");
+    bytes32 constant PRIMARY_CARD = keccak256("primary");
     bytes32 constant SUB_CARD = keccak256("sub");
     bytes32 constant POLICY = keccak256("policy");
     bytes32 constant PRESS = keccak256("press");
@@ -45,30 +45,30 @@ contract SubCardOpsTest is Test {
         vm.prank(address(logic));
         storage_.set_press_auth_entry(POLICY, PRESS, DEPLOYER_KEY, bytes32(0), 0, true, 0, uint64(block.timestamp), 0);
 
-        // Register master card.
+        // Register primary card.
         vm.prank(address(logic));
-        storage_.set_card_entry(MASTER_CARD, CID1, POLICY, PRESS, true);
+        storage_.set_card_entry(PRIMARY_CARD, CID1, POLICY, PRESS, true);
     }
 
     // ── §4.3 RegisterSubCard ──────────────────────────────────────────────────
 
     function test_register_sub_card_success() public {
         logic.register_sub_card(
-            SUB_CARD, MASTER_CARD, CID1, SUB_DOC_CID,
+            SUB_CARD, PRIMARY_CARD, CID1, SUB_DOC_CID,
             PRESS, bytes32(0), new bytes(64), 0,
             new bytes(0), new bytes(0)
         );
 
-        (bytes32 master,,,bool active,,) = storage_.get_sub_card_entry(SUB_CARD);
-        assertEq(master, MASTER_CARD);
+        (bytes32 primary,,,bool active,,) = storage_.get_sub_card_entry(SUB_CARD);
+        assertEq(primary, PRIMARY_CARD);
         assertTrue(active);
     }
 
-    function test_register_sub_card_master_not_found() public {
-        bytes32 bad_master = keccak256("nonexistent_master");
+    function test_register_sub_card_primary_not_found() public {
+        bytes32 bad_primary = keccak256("nonexistent_primary");
         vm.expectRevert(MockLogic.CardNotFound.selector);
         logic.register_sub_card(
-            SUB_CARD, bad_master, CID1, SUB_DOC_CID,
+            SUB_CARD, bad_primary, CID1, SUB_DOC_CID,
             PRESS, bytes32(0), new bytes(64), 0,
             new bytes(0), new bytes(0)
         );
@@ -78,7 +78,7 @@ contract SubCardOpsTest is Test {
         bytes memory wrong_head = hex"deadbeef";
         vm.expectRevert(MockLogic.StaleRegistrationLogHead.selector);
         logic.register_sub_card(
-            SUB_CARD, MASTER_CARD, wrong_head, SUB_DOC_CID,
+            SUB_CARD, PRIMARY_CARD, wrong_head, SUB_DOC_CID,
             PRESS, bytes32(0), new bytes(64), 0,
             new bytes(0), new bytes(0)
         );
@@ -86,14 +86,14 @@ contract SubCardOpsTest is Test {
 
     function test_register_sub_card_already_active_reverts() public {
         logic.register_sub_card(
-            SUB_CARD, MASTER_CARD, CID1, SUB_DOC_CID,
+            SUB_CARD, PRIMARY_CARD, CID1, SUB_DOC_CID,
             PRESS, bytes32(0), new bytes(64), 0,
             new bytes(0), new bytes(0)
         );
 
         vm.expectRevert(MockLogic.SubCardAlreadyActive.selector);
         logic.register_sub_card(
-            SUB_CARD, MASTER_CARD, CID1, SUB_DOC_CID,
+            SUB_CARD, PRIMARY_CARD, CID1, SUB_DOC_CID,
             PRESS, bytes32(0), new bytes(64), 1,
             new bytes(0), new bytes(0)
         );
@@ -103,7 +103,7 @@ contract SubCardOpsTest is Test {
         bytes memory long_cid = new bytes(65); // > MAX_CID_LEN
         vm.expectRevert(MockLogic.LogCidTooLong.selector);
         logic.register_sub_card(
-            SUB_CARD, MASTER_CARD, CID1, long_cid,
+            SUB_CARD, PRIMARY_CARD, CID1, long_cid,
             PRESS, bytes32(0), new bytes(64), 0,
             new bytes(0), new bytes(0)
         );
@@ -112,7 +112,7 @@ contract SubCardOpsTest is Test {
     function test_register_sub_card_increments_sequence() public {
         assertEq(storage_.get_next_sequence(POLICY, PRESS), 0);
         logic.register_sub_card(
-            SUB_CARD, MASTER_CARD, CID1, SUB_DOC_CID,
+            SUB_CARD, PRIMARY_CARD, CID1, SUB_DOC_CID,
             PRESS, bytes32(0), new bytes(64), 0,
             new bytes(0), new bytes(0)
         );
@@ -123,7 +123,7 @@ contract SubCardOpsTest is Test {
 
     function _registerSubCard() internal {
         logic.register_sub_card(
-            SUB_CARD, MASTER_CARD, CID1, SUB_DOC_CID,
+            SUB_CARD, PRIMARY_CARD, CID1, SUB_DOC_CID,
             PRESS, bytes32(0), new bytes(64), 0,
             new bytes(0), new bytes(0)
         );
@@ -142,9 +142,9 @@ contract SubCardOpsTest is Test {
         _registerSubCard();
         logic.deregister_sub_card(SUB_CARD, PRESS, bytes32(0), new bytes(64), 1);
 
-        // Entry is retained with master_card_address still set.
-        (bytes32 master,,,,, ) = storage_.get_sub_card_entry(SUB_CARD);
-        assertEq(master, MASTER_CARD, "Master card address should be retained");
+        // Entry is retained with primary_card_address still set.
+        (bytes32 primary,,,,, ) = storage_.get_sub_card_entry(SUB_CARD);
+        assertEq(primary, PRIMARY_CARD, "Primary card address should be retained");
     }
 
     function test_deregister_sub_card_not_found_reverts() public {
@@ -171,6 +171,6 @@ contract SubCardOpsTest is Test {
         // Try to zero out deregistered_at — should fail (storage invariant).
         vm.prank(address(logic));
         vm.expectRevert(MockStorage.DeregisteredAtImmutable.selector);
-        storage_.set_sub_card_entry(SUB_CARD, MASTER_CARD, CID1, SUB_DOC_CID, true, reg_at, 0);
+        storage_.set_sub_card_entry(SUB_CARD, PRIMARY_CARD, CID1, SUB_DOC_CID, true, reg_at, 0);
     }
 }

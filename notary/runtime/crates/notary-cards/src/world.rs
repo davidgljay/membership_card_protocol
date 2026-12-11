@@ -18,7 +18,7 @@ pub struct CardEntry {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SubCardEntry {
-    pub master_card_address: String,
+    pub primary_card_address: String,
     pub sub_card_doc_cid: String,
     pub active: bool,
 }
@@ -54,7 +54,7 @@ impl World {
             w.subcards.insert(
                 addr.clone(),
                 SubCardEntry {
-                    master_card_address: s.get("master_card_address")?.as_str()?.into(),
+                    primary_card_address: s.get("primary_card_address")?.as_str()?.into(),
                     sub_card_doc_cid: s.get("sub_card_doc_cid")?.as_str()?.into(),
                     active: s.get("active")?.as_bool()?,
                 },

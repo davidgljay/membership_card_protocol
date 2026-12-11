@@ -33,7 +33,7 @@
 //! | E-19 | QUORUM_TOO_LOW | RotateGovernanceKeys: new_quorum <= len/2 |
 //! | E-20 | KEYSET_TOO_SMALL | RotateGovernanceKeys: fewer than 3 keys |
 //! | E-21 | LOG_CID_TOO_LONG | CID bytes exceed 64-byte maximum |
-//! | E-22 | INVALID_MASTER_SIGNATURE | Press-side only; not an on-chain revert |
+//! | E-22 | INVALID_PRIMARY_SIGNATURE | Press-side only; not an on-chain revert |
 //! | E-23 | KEY_SCHEME_ALREADY_UPGRADED | RotateOnChainKeyScheme for press already on ML-DSA-44 |
 //! | E-24 | SCHEME_UPGRADE_NOT_AVAILABLE | RotateOnChainKeyScheme in Phase 1 |
 //! | E-25 | ROTATION_PAYLOAD_EXPIRED | deadline_block has passed |
@@ -210,7 +210,7 @@ pub enum ContractError {
     KeysetTooSmall,
     /// E-21: CID bytes exceed MAX_CID_LEN (64 bytes).
     LogCidTooLong,
-    // E-22 (INVALID_MASTER_SIGNATURE) is press-side only — not enforced on-chain.
+    // E-22 (INVALID_PRIMARY_SIGNATURE) is press-side only — not enforced on-chain.
 
     // Key scheme rotation errors
     /// E-23: RotateOnChainKeyScheme called for a press already on ML-DSA-44.
@@ -289,7 +289,7 @@ pub enum ContractError {
     NoUpgradePending,
     /// Governance sub-card address is zero.
     InvalidAddress,
-    /// registration_log_head does not match master card's current log head.
+    /// registration_log_head does not match primary card's current log head.
     StaleRegistrationLogHead,
 }
 
@@ -362,9 +362,9 @@ pub struct PressAuthEntry {
 /// Off-chain representation of a SubCardEntry (§3.4).
 #[derive(Clone, Debug)]
 pub struct SubCardEntry {
-    /// Registry address of the master card.
-    pub master_card_address: [u8; 32],
-    /// Log head CID of master card at registration time (scope check).
+    /// Registry address of the primary card.
+    pub primary_card_address: [u8; 32],
+    /// Log head CID of primary card at registration time (scope check).
     pub registration_log_head: [u8; MAX_CID_LEN],
     pub registration_log_head_len: usize,
     /// CID of the SubCardDocument on IPFS. Max 64 bytes.
@@ -428,7 +428,7 @@ impl Default for PressAuthEntry {
 impl Default for SubCardEntry {
     fn default() -> Self {
         Self {
-            master_card_address: [0u8; 32],
+            primary_card_address: [0u8; 32],
             registration_log_head: [0u8; MAX_CID_LEN],
             registration_log_head_len: 0,
             sub_card_doc_cid: [0u8; MAX_CID_LEN],
@@ -901,20 +901,20 @@ pub mod calldata_binding {
     }
 
     /// §4.3 RegisterSubCard (press payload).
-    pub fn register_sub_card(payload: &[u8], sub_card_address: &[u8], master_card_address: &[u8], registration_log_head: &[u8], sub_card_doc_cid: &[u8], press_address: &[u8]) -> bool {
+    pub fn register_sub_card(payload: &[u8], sub_card_address: &[u8], primary_card_address: &[u8], registration_log_head: &[u8], sub_card_doc_cid: &[u8], press_address: &[u8]) -> bool {
         b64_field(payload, b"sub_card_address", sub_card_address)
-            && b64_field(payload, b"master_card_address", master_card_address)
+            && b64_field(payload, b"primary_card_address", primary_card_address)
             && b64_field(payload, b"registration_log_head", registration_log_head)
             && b64_field(payload, b"sub_card_doc_cid", sub_card_doc_cid)
             && b64_field(payload, b"press_address", press_address)
     }
 
     /// §4.3 `AdminAuthorizeSubCardPayload` (E-47): the op, and the sub-card,
-    /// master card and document the admin signed.
-    pub fn admin_authorize_sub_card(payload: &[u8], sub_card_address: &[u8], master_card_address: &[u8], sub_card_doc_cid: &[u8]) -> bool {
+    /// primary card and document the admin signed.
+    pub fn admin_authorize_sub_card(payload: &[u8], sub_card_address: &[u8], primary_card_address: &[u8], sub_card_doc_cid: &[u8]) -> bool {
         super::payload_parser::verify_op(payload, b"admin_authorize_sub_card")
             && b64_field(payload, b"sub_card_address", sub_card_address)
-            && b64_field(payload, b"master_card_address", master_card_address)
+            && b64_field(payload, b"primary_card_address", primary_card_address)
             && b64_field(payload, b"sub_card_doc_cid", sub_card_doc_cid)
     }
 
@@ -1314,7 +1314,7 @@ mod tests {
         let sub = [0x77u8; 32];
         let doc: &[u8] = b"bafy-subcard-doc";
         let p = format!(
-            r#"{{"master_card_address":"{}","op":"register_sub_card","press_address":"{}","registration_log_head":"{}","sequence":2,"sub_card_address":"{}","sub_card_doc_cid":"{}","timestamp":"t"}}"#,
+            r#"{{"primary_card_address":"{}","op":"register_sub_card","press_address":"{}","registration_log_head":"{}","sequence":2,"sub_card_address":"{}","sub_card_doc_cid":"{}","timestamp":"t"}}"#,
             b64(&CARD), b64(&PRESS), b64(CID_A), b64(&sub), b64(doc)
         );
         assert!(cb::register_sub_card(p.as_bytes(), &sub, &CARD, CID_A, doc, &PRESS));
@@ -1322,7 +1322,7 @@ mod tests {
         assert!(!cb::register_sub_card(p.as_bytes(), &sub, &CARD, CID_A, b"bafy-other-doc", &PRESS));
 
         let admin = format!(
-            r#"{{"master_card_address":"{}","op":"admin_authorize_sub_card","sub_card_address":"{}","sub_card_doc_cid":"{}","timestamp":"t"}}"#,
+            r#"{{"primary_card_address":"{}","op":"admin_authorize_sub_card","sub_card_address":"{}","sub_card_doc_cid":"{}","timestamp":"t"}}"#,
             b64(&CARD), b64(&sub), b64(doc)
         );
         assert!(cb::admin_authorize_sub_card(admin.as_bytes(), &sub, &CARD, doc));

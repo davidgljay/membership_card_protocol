@@ -1,6 +1,6 @@
 /**
  * POST /recovery/{recovery_id}/cancel — implementation-plan.md §Step 3.4.
- * Cancellation credential is the master card key (OQ-WS-6, resolved):
+ * Cancellation credential is the primary card key (OQ-WS-6, resolved):
  * `challenge` is the recovery_id's UTF-8 bytes, base64url; `signature` is
  * an ML-DSA-44 signature over those bytes, verified against the
  * `cancellation_pubkey` registered with the backup.
@@ -9,7 +9,7 @@
 import { getPool } from '../../../db/client.js';
 import { findRecoveryWindowById, cancelRecoveryWindow } from '../../../db/recovery.js';
 import { findBackupRegistrationById } from '../../../db/backups.js';
-import { verifyMasterCardSignature } from '../../../../src/auth/master-card-signature.js';
+import { verifyPrimaryCardSignature } from '../../../../src/auth/primary-card-signature.js';
 import { fanOutRecoveryNotifications } from '../../../utils/notification-fanout.js';
 import { auditLog } from '../../../utils/audit-log.js';
 
@@ -55,7 +55,7 @@ export default defineEventHandler(async (event) => {
   }
 
   const challengeBytes = new Uint8Array(Buffer.from(challenge, 'base64url'));
-  const validSignature = verifyMasterCardSignature(challengeBytes, signature, backup.cancellation_pubkey);
+  const validSignature = verifyPrimaryCardSignature(challengeBytes, signature, backup.cancellation_pubkey);
   if (!validSignature) {
     throw createError({ statusCode: 401, statusMessage: 'Invalid cancellation signature.' });
   }

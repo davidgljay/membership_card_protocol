@@ -70,7 +70,7 @@ interface AnnouncementEnvelope {
 /**
  * Construct a dual-signed card_migration announcement (from card_migration.md §3).
  * Both wallet_service and cardholder roles must sign the canonical RFC 8785 JSON.
- * The cardholder signature must use the card's master ML-DSA-44 key (no sub-cards).
+ * The cardholder signature must use the card's primary ML-DSA-44 key (no sub-cards).
  */
 function buildMigrationAnnouncement(
   cardholderCard: LiveIdentity,
@@ -93,7 +93,7 @@ function buildMigrationAnnouncement(
   const wsSignature = mlDsa44Sign(newWalletServicePrivateKey, canonicalBytes);
   const wsPublicKey = mlDsa44GetPublicKey(newWalletServicePrivateKey);
 
-  // Cardholder signature (over the cardholder's master key)
+  // Cardholder signature (over the cardholder's primary key)
   const chSignature = mlDsa44Sign(cardholderCard.secretKey, canonicalBytes);
 
   return {

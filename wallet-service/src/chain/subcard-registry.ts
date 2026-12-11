@@ -21,11 +21,11 @@ import type { WalletServiceConfig } from '../config.js';
 // Read-only subset of the registry ABI this service needs
 // (press/src/chain/registry.ts REGISTRY_ABI has the full set).
 const REGISTRY_ABI = parseAbi([
-  'function GetSubCardEntry(bytes32 sub_card_address) external view returns (bytes32 master_card_address, bytes registration_log_head, bytes sub_card_doc_cid, bool active, uint64 registered_at, uint64 deregistered_at)',
+  'function GetSubCardEntry(bytes32 sub_card_address) external view returns (bytes32 primary_card_address, bytes registration_log_head, bytes sub_card_doc_cid, bool active, uint64 registered_at, uint64 deregistered_at)',
 ]);
 
 export interface SubCardEntry {
-  master_card_address: Hex;
+  primary_card_address: Hex;
   registration_log_head: Uint8Array;
   sub_card_doc_cid: Uint8Array;
   active: boolean;
@@ -67,10 +67,10 @@ export function createSubcardRegistryClient(config: WalletServiceConfig): Subcar
         functionName: 'GetSubCardEntry',
         args: [subCardAddress],
       });
-      const [master_card_address, registration_log_head, sub_card_doc_cid, active, registered_at, deregistered_at] =
+      const [primary_card_address, registration_log_head, sub_card_doc_cid, active, registered_at, deregistered_at] =
         result as unknown as [Hex, Uint8Array, Uint8Array, boolean, bigint, bigint];
       return {
-        master_card_address,
+        primary_card_address,
         registration_log_head: new Uint8Array(registration_log_head),
         sub_card_doc_cid: new Uint8Array(sub_card_doc_cid),
         active,

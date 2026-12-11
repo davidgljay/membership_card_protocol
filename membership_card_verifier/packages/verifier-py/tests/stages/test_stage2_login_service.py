@@ -11,8 +11,8 @@ from tests.fixtures import _b64url_encode, encrypt_for_card, generate_keypair, m
 
 
 def scenario(self_scoped: bool, attestation: str = "T2"):
-    """root ← branch ← app card; a master card; a sub-card of the master
-    certified by the app card. When self_scoped, the app card IS the master."""
+    """root ← branch ← app card; a primary card; a sub-card of the primary
+    certified by the app card. When self_scoped, the app card IS the primary."""
     root, branch, app, sub, press = (generate_keypair() for _ in range(5))
     holder = app if self_scoped else generate_keypair()
     b64 = lambda k: _b64url_encode(k.public_key)  # noqa: E731
@@ -20,16 +20,16 @@ def scenario(self_scoped: bool, attestation: str = "T2"):
     sub_doc = make_sub_card_doc(holder.public_key, holder.secret_key, app.public_key, app.secret_key, sub.public_key, {"attestation_level": attestation})
     app_doc = make_card_doc(app.public_key, branch.secret_key, app.secret_key, press.secret_key, [b64(branch)])
     branch_doc = make_card_doc(branch.public_key, root.secret_key, branch.secret_key, press.secret_key, [b64(root)])
-    master_doc = app_doc if self_scoped else make_card_doc(holder.public_key, root.secret_key, holder.secret_key, press.secret_key)
-    master_doc["active_subcards"] = [b64(sub)]
-    docs = {sub.address: (sub, sub_doc), holder.address: (holder, master_doc), app.address: (app, app_doc), branch.address: (branch, branch_doc)}
+    primary_doc = app_doc if self_scoped else make_card_doc(holder.public_key, root.secret_key, holder.secret_key, press.secret_key)
+    primary_doc["active_subcards"] = [b64(sub)]
+    docs = {sub.address: (sub, sub_doc), holder.address: (holder, primary_doc), app.address: (app, app_doc), branch.address: (branch, branch_doc)}
 
     class Rpc:
         async def get_card_entry(self, addr: str) -> Optional[CardEntry]:
             return CardEntry(log_head_cid=f"Qm{addr}", policy_address="0x", last_press_address="0x", exists=True) if addr in docs else None
 
         async def get_sub_card_entry(self, addr: str) -> SubCardEntry:
-            return SubCardEntry(master_card_address=holder.address, registration_log_head="0x", sub_card_doc_cid="QmSub", active=True, registered_at="2026-01-01T00:00:00Z")
+            return SubCardEntry(primary_card_address=holder.address, registration_log_head="0x", sub_card_doc_cid="QmSub", active=True, registered_at="2026-01-01T00:00:00Z")
 
     class Ipfs:
         async def fetch(self, cid: str) -> bytes:
@@ -51,7 +51,7 @@ async def test_server_card_is_scope_clean_on_login_service_branch():
     assert r.sub_card_doc and r.sub_card_doc["attestation_level"] == "S1"
 
 
-async def test_login_service_card_certifying_another_master_is_rejected():
+async def test_login_service_card_certifying_another_primary_is_rejected():
     s = scenario(self_scoped=False)
     r = await verify_stage2(s.sub.public_key, s.rpc, s.ipfs, cfg(s.root.address, s.branch.address))
     assert r.scope_clean is False

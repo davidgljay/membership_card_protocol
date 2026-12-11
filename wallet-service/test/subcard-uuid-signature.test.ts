@@ -27,7 +27,7 @@ function subcardKeys() {
 function makeRegistryClient(entry: Partial<SubCardEntry> & { sub_card_doc_cid: Uint8Array }): SubcardRegistryClient {
   return {
     getSubCardEntry: vi.fn().mockResolvedValue({
-      master_card_address: ('0x' + '11'.repeat(32)) as Hex,
+      primary_card_address: ('0x' + '11'.repeat(32)) as Hex,
       registration_log_head: new Uint8Array(),
       active: true,
       registered_at: 0n,

@@ -162,9 +162,9 @@ export function buildWorld(opts: WorldOptions = {}) {
     getSubCardEntry: vi.fn().mockImplementation((addr: string) =>
       Promise.resolve(
         addr === server.address
-          ? { master_card_address: service.address, registration_log_head: "0x", sub_card_doc_cid: "QmServer", active: true, registered_at: "2026-01-01T00:00:00Z", deregistered_at: null }
+          ? { primary_card_address: service.address, registration_log_head: "0x", sub_card_doc_cid: "QmServer", active: true, registered_at: "2026-01-01T00:00:00Z", deregistered_at: null }
           : addr === device.address
-            ? { master_card_address: user.address, registration_log_head: "0x", sub_card_doc_cid: "QmDevice", active: true, registered_at: "2026-01-01T00:00:00Z", deregistered_at: null }
+            ? { primary_card_address: user.address, registration_log_head: "0x", sub_card_doc_cid: "QmDevice", active: true, registered_at: "2026-01-01T00:00:00Z", deregistered_at: null }
             : null
       )
     ),
