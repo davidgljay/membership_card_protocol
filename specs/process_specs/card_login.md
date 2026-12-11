@@ -111,7 +111,7 @@ Every check here happens before anything is shown to the user. A failure is a **
     - `purpose`, `statement`, and `context`;
     - the matching card(s), with a chooser if more than one;
     - the **holder details share sheet** (`holder_details.md §7`) for the chosen card: fields in `details_requests` first, each with its `purpose`, then any fields the card's details profile shares by default with this login service card (subject to their `audience`). Every field is optional and can be unchecked.
-    The user approves with a chosen card, or declines. Approval is confirmed with the wallet's **card-use check**: a fresh device-bound passkey assertion with user verification, using biometrics where the platform offers them. The same check guards opening a transfer window (`wallet_backup_and_recovery.md §The Device-Add Delay and the Transfer Window`); the two are defined once, here, so they stay the same.
+    The user approves with a chosen card, or declines. Approval is confirmed with the wallet's **card-use check**: a fresh device-bound passkey assertion with user verification, using biometrics where the platform offers them. The same check guards opening a transfer window (`wallet_backup_and_recovery.md §The Device-Add Delay and the Transfer Window`); the two are defined once, here, so they stay the same. Decided by David, 2026-12-10: every prompted login approval requires this fresh check; the wallet-initiated shortcut (step 18) still skips the prompt.
 
 ### Phase 5: Response (wallet)
 
