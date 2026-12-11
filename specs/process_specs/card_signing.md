@@ -102,6 +102,14 @@ Card signing is the process by which a card holder signs an arbitrary message us
 
    All signers sign the same canonical payload bytes. No ordering of signers is required or enforced in v1.
 
+### Phase 4a: Holder Details Attachment (Optional)
+
+7a. If the message type may carry holder details (not `reaction`, `read_receipt`, `delete`, `error`, `api.*`, `mcp.*`, `card_update_notification`, `auth_request`, `auth_confirmation`, `notary_output`, or `subcard_sibling_*`), and the holder's details profile for the sending card has fields to share, the client shows the share sheet (`holder_details.md §7`). Fields with an `audience` predicate that any recipient's verified chain fails start unchecked.
+
+7b. If any fields remain checked, the client builds a `HolderDetailsAttachment` (`protocol-objects.md §36`) with `message_id` = the message ID of `payload`, `fields` = the checked fields, `shared_at` = now, and `public_key` = the signing sub-card's public key. It signs the canonical RFC 8785 JSON of the attachment (all fields except `signature`) with the same sub-card key used in Step 4, and sets it as the envelope's `holder_details`. If no fields remain checked, the envelope has no `holder_details`.
+
+The attachment is outside `payload`, so it does not affect the message ID or any `SignatureEntry`. Co-signers (Phase 4) do not sign it. Each sender's attachment is their own.
+
 ### Phase 5: Sending
 
 8. The completed `SignedMessageEnvelope` is transmitted to recipients via HTTPS (optionally via OHTTP for IP privacy). For card login, an `auth_response` envelope is either posted through the browser inside an `AuthenticationResponse` (`form_post`) or routed as an ordinary message (`mcard_message`) — see `process_specs/card_login.md` and `protocol-objects.md §9`.
@@ -143,7 +151,7 @@ The canonical type definitions (content schemas, field constraints, and notes) l
 |---|---|
 | `auth_request` | Site pushes a login request reference (`{ request_uri }`) to a card it knows |
 | `auth_response` | Holder responds to a login request |
-| `auth_confirmation` | Site confirms a login response and sends the one-time code (`messaging_protocol.md §23`) |
+| `auth_confirmation` | Site confirms a login response and sends the one-time code (`messaging_protocol.md §25`) |
 
 ### Programmatic / machine-to-machine
 
@@ -190,6 +198,8 @@ From these two envelopes the following are unambiguously established:
 - **Forwarded from:** the addresses derived from `public_key` entries in `original_envelope.signatures`.
 - **Forwarded by:** the addresses derived from `public_key` entries in `forward_envelope.signatures`.
 - **Forwarded to:** `forward_envelope.payload.recipients`.
+
+The forwarder's client MUST remove any `holder_details` attachment from `original_envelope` before packaging. The original sender shared those details only with the original recipients. Removing it does not affect the original's signatures. The forwarder may attach their own `holder_details` to `forward_envelope`.
 
 The original envelope is not modified; all its signatures remain independently verifiable. The forwarder's signature commits only to the fact of forwarding and the new recipient set — not to the original content. The forwarder is not a co-signer of the original payload.
 
