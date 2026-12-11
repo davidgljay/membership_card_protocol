@@ -60,7 +60,7 @@ This SDK handles:
 3. **Messaging and private relay** — constructing and verifying envelopes, fanout to subcards, and the complete UUID/relay lifecycle *without* touching any wallet's private key.
 4. **Verification delegation** — all chain-walking, revocation checking, and policy-compliance evaluation goes through `@membership-card-protocol/verifier`; this package never re-implements trust logic.
 
-**What this SDK explicitly does NOT do:** hold any card holder's private key or primary card key on any device; run backup/recovery; perform wallet setup; countersign offers or sub-card requests (those operations require the wallet's primary card key); or implement wallet-service/press/relay endpoint logic. Every function in this package can be called without ever touching a private key, and every piece of cryptographic material this SDK generates or stores on behalf of a caller is either non-secret (like public keys) or hardware-backed/non-exportable (like device sub-card keys).
+**What this SDK explicitly does NOT do:** hold any card holder's private key or primary card key on any device; run backup/recovery; perform wallet setup; countersign offers or sub-card requests (those operations require the wallet's primary card key); or implement wallet-service/press/relay endpoint logic. Every function in this package can be called without ever touching a private key, and every piece of cryptographic material this SDK generates or stores on behalf of a caller is either non-secret (like public keys) or device-bound (like device sub-card keys; `subcards.md §Non-Exportability`).
 
 **Dependency relationship:** `@membership-card-protocol/wallet-sdk` imports and depends on this package. App-side integrators should depend only on `app-sdk`. Server-side integrators that do not run Wallet SDK code (e.g., a relay, a press, a wallet-service that outsources holder-side operations) also depend only on `app-sdk`.
 
@@ -70,7 +70,7 @@ This SDK handles:
 
 **One SDK, two runtimes, no forked protocol logic.** Protocol logic (canonicalization, signing order, key derivation, envelope construction) contains no platform branches. The only things that legitimately differ between web and React Native are I/O primitives — secure key storage, platform passkey/WebAuthn APIs, realtime transport — isolated behind injected provider interfaces (§4), the same architectural pattern `@membership-card-protocol/verifier` already uses for `RpcProvider`/`IpfsProvider`.
 
-**Never leave a private key recoverable-but-unpersisted, or persisted-but-inaccessible.** This package's own per-card keys for *offer construction* (requester-side sub-card generation) go through hardware-backed, non-exportable secure storage. No SDK function returns raw private-key material, and key material never cross a function's return boundary except as hardware-backed key identifiers (§11). Per-card keys generated for offer *acceptance* (including the "persist before sign" keyring-write invariant) are entirely a Wallet SDK concern — see `wallet_sdk.md` §7.
+**Never leave a private key recoverable-but-unpersisted, or persisted-but-inaccessible.** This package's own per-card keys for *offer construction* (requester-side sub-card generation) go through device-bound secure storage (`subcards.md §Non-Exportability`). No SDK function returns raw private-key material, and key material never cross a function's return boundary except as key identifiers for device-bound keys (§11). Per-card keys generated for offer *acceptance* (including the "persist before sign" keyring-write invariant) are entirely a Wallet SDK concern — see `wallet_sdk.md` §7.
 
 **No independently re-derived trust logic.** Chain walking, revocation checking, and policy-compliance evaluation always go through a shared `CardVerifier` instance (§6); this package never re-implements or duplicates that logic.
 
@@ -139,15 +139,24 @@ interface SecureKeyProvider {
 }
 ```
 
-Hardware-backed (or platform-equivalent) non-exportable ML-DSA-44 keys. No method returns private key material under any circumstance. Used for the requester-side sub-card key (§7.1) and as a provider interface for offer construction when a caller (e.g., a press, a relay) has its own key to sign with. **Defaults:** non-extractable WebCrypto `CryptoKey` in IndexedDB on web (disclosed software-only posture, OQ-SDK-1); Secure Enclave (iOS) / StrongBox-backed `AndroidKeyStore` (Android) via `react-native-keychain` on RN.
+Device-bound ML-DSA-44 keys: stored only encrypted under a non-extractable platform key, unwrapped inside the provider to sign (`subcards.md §Non-Exportability`). No method returns private key material under any circumstance. Used for the requester-side sub-card key (§7.1) and as a provider interface for offer construction when a caller (e.g., a press, a relay) has its own key to sign with. **Defaults:** non-extractable WebCrypto `CryptoKey` in IndexedDB on web (disclosed software-only posture, OQ-SDK-1); on RN, a Keychain item protected by the Secure Enclave (iOS) / a StrongBox-backed `AndroidKeyStore` wrapping key (Android) via `react-native-keychain`.
 
 **Server-side keystore decision (Resolved):** App SDK ships the `SecureKeyProvider`-shaped interface with no Node.js default implementation. Server-side integrators (press, wallet-service, relay) that need to sign outbound traffic supply their own `SecureKeyProvider` implementation, backed by a KMS, encrypted file storage, or other secret-management service as appropriate to their deployment model. This defers the choice of server-side keystore to integration time, per `plans/sdk-split-strategic-plan.md`'s resolved decision.
 
 ### 4.3 PasskeyProvider
 
 ```ts
+interface PasskeyRegisterOptions {
+  /** WebAuthn user handle (user.id), at most 64 bytes. Default: random. */
+  userId?: Uint8Array;
+  /** WebAuthn user.name / displayName shown in the platform passkey UI. */
+  userName?: string;
+  /** Create a discoverable credential (residentKey: "required"). Default: false. */
+  discoverable?: boolean;
+}
+
 interface PasskeyProvider {
-  register(challenge: Uint8Array): Promise<{
+  register(challenge: Uint8Array, options?: PasskeyRegisterOptions): Promise<{
     credentialId: Uint8Array;
     attestationObject: Uint8Array;
     clientDataJSON: Uint8Array;
@@ -158,6 +167,8 @@ interface PasskeyProvider {
     authenticatorData: Uint8Array;
     clientDataJSON: Uint8Array;
     signature: Uint8Array;
+    /** WebAuthn user handle, present for discoverable credentials. */
+    userHandle?: Uint8Array;
     prfOutput?: Uint8Array;
   }>;
 }
@@ -165,7 +176,9 @@ interface PasskeyProvider {
 
 Abstracts WebAuthn registration/assertion. `prfOutput` (the WebAuthn PRF extension's evaluated output) is required in practice by wallet-side recovery flows (see `wallet_sdk.md` §7.1) — this package exports the interface for consistency with the other provider interfaces, but does not require or consume `PasskeyProvider` directly. **Defaults:** `navigator.credentials` on web; `react-native-passkey` on RN.
 
-**Known gap, tracked (found during Step 3.2c scenario testing, not yet closed):** the shipped default web implementation, `WebAuthnPasskeyProvider` (`sdk-providers-web/src/PasskeyProvider.ts`), never requests or reads the WebAuthn PRF extension — `register()`/`assert()` never call `credential.getClientExtensionResults()`, so `prfOutput` is always `undefined` in their real return values, regardless of what the underlying authenticator ceremony actually supports. Since `wallet_sdk.md`'s `setupWallet`/`recoverWallet` hard-require a truthy `prfOutput` and throw without one, **the shipped default web `PasskeyProvider` cannot currently complete wallet setup or recovery in a real browser** — this is not a test-environment artifact (confirmed by reading the provider's source, not by a failing test alone; see `wallet-sdk/test/scenarios/setupWallet.web.test.ts`'s regression-guarded proof). Predates the SDK split — the same gap exists unchanged in `client-sdk-old/packages/client-sdk-web/src/PasskeyProvider.ts`, so this is not a regression introduced by the split, but it is a real, currently-open production blocker for any web integrator using the default provider. Closing it means adding a WebAuthn PRF extension request to `register()`'s/`assert()`'s `publicKey.extensions` and extracting the result via `getClientExtensionResults()` — scoped as follow-up work to `sdk-providers-web`, not App SDK itself (this package only defines the interface).
+**Known gap, closed for web; open for React Native.** The default web `WebAuthnPasskeyProvider` (`sdk-providers-web`) requests the WebAuthn PRF extension and returns `prfOutput` (commit 90f2bc06). The default React Native provider (`sdk-providers-rn`) still never returns `prfOutput`, so setup and recovery can't complete in a native app until it does (`plans/wallet-site/protocol-fixes.md` G9).
+
+**Account locator (2026-12-06, D19).** Wallet SDK registers the synced recovery passkey with `userId` set to the account locator and `discoverable: true` (`wallet_backup_and_recovery.md §Account Locator`), and reads `userHandle` from a credential-less `assert()` to start passkey recovery on a fresh device. Both platform providers must pass `userId`/`userName`/`discoverable` through to `navigator.credentials.create` / `react-native-passkey`, and return `userHandle`.
 
 ### 4.4 YubiKeyProvider
 
