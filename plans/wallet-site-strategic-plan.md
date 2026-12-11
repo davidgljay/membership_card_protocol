@@ -54,6 +54,7 @@
 | D27 | **David holds the mainnet governance keys at launch: three hardware keys, 2-of-3, on each governance body** (RootPolicyBody, PressRegistryBody, DnsGovernanceBody). Interim; other holders rotate in later through governance. Open Question 1. | 12-11 |
 | D28 | **The card login router lives at `login.membershipcard.io`** for now, separate from `my.membershipcard.io`. A neutral domain can replace it later; that only changes the router URL login services are configured with. Open Question 4. | 12-11 |
 | D29 | **Unclaimed Early Adopter invite links expire after 30 days, and the slot returns to the tier still open**, so tiers count cards actually held. Open Question 3. | 12-11 |
+| D30 | **The pre-100-holder security review (6.1) is done by a trusted independent reviewer David knows**, not a paid firm. Scope: the site, wallet-service and the contract delta. Who: David to name. Open Question 5. | 12-11 |
 
 ## Goals
 
@@ -189,7 +190,7 @@ QR scanning and push notifications are v1.1.
 2. ~~**Contract changes before mainnet.** Should the `master` → `primary` rename of on-chain fields ride the first mainnet deploy?~~ **Decided 2026-12-07 (D22): yes.**
 3. ~~**Unclaimed invites.**~~ **Decided 2026-12-11 (D29): 30-day expiry, slot reopens.** If someone never claims a personal link, does it still count toward its tier? **Recommended: links expire after 30 days, and an expired link's slot goes back to the tier still open, so tiers always reflect cards actually held.**
 4. ~~**Login router domain.**~~ **Decided 2026-12-11 (D28): `login.membershipcard.io`.** The router needs a protocol-neutral domain separate from my.membershipcard.io. **Recommended: `login.membershipcard.io` for now.**
-5. **Outside security reviewer.** Who reviews the site, the wallet-service and the contract delta before more than 100 holders? This needs a budget line.
+5. ~~**Outside security reviewer.**~~ **Decided 2026-12-11 (D30): a trusted independent reviewer David knows; name to follow.** Who reviews the site, the wallet-service and the contract delta before more than 100 holders? This needs a budget line.
 6. **Gas budget.** Each write is roughly $0.10, so 10,000 cards plus their sub-cards is about $1–3k of ETH on Arbitrum One over time. RLab funds the press's gas balance.
 7. **Developer accounts.** *Apple half decided 2026-12-11 (D26): RLab organization enrollment, started now.* iOS builds need an Apple Developer Program membership, in Relationality Lab's name if it's to publish later (enrolling an organization needs a D-U-N-S number and can take a couple of weeks). Android needs a Google Play Console account and an Expo (EAS) account. **Recommended: start Apple's organization enrollment this week**, because it has the longest lead time of anything in Phase 0.
 8. **Store release timing.** **Recommended: decide after the security review (6.1).** Until then, the apps stay on internal test tracks for David, testers and partners.
