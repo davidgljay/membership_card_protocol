@@ -1,7 +1,7 @@
 # The simulated enclave for docker-compose.sim.yml (step 5.5): notary-runtime in broker mode plus the simulator's fake
 # enclave service (attestations under the deterministic TEST root, attested clock = real time). Test use only.
 # Build context: notary/.  The image's pins are e2e/fixtures/pins.json (in a real image they are covered by PCR0).
-FROM rust:1.96@sha256:1f0dbad1df66647807e6952d1db85d0b2bda7606cb2139d82517e4f009967376 AS build
+FROM rust:1.100@sha256:df62ac7989cb1de3fe91497ed50fdb5148534baafcb75bdabef0a5f7b965f7a2 AS build
 WORKDIR /notary
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY runtime runtime
@@ -14,7 +14,7 @@ COPY deploy/aws deploy/aws
 RUN cargo build --locked --release -p notary-runtime -p notary-sim --bin notary-runtime --bin fake-enclave
 
 # same Debian release as the rust:1.96 build image (glibc)
-FROM debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 COPY --from=build /notary/target/release/notary-runtime /notary/target/release/fake-enclave /usr/local/bin/
 COPY e2e/fixtures/pins.json /etc/notary/pins.json
 RUN useradd --system --uid 2000 worker

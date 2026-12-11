@@ -17,7 +17,7 @@
     "@membership-card-protocol/app-sdk": "file:../../app-sdk/packages/app-sdk",
     "@membership-card-protocol/verifier": "file:../../membership_card_verifier/packages/verifier",
     "@noble/hashes": "^2.5.0",
-    "@noble/post-quantum": "^0.5.4"
+    "@noble/post-quantum": "^0.7.1"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
