@@ -46,7 +46,7 @@
   "dependencies": {
     "@membership-card-protocol/app-sdk": "file:../../../app-sdk/packages/app-sdk",
     "@membership-card-protocol/verifier": "file:../../../membership_card_verifier/packages/verifier",
-    "@noble/ciphers": "^2.4.0",
+    "@noble/ciphers": "^2.5.0",
     "@noble/hashes": "^2.5.0",
     "@noble/post-quantum": "^0.7.1"
   },
