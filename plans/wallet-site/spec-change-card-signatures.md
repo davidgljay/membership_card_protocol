@@ -1,6 +1,6 @@
 # Spec change summary: verifying the signatures on card documents (G-SIG)
 
-**Status:** draft for David, 2026-12-11. Needed before step 1.2 can make "Verified" mean the documents are signed (Checkpoint B).
+**Status:** approved by David and applied to the specs, 2026-12-11 (D24): `protocol-objects.md` §1, §1.0a, §1.0b; `card_verifier.md` §4.1 (`CardChainEvent.press_address`), §7.3 step 3d, §9; `card_validation.md` step 15d; `press.md` §5.1; both open-offer acceptance specs.
 
 ## The problem
 

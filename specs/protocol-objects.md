@@ -5,6 +5,8 @@
 **Status:** In Review  
 **Amended 2026-11-12 (notaries):** §34 `list_approval` gains `single_operator_quorums` (program allowlist only), and rule E keeps it unchanged in emergency updates. Source: `plans/notary-spec-wording-e31.md`, approved by David 2026-11-12.
 
+**Changelog (2026-12-11, wallet v1 D24, card signatures):** `CardDocument` gains `press_pubkey`; open-offer cards carry `open_offer` and `claim_signature` in place of `issuer_signature` and `holder_signature`; §1 states which fields each signature excludes, and how a verifier checks each one. See `plans/wallet-site/spec-change-card-signatures.md`.
+
 **Changelog (2026-12-07, wallet v1 D22):** `master` identifiers renamed to `primary` (for example `master_card_address` → `primary_card_address`). See `plans/wallet-site/spec-change-primary-rename.md`.
 
 **Amended 2026-11-19 (notaries, 6.5), for David's review** (`plans/notary-questions-6.5.md` E6, E9): §30 Heartbeat gains optional `identity_states: [{ notary_card, version, header_cid?, serving, holders }]`; the identity-scope handoff payload gains `state_header_cid` and `holders`.
@@ -101,7 +103,7 @@ Appears inside several objects wherever a single party's ML-DSA-44 signature is 
 
 **Stored on:** IPFS  
 **Signed by:** Issuer/offerer (`issuer_signature`), then Holder (`holder_signature` countersignature), then Press (`press_signature`, applied last after validation)  
-**Serialized for signing:** Canonical RFC 8785 JSON. `issuer_signature` covers the offer (all fields except `recipient_pubkey`, `holder_signature`, `press_signature`; `ancestry_pubkeys` and `past_keys` — if present — are included). `holder_signature` covers the offer plus `recipient_pubkey` (all fields except `holder_signature` and `press_signature`; `ancestry_pubkeys` and `past_keys` — if present — are included). `press_signature` covers the complete countersigned document (all fields except `press_signature`; `ancestry_pubkeys` and `past_keys` — if present — are included). `past_keys` is never in an exclusion list and is immutable from genesis.
+**Serialized for signing:** Canonical RFC 8785 JSON. `issuer_signature` covers the offer (all fields except `recipient_pubkey`, `holder_signature`, `press_signature`, and the press-added `protocol_version` and `press_pubkey`; `ancestry_pubkeys` and `past_keys` — if present — are included). `holder_signature` covers the offer plus `recipient_pubkey` (all fields except `holder_signature`, `press_signature`, `protocol_version` and `press_pubkey`; `ancestry_pubkeys` and `past_keys` — if present — are included). `press_signature` covers the complete countersigned document (all fields except `press_signature`; `ancestry_pubkeys`, `past_keys` — if present — and `press_pubkey` are included). `past_keys` is never in an exclusion list and is immutable from genesis. **Open-offer cards** (§1.0b) have no `issuer_signature` or `holder_signature`; they carry the signed offer and the claim signature instead.
 
 The genesis document of a card. Every card — including policy cards, press sub-cards, and user cards — begins life as a CardDocument posted to IPFS. Its CID is recorded as the initial log head in the Arbitrum One registry.
 
@@ -157,6 +159,9 @@ The genesis document of a card. Every card — including policy cards, press sub
 | `issuer_signature` | `base64url` | Yes | No | Offerer signs the offer (all fields except `recipient_pubkey`, `holder_signature`, `press_signature`) |
 | `holder_signature` | `base64url` | Yes | No | Holder signs the offer plus `recipient_pubkey` (all fields except `holder_signature`, `press_signature`) |
 | `press_signature` | `base64url` | Yes | No | Press signs the complete countersigned document (all fields except `press_signature`), applied last after validating policy compliance |
+| `press_pubkey` | `base64url` | Yes | No | *Added 2026-12-11 (D24).* The press's ML-DSA-44 public key (1312 bytes), added by the press with `protocol_version` and covered by `press_signature`. A verifier checks `press_signature` with it only after confirming `keccak256(press_pubkey)` equals `mldsa44_key_hash` in `PressAuthorizations[policy_address][press_address]`, where `press_address` is the one recorded by the `CardRegistered` event that wrote this document (`registry_contract.md` §7). |
+| `open_offer` | `OpenCardOffer` | Open-offer cards only | No | *Added 2026-12-11 (D24).* The verbatim signed `OpenCardOffer` (§6) the card was claimed from, including its `issuer_signature`. See §1.0b. |
+| `claim_signature` | `base64url` | Open-offer cards only | No | *Added 2026-12-11 (D24).* The claim's `recipient_signature` (§7): the new card's key over canonical RFC 8785 JSON of `{ "offer": open_offer, "recipient_pubkey": recipient_pubkey }`. See §1.0b. |
 | `supersedes` | `card-pointer` | No | No | Present only on un-revocation cards: the mutable pointer of the prior card this card corrects. Set by the issuer at genesis. See `card_protocol_spec.md §Background`. |
 | `supersession_note` | `text` | No | No | Human-readable explanation of why this card supersedes the one pointed to by `supersedes`. Present only when `supersedes` is set. |
 | `expires_at` | `timestamp` | No | No | *Added 2026-11-11.* When present, the card **lapses** at this time, compared with **chain time** (a block timestamp). Signatures made with the card's key before `expires_at` remain valid, the same "historical signatures valid before" semantics as an 8xx revocation (`update_codes.md`). After it, verifiers treat the card as no longer active. Set by the offerer at genesis, covered by all three signatures (it is in no exclusion list), and never changed: renewal means issuing a new card. Any policy may use it. Derived cards (§2.2) always carry it. Absent means the card does not expire. Distinct from `PolicyCardDocument.valid_until`, which is when a press stops issuing under a policy. |
@@ -175,6 +180,25 @@ The genesis document of a card. Every card — including policy cards, press sub
 - secp256r1 key (64 bytes, uncompressed x||y) — the press's on-chain write authorization key. Registered separately in the on-chain `PressAuthorizations` table (not in this CardDocument). Verified via RIP-7212 precompile on each `RegisterCard` / `UpdateCardHead` call. Rotatable; upgradeable to ML-DSA-44 via ADR-012 upgrade path.
 
 These are independent keys. Rotating the secp256r1 on-chain key does not affect the ML-DSA-44 IPFS identity key, and vice versa.
+
+### 1.0a Checking a CardDocument's signatures (added 2026-12-11, D24)
+
+A verifier checks every card it relies on, including each ancestor in a chain walk (`card_verifier.md` §7.3 step 3d). Any failure is a hard rejection with `INVALID_CARD_SIGNATURE`, naming the card and the signature.
+
+1. **Issuer.** For a targeted card, verify `issuer_signature` with the card's own `ancestry_pubkeys[0]` (the issuer is the card's parent), after confirming `keccak256(ancestry_pubkeys[0])` equals `issuer_card`. Skipped only when `ancestry_pubkeys` is `[]` (a root). For an open-offer card, see §1.0b.
+2. **Holder.** For a targeted card, verify `holder_signature` with `recipient_pubkey`. For an open-offer card, see §1.0b.
+3. **Press.** Verify `press_signature` with `press_pubkey`, after the `mldsa44_key_hash` check in the `press_pubkey` row above. A press that has since been revoked keeps its authorization entry and key hash, so its earlier cards still verify.
+
+For a card whose head is a `LogEntry`, steps 1–3 apply to the genesis document (`history[0]`), and the entry's own `press_signature` is checked the same way: `keccak256(press_signature.public_key)` must equal the `mldsa44_key_hash` for the `press_address` of the `CardHeadUpdated` event that wrote it.
+
+### 1.0b Open-offer cards (added 2026-12-11, D24)
+
+A card claimed from an `OpenCardOffer` (§6) is assembled by the press from the offer: `policy_id`, `issuer_card`, `press_card` and every entry of `proposed_fields` as top-level fields, plus `issued_at`, `ancestry_pubkeys` (at least `[issuer_pubkey]`), `recipient_pubkey`, `protocol_version` and `press_pubkey`. It also carries `open_offer` (the verbatim offer) and `claim_signature`, and it has no `issuer_signature` or `holder_signature`. A verifier:
+
+1. confirms `keccak256(open_offer.issuer_pubkey)` equals `open_offer.issuer_card`, and verifies `open_offer.issuer_signature` with `open_offer.issuer_pubkey` (§6);
+2. verifies `claim_signature` with `recipient_pubkey` over `{ "offer": open_offer, "recipient_pubkey": recipient_pubkey }`;
+3. confirms the card agrees with the offer: `policy_id` and `issuer_card` are equal, each `proposed_fields` entry equals the card's top-level field of the same name, and `ancestry_pubkeys[0]` equals `open_offer.issuer_pubkey`;
+4. checks `press_signature` as in §1.0a step 3.
 
 ### 1.1 Protocol-Reserved Updatable Fields
 

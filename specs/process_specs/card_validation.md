@@ -72,7 +72,7 @@ Verification is executed per `SignatureEntry` in the envelope's `signatures` arr
     a. Take the next entry from `ancestry_pubkeys` (the ancestor's ML-DSA-44 public key hint).
     b. Derive the expected on-chain address as `keccak256(entry_pubkey)` and confirm it equals the on-chain address being resolved (the mutable pointer from the prior link). **If the address does not match, the array entry is forged or incorrect — reject and abort the chain walk.**
     c. Derive the ancestor's content key as `HKDF-SHA3-256(entry_pubkey, info="card-content-v1")` and decrypt the ancestor card document from IPFS. **If AES-GCM authentication fails, reject and abort.**
-    d. Verify the issuer's ML-DSA-44 signature on the decrypted ancestor document using `entry_pubkey`.
+    d. Verify the card's issuer (or offer), holder (or claim) and press signatures per `protocol-objects.md` §1.0a and §1.0b. The issuer's key is the card's own `ancestry_pubkeys[0]`. This applies to the primary card and every ancestor. *(Reworded 2026-12-11, D24.)*
     e. Confirm scope attenuation: the sub-card's registered scope does not exceed the primary card's scope at time of registration (using `registration_log_head` from the on-chain `SubCardEntry`).
     f. Confirm the chain array entry matches the per-link issuer reference (chain array is a hint; per-link on-chain addresses are authoritative).
 16. If the chain reaches a trusted root (a card whose on-chain address is in `PolicyAuthorizerKeys`), record `chain_reaches_trusted_root: true`.
