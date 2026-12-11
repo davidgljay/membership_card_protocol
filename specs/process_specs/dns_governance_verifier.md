@@ -7,6 +7,8 @@
 **DNS resolution spec:** [dns_resolution.md](../dns_resolution.md)  
 **Contract spec:** [registry_contract.md](../object_specs/registry_contract.md) §4.17–4.24
 
+**Changelog (2026-12-07, wallet v1 D22):** `master` identifiers renamed to `primary` (for example `master_card_address` → `primary_card_address`). See `plans/wallet-site/spec-change-primary-rename.md`.
+
 **Changelog (spec-consistency Phase 2, Step C):** Script A split into a card-issuance stage (A1) and a domain-registration stage (A2) so a domain handoff can sequence A1 → Script B (`DeregisterDomain`) → A2, resolving the circular precondition between this document and `registry_contract.md §4.17` precondition 4 (Fix #35). Script A gains a cross-reference for the `DnsAdminCardKeys` write/read path and a new subsection on the sub-path-scoped sub-card delegation flow (Fix #33). Script B notes that deactivating a domain admin card also zeroes its `DnsAdminCardKeys` entry (Fix #33). Shared environment variables now note this spec's 1-of-1 `DNS_GOV_PRIVATE_KEY` bootstrap scope against `registry_contract.md §3.6`'s multi-key quorum design (Fix #36). Script C standardizes on `RemovePolicyAddress`'s governance path for all clearing actions (Fix #37) and renames `suspension_expiry` to `suspension_expires_at` (Fix #38). See `plans/spec-consistency/inconsistencies/phase-2-consolidated-fixes.md`.
 
 ---
@@ -100,7 +102,7 @@ Verify that an applicant controls a domain by checking a `mcard-verify=...` DNS 
    
    The genesis card document on IPFS includes the applicant's `ml_dsa_pubkey` and lists the DNS governance authority in its `auditors` field. It does NOT include a `dns_path_scope` field (this is a full-domain admin card).
 
-   **Cross-reference (Fix #33).** The `secp256r1_pubkey` collected in the A1 request is not written to `DnsAdminCardKeys` at this step — `RegisterCard` has no such parameter. It is carried forward to A2, where `RegisterDomain` (`registry_contract.md §4.17`) writes it to `DnsAdminCardKeys[admin_card_address]`. From that point on, any `RegisterSubCard` call naming this card as `master_card_address` requires an `AdminAuthorizeSubCardPayload` (`registry_contract.md §4.3`) signed with the corresponding secp256r1 private key and verified on-chain via RIP-7212 — see "Sub-Card Delegation by a Domain Admin" below.
+   **Cross-reference (Fix #33).** The `secp256r1_pubkey` collected in the A1 request is not written to `DnsAdminCardKeys` at this step — `RegisterCard` has no such parameter. It is carried forward to A2, where `RegisterDomain` (`registry_contract.md §4.17`) writes it to `DnsAdminCardKeys[admin_card_address]`. From that point on, any `RegisterSubCard` call naming this card as `primary_card_address` requires an `AdminAuthorizeSubCardPayload` (`registry_contract.md §4.3`) signed with the corresponding secp256r1 private key and verified on-chain via RIP-7212 — see "Sub-Card Delegation by a Domain Admin" below.
 
 5. **Return result.** On success, return HTTP 200:
    ```json
@@ -177,14 +179,14 @@ Verify that an applicant controls a domain by checking a `mcard-verify=...` DNS 
 
 A domain admin card holder can delegate authority over a specific URL path (e.g. `/blog/*`) to a sub-path-scoped sub-card, rather than handling every `SetPolicyAddress` submission personally. This section documents the operational flow; the on-chain mechanics are specified in `registry_contract.md §3.11` (`DnsAdminCardKeys`) and `§4.3` (`RegisterSubCard`), and the press-side implementation is specified in `press.md §5.4`.
 
-**Precondition.** The domain admin card's `master_card_address` must have a non-zero entry in `DnsAdminCardKeys` — i.e., A2 (`RegisterDomain`) has already run for this card, writing its `secp256r1_pubkey` on-chain. If this precondition is not met, the card is not (yet) a DNS admin card as far as the registry is concerned, and `RegisterSubCard` takes the ordinary non-DNS-admin path (no secp256r1 co-signature required).
+**Precondition.** The domain admin card's `primary_card_address` must have a non-zero entry in `DnsAdminCardKeys` — i.e., A2 (`RegisterDomain`) has already run for this card, writing its `secp256r1_pubkey` on-chain. If this precondition is not met, the card is not (yet) a DNS admin card as far as the registry is concerned, and `RegisterSubCard` takes the ordinary non-DNS-admin path (no secp256r1 co-signature required).
 
 **Flow:**
 
 1. The requesting app and the sub-card holder (the domain admin) go through the ordinary `SubCardDocument` signing sequence (`protocol-objects.md §16`): the app signs first, producing `app_signature`; the holder countersigns, producing `holder_signature`. The document includes a `dns_path_scope` field (see `protocol-objects.md §16` and Fix #34) — a regex describing the sub-path this sub-card may administer (e.g. `^/blog/.*$`).
 2. Because the primary card is a DNS admin card, the domain admin holder — using their secp256r1 private key (the one whose public counterpart is stored in `DnsAdminCardKeys`, not their ML-DSA-44 IPFS identity key) — additionally produces an `AdminAuthorizeSubCardPayload` (`registry_contract.md §4.3`) naming the `sub_card_address` and `sub_card_doc_cid`, and signs `keccak256(admin_secp_payload)` to produce `admin_secp_signature`.
 3. Both the `SubCardDocument` submission and the `admin_secp_payload`/`admin_secp_signature` pair reach the press via the same `POST /sub-card/register` request (`press.md §5.4`), which carries them as `adminSecpPayload`/`adminSecpSignature` alongside the sub-card document and holder signature.
-4. The press (per `press.md §5.4` step 5a) reads `DnsAdminCardKeys[master_card_address]` via `GetDnsAdminCardKey`, confirms it is non-zero, checks that `admin_secp_payload` encodes the matching `sub_card_address`/`sub_card_doc_cid`, and passes both values through unmodified to `RegisterSubCard` — the press does not itself verify the secp256r1 signature; the contract does, via RIP-7212, against `DnsAdminCardKeys[master_card_address]`.
+4. The press (per `press.md §5.4` step 5a) reads `DnsAdminCardKeys[primary_card_address]` via `GetDnsAdminCardKey`, confirms it is non-zero, checks that `admin_secp_payload` encodes the matching `sub_card_address`/`sub_card_doc_cid`, and passes both values through unmodified to `RegisterSubCard` — the press does not itself verify the secp256r1 signature; the contract does, via RIP-7212, against `DnsAdminCardKeys[primary_card_address]`.
 5. **On error `E-47`** (`INVALID_ADMIN_CARD_SIGNATURE`): the contract has rejected the admin secp256r1 signature — missing/invalid `admin_secp_signature`, a payload field mismatch, or (for a non-DNS-admin primary card) a spurious non-zero signature. Per `press.md §5.4`, the press surfaces `E-47` to the caller directly and does not retry the submission. The sub-card is not registered; the requesting app/wallet must obtain a corrected co-signature from the domain admin holder and resubmit.
 
 ---
