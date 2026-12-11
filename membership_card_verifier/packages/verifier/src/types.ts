@@ -107,6 +107,8 @@ export interface SubCardEntry {
 export interface CardChainEvent {
   cid: string;
   timestamp: string; // ISO 8601 — on-chain block timestamp
+  /** bytes32 hex of the press that wrote this object (D24, card_verifier.md §4.1). */
+  press_address?: string;
 }
 
 export interface EasAttestation {

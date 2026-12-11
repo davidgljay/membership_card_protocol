@@ -103,7 +103,7 @@ export async function checkContributor(o: {
 
   // B7: the primary card chains to a pinned trusted root (Stage 3) and no chain card is revoked by chain time (Stage 4)
   const primary = sub.holder_primary_card;
-  const s3 = await verifyStage3(s2.primary_card_doc, primary, rpc, ipfs, { trustedRoots: config.trustedRoots, maxChainDepth: config.maxChainDepth ?? 64 }, s2.primary_card_pubkey);
+  const s3 = await verifyStage3(s2.primary_card_doc, primary, rpc, ipfs, { trustedRoots: config.trustedRoots, maxChainDepth: config.maxChainDepth ?? 64, checkCardSignatures: false }, s2.primary_card_pubkey);
   if (s3.chain_reaches_trusted_root !== true) return fail("INPUT_CARD_UNTRUSTED", s3.errors[0]?.code ?? "no trusted root");
   const s4 = await verifyStage4(s3.chain, config.nowIso, rpc, { revocationFreshnessWindowSeconds: 3600, rejectStaleRevocation: false });
   if (s4.errors.some((e) => e.code === "HISTORY_MISMATCH")) return fail("INPUT_CARD_UNTRUSTED", "HISTORY_MISMATCH");

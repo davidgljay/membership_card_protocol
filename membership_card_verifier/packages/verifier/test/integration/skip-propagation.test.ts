@@ -5,7 +5,7 @@ import { describe, it, expect, vi } from "vitest";
 import { ml_dsa44 } from "@noble/post-quantum/ml-dsa.js";
 import { CardVerifier } from "../../src/CardVerifier.js";
 import { canonicalize } from "../../src/canonicalize.js";
-import { generateKeypair, encryptForCard, makeCardDoc, makeSubCardDoc } from "../fixtures.js";
+import { generateKeypair, encryptForCard, makeCardDoc, makeSubCardDoc , TEST_PRESS_AUTH } from "../fixtures.js";
 import type { RpcProvider, IpfsProvider, SignedMessageEnvelope, SubCardEntry } from "../../src/types.js";
 
 const DUMMY_APP_CERT_ROOT = "0x" + "d".repeat(64);
@@ -28,7 +28,7 @@ function mockRpc(overrides: Partial<RpcProvider> = {}): RpcProvider {
   return {
     getCardEntry: vi.fn().mockResolvedValue(null),
     isPolicyAuthorizer: vi.fn().mockResolvedValue(false),
-    getPressAuthorization: vi.fn().mockResolvedValue(null),
+    getPressAuthorization: vi.fn().mockResolvedValue(TEST_PRESS_AUTH),
     getSubCardEntry: vi.fn().mockResolvedValue(null),
     getCardEventLog: vi.fn().mockResolvedValue([]),
     getEasAnnotations: vi.fn().mockResolvedValue([]),
@@ -87,14 +87,14 @@ describe("hard rejection skip propagation", () => {
 
     const subDoc = makeSubCardDoc(holder.publicKey, holder.secretKey, app.publicKey, app.secretKey, sub.publicKey);
     // Primary card has ancestry_pubkeys pointing to fakeAncestor (which points to itself — causes depth exceeded in stage 3)
+    // active_subcards lists the sub-card so Stage 2 passes; set before signing (D24 checks the signatures).
     const primaryDoc = makeCardDoc(
-      holder.publicKey, issuer.secretKey, holder.secretKey, press.secretKey,
-      [Buffer.from(fakeAncestor.publicKey).toString("base64url")]
+      holder.publicKey, fakeAncestor.secretKey, holder.secretKey, press.secretKey,
+      [Buffer.from(fakeAncestor.publicKey).toString("base64url")],
+      { active_subcards: [Buffer.from(sub.publicKey).toString("base64url")] }
     );
-    // Add sub-card to active_subcards so Stage 2 passes
-    primaryDoc.active_subcards = [Buffer.from(sub.publicKey).toString("base64url")];
     const ancestorDoc = makeCardDoc(
-      fakeAncestor.publicKey, issuer.secretKey, fakeAncestor.secretKey, press.secretKey,
+      fakeAncestor.publicKey, fakeAncestor.secretKey, fakeAncestor.secretKey, press.secretKey,
       [Buffer.from(fakeAncestor.publicKey).toString("base64url")] // cycle
     );
     // App card chains to appCertRoot (direct hop) — stage 2 must pass before stage 3 runs

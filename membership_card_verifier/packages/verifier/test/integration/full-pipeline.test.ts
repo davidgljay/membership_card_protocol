@@ -15,7 +15,8 @@ import {
   encryptForCard,
   makeCardDoc,
   makeSubCardDoc,
-} from "../fixtures.js";
+  TEST_PRESS_AUTH,
+  resignCardDoc } from "../fixtures.js";
 import type {
   RpcProvider,
   IpfsProvider,
@@ -51,6 +52,7 @@ describe("full pipeline integration", () => {
       [Buffer.from(root.publicKey).toString("base64url")]
     );
     parentDoc.policy_id = POLICY_CID;
+    resignCardDoc(parentDoc);
     const PARENT_CID = "QmParent";
 
     // Primary card: ancestry_pubkeys = [parent pubkey]
@@ -64,6 +66,7 @@ describe("full pipeline integration", () => {
     primaryDoc.policy_id = POLICY_CID;
     // Add sub-card to active_subcards
     primaryDoc.active_subcards = [Buffer.from(sub.publicKey).toString("base64url")];
+    resignCardDoc(primaryDoc);
     const PRIMARY_CID = "QmPrimary";
 
     // Sub-card document
@@ -117,7 +120,7 @@ describe("full pipeline integration", () => {
 
     const pressEntry: PressAuthEntry = {
       press_public_key: Buffer.from(press.publicKey).toString("hex"),
-      mldsa44_key_hash: "0x",
+      mldsa44_key_hash: TEST_PRESS_AUTH.mldsa44_key_hash,
       active: true,
       authorized_at: "2026-01-01T00:00:00Z",
       revoked_at: null,
@@ -199,6 +202,7 @@ describe("full pipeline integration", () => {
     primaryDoc.policy_id = POLICY_CID;
     // Add sub-card to active_subcards
     primaryDoc.active_subcards = [Buffer.from(sub.publicKey).toString("base64url")];
+    resignCardDoc(primaryDoc);
     const PRIMARY_CID = "QmPrimary";
 
     const subDoc = makeSubCardDoc(holder.publicKey, holder.secretKey, app.publicKey, app.secretKey, sub.publicKey);
@@ -295,6 +299,7 @@ describe("full pipeline integration", () => {
     );
     primaryDoc.policy_id = POLICY_CID;
     primaryDoc.active_subcards = [Buffer.from(sub.publicKey).toString("base64url")];
+    resignCardDoc(primaryDoc);
     const PRIMARY_CID = "QmPrimary";
 
     const subDoc = makeSubCardDoc(holder.publicKey, holder.secretKey, app.publicKey, app.secretKey, sub.publicKey);

@@ -1,4 +1,5 @@
-import { decryptCardHead } from "../head.js";
+import { readCardHead, mergeCardHead } from "../head.js";
+import { checkCardSignatures } from "../cardSignatures.js";
 import { keccak256, hkdfSha3256, aes256gcmDecrypt, bytesToBase64Url, base64UrlToBytes } from "../crypto.js";
 import { CardProtocolError } from "../errors.js";
 import type {
@@ -24,9 +25,19 @@ export async function verifyStage3(
   startCardAddress: string,
   rpc: RpcProvider,
   ipfs: IpfsProvider,
-  config: Pick<VerifierConfig, "trustedRoots" | "maxChainDepth">,
+  config: Pick<VerifierConfig, "trustedRoots" | "maxChainDepth"> & {
+    /**
+     * Internal, default true. Only the notary-side adapters (src/notary/) pass
+     * false: the notary card world (CardWorld) carries no PressAuthorizations
+     * yet, and the enclave's own chain read (notary-cards) does not check card
+     * signatures. See plans/protocol-fixes.md, "Notary chain read and D24".
+     */
+    checkCardSignatures?: boolean;
+  },
   startCardPubkey?: Uint8Array
 ): Promise<Stage3Result> {
+  const checkSigs: typeof checkCardSignatures = (...a) =>
+    config.checkCardSignatures === false ? Promise.resolve(null) : checkCardSignatures(...a);
   const trustedRoots = config.trustedRoots ?? [];
   const maxDepth = config.maxChainDepth ?? 64;
   const errors: VerificationError[] = [];
@@ -38,6 +49,31 @@ export async function verifyStage3(
       card_content: startCardDoc,
     },
   ];
+
+  const fail = (): Stage3Result => ({ chain_reaches_trusted_root: false, chain_card_addresses: chainAddresses, chain, errors });
+
+  // D24 (§7.3 step 3d): the start card's own signatures. Without its public
+  // key (verifyCard's address-only path) nothing about it can be decrypted,
+  // so there is nothing to check.
+  if (startCardPubkey && config.checkCardSignatures !== false) {
+    const startEntry = await rpc.getCardEntry(startCardAddress);
+    if (!startEntry || !startEntry.exists) {
+      errors.push({ stage: 3, code: "CARD_NOT_FOUND", message: `Card not found: ${startCardAddress}` });
+      return fail();
+    }
+    try {
+      const parts = await readCardHead(startEntry.log_head_cid, hkdfSha3256(startCardPubkey, "card-content-v1"), ipfs);
+      const sigError = await checkSigs(startCardAddress, parts, startEntry, rpc);
+      if (sigError) {
+        errors.push(sigError);
+        return fail();
+      }
+    } catch (e) {
+      const code = e instanceof CardProtocolError ? e.code : "DECRYPTION_FAILED";
+      errors.push({ stage: 3, code, message: String(e) });
+      return fail();
+    }
+  }
 
   let currentDoc = startCardDoc;
   let currentAddress = startCardAddress;
@@ -85,7 +121,13 @@ export async function verifyStage3(
         const rootKey = hkdfSha3256(nextPubkeyBytes, "card-content-v1");
         let rootDoc: CardDocument;
         try {
-          rootDoc = await decryptCardHead(rootEntry.log_head_cid, rootKey, ipfs);
+          const rootParts = await readCardHead(rootEntry.log_head_cid, rootKey, ipfs);
+          const sigError = await checkSigs(nextAddress, rootParts, rootEntry, rpc);
+          if (sigError) {
+            errors.push(sigError);
+            return fail();
+          }
+          rootDoc = mergeCardHead(rootParts);
         } catch (e) {
           const code = e instanceof CardProtocolError ? e.code : "DECRYPTION_FAILED";
           errors.push({ stage: 3, code, message: `Trusted root ${nextAddress}: ${String(e)}` });
@@ -111,7 +153,13 @@ export async function verifyStage3(
     const contentKey = hkdfSha3256(nextPubkeyBytes, "card-content-v1");
     let ancestorDoc: CardDocument;
     try {
-      ancestorDoc = await decryptCardHead(cardEntry.log_head_cid, contentKey, ipfs);
+      const parts = await readCardHead(cardEntry.log_head_cid, contentKey, ipfs);
+      const sigError = await checkSigs(nextAddress, parts, cardEntry, rpc);
+      if (sigError) {
+        errors.push(sigError);
+        return fail();
+      }
+      ancestorDoc = mergeCardHead(parts);
     } catch (e) {
       const code = e instanceof CardProtocolError ? e.code : "DECRYPTION_FAILED";
       errors.push({ stage: 3, code, message: String(e) });

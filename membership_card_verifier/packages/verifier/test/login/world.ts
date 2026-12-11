@@ -20,7 +20,7 @@ import { ml_dsa44 } from "@noble/post-quantum/ml-dsa.js";
 import { canonicalize } from "../../src/canonicalize.js";
 import { CardVerifier } from "../../src/CardVerifier.js";
 import { requestHash } from "../../src/login/encoding.js";
-import { generateKeypair, encryptForCard, makeCardDoc, makeSubCardDoc, sign } from "../fixtures.js";
+import { generateKeypair, encryptForCard, makeCardDoc, makeSubCardDoc, sign, TEST_PRESS, TEST_PRESS_AUTH } from "../fixtures.js";
 import type { RpcProvider, IpfsProvider, SubCardDocument, LogUpdate, CardChainEvent } from "../../src/types.js";
 import type { AuthenticationRequest, AuthenticationResponse, DomainBindingAttestation } from "../../src/login/types.js";
 
@@ -136,7 +136,12 @@ export function buildWorld(opts: WorldOptions = {}) {
       ...(opts.noBinding ? {} : { domain_binding: binding }),
     },
   };
-  put("QmServiceHead", encryptForCard(service.publicKey, json(serviceHead)));
+  // D24: the press signs the LogEntry (SignatureEntry form, protocol-objects.md §3).
+  const signedServiceHead = {
+    ...serviceHead,
+    press_signature: { public_key: Buffer.from(TEST_PRESS.publicKey).toString("base64url"), signature: sign(TEST_PRESS.secretKey, serviceHead) },
+  };
+  put("QmServiceHead", encryptForCard(service.publicKey, json(signedServiceHead)));
   entries[service.address] = "QmServiceHead";
 
   const serverDoc = makeSubCardDoc(service.publicKey, service.secretKey, service.publicKey, service.secretKey, server.publicKey, {
@@ -158,7 +163,7 @@ export function buildWorld(opts: WorldOptions = {}) {
       Promise.resolve(entries[addr] ? { exists: true, log_head_cid: entries[addr], policy_address: "0x", last_press_address: press.address, forward_to: null } : null)
     ),
     isPolicyAuthorizer: vi.fn().mockImplementation((addr: string) => Promise.resolve(addr === appRoot.address || addr === userRoot.address)),
-    getPressAuthorization: vi.fn().mockResolvedValue({ press_public_key: "", mldsa44_key_hash: "0x", active: true, authorized_at: "2026-01-01T00:00:00Z", revoked_at: null }),
+    getPressAuthorization: vi.fn().mockResolvedValue({ press_public_key: "", mldsa44_key_hash: TEST_PRESS_AUTH.mldsa44_key_hash, active: true, authorized_at: "2026-01-01T00:00:00Z", revoked_at: null }),
     getSubCardEntry: vi.fn().mockImplementation((addr: string) =>
       Promise.resolve(
         addr === server.address
@@ -168,7 +173,14 @@ export function buildWorld(opts: WorldOptions = {}) {
             : null
       )
     ),
-    getCardEventLog: vi.fn().mockResolvedValue([] as CardChainEvent[]),
+    // The service card's genesis was written by the test press (D24 reads its press_address).
+    getCardEventLog: vi.fn().mockImplementation((addr: string) =>
+      Promise.resolve(
+        (addr === service.address
+          ? [{ cid: "QmServiceGenesis", timestamp: "2026-10-01T00:00:00.000Z", press_address: press.address }]
+          : []) as CardChainEvent[]
+      )
+    ),
     getEasAnnotations: vi.fn().mockResolvedValue([]),
     getDomainRegistration: vi.fn().mockImplementation((domain: string) => {
       if (opts.domainReg === null) return Promise.resolve(null);

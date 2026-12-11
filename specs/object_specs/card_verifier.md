@@ -249,7 +249,7 @@ interface SubCardEntry {
 interface CardChainEvent {
   cid: string;
   timestamp: string;                // ISO 8601 — on-chain block timestamp
-  press_address?: string;           // bytes32 hex from the event (D24); required for the §7.3 step 3d press check
+  press_address?: string;           // bytes32 hex from the event (D24); §7.3 step 3d reads it for an updated card's genesis document
 }
 ```
 
@@ -704,7 +704,7 @@ A `signature_valid: false` result does not abort subsequent stages. The chain wa
    a. Derive expected on-chain address: `keccak256(entry_pubkey)`. If this does not match the on-chain address being resolved from the prior link, **hard reject** the walk (`chain_reaches_trusted_root: false`).
    b. Derive the ancestor's content key: `HKDF-SHA3-256(entry_pubkey, info="card-content-v1")`.
    c. Fetch and decrypt the ancestor card from IPFS. AES-GCM auth failure is a **hard reject**.
-   d. Verify the card's signatures, per `protocol-objects.md` §1.0a (targeted cards) and §1.0b (open-offer cards): the issuer's signature with the card's own `ancestry_pubkeys[0]`, the holder's (or the claim's) signature with `recipient_pubkey`, and `press_signature` with `press_pubkey` once its hash matches `PressAuthorizations[policy_address][press_address]` (`press_address` from the card's `CardRegistered` event in `getCardEventLog`). This applies to the start card and every ancestor, including the trusted root. For a card whose head is a `LogEntry`, check the genesis document and the entry's own `press_signature`. Any failure is a **hard reject** with `INVALID_CARD_SIGNATURE` (`chain_reaches_trusted_root: false`). *(Reworded 2026-12-11, D24. It previously read "using `entry_pubkey`", the ancestor's own key; the key that checks a card's issuer signature is its parent's.)*
+   d. Verify the card's signatures, per `protocol-objects.md` §1.0a (targeted cards) and §1.0b (open-offer cards): the issuer's signature with the card's own `ancestry_pubkeys[0]`, the holder's (or the claim's) signature with `recipient_pubkey`, and `press_signature` with `press_pubkey` once its hash matches `PressAuthorizations[policy_address][press_address]` (`press_address` is `CardEntry.last_press_address` for the head object, and the `CardRegistered` event's `press_address` from `getCardEventLog` for the genesis document of an updated card). This applies to the start card and every ancestor, including the trusted root. For a card whose head is a `LogEntry`, check the genesis document and the entry's own `press_signature`. Any failure is a **hard reject** with `INVALID_CARD_SIGNATURE` (`chain_reaches_trusted_root: false`). *(Reworded 2026-12-11, D24. It previously read "using `entry_pubkey`", the ancestor's own key; the key that checks a card's issuer signature is its parent's.)*
    e. Confirm scope attenuation: the sub-card's registered scope does not exceed the primary card's scope at registration time (using `registration_log_head` from the on-chain `SubCardEntry`).
 4. If `ancestry_pubkeys` is exhausted (`[]`) and the current card's address is in `PolicyAuthorizerKeys`, record `chain_reaches_trusted_root: true`.
 5. If `ancestry_pubkeys` is exhausted and the current card's address is **not** in `PolicyAuthorizerKeys`, record `chain_reaches_trusted_root: false`.

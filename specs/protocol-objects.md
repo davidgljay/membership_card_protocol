@@ -159,7 +159,7 @@ The genesis document of a card. Every card — including policy cards, press sub
 | `issuer_signature` | `base64url` | Yes | No | Offerer signs the offer (all fields except `recipient_pubkey`, `holder_signature`, `press_signature`) |
 | `holder_signature` | `base64url` | Yes | No | Holder signs the offer plus `recipient_pubkey` (all fields except `holder_signature`, `press_signature`) |
 | `press_signature` | `base64url` | Yes | No | Press signs the complete countersigned document (all fields except `press_signature`), applied last after validating policy compliance |
-| `press_pubkey` | `base64url` | Yes | No | *Added 2026-12-11 (D24).* The press's ML-DSA-44 public key (1312 bytes), added by the press with `protocol_version` and covered by `press_signature`. A verifier checks `press_signature` with it only after confirming `keccak256(press_pubkey)` equals `mldsa44_key_hash` in `PressAuthorizations[policy_address][press_address]`, where `press_address` is the one recorded by the `CardRegistered` event that wrote this document (`registry_contract.md` §7). |
+| `press_pubkey` | `base64url` | Yes | No | *Added 2026-12-11 (D24).* The press's ML-DSA-44 public key (1312 bytes), added by the press with `protocol_version` and covered by `press_signature`. A verifier checks `press_signature` with it only after confirming `keccak256(press_pubkey)` equals `mldsa44_key_hash` in `PressAuthorizations[policy_address][press_address]`, where `press_address` is the press that wrote this document: `CardEntry.last_press_address` while the document is still the card's head, otherwise the `press_address` of the card's `CardRegistered` event (`registry_contract.md` §7). |
 | `open_offer` | `OpenCardOffer` | Open-offer cards only | No | *Added 2026-12-11 (D24).* The verbatim signed `OpenCardOffer` (§6) the card was claimed from, including its `issuer_signature`. See §1.0b. |
 | `claim_signature` | `base64url` | Open-offer cards only | No | *Added 2026-12-11 (D24).* The claim's `recipient_signature` (§7): the new card's key over canonical RFC 8785 JSON of `{ "offer": open_offer, "recipient_pubkey": recipient_pubkey }`. See §1.0b. |
 | `supersedes` | `card-pointer` | No | No | Present only on un-revocation cards: the mutable pointer of the prior card this card corrects. Set by the issuer at genesis. See `card_protocol_spec.md §Background`. |
@@ -189,7 +189,7 @@ A verifier checks every card it relies on, including each ancestor in a chain wa
 2. **Holder.** For a targeted card, verify `holder_signature` with `recipient_pubkey`. For an open-offer card, see §1.0b.
 3. **Press.** Verify `press_signature` with `press_pubkey`, after the `mldsa44_key_hash` check in the `press_pubkey` row above. A press that has since been revoked keeps its authorization entry and key hash, so its earlier cards still verify.
 
-For a card whose head is a `LogEntry`, steps 1–3 apply to the genesis document (`history[0]`), and the entry's own `press_signature` is checked the same way: `keccak256(press_signature.public_key)` must equal the `mldsa44_key_hash` for the `press_address` of the `CardHeadUpdated` event that wrote it.
+For a card whose head is a `LogEntry`, steps 1–3 apply to the genesis document (`history[0]`), and the entry's own `press_signature` is checked the same way: `keccak256(press_signature.public_key)` must equal the `mldsa44_key_hash` for `CardEntry.last_press_address`, the press that wrote the head.
 
 ### 1.0b Open-offer cards (added 2026-12-11, D24)
 

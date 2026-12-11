@@ -7,7 +7,7 @@ import { describe, it, expect, vi } from "vitest";
 import { ml_dsa44 } from "@noble/post-quantum/ml-dsa.js";
 import { CardVerifier } from "../../src/CardVerifier.js";
 import { canonicalize } from "../../src/canonicalize.js";
-import { generateKeypair, encryptForCard, makeCardDoc, makeSubCardDoc } from "../fixtures.js";
+import { generateKeypair, encryptForCard, makeCardDoc, makeSubCardDoc , TEST_PRESS_AUTH , resignCardDoc } from "../fixtures.js";
 import type {
   RpcProvider,
   IpfsProvider,
@@ -42,6 +42,7 @@ function buildScenario(
     [Buffer.from(root.publicKey).toString("base64url")]
   );
   parentDoc.policy_id = POLICY_CID;
+  resignCardDoc(parentDoc);
   const PARENT_CID = `${cidPrefix}QmParent`;
 
   const primaryDoc = makeCardDoc(
@@ -54,6 +55,7 @@ function buildScenario(
   );
   primaryDoc.policy_id = POLICY_CID;
   primaryDoc.active_subcards = [Buffer.from(sub.publicKey).toString("base64url")];
+  resignCardDoc(primaryDoc);
   const PRIMARY_CID = `${cidPrefix}QmPrimary`;
 
   const subDoc = makeSubCardDoc(holder.publicKey, holder.secretKey, app.publicKey, app.secretKey, sub.publicKey);
@@ -96,7 +98,7 @@ function buildScenario(
 
   const pressEntry: PressAuthEntry = {
     press_public_key: Buffer.from(press.publicKey).toString("hex"),
-    mldsa44_key_hash: "0x",
+    mldsa44_key_hash: TEST_PRESS_AUTH.mldsa44_key_hash,
     active: true,
     authorized_at: "2026-01-01T00:00:00Z",
     revoked_at: null,
@@ -439,6 +441,7 @@ describe("policy_match", () => {
     );
     parentDoc.policy_id = POLICY_CID;
     parentDoc.user_type = "member"; // fails field_match condition
+    resignCardDoc(parentDoc);
     const PARENT_CID = "QmParentAlt";
 
     // Primary card has different policy_id (won't match target)
@@ -451,6 +454,7 @@ describe("policy_match", () => {
     );
     primaryDoc.policy_id = "QmAltPolicy"; // different from POLICY_CID
     primaryDoc.active_subcards = [Buffer.from(sub.publicKey).toString("base64url")];
+    resignCardDoc(primaryDoc);
     const PRIMARY_CID = "QmPrimaryAlt";
 
     const subDoc = makeSubCardDoc(holder.publicKey, holder.secretKey, app.publicKey, app.secretKey, sub.publicKey);
@@ -493,7 +497,7 @@ describe("policy_match", () => {
 
     const pressEntry: PressAuthEntry = {
       press_public_key: Buffer.from(press.publicKey).toString("hex"),
-      mldsa44_key_hash: "0x",
+      mldsa44_key_hash: TEST_PRESS_AUTH.mldsa44_key_hash,
       active: true,
       authorized_at: "2026-01-01T00:00:00Z",
       revoked_at: null,
@@ -574,7 +578,7 @@ describe("policy_match", () => {
       ),
       getPressAuthorization: vi.fn().mockResolvedValue({
         press_public_key: "pub",
-        mldsa44_key_hash: "hash",
+        mldsa44_key_hash: TEST_PRESS_AUTH.mldsa44_key_hash,
         active: true,
         authorized_at: "2026-01-01T00:00:00Z",
         revoked_at: null,

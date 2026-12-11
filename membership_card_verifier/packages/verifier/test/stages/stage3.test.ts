@@ -1,13 +1,13 @@
 import { describe, it, expect, vi } from "vitest";
 import { verifyStage3 } from "../../src/stages/stage3.js";
-import { generateKeypair, encryptForCard, makeCardDoc } from "../fixtures.js";
+import { generateKeypair, encryptForCard, makeCardDoc, makeOpenOfferCardDoc, TEST_PRESS, TEST_PRESS_AUTH } from "../fixtures.js";
 import type { RpcProvider, IpfsProvider, CardDocument } from "../../src/types.js";
 
 function mockRpc(overrides: Partial<RpcProvider> = {}): RpcProvider {
   return {
     getCardEntry: vi.fn().mockResolvedValue(null),
     isPolicyAuthorizer: vi.fn().mockResolvedValue(false),
-    getPressAuthorization: vi.fn().mockResolvedValue(null),
+    getPressAuthorization: vi.fn().mockResolvedValue(TEST_PRESS_AUTH),
     getSubCardEntry: vi.fn().mockResolvedValue(null),
     getCardEventLog: vi.fn().mockResolvedValue([]),
     getEasAnnotations: vi.fn().mockResolvedValue([]),
@@ -171,8 +171,8 @@ describe("stage3 — chain walk", () => {
     const fakeEncDoc = encryptForCard(
       fakeAncestor.publicKey,
       new TextEncoder().encode(JSON.stringify(makeCardDoc(
-        fakeAncestor.publicKey, issuer.secretKey, fakeAncestor.secretKey, press.secretKey,
-        [Buffer.from(fakeAncestor.publicKey).toString("base64url")] // points to itself
+        fakeAncestor.publicKey, fakeAncestor.secretKey, fakeAncestor.secretKey, press.secretKey,
+        [Buffer.from(fakeAncestor.publicKey).toString("base64url")] // points to itself (and signs itself)
       )))
     );
     const rpc = mockRpc({

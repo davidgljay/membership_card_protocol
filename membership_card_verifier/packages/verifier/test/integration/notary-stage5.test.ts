@@ -7,7 +7,7 @@ import { describe, it, expect, vi } from "vitest";
 import { ml_dsa44 } from "@noble/post-quantum/ml-dsa.js";
 import { CardVerifier } from "../../src/CardVerifier.js";
 import { canonicalize } from "../../src/canonicalize.js";
-import { generateKeypair, encryptForCard, makeCardDoc, makeSubCardDoc } from "../fixtures.js";
+import { generateKeypair, encryptForCard, makeCardDoc, makeSubCardDoc , resignCardDoc } from "../fixtures.js";
 import type { RpcProvider, IpfsProvider, SignedMessageEnvelope, VerifierConfig } from "../../src/types.js";
 
 const b64 = (k: Uint8Array) => Buffer.from(k).toString("base64url");
@@ -18,6 +18,7 @@ function world(primaryExtra: Record<string, unknown>, notary?: VerifierConfig["n
   const primaryDoc = makeCardDoc(holder.publicKey, root.secretKey, holder.secretKey, press.secretKey, [b64(root.publicKey)], primaryExtra);
   primaryDoc.policy_id = POLICY;
   primaryDoc.active_subcards = [b64(sub.publicKey)];
+  resignCardDoc(primaryDoc);
   const subDoc = makeSubCardDoc(holder.publicKey, holder.secretKey, app.publicKey, app.secretKey, sub.publicKey);
   const appDoc = makeCardDoc(app.publicKey, appRoot.secretKey, app.secretKey, press.secretKey, [b64(appRoot.publicKey)]);
   const enc = (k: Uint8Array, d: unknown) => encryptForCard(k, new TextEncoder().encode(JSON.stringify(d)));
