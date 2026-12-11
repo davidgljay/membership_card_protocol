@@ -94,7 +94,7 @@ These are estimates.
 | 5 | Mar 2–20 | |
 | 6 | Apr | |
 
-**Status 2026-12-11:** Phase 0: 0.2 and 0.3 done; 0.1 not started; 0.4 and 0.5 open. Phase 1: decisions D16–D22 applied to the specs; no code fixes started (1.1a's rename still touches about 79 files). Phase 2: 2.1–2.3 built (2.1 on `mcard_wallet` main; 2.2 and 2.3 on unmerged branches), 2.4 non-custody half on `wallet-core`; native checks wait on EAS.
+**Status 2026-12-11:** Phase 0: 0.2 and 0.3 done; 0.1 not started; 0.4 and 0.5 open. Phase 1: decisions D16–D22 applied to the specs; 1.1a's rename done, G1/G10 and D24 card signature checks in PR 36. Phase 2: 2.1–2.3 built (2.1 on `mcard_wallet` main; 2.2 and 2.3 on unmerged branches), 2.4 non-custody half on `wallet-core`; native checks wait on EAS.
 
 **Design dependency.** Final mockups are being produced from the `mcard_ux` walkthrough. Steps marked **⟂ design** below can't finish until the mockups for their screens are approved: 2.3 (kit changes), 2.4 (interface additions for new screens), 3.1–3.4, 3.6, 3.7, 5.2. Phase 0, Phase 1, 2.1, 2.5 and Phase 4 don't depend on design.
 
@@ -178,7 +178,7 @@ Apple's organization enrollment (0.5) has the longest lead time. If it slips, iO
 - *Context needed:* `protocol-fixes.md`; `plans/card-login-spec-changes.md` (format); `feedback_spec_corrections_style`
 - *Done when:* `plans/wallet-site/spec-changes.md` is approved and the specs are edited. **Checkpoint B** applies.
 
-**1.1a Rename `master` to `primary` across the code (D22)** — *Model:* S→O · *Who:* Claude
+**1.1a Rename `master` to `primary` across the code (D22)** ✅ *done 2026-12-11, PR 36* — *Model:* S→O · *Who:* Claude
 - *What:* A mechanical rename in every package, following the table in `plans/wallet-site/spec-change-primary-rename.md`: the signed-payload key `primary_card_address`, the event field `primary_address`, the notification field `primary_card`, the wallet service's `primary_pubkey` (with a column-rename migration), E-22's name, and the code-only identifiers (`primarySecretKey`, `primaryCard`, `primary-card-signature.ts` and the rest). It also brings the press's deregistration body field in line with `press.md` §5.4: the code sends `master_signature`, while the spec names it `signature`. Done before 1.2–1.5 so those steps don't merge around it. Generated output (`dist/`, `.output/`, `tests/out/`) is rebuilt, not edited.
 - *Leave alone:* `paymaster`, `WEBCRYPTO_MASTER_KEY`, the master deployment script, `keymaster`, third-party code (`forge-std`), and the historical amends note in `registry_contract.md`.
 - *Context needed:* `plans/wallet-site/spec-change-primary-rename.md`; `plans/TODO.md` (the rename item)
