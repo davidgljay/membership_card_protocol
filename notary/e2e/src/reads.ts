@@ -8,7 +8,7 @@ import { gcm } from "@noble/ciphers/aes.js";
 import { readPolicy, readNonDerivableFields, cardSatisfies, cardChainValid, verifyListApproval, makeKeyExposureRead, b64uDecode, H } from "@membership-card-protocol/verifier/notary";
 import type { AcceptedRuntime, AttestationVerifier, CardWorld, NotarizationReads } from "@membership-card-protocol/verifier/notary";
 import type { NotaryChainReads, VerifiedLists } from "@membership-card-protocol/wallet-sdk/notary";
-import { K, IDS, POLICY_ID, TEMPLATE_ID, VOTE_ID, EXPIRY_ID, members, contentKey } from "./world.ts";
+import { K, IDS, POLICY_ID, TEMPLATE_ID, VOTE_ID, EXPIRY_ID, members, contentKey, PRESS_ADDR, PRESS_MLDSA_HASH } from "./world.ts";
 import { createDecipheriv } from "node:crypto";
 
 type Json = Record<string, unknown>;
@@ -198,7 +198,11 @@ export function httpRpc(chain: Chain) {
   return {
     getCardEntry: async (a: string) => { const x = await card(a); return x ? { log_head_cid: x.head_cid, policy_address: (await policies())[x.policy] ?? x.policy, last_press_address: x.press, forward_to: null, exists: true } : null; },
     isPolicyAuthorizer: async (a: string) => Object.values(await policies()).includes(a),
-    getPressAuthorization: async (policy: string, press: string) => { try { const p = await chain.get<{ press_public_key: string; active: boolean }>(`/registry/press/${policy}/${press}`); return { press_public_key: p.press_public_key, mldsa44_key_hash: "", active: p.active, authorized_at: "2027-01-01T00:00:00Z", revoked_at: null }; } catch { return null; } },
+    getPressAuthorization: async (policy: string, press: string) => {
+      // this world's one ordinary press (`PRESS_ADDR`, key `K.press`) writes every card that no notary writes, under every policy
+      if (press === PRESS_ADDR) return { press_public_key: "", mldsa44_key_hash: PRESS_MLDSA_HASH(), active: true, authorized_at: "2027-01-01T00:00:00Z", revoked_at: null };
+      try { const p = await chain.get<{ press_public_key: string; active: boolean; mldsa44_key_hash?: string }>(`/registry/press/${policy}/${press}`); return { press_public_key: p.press_public_key, mldsa44_key_hash: p.mldsa44_key_hash ?? "", active: p.active, authorized_at: "2027-01-01T00:00:00Z", revoked_at: null }; } catch { return null; }
+    },
     getSubCardEntry: async () => null,
     getCardEventLog: async (a: string) => (await card(a))?.events ?? [],
     getEasAnnotations: async () => [],

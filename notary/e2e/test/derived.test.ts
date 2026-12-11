@@ -73,11 +73,15 @@ beforeAll(() => {
   const requestCid = chain.pin(canonicalNotary(notary.request));
   const attCid = chain.pin(b64uDecode(notary.attestation));
   expect(attCid).toBe(notary.offer.genesis_attestation);
-  const card = { ...notary.offer, genesis_request: requestCid, operator_host_pubkey: notary.request.operator_host_pubkey, issued_at: new Date(fx.now_ms + 1000).toISOString(), ancestry_pubkeys: [fx.template_pubkey] };
+  // the notary card as the policy holder issued it and a press registered it (lifecycle step 7; D24: fully signed, by the
+  // fixture's broker): its chain runs through the notary policy card, a trusted root here
+  const card = notary.card;
+  expect(card.genesis_request).toBe(requestCid);
   chain.registerCard({ address: fx.notary_card, policy: "notary-card-policy", press: "11".repeat(32), head_cid: chain.pin(seal(kid, card)) });
+  chain.authorizePress("notary-card-policy", "11".repeat(32), new Uint8Array(64), hex(keccak_256(b64uDecode(card.press_pubkey, 1312))));
   // AuthorizePress(T, notary card, chain_pubkey): the simulated registry's entry, created in test setup
   chain.authorizePress(T_ADDR, fx.notary_card, chainKey, hex(keccak_256(kid)));
-  verifier = new CardVerifier({ rpc: rpc(chain) as never, ipfs: { fetch: async (cid: string) => { const b = chain.ipfs.get(cid); if (!b) throw new Error(`no ${cid}`); return b; } }, trustedRoots: [] });
+  verifier = new CardVerifier({ rpc: rpc(chain) as never, ipfs: { fetch: async (cid: string) => { const b = chain.ipfs.get(cid); if (!b) throw new Error(`no ${cid}`); return b; } }, trustedRoots: [fx.genesis.card.issuer_card] });
 });
 
 describe("the simulated registry's write gate (registry_contract §4.1, §6.1)", () => {
@@ -90,7 +94,7 @@ describe("the simulated registry's write gate (registry_contract §4.1, §6.1)",
       expect(gate(forged), f).toEqual({ failed: expect.stringMatching(/PAYLOAD_CALLDATA_MISMATCH|PRESS_NOT_AUTHORIZED/) });
     }
     expect(gate({ ...first, signature: b64uEncode(new Uint8Array(64).fill(1)) })).toEqual({ failed: "PRESS_SIGNATURE_INVALID" });
-    expect(gate({ ...first, payload: { ...first.payload, card_address: first.calldata.card_address.replace(/^./, "A") }, calldata: { ...first.calldata, card_address: first.calldata.card_address.replace(/^./, "A") } })).toEqual({ failed: "PRESS_SIGNATURE_INVALID" });
+    expect(gate({ ...first, payload: { ...first.payload, card_address: first.calldata.card_address.replace(/^./, (ch: string) => (ch === "A" ? "B" : "A")) }, calldata: { ...first.calldata, card_address: first.calldata.card_address.replace(/^./, (ch: string) => (ch === "A" ? "B" : "A")) } })).toEqual({ failed: "PRESS_SIGNATURE_INVALID" });
     expect(gate(rest[0])).toEqual({ failed: "SEQUENCE_MISMATCH" });
     expect(chain.pressAuth(T_ADDR, fx.notary_card)!.next_sequence).toBe(0);
     for (const m of fx.submissions) expect(gate(m), "tx_hash").toHaveProperty("tx_hash");
@@ -114,7 +118,8 @@ describe("derived cards pass standard verification over the simulated chain", ()
       const r = await verifier.verifyCard(address, { pubkey: h.pubkey });
       expect(r.errors).toEqual([]);
       expect(r.chain_reaches_trusted_root).toBe(true);
-      expect(r.chain_card_addresses).toEqual([address, fx.notary_card, T_ADDR]);
+      // derived card -> the notary card (ancestry_pubkeys[0]) -> the notary policy card, a trusted root here
+      expect(r.chain_card_addresses).toEqual([address, fx.notary_card, fx.genesis.card.issuer_card]);
       expect(r.revocation.status).toBe("not_revoked");
       expect(r.is_currently_valid).toBe(true);
       // Stage 5: the policy, the press authorization of the notary under T, and step 3a through the hook
@@ -164,10 +169,24 @@ describe("derived cards pass standard verification over the simulated chain", ()
 describe("CardVerifier Stage 5 step 3a (card_verifier.md §7.5; F4a): the notary hook's reads over the simulated chain", () => {
   const listKey = (name: string) => { const k = ml_dsa44.keygen(new Uint8Array(32).fill(name.charCodeAt(0))); return { ...k, addr: hex(keccak_256(k.publicKey)), b64: b64uEncode(k.publicKey) }; };
   const RT = listKey("r"), PR = listKey("p");
+  // D24: list cards are issued by a list root (trusted) and written by a press whose key hash the registry holds
+  const LR = listKey("L"), LP = listKey("q"), LIST_PRESS = "22".repeat(32);
+  const signedList = (doc: Record<string, unknown>, holder: ReturnType<typeof listKey>) => {
+    const offer: Record<string, unknown> = { ...doc, ancestry_pubkeys: [LR.b64], issuer_card: LR.addr };
+    const { recipient_pubkey: _r, ...issuerPayload } = offer;
+    const countersigned = { ...offer, issuer_signature: b64uEncode(ml_dsa44.sign(canonicalize(issuerPayload), LR.secretKey)) };
+    const pressed: Record<string, unknown> = { ...countersigned, holder_signature: b64uEncode(ml_dsa44.sign(canonicalize(countersigned), holder.secretKey)), protocol_version: "0.1", press_pubkey: LP.b64 };
+    return { ...pressed, press_signature: b64uEncode(ml_dsa44.sign(canonicalize(pressed), LP.secretKey)) };
+  };
+  const authorizeTestPresses = (c: ReturnType<typeof createSimChain>) => {
+    c.authorizePress(T_ADDR, fx.notary_card, chainKey, hex(keccak_256(kid)));
+    c.authorizePress("notary-card-policy", "11".repeat(32), new Uint8Array(64), hex(keccak_256(b64uDecode(fx.genesis.card.press_pubkey, 1312))));
+    c.authorizePress("lists-policy", LIST_PRESS, new Uint8Array(64), hex(keccak_256(LP.publicKey)));
+  };
   const runtimes = [{ accepted_from: "2026-01-01T00:00:00Z", build_recipe_cid: "x", close_compat: "c1", pcr0: fx.pcr0, platform: "simulator", source_commit: "s", version: "1" }];
   const programs = [{ accepted_from: "2026-01-01T00:00:00Z", audit_report_cid: "x", name: "derive", program_cid: "bafkreiprogram", source_commit: "s", toolchain: "rust", version: "1" }];
   let c2: ReturnType<typeof createSimChain>;
-  const verOn = (c: ReturnType<typeof createSimChain>, notary?: Record<string, unknown>) => new CardVerifier({ rpc: rpc(c) as never, ipfs: { fetch: async (cid: string) => { const b = c.ipfs.get(cid); if (!b) throw new Error(`no ${cid}`); return b; } }, trustedRoots: [], ...(notary ? { notary: notary as never } : {}) });
+  const verOn = (c: ReturnType<typeof createSimChain>, notary?: Record<string, unknown>) => new CardVerifier({ rpc: rpc(c) as never, ipfs: { fetch: async (cid: string) => { const b = c.ipfs.get(cid); if (!b) throw new Error(`no ${cid}`); return b; } }, trustedRoots: [fx.genesis.card.issuer_card, LR.addr], ...(notary ? { notary: notary as never } : {}) });
   const cfg = (over: Record<string, unknown> = {}) => {
     const base = { attestation: [simulator], attestationRoots: { simulator: b64uDecode(fx.trust_root) }, allowSimulator: true, acceptedRuntimesCard: RT.addr, programAllowlistCard: PR.addr,
       acceptedRuntimesCardPubkey: RT.b64, programAllowlistCardPubkey: PR.b64, notaryCardPolicy: notary.offer.policy_id, ...over };
@@ -178,10 +197,10 @@ describe("CardVerifier Stage 5 step 3a (card_verifier.md §7.5; F4a): the notary
     for (const [cid, b] of chain.ipfs) c2.ipfs.set(cid, b);
     for (const e of chain.events) c2.registerCard({ address: e.cardAddress, policy: e.policyAddress, press: e.pressAddress, head_cid: e.headCid });
     for (const [k, v] of chain.policyCards) c2.policyCards.set(k, v);
-    c2.authorizePress(T_ADDR, fx.notary_card, chainKey, hex(keccak_256(kid)));
+    authorizeTestPresses(c2);
     for (const [k, list, value] of [[RT, "accepted_runtimes", runtimes], [PR, "program_allowlist", programs]] as const) {
-      const doc = { [list]: value, ancestry_pubkeys: [fx.template_pubkey], issued_at: "2026-01-01T00:00:00Z", list_approval: approval(list, k.addr, value), policy_id: fx.template_policy_id, recipient_pubkey: k.b64 };
-      c2.registerCard({ address: k.addr, policy: "lists-policy", press: "22".repeat(32), head_cid: c2.pin(seal(k.publicKey, doc)) });
+      const doc = signedList({ [list]: value, issued_at: "2026-01-01T00:00:00Z", list_approval: approval(list, k.addr, value), policy_id: fx.template_policy_id, recipient_pubkey: k.b64 }, k);
+      c2.registerCard({ address: k.addr, policy: "lists-policy", press: LIST_PRESS, head_cid: c2.pin(seal(k.publicKey, doc)) });
     }
   });
   it("an operator card that is not registered fails algorithm G (NOT_OPERATOR_INVALID), before algorithm E", async () => {
@@ -209,7 +228,7 @@ describe("CardVerifier Stage 5 step 3a (card_verifier.md §7.5; F4a): the notary
       c3.registerCard({ address: e.cardAddress, policy: e.policyAddress, press: e.pressAddress, head_cid: head });
     }
     for (const [k, v] of c2.policyCards) c3.policyCards.set(k, v);
-    c3.authorizePress(T_ADDR, fx.notary_card, chainKey, hex(keccak_256(kid)));
+    authorizeTestPresses(c3);
     return c3;
   };
   it("refuses a notary card whose issuer_card is not the card behind the notary policy it serves", async () => {
@@ -233,8 +252,8 @@ describe("CardVerifier Stage 5 step 3a (card_verifier.md §7.5; F4a): the notary
   it("refuses a list version whose governance approval is missing quorum", async () => {
     const weak = listKey("w");
     const a = JSON.parse(approval("accepted_runtimes", weak.addr, runtimes)); a.signatures = a.signatures.slice(0, 2);
-    const doc = { accepted_runtimes: runtimes, ancestry_pubkeys: [fx.template_pubkey], issued_at: "2026-01-01T00:00:00Z", list_approval: new TextDecoder().decode(canonicalNotary(a)), policy_id: fx.template_policy_id, recipient_pubkey: weak.b64 };
-    c2.registerCard({ address: weak.addr, policy: "lists-policy", press: "22".repeat(32), head_cid: c2.pin(seal(weak.publicKey, doc)) });
+    const doc = signedList({ accepted_runtimes: runtimes, issued_at: "2026-01-01T00:00:00Z", list_approval: new TextDecoder().decode(canonicalNotary(a)), policy_id: fx.template_policy_id, recipient_pubkey: weak.b64 }, weak);
+    c2.registerCard({ address: weak.addr, policy: "lists-policy", press: LIST_PRESS, head_cid: c2.pin(seal(weak.publicKey, doc)) });
     expect(await verifyViaHook(cfg({ acceptedRuntimesCard: weak.addr, acceptedRuntimesCardPubkey: weak.b64 }))).toMatchObject({ ok: false, code: "LIST_APPROVAL_THRESHOLD" });
   });
   it("a card that is not derived-shaped is not judged (null), with or without a hook", async () => {

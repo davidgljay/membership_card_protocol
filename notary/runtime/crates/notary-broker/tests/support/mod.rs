@@ -405,10 +405,26 @@ impl Net {
         let card = ready["notary_card"].as_str().unwrap().to_string();
         self.nodes[i].chain_pubkey = b64u::decode(ready["chain_pubkey"].as_str().unwrap()).unwrap();
         let att_cid = formats::cid_of_bytes(&b64u::decode(ready["attestation"].as_str().unwrap()).unwrap());
-        let offer = json!({ "chain_pubkey": ready["chain_pubkey"], "genesis_attestation": att_cid, "issuer_card": policy_card, "operator_card": format!("{:064x}", i + 1),
-            "platform": "simulator", "policy_id": "bafkreinotarycardpolicy", "recipient_pubkey": ready["id_pubkey"], "issuer_signature": "sig" });
+        // The offer as the policy holder issues it (lifecycle step 5, E17): its chain runs through the policy card
+        // (`ancestry_pubkeys`), and the issuer signs it (protocol-objects §1.0a, D24).
+        let request_cid = formats::cid_of_bytes(&jcs::canonical(&ready["request"]).expect("canonical request"));
+        let mut offer = json!({ "ancestry_pubkeys": [b64u::encode(policy_key.public_key())], "chain_pubkey": ready["chain_pubkey"], "genesis_attestation": att_cid,
+            "genesis_request": request_cid, "issued_at": formats::format_timestamp(self.now), "issuer_card": policy_card, "operator_card": format!("{:064x}", i + 1),
+            "operator_host_pubkey": ready["request"]["operator_host_pubkey"], "platform": "simulator", "policy_id": "bafkreinotarycardpolicy", "recipient_pubkey": ready["id_pubkey"] });
+        // the issuer signs the offer without `recipient_pubkey` (protocol-objects §1: the holder's signature binds the key)
+        offer["issuer_signature"] = json!(b64u::encode(&policy_key.sign(&jcs::canonical(&jcs::without_fields(&offer, &["recipient_pubkey"])).expect("canonical offer"))));
         let signed = self.call(i, json!({ "kind": "countersign_notary_card", "req_id": "c", "offer": offer }));
-        self.geneses.insert(card.clone(), json!({ "request": ready["request"], "attestation": ready["attestation"], "offer": find(&signed, "countersigned").map(|c| c["offer"].clone()), "id_pubkey": ready["id_pubkey"], "chain_pubkey": ready["chain_pubkey"] }));
+        let countersigned = find(&signed, "countersigned").map(|c| c["offer"].clone());
+        // The registered card (step 7): a press for the notary-card policy adds protocol_version and its key, and signs last.
+        let card_doc = countersigned.clone().map(|mut c| {
+            let press = test_press(0x22);
+            c["protocol_version"] = json!("0.1");
+            c["press_pubkey"] = json!(b64u::encode(press.public_key()));
+            c["press_signature"] = json!(b64u::encode(&press.sign(&jcs::canonical(&c).expect("canonical card"))));
+            c
+        });
+        self.geneses.insert(card.clone(), json!({ "request": ready["request"], "attestation": ready["attestation"], "offer": countersigned, "card": card_doc,
+            "policy_pubkey": b64u::encode(policy_key.public_key()), "id_pubkey": ready["id_pubkey"], "chain_pubkey": ready["chain_pubkey"] }));
         self.run();
         self.oracle.0.lock().unwrap().approved.push(card.clone());
         self.nodes[i].card = card.clone();

@@ -233,7 +233,7 @@ export function serveSimChain(chain: SimChain, port: number, host = "0.0.0.0") {
       if (m === "POST" && p[0] === "eas") return send(res, 200, chain.anchor(JSON.parse((await body(req)).toString())));
       if (m === "GET" && p[0] === "eas" && p[1]) return send(res, 200, chain.anchors.get(p[1]) ?? []);
       if (m === "POST" && p[0] === "tx") { const r = chain.submitTx(JSON.parse((await body(req)).toString())); return send(res, "failed" in r ? 409 : 200, r); }
-      if (m === "POST" && p[0] === "registry" && p[1] === "press-auth") { const b = JSON.parse((await body(req)).toString()) as { policy: string; press: string; key: string }; chain.authorizePress(b.policy, b.press, b64uDecode(b.key)); return send(res, 200, { ok: true }); }
+      if (m === "POST" && p[0] === "registry" && p[1] === "press-auth") { const b = JSON.parse((await body(req)).toString()) as { policy: string; press: string; key: string; mldsa44_key_hash?: string }; chain.authorizePress(b.policy, b.press, b64uDecode(b.key), b.mldsa44_key_hash ?? ""); return send(res, 200, { ok: true }); }
       if (m === "GET" && p[0] === "registry" && p[1] === "press" && p[2] && p[3]) { const a = chain.pressAuth(p[2], p[3]); return a ? send(res, 200, a) : send(res, 404, { error: "not found" }); }
       if (m === "GET" && p[0] === "registry" && p[1] === "policies") return send(res, 200, Object.fromEntries(chain.policyCards));
       if (m === "GET" && p[0] === "txs") return send(res, 200, chain.txs);
