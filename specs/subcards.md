@@ -179,7 +179,7 @@ Apps are expected to declare this dependency with a pinned version hash in their
 
 The sub-card private key is hardware-bound and cannot be backed up directly. This is intentional: sub-cards are per-device and per-installation.
 
-If the app is uninstalled, reinstalled, or moved to a new device, the sub-card key is permanently lost. The app must generate a new keypair and request a new sub-card. The wallet should revoke the old sub-card with code 811 (installation key lost or uninstalled) when issuing a replacement.
+If the app is uninstalled, reinstalled, or moved to a new device, the sub-card key is permanently lost. The app must generate a new keypair and request a new sub-card. The wallet should revoke the old sub-card with code 811 (installation key lost or uninstalled) when issuing a replacement. When it is the wallet app itself that moves (`process_specs/wallet_backup_and_recovery.md §Process 4`), the holder may instead keep the old device's wallet sub-card active for routine use; it is revoked with 811 only if the holder retires that device.
 
 ---
 

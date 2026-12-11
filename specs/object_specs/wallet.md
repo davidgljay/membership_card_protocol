@@ -5,6 +5,8 @@
 **Status:** Draft — describes the wallet service as implemented (`wallet-service/`, all six build phases complete). Production deployment remains blocked on an independent security review (`wallet-service/docs/security-review-cp3.md`); this spec describes current code behavior regardless of that gate.
 **Source of truth:** Every claim in this document traces to `wallet-service/server/` or `wallet-service/src/` as of the review underlying `plans/wallet-service/spec-phase1-*.md`, cross-checked against the process specs it implements (`plans/wallet-service/spec-discrepancies.md`). Where the build plans (`plans/wallet-service/strategic-plan.md`, `implementation-plan.md`) described an earlier design the code has since moved past, this spec describes the current behavior only.
 
+**Changelog (device transfer, 2026-12-11):** Added proposed `POST /recovery/{recovery_id}/approve` (§7.4), §7.11 Device Transfer endpoints, and OQ-WALLET-8, for `wallet_backup_and_recovery.md` v0.5 Processes 2c and 4. Nothing in this changelog entry is implemented yet.
+
 **Changelog (spec-consistency Phase 1):** Fixes #11–#13, #15, #29 — added §7.10 Matrix endpoints, `matrix_credentials` data model row, OQ-WALLET-6/7, and corrected the retired `client-sdk` reference to `app-sdk`. See `plans/spec-consistency/inconsistencies/phase-1-consolidated-fixes.md`.
 
 **Changelog (spec-consistency Phase 3, Tier 3 item (g)):** §7.10's `POST /matrix/rooms` description now documents the load-bearing `m.room.join_rules: "public"` state event — omitted before this correction, though already present and tested in code. See `plans/spec-consistency/inconsistencies/phase-3-consolidated-fixes.md`.
@@ -36,6 +38,7 @@
    - 7.8 [Admin](#78-admin)
    - 7.9 [Oblivious Transport (OHTTP)](#79-oblivious-transport-ohttp)
    - 7.10 [Matrix](#710-matrix)
+   - 7.11 [Device Transfer (Proposed)](#711-device-transfer-proposed)
 8. [Error Codes](#8-error-codes)
 9. [Open Questions](#9-open-questions)
 
@@ -301,6 +304,8 @@ Response: `{ service_secret, keyring_id }`.
 
 **`GET /recovery/{recovery_id}/release`** — No auth (the recovery window itself, once past its 72-hour mark with no cancellation, is the authorization). `425 Too Early` with a `Retry-After` header before the window closes; `410` if the window was cancelled. Once released, returns `{ wrapped_blob, keyring_id }` and is idempotent on repeat calls. The holder's client then fetches the keyring blob itself by `keyring_id` from any reachable wallet service in the federation (§7.5) — the original primary service need not still be reachable. No `service_secret` is released here; a new one is issued during re-registration (`PUT /accounts/{card_hash}/keyring`, §7.3).
 
+**`POST /recovery/{recovery_id}/approve`** — *Proposed, not implemented* (`wallet_backup_and_recovery.md §Process 2c`). Request: `{ approval: { recovery_id, card_hash, approved_at }, signature }`, `signature` an ML-DSA-44 signature over the canonical `approval`, verified against the backup registration's `cancellation_pubkey`. On success, marks the window releasable immediately (`GET /recovery/{recovery_id}/release` stops returning `425`), records `approved_at`, and enqueues an "approved early from an existing device" notification to every configured channel. `410` if the window was already cancelled or released; an approved window can no longer be cancelled (`410` on a later `/cancel`). Idempotent on repeat approval.
+
 ### 7.5 Federation and Routing
 
 **`POST /bindings/announce`** — Peer wallet-service signature (§6.5); for `card_migration`-type announcements, also the cardholder signature (§6.5). Receives a `CardBindingAnnouncement` envelope, verifies signatures, checks the nonce hasn't been replayed, applies `message_routing.md §Binding Conflict Resolution`, and updates the local routing table if accepted. Rate limit: 100 per verified peer per minute, applied only after signature verification succeeds (so an unverified claimed identity can't be used to rate-limit a victim peer). Response: `{ applied: boolean }`.
@@ -359,6 +364,25 @@ Endpoints supporting the Matrix room subsystem (`specs/object_specs/matrix_room.
 
 **`PUT /matrix/transactions/{txnId}`** — Added 2026-07-16 (Phase 3 Tier 1 item 9) — already-implemented, previously undocumented. This is the wallet service's Matrix Application Service transaction-push endpoint: the `url` the AS registration file points Synapse at, so Synapse `PUT`s every event relevant to this AS's namespaces here. Bearer-`hs_token`-authenticated per the Matrix AS spec (Synapse authenticates itself with a bearer token equal to this AS's own `hs_token`, as either an `Authorization: Bearer <token>` header or an `access_token` query param); rejects with `401` on mismatch. Full event-driven bridge logic (parsing/acting on the pushed transaction body) is explicitly out of scope for the current implementation — clients talk to Synapse directly for `sync`/`send` once they hold a token from `POST /matrix/token` above. This handler only acknowledges receipt (`{}`, `200`) so Synapse doesn't retry the same transaction.
 
+### 7.11 Device Transfer (Proposed)
+
+*Proposed, not implemented.* Implements `wallet_backup_and_recovery.md §Process 4`. All calls go through oblivious transport (§7.9). New table `transfer_sessions`: `transfer_id` (PK, random 128-bit), `card_hash` (nullable until authorized), `target_entry` (opaque: `target_kem_pk`, device description, capabilities, MAC), `authorization` (nullable, jsonb), `mailbox_blob` (nullable, opaque ciphertext), `status` (`open` | `authorized` | `delivered` | `completed` | `cancelled` | `expired`), `expires_at`, `created_at`. Rows are deleted 24 hours after reaching a terminal status; `mailbox_blob` is deleted on first successful read.
+
+**`POST /transfer`** — No auth (the target does not yet know which card it is receiving). Rate limit: 5 per hashed IP per hour. Request: `{ target_entry }`. Creates an `open` session expiring in 10 minutes. Response: `{ transfer_id, expires_at }`.
+
+**`GET /transfer/{transfer_id}/target`** — No auth (possession of `transfer_id` from the QR code is the capability; the MAC inside `target_entry` is what the source actually trusts). Returns `target_entry`. `410` once expired or cancelled.
+
+**`POST /accounts/{card_hash}/transfer`** — Master card key signs a keyring challenge (§7.3) and the request body's `TransferAuthorization` (`card_hash`, `transfer_id`, `target_kem_pk_hash`, `source_subcard_hash`, `keep_source_subcard`, `authorized_at`, `expires_at`). Also requires a session token for `card_hash` issued within the last 5 minutes (the fresh user verification of Process 4 Step 5). Verifies `target_kem_pk_hash` against the session's `target_entry`, rejects if a recovery window is pending for `card_hash` (`409`) or if another transfer is `authorized` and unexpired (`409`), sets `status: authorized`, and enqueues a "wallet transfer authorized" notification to every channel on every backup registration for `card_hash`. Response: `{ status }`.
+
+**`PUT /transfer/{transfer_id}/payload`** — Session token for the authorizing `card_hash`. Request: `{ mailbox_blob }` (≤ 256 KiB). Requires `status: authorized`.
+
+**`GET /transfer/{transfer_id}/payload`** — No auth. Long-poll up to 30 s. Returns and deletes `mailbox_blob`, sets `status: delivered`. `404` while no payload yet; `410` once expired, cancelled or already read.
+
+**`POST /transfer/{transfer_id}/cancel`** — Session token for the authorizing `card_hash`, or (before authorization) the target, proving `transfer_secret` by MAC. Sets `status: cancelled`, deletes any `mailbox_blob`.
+
+**`PUT /accounts/{card_hash}/credential`** — Master card key signs a keyring challenge (§7.3). Request: `{ challenge, signature, transfer_id, webauthn_credential_id, webauthn_public_key }`. Requires a `delivered` transfer session for `card_hash`. Replaces the account's WebAuthn credential, mints a new `service_secret` (equivalent to `rotate_service_secret: true`), invalidates every session token previously issued for `card_hash`, sets the session `completed`, and returns `{ service_secret, session_token, expires_at }`. The target then installs its re-encrypted keyring with `PUT /accounts/{card_hash}/keyring` and `rotate_service_secret: false` (§7.3). Keyring stays untouched by this call, so a failure between the two calls leaves the old `keyring_id` (and the backups that unwrap to it) in place.
+
+
 ---
 
 ## 8. Error Codes
@@ -395,5 +419,7 @@ The wallet service does not use a single uniform `{ error: CODE }` shape the way
 **OQ-WALLET-5: `SECRETS_BACKEND=kms` deployments depend on an out-of-repo AWS KMS key policy.** The application-level access pattern is reviewed (`docs/security-review-cp3.md`); the actual IAM restriction to only this service's identity is an operator responsibility this spec cannot verify.
 
 **OQ-WALLET-6: Open-offer hosting and claim-link serving have no implementing endpoint.** `open_offer_creation.md` and `open_offer_acceptance_new_wallet.md` both describe the wallet service as storing the signed open-offer document and serving a claim link (e.g. `https://<wallet-service>/claim/<offer-id>`); no `offer`/`claim` route exists under `wallet-service/server/routes/` as of this review. Not yet determined whether this is a planned-but-unbuilt wallet-service feature or was intended to live on a different component (e.g. the press). (Inbound targeted-offer delivery and the SCIP/audit-record delivery `card_offering_and_acceptance.md` steps 23–24 describe are not part of this gap — both are ordinary encrypted messages already covered by the generic `POST /messages` routing path, §7.6.)
+
+**OQ-WALLET-8: Device transfer (§7.11) is proposed only.** `POST /recovery/{recovery_id}/approve` and the §7.11 endpoints describe `wallet_backup_and_recovery.md` v0.5's Processes 2c and 4 and have no implementation yet. Open design points are tracked as OQ-TRANSFER-1 to 4 in that spec.
 
 **OQ-WALLET-7: `card_migration.md` §6's "old wallet service" behavior is not confirmed as implemented.** That section requires the old wallet service, on receiving a valid migration announcement, to (a) forward any queued, undelivered messages for the migrated card to the new wallet service by re-posting each routing envelope, and (b) remove the card from its local store. `POST /bindings/announce`'s implementation (§7.5) updates the routing table on acceptance but contains no message-forwarding step, and this service has no per-card "local store" concept distinct from `message_queue`/`uuid_pools` rows keyed by `card_hash` to remove. Worth confirming whether this is a genuine gap against `card_migration.md` §6 or whether the old-wallet-service side of migration was deliberately deferred.

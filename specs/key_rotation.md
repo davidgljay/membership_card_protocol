@@ -86,6 +86,8 @@ See `specs/subcards.md §Sub-Card Key Management` for non-exportability guarante
 
 **No in-place rotation.** Sub-cards cannot be rotated in place. Because the private key is hardware-bound and non-exportable, there is no path to transfer signing authority from one sub-card key to another within the same sub-card record. The rotation mechanism is always: revoke old sub-card → re-run sub-card request flow → issue new sub-card. If in-place rotation were permitted, it would require the app to submit a new public key without proving hardware custody of the new key at the moment of rotation.
 
+**Wallet transfer to a new device.** When the wallet app itself moves to a new device while the old one is still in hand, `process_specs/wallet_backup_and_recovery.md §Process 4` applies: the new device receives the keyring over an encrypted pairing channel and registers its own sub-card, and the old device's wallet sub-card is either kept for routine use or revoked with code 811. Other apps' sub-cards follow the flow above.
+
 **Additional acceptance criteria (reinstallation):**
 - [ ] An app that has been uninstalled and reinstalled must complete the full sub-card request flow before signing statements with the new installation's key.
 - [ ] The wallet automatically revokes stale sub-cards when it issues a replacement sub-card for the same app identity on a new installation.
@@ -275,7 +277,7 @@ If the master key is believed to be compromised:
 
 The keyring blob is encrypted with a key derived from `passkey + service_secret`. Re-encryption is needed when:
 
-- The holder changes their passkey (new device ecosystem, passkey migration)
+- The holder changes their passkey (new device ecosystem, passkey migration), including a device-to-device wallet transfer (`process_specs/wallet_backup_and_recovery.md §Process 4`)
 - The holder migrates to a new primary service (service_secret changes)
 - The holder rotates their YubiKey backup registration
 
