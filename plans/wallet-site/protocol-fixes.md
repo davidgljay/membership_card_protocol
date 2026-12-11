@@ -85,7 +85,8 @@ Spec changes wait for David's approval of a change summary (Checkpoint B). Contr
 - **Correction to the proposal (resolved 2026-12-06: option (a) applied, see `spec-change-T1.md`):** `subcards.md` §Attestation Tiers defines T1 as a key generated inside Secure Enclave or StrongBox that can't be extracted. ML-DSA-44 can't run in either, so no wallet sub-card key meets that, web or native. At best, native wraps a software key with a hardware key. The proposal's "native can claim T2" is also wrong, because T2 means App Attest or Play Integrity. Two ways to make the label honest: (a) redefine T1 as "held by the platform keystore or wrapped by a key that is; app binary not checked", or (b) add a software level below T1 for web and keep T1 for hardware-wrapped native keys.
 - **Proving test:** both ports reject a missing capability, an expired sub-card and T1 under the default, and accept T1 when it's listed. Stage 7 gets positive and negative tests.
 
-### G4: the app-sdk inbound message check: OPEN
+### G4: the app-sdk inbound message check: FIXED 2026-12-11 (D33)
+- **Update 2026-12-11:** the spec did not already require this: `app_sdk.md` §9.2 accepted on any one signature by design. David chose D33: every signature must verify, and `trusted` plus per-signer problems report chain, scope, revocation, validity and policy. Only Messages (v1.1) calls this path; login and offers verify through `CardVerifier` directly.
 - **Code:** `app-sdk/packages/app-sdk/src/messaging/inbound.ts:112-129`, unchanged since 2026-07-07. It accepts a message if **any** signature is valid. It ignores the chain, revocation, validity and policy results.
 - **Fix:** accept only if **every** signer passes signature, chain-to-trusted-root, not revoked, currently valid and policy-compliant checks. Return a precise reject code for each.
 - **Spec impact:** none. `app_sdk.md` §9.2 and §11 already require it.

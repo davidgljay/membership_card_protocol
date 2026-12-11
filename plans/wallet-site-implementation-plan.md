@@ -94,7 +94,7 @@ These are estimates.
 | 5 | Mar 2–20 | |
 | 6 | Apr | |
 
-**Status 2026-12-11 (evening):** Phase 0: 0.2 and 0.3 done; 0.1 not started (needs EAS for device builds); 0.4 done (D26–D32, 2026-12-11); 0.5 developer accounts waiting on David (Apple org enrollment, Play Console, Expo/EAS). Phase 1: D16–D25 decided and applied to the specs; 1.1a rename done (PR 36); 1.2 chain walk done (G1, D24 card signatures, D25 scope attenuation; PRs 36 and 39); 1.3 Phase 2 policy fields done (G3, G10; PR 36); next is 1.4 (G4, app-sdk inbound checks), then 1.5–1.11 and the milestone review. Phase 2: 2.1–2.3 built (2.1 on `mcard_wallet` main; 2.2 and 2.3 on unmerged branches), 2.4 non-custody half on `wallet-core`; native checks wait on EAS.
+**Status 2026-12-11 (evening):** Phase 0: 0.2 and 0.3 done; 0.1 not started (needs EAS for device builds); 0.4 done (D26–D32, 2026-12-11); 0.5 developer accounts waiting on David (Apple org enrollment, Play Console, Expo/EAS). Phase 1: D16–D25 decided and applied to the specs; 1.1a rename done (PR 36); 1.2 chain walk done (G1, D24 card signatures, D25 scope attenuation; PRs 36 and 39); 1.3 Phase 2 policy fields done (G3, G10; PR 36); 1.4 done (G4, D33); next is 1.5, then 1.6–1.11 and the milestone review. Phase 2: 2.1–2.3 built (2.1 on `mcard_wallet` main; 2.2 and 2.3 on unmerged branches), 2.4 non-custody half on `wallet-core`; native checks wait on EAS.
 
 **Design dependency.** Final mockups are being produced from the `mcard_ux` walkthrough. Steps marked **⟂ design** below can't finish until the mockups for their screens are approved: 2.3 (kit changes), 2.4 (interface additions for new screens), 3.1–3.4, 3.6, 3.7, 5.2. Phase 0, Phase 1, 2.1, 2.5 and Phase 4 don't depend on design.
 
@@ -194,7 +194,7 @@ Apple's organization enrollment (0.5) has the longest lead time. If it slips, iO
 - *Context needed:* `protocol-fixes.md` §Phase 2 fields; `specs/protocol-objects.md`; `code-verifier-sdk.md`
 - *Done when:* the new vectors pass in both ports, and an expired card shows as not valid.
 
-**1.4 app-sdk: verify inbound messages fully** — *Model:* O+S · *Who:* Claude
+**1.4 app-sdk: verify inbound messages fully** ✅ *done 2026-12-11 (D33)* — *Model:* O+S · *Who:* Claude
 - *What:* Reject inbound messages on any chain, revocation or policy failure. A separate Sonnet agent writes the negative tests (revoked sender, policy mismatch, broken chain) from the spec.
 - *Context needed:* `code-app-sdk.md` Finding 3; `specs/messaging_protocol.md` (receive-side verification)
 - *Done when:* the negative tests pass and `message_routing` stays green.

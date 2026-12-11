@@ -57,6 +57,7 @@
 | D30 | **The pre-100-holder security review (6.1) is done by a trusted independent reviewer David knows**, not a paid firm. Scope: the site, wallet-service and the contract delta. Who: David to name. Open Question 5. | 12-11 |
 | D31 | **RLab funds the press's gas up to a cap for now** ($500, confirmed by David 2026-12-11), revisited before going past 100 holders (6.1). Phase 4 adds a low-balance alert. Open Question 6. | 12-11 |
 | D32 | **Store release is decided after the security review (6.1).** Until then the apps stay on internal test tracks (TestFlight, Play internal) for David, testers and partners. Open Question 8. | 12-11 |
+| D33 | **Inbound messages: every signer must verify, and trust is flagged, not hidden.** The app SDK rejects an envelope if any signature fails; an accepted one carries `trusted` and per-signer problems (chain, scope, app card, revocation, validity, policy), and may be shown only marked. Keeps §9.2's show-with-warning design (G4, step 1.4). | 12-11 |
 
 ## Goals
 

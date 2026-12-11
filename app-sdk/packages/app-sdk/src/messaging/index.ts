@@ -41,11 +41,14 @@ export {
 export { decryptRoutingEnvelope } from './decrypt.js';
 export {
   handleInboundRoutingEnvelope,
+  signerTrust,
   editTarget,
   retractionTarget,
   reactionTarget,
   resolveEditRoot,
   type InboundRejectionCode,
+  type SignerTrustProblem,
+  type SignerTrust,
   type InboundRejection,
   type InboundMessage,
   type InboundResult,
