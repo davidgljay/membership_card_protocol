@@ -1,7 +1,7 @@
 // card_verifier.md §7.2 step 16f — login service branch and scope rule.
 import { describe, it, expect, vi } from "vitest";
 import { verifyStage2 } from "../../src/stages/stage2.js";
-import { generateKeypair, encryptForCard, makeCardDoc, makeSubCardDoc, resignCardDoc, TEST_PRESS_AUTH } from "../fixtures.js";
+import { generateKeypair, encryptForCard, makeCardDoc, makeSubCardDoc, resignCardDoc, TEST_PRESS_AUTH, FIXTURE_POLICY_CID, FIXTURE_POLICY_BYTES } from "../fixtures.js";
 import type { RpcProvider, IpfsProvider, SubCardEntry, SubCardDocument } from "../../src/types.js";
 
 type Kp = ReturnType<typeof generateKeypair>;
@@ -50,6 +50,7 @@ function scenario(opts: { selfScoped: boolean; attestation?: SubCardDocument["at
   };
   const ipfs: IpfsProvider = {
     fetch: vi.fn().mockImplementation((cid: string) => {
+      if (cid === FIXTURE_POLICY_CID) return Promise.resolve(FIXTURE_POLICY_BYTES);
       const addr = cid.slice(2);
       const entry = docs[addr];
       return entry ? Promise.resolve(enc(entry[0], entry[1])) : Promise.reject(new Error(`CID not found: ${cid}`));

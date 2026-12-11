@@ -5,7 +5,7 @@ import { describe, it, expect, vi } from "vitest";
 import { ml_dsa44 } from "@noble/post-quantum/ml-dsa.js";
 import { CardVerifier } from "../../src/CardVerifier.js";
 import { canonicalize } from "../../src/canonicalize.js";
-import { generateKeypair, encryptForCard, makeCardDoc, makeSubCardDoc , TEST_PRESS_AUTH } from "../fixtures.js";
+import { generateKeypair, encryptForCard, makeCardDoc, makeSubCardDoc , TEST_PRESS_AUTH, FIXTURE_POLICY_CID, FIXTURE_POLICY_BYTES } from "../fixtures.js";
 import type { RpcProvider, IpfsProvider, SignedMessageEnvelope, SubCardEntry } from "../../src/types.js";
 
 const DUMMY_APP_CERT_ROOT = "0x" + "d".repeat(64);
@@ -40,6 +40,7 @@ function mockIpfs(responses: Record<string, Uint8Array> = {}): IpfsProvider {
   return {
     fetch: vi.fn().mockImplementation((cid: string) => {
       if (cid in responses) return Promise.resolve(responses[cid]);
+      if (cid === FIXTURE_POLICY_CID) return Promise.resolve(FIXTURE_POLICY_BYTES);
       return Promise.reject(new Error(`CID not found: ${cid}`));
     }),
   };

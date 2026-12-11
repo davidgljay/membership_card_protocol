@@ -1,6 +1,7 @@
 """Shared crypto fixtures for stage tests."""
 
 import base64
+import json
 import os
 from dataclasses import dataclass
 from typing import Any
@@ -203,3 +204,9 @@ def make_sub_card_doc(
     holder_sig = sign(holder_sk, holder_sig_input)
 
     return {**holder_sig_input, "holder_signature": holder_sig}
+
+
+# D25: the primary card's policy snapshot, served by mock IPFS so that Stage 2
+# step 13a can read `subcard_capabilities` (absent here, so no scope limit).
+FIXTURE_POLICY_CID = "QmFakePolicyCID"
+FIXTURE_POLICY_BYTES = json.dumps({"field_definitions": {}}).encode("utf-8")

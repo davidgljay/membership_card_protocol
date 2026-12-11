@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from "vitest";
 import { verifyStage2 } from "../../src/stages/stage2.js";
 import { CardVerifier } from "../../src/CardVerifier.js";
 import { CardProtocolError } from "../../src/errors.js";
-import { generateKeypair, encryptForCard, makeCardDoc, makeSubCardDoc, TEST_PRESS_AUTH } from "../fixtures.js";
+import { generateKeypair, encryptForCard, makeCardDoc, makeSubCardDoc, TEST_PRESS_AUTH, FIXTURE_POLICY_CID, FIXTURE_POLICY_BYTES } from "../fixtures.js";
 import type { RpcProvider, IpfsProvider, SubCardEntry } from "../../src/types.js";
 
 const DUMMY_CERT_ROOT = "0x" + "f".repeat(64);
@@ -23,6 +23,7 @@ function mockIpfs(responses: Record<string, Uint8Array> = {}): IpfsProvider {
   return {
     fetch: vi.fn().mockImplementation((cid: string) => {
       if (cid in responses) return Promise.resolve(responses[cid]);
+      if (cid === FIXTURE_POLICY_CID) return Promise.resolve(FIXTURE_POLICY_BYTES);
       return Promise.reject(new Error(`CID not found: ${cid}`));
     }),
   };

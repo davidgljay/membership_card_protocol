@@ -2,6 +2,8 @@ import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+from tests.fixtures import FIXTURE_POLICY_BYTES, FIXTURE_POLICY_CID
+
 import pytest
 
 from membership_card_verifier.stages.stage2 import verify_stage2
@@ -38,6 +40,8 @@ def mock_ipfs(responses: dict[str, bytes] | None = None) -> AsyncMock:
     async def _fetch(cid: str) -> bytes:
         if cid in responses:
             return responses[cid]
+        if cid == FIXTURE_POLICY_CID:
+            return FIXTURE_POLICY_BYTES
         raise Exception(f"CID not found: {cid}")
 
     ipfs.fetch.side_effect = _fetch

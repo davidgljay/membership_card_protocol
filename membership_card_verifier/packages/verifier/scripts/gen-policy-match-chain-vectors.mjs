@@ -149,6 +149,10 @@ const providerDataset = {
     [PRIMARY_CID]: b64url(encPrimaryDoc),
     [SUB_CID]: b64url(encSubDoc),
     [APP_CID]: b64url(encAppDoc),
+    // D25: policy snapshots are plain JSON. Stage 2 step 13a reads the primary
+    // card's policy for `subcard_capabilities` (absent here: no scope limit).
+    [POLICY_CID]: b64url(Buffer.from(JSON.stringify({ field_definitions: {} }), "utf-8")),
+    ["QmAltPolicyCID"]: b64url(Buffer.from(JSON.stringify({ field_definitions: {} }), "utf-8")),
   },
 };
 
@@ -426,6 +430,9 @@ for (const [id, description, mutate, check] of [
     const t1 = makeSubCardDoc(holder.publicKey, holder.secretKey, app.publicKey, app.secretKey, sub.publicKey, { attestation_level: "T1" });
     ds.ipfs[SUB_CID] = b64url(encryptForCard(sub.publicKey, Buffer.from(JSON.stringify(t1), "utf-8")));
   }, (s0) => s0.scope_clean === false && s0.errors.some((e) => e.code === "ATTESTATION_LEVEL_INSUFFICIENT")],
+  ["PMC-11", "D25: the primary card's policy limits subcard_capabilities to a set the sub-card exceeds -> SUBCARD_SCOPE_EXCEEDED", (ds) => {
+    ds.ipfs[POLICY_CID] = b64url(Buffer.from(JSON.stringify({ field_definitions: {}, subcard_capabilities: ["chat"] }), "utf-8"));
+  }, (s0) => s0.scope_clean === false && s0.errors.some((e) => e.code === "SUBCARD_SCOPE_EXCEEDED")],
 ]) {
   const ds = JSON.parse(JSON.stringify(providerDataset));
   mutate(ds);

@@ -7,7 +7,7 @@ from typing import Optional
 
 from membership_card_verifier.stages.stage2 import verify_stage2
 from membership_card_verifier.types import CardEntry, SubCardEntry
-from tests.fixtures import TEST_PRESS_AUTH, _b64url_encode, encrypt_for_card, generate_keypair, make_card_doc, make_sub_card_doc, resign_card_doc
+from tests.fixtures import FIXTURE_POLICY_BYTES, FIXTURE_POLICY_CID, TEST_PRESS_AUTH, _b64url_encode, encrypt_for_card, generate_keypair, make_card_doc, make_sub_card_doc, resign_card_doc
 
 
 def scenario(self_scoped: bool, attestation: str = "T2", tamper: Optional[str] = None, sub_overrides: Optional[dict] = None):
@@ -43,6 +43,8 @@ def scenario(self_scoped: bool, attestation: str = "T2", tamper: Optional[str] =
 
     class Ipfs:
         async def fetch(self, cid: str) -> bytes:
+            if cid == FIXTURE_POLICY_CID:
+                return FIXTURE_POLICY_BYTES
             kp, doc = docs[cid[2:]]
             return encrypt_for_card(kp.public_key, json.dumps(doc).encode("utf-8"))
 
