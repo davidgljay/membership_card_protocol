@@ -20,7 +20,7 @@ import { notaryStage5Hook, verifyGenesis, verifyNotarization, b64uDecode, b64uEn
 import { verifyNotaryJob, submitNotaryInputWithRetry, watchNotaryJobsOnce, requestDerivedCard, derivedTargetPeriod, checkInclusion, sealInput } from "@membership-card-protocol/wallet-sdk/notary";
 import type { StoredNotaryInput } from "@membership-card-protocol/wallet-sdk/notary";
 import { canonicalize, CardVerifier } from "@membership-card-protocol/verifier";
-import { keccak_256 } from "@noble/hashes/sha3";
+import { keccak_256 } from "@noble/hashes/sha3.js";
 import { createDecipheriv } from "node:crypto";
 import { decryptRoutingEnvelope } from "@membership-card-protocol/app-sdk";
 import { K, key, OUTSIDER, ADV_MODULE, IDS, POLICY_ID, PROGRAM_CID, contentKey, contributor, kemKeypair, encrypt, httpChain, registerWorld, approveNotary, registerTemplate, registerVote, registerAdv, ADV_ID, ADV_PROGRAM_CID, PROGRAM, signBytes, PRESS_ADDR, TEMPLATE_ID, DERIVE_MODULE, DERIVE_PROGRAM_CID, DERIVE_PROPAGATION, SOURCE_POLICY_DOC, VOTE_ID, VOTE_PROGRAM_CID, EXPIRY, EXPIRY_ID } from "./world.ts";

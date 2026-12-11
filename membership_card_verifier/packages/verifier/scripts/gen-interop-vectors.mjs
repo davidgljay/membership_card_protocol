@@ -10,8 +10,8 @@ import { dirname, join } from "node:path";
 import { canonicalize } from "../dist/canonicalize.js";
 import { keccak256, hkdfSha3256 } from "../dist/crypto.js";
 import { ml_dsa44 } from "@noble/post-quantum/ml-dsa.js";
-import { p256 } from "@noble/curves/p256";
-import { sha256 } from "@noble/hashes/sha256";
+import { p256 } from "@noble/curves/nist.js";
+import { sha256 } from "@noble/hashes/sha2.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const OUT_DIR = join(__dirname, "../../verifier-py/vectors");
@@ -138,18 +138,19 @@ writeFileSync(join(OUT_DIR, "mldsa44_vectors.json"), JSON.stringify({ cases: mld
 // ---------------------------------------------------------------------------
 function p256SignCompact(privKey, message) {
   const msgHash = sha256(message);
-  const sig = p256.sign(msgHash, privKey);
-  return sig.toCompactRawBytes();
+  // noble/curves v2: sign() returns compact r||s bytes; prehash: false because msgHash is already SHA-256.
+  // lowS: false keeps the v1 default for P-256 so regenerated vectors match the old ones.
+  return p256.sign(msgHash, privKey, { prehash: false, lowS: false });
 }
 
 const p256Msg1 = new TextEncoder().encode("card protocol secp256r1 interop test");
-const p256Priv1 = p256.utils.randomPrivateKey();
+const p256Priv1 = p256.utils.randomSecretKey();
 const p256Pub1Full = p256.getPublicKey(p256Priv1, false); // uncompressed, 65 bytes with 0x04 prefix
 const p256Pub1 = p256Pub1Full.slice(1); // strip 0x04 -> 64 bytes x||y
 const p256Sig1 = p256SignCompact(p256Priv1, p256Msg1);
 
 const p256Msg2 = new TextEncoder().encode("tampered case message");
-const p256Priv2 = p256.utils.randomPrivateKey();
+const p256Priv2 = p256.utils.randomSecretKey();
 const p256Pub2Full = p256.getPublicKey(p256Priv2, false);
 const p256Pub2 = p256Pub2Full.slice(1);
 const p256Sig2Valid = p256SignCompact(p256Priv2, p256Msg2);

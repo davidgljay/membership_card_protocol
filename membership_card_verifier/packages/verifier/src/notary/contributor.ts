@@ -10,7 +10,7 @@
  * Outcome codes: B5 `INPUT_SIGNER_INVALID`, B6 `INPUT_BINDING_MISMATCH`, B7 `INPUT_CARD_UNTRUSTED` /
  * `INPUT_CARD_REVOKED`, B8 `INPUT_NOT_ELIGIBLE`. On success: the contributor's root-key hash (B10 dedupe) and chain.
  */
-import { sha256 } from "@noble/hashes/sha256";
+import { sha256 } from "@noble/hashes/sha2.js";
 import { verifyStage2 } from "../stages/stage2.js";
 import { verifyStage3 } from "../stages/stage3.js";
 import { verifyStage4 } from "../stages/stage4.js";

@@ -21,10 +21,10 @@
  *   GET  /world                      the registry and IPFS as a `CardWorld`
  */
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { keccak_256 } from "@noble/hashes/sha3";
-import { sha256 } from "@noble/hashes/sha256";
+import { keccak_256 } from "@noble/hashes/sha3.js";
+import { sha256 } from "@noble/hashes/sha2.js";
 import { toRlp, bytesToHex, hexToBytes, numberToHex } from "viem";
-import { p256 } from "@noble/curves/p256";
+import { p256 } from "@noble/curves/nist.js";
 import { cidOfBytes, canonicalNotary, b64uDecode } from "@membership-card-protocol/verifier/notary";
 
 const b64u = (b: Uint8Array) => Buffer.from(b).toString("base64url");

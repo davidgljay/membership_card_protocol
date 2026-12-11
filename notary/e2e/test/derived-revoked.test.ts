@@ -9,8 +9,8 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { createCipheriv, createDecipheriv } from "node:crypto";
-import { keccak_256, sha3_256 } from "@noble/hashes/sha3";
-import { hkdf } from "@noble/hashes/hkdf";
+import { keccak_256, sha3_256 } from "@noble/hashes/sha3.js";
+import { hkdf } from "@noble/hashes/hkdf.js";
 import { CardVerifier } from "@membership-card-protocol/verifier";
 import { b64uDecode, b64uEncode, canonicalNotary } from "@membership-card-protocol/verifier/notary";
 import { createSimChain } from "../src/sim-chain.ts";

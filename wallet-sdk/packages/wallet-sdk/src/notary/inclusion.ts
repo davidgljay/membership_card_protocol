@@ -4,7 +4,7 @@
  * Also builds Merkle inclusion paths so a contributor can prove inclusion against the commitment alone.
  */
 import { b64uDecode, compareBytes, inputCommitment } from "@membership-card-protocol/verifier/notary";
-import { sha256 } from "@noble/hashes/sha256";
+import { sha256 } from "@noble/hashes/sha2.js";
 
 export type InclusionResult =
   | { included: true }
@@ -26,7 +26,7 @@ export interface MerkleStep { side: "left" | "right"; hash: Uint8Array }
 /** Merkle path for `index` in the sorted list (odd nodes are promoted unchanged, so some levels have no sibling). */
 export function inclusionPath(sorted: Uint8Array[], index: number): MerkleStep[] {
   const cat = (...p: Uint8Array[]) => Uint8Array.from(p.flatMap((x) => [...x]));
-  let level = sorted.map((h) => sha256(cat(Uint8Array.of(0), h)));
+  let level: Uint8Array[] = sorted.map((h) => sha256(cat(Uint8Array.of(0), h)));
   let i = index;
   const path: MerkleStep[] = [];
   while (level.length > 1) {

@@ -6,7 +6,7 @@
  * production one (`CHAIN_PROVIDER=rpc` with Kubo; `src/chain/rpc.ts`). Replica starts (`need_replica`) are still the in-memory
  * recorder in both: nothing starts an enclave for the host yet, so standby enclaves must be started in advance.
  */
-import { sha256 } from "@noble/hashes/sha256";
+import { sha256 } from "@noble/hashes/sha2.js";
 import { b64uEncode } from "@membership-card-protocol/wallet-sdk/notary-types";
 import { loadConfig } from "../../src/config.js";
 import { createContext } from "../../src/context.js";

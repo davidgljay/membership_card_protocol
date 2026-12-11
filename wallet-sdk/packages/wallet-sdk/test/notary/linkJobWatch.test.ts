@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { sha256 } from "@noble/hashes/sha256";
+import { sha256 } from "@noble/hashes/sha2.js";
 import { ml_dsa44 } from "@noble/post-quantum/ml-dsa.js";
 import { mlDsa44Verify } from "@membership-card-protocol/verifier";
 import { assertNotaryObject, b64uDecode, b64uEncode, canonicalNotary, cardPointer, digestFromCid, withoutFields } from "@membership-card-protocol/verifier/notary";

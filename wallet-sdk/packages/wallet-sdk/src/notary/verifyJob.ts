@@ -14,7 +14,7 @@ import {
 import type { AcceptedRuntime, AllowlistedProgram, AttestationVerifier, CardPredicate, NotarySection } from "@membership-card-protocol/verifier/notary";
 import { singleOperatorQuorum } from "@membership-card-protocol/verifier/notary";
 import { mlDsa44Verify } from "@membership-card-protocol/verifier";
-import { sha256 } from "@noble/hashes/sha256";
+import { sha256 } from "@noble/hashes/sha2.js";
 import type { NotaryConfig } from "./config.js";
 import { DEFAULT_MAX_ATTESTATION_AGE_SECONDS } from "./config.js";
 import { buildConsent } from "./consent.js";

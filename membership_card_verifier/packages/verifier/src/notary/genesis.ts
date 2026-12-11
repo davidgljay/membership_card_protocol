@@ -5,7 +5,7 @@
  * together by one enclave for one genesis request. Used by the policy holder before issuing the notary card
  * (`t_eval` = now, `max_age` 7 days) and by later verifiers (`t_eval` = the card's `issued_at`, no `max_age`).
  */
-import { sha256 } from "@noble/hashes/sha256";
+import { sha256 } from "@noble/hashes/sha2.js";
 import { b64uDecode, cardPointer, encodeUserData, hBytes, NotaryFormatError } from "./canonical.js";
 import { verifyAttestation } from "./attest.js";
 import type { AttestConfig } from "./attest.js";

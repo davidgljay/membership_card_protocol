@@ -14,9 +14,9 @@
 import { createCipheriv } from "node:crypto";
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { ml_dsa44 } from "@noble/post-quantum/ml-dsa.js";
-import { sha256 } from "@noble/hashes/sha256";
-import { keccak_256, sha3_256 } from "@noble/hashes/sha3";
-import { hkdf } from "@noble/hashes/hkdf";
+import { sha256 } from "@noble/hashes/sha2.js";
+import { keccak_256, sha3_256 } from "@noble/hashes/sha3.js";
+import { hkdf } from "@noble/hashes/hkdf.js";
 import { b64uEncode, canonicalNotary, cidOfBytes, withoutFields, checkContributor, readPolicy, requesterAllowed } from "../dist/notary/index.js";
 import { canonicalize } from "../dist/canonicalize.js";
 

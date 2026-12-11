@@ -19,7 +19,7 @@ import { simChain } from "../../host/src/sim/index.js";
 import type { ChainFeed } from "../../host/src/services.js";
 import { K, IDS, PRESS_ADDR, encrypt, httpChain, signBytes } from "../src/world.ts";
 import { verifiedLists } from "../src/reads.ts";
-import { sha256 } from "@noble/hashes/sha256";
+import { sha256 } from "@noble/hashes/sha2.js";
 
 export const SIM = process.env["SIM_CHAIN_URL"] ?? "http://127.0.0.1:8745";
 export const TOKEN = process.env["NOTARY_ADMIN_TOKEN"] ?? "e2e-admin-token-for-the-simulator-only-000";
@@ -120,7 +120,7 @@ export async function notarizationOf(jobHash: string): Promise<string | null> {
 // ---- a forked chain the hostile host feeds an enclave ----------------------------------------------------------------------
 
 import { toRlp, numberToHex, bytesToHex, hexToBytes } from "viem";
-import { keccak_256 } from "@noble/hashes/sha3";
+import { keccak_256 } from "@noble/hashes/sha3.js";
 
 /**
  * A chain the real one never had: same block numbers and timestamps, different contents, linked by parent hash, so the

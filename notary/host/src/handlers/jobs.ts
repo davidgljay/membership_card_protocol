@@ -7,7 +7,7 @@
  * are read-only.
  */
 import { ml_dsa44 } from "@noble/post-quantum/ml-dsa.js";
-import { sha256 } from "@noble/hashes/sha256";
+import { sha256 } from "@noble/hashes/sha2.js";
 import { assertNotaryObject, b64uDecode, b64uEncode, canonicalNotary, cardPointer, digestFromCid, H, withoutFields } from "@membership-card-protocol/wallet-sdk/notary-types";
 import type { NotaryJob } from "@membership-card-protocol/wallet-sdk/notary-types";
 import { HostError, requireOperator } from "../context.js";

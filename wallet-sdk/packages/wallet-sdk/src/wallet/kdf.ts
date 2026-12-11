@@ -1,5 +1,5 @@
-import { keccak_256, sha3_256 } from '@noble/hashes/sha3';
-import { hkdf } from '@noble/hashes/hkdf';
+import { keccak_256, sha3_256 } from '@noble/hashes/sha3.js';
+import { hkdf } from '@noble/hashes/hkdf.js';
 
 /**
  * `decryption_key = KDF(device_passkey_output, service_secret)`

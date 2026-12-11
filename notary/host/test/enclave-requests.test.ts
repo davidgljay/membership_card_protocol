@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { sha256 } from "@noble/hashes/sha256";
+import { sha256 } from "@noble/hashes/sha2.js";
 import { ml_dsa44 } from "@noble/post-quantum/ml-dsa.js";
 import { H, b64uEncode, canonicalNotary, cidOfBytes } from "@membership-card-protocol/wallet-sdk/notary-types";
 import { handleCreateJob } from "../src/handlers/jobs.js";

@@ -9,10 +9,10 @@
 import { createCipheriv } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { ml_dsa44 } from "@noble/post-quantum/ml-dsa.js";
-import { p256 } from "@noble/curves/p256";
-import { sha256 } from "@noble/hashes/sha256";
-import { keccak_256, sha3_256 } from "@noble/hashes/sha3";
-import { hkdf } from "@noble/hashes/hkdf";
+import { p256 } from "@noble/curves/nist.js";
+import { sha256 } from "@noble/hashes/sha2.js";
+import { keccak_256, sha3_256 } from "@noble/hashes/sha3.js";
+import { hkdf } from "@noble/hashes/hkdf.js";
 import { canonicalize } from "@membership-card-protocol/verifier";
 import { mlKem768GenerateKeypair } from "@membership-card-protocol/app-sdk";
 import { H, b64uEncode, b64uDecode, canonicalNotary, cidOfBytes, withoutFields } from "@membership-card-protocol/verifier/notary";
@@ -206,7 +206,7 @@ export const PROGRAMS = [program("aggregate", PROGRAM_CID), program("derive", ci
 export function approval(list: string, cardAddr: string, value: unknown): string {
   const a: Record<string, unknown> = { governance_version: 1, kind: "standard", list, list_card: cardAddr, list_hash: H(value), list_version: 1, signatures: [], type: "notary_list_approval" };
   const digest = b64uDecode(H(withoutFields(a, "signatures")), 32);
-  a["signatures"] = [0, 1, 2, 3].map((i) => ({ key_index: i, signature: b64uEncode(p256.sign(digest, members[i]!.sk, { prehash: false, lowS: false }).toCompactRawBytes()) }));
+  a["signatures"] = [0, 1, 2, 3].map((i) => ({ key_index: i, signature: b64uEncode(p256.sign(digest, members[i]!.sk, { prehash: false, lowS: false })) }));
   return new TextDecoder().decode(canonicalNotary(a));
 }
 

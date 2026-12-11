@@ -7,7 +7,7 @@ import {
   b64uDecode, b64uEncode, canonicalNotary, parseCanonicalNotary, H, withoutFields, cidFromDigest, assertNotaryObject,
   inputCommitment, decodeUserData, parseTimestamp, parseDuration, NotaryFormatError,
 } from "@membership-card-protocol/verifier/notary";
-import { sha256 } from "@noble/hashes/sha256";
+import { sha256 } from "@noble/hashes/sha2.js";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const V = join(ROOT, "vectors");

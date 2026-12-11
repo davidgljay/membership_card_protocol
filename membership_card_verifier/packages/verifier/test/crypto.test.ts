@@ -1,10 +1,10 @@
 import { describe, it, expect } from "vitest";
-import { createCipheriv, randomBytes } from "node:crypto";
-import { keccak256, hkdfSha3256, aes256gcmDecrypt, mlDsa44Verify } from "../src/crypto.js";
+import { createCipheriv, randomBytes, generateKeyPairSync, sign as nodeSign } from "node:crypto";
+import { keccak256, hkdfSha3256, aes256gcmDecrypt, mlDsa44Verify, secp256r1Phase1Verify } from "../src/crypto.js";
 import { CardProtocolError } from "../src/errors.js";
 import { ml_dsa44 } from "@noble/post-quantum/ml-dsa.js";
-import { hkdf } from "@noble/hashes/hkdf";
-import { sha3_256 } from "@noble/hashes/sha3";
+import { hkdf } from "@noble/hashes/hkdf.js";
+import { sha3_256 } from "@noble/hashes/sha3.js";
 
 describe("keccak256", () => {
   it("empty input produces known hash", () => {
@@ -78,5 +78,34 @@ describe("mlDsa44Verify", () => {
     const tampered = new Uint8Array(sig);
     tampered[1200] ^= 0xff;
     expect(mlDsa44Verify(publicKey, message, tampered)).toBe(false);
+  });
+});
+
+// Signatures come from node:crypto, not @noble/curves, so these pin the wire semantics
+// (SHA-256 applied once, r||s compact, high-S accepted) independently of the library's defaults.
+describe("secp256r1Phase1Verify", () => {
+  const { publicKey, privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
+  const jwk = publicKey.export({ format: "jwk" });
+  const pub = new Uint8Array([...Buffer.from(jwk.x!, "base64url"), ...Buffer.from(jwk.y!, "base64url")]);
+  const msg = new TextEncoder().encode("phase 1 canonical payload");
+  const sig = new Uint8Array(nodeSign("sha256", msg, { key: privateKey, dsaEncoding: "ieee-p1363" }));
+  const N = 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551n;
+  const toHex = (b: Uint8Array) => Buffer.from(b).toString("hex");
+  const flipS = (s: Uint8Array) => {
+    const r = s.slice(0, 32);
+    const sv = N - BigInt("0x" + toHex(s.slice(32)));
+    return new Uint8Array([...r, ...Buffer.from(sv.toString(16).padStart(64, "0"), "hex")]);
+  };
+
+  it("accepts a signature over SHA-256(message) made by another implementation", () => {
+    expect(secp256r1Phase1Verify(pub, msg, sig)).toBe(true);
+  });
+
+  it("accepts both the low-S and high-S form of the same signature", () => {
+    expect(secp256r1Phase1Verify(pub, msg, flipS(sig))).toBe(true);
+  });
+
+  it("rejects a different message", () => {
+    expect(secp256r1Phase1Verify(pub, new TextEncoder().encode("other payload"), sig)).toBe(false);
   });
 });

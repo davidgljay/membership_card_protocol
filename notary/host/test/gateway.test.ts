@@ -4,7 +4,7 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { AeadId, CipherSuite, KdfId, KemId } from "hpke-js";
 import { gcm } from "@noble/ciphers/aes.js";
-import { x25519 } from "@noble/curves/ed25519";
+import { x25519 } from "@noble/curves/ed25519.js";
 import { decapsulate, getKeyConfig } from "../src/ohttp-gateway.js";
 import type { OhttpEnvelope, OhttpResponseEnvelope } from "../src/ohttp-gateway.js";
 import { dispatch } from "../src/ohttp-router.js";

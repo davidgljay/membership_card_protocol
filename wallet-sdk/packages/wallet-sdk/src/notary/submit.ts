@@ -10,7 +10,7 @@
  * storage (the signed input is persisted **before** sending), and the transport (oblivious envelope + relay,
  * wired in Phase 7). Interop with the Rust runtime is proven by notary/vectors/xwing.
  */
-import { chacha20poly1305 } from "@noble/ciphers/chacha";
+import { chacha20poly1305 } from "@noble/ciphers/chacha.js";
 import { CipherSuite, HkdfSha256 } from "@hpke/core";
 import { Chacha20Poly1305 } from "@hpke/chacha20poly1305";
 import { XWing } from "@hpke/hybridkem-x-wing";

@@ -16,7 +16,7 @@
  * Why the log is complete: a receiving enclave doesn't serve until its `handoff` record is anchored, so every
  * enclave that used the keys appears in the anchored log.
  */
-import { sha256 } from "@noble/hashes/sha256";
+import { sha256 } from "@noble/hashes/sha2.js";
 import { ml_dsa44 } from "@noble/post-quantum/ml-dsa.js";
 import { b64uDecode, b64uEncode, canonicalNotary, cardPointer, digestFromCid, parseCanonicalNotary, parseTimestamp, withoutFields } from "./canonical.js";
 import { assertNotaryObject } from "./types.js";

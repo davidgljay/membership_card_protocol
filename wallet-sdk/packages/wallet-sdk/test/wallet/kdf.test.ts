@@ -9,8 +9,8 @@ describe('deriveDecryptionKey', () => {
     // src/wallet/kdf.ts's doc comment for why ikm/salt are assigned this
     // way. Recomputed with:
     //
-    //   import { sha3_256 } from '@noble/hashes/sha3';
-    //   import { hkdf } from '@noble/hashes/hkdf';
+    //   import { sha3_256 } from '@noble/hashes/sha3.js';
+    //   import { hkdf } from '@noble/hashes/hkdf.js';
     //   const devicePasskeyOutput = new Uint8Array(32).fill(1);
     //   const serviceSecret = new Uint8Array(32).fill(2);
     //   const info = new TextEncoder().encode('card-protocol-wallet-decryption-key-v1');

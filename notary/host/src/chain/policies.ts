@@ -4,8 +4,8 @@
  * itself, so nothing here is trusted. Used with the simulated and the production IPFS alike.
  */
 import { createDecipheriv } from "node:crypto";
-import { hkdf } from "@noble/hashes/hkdf";
-import { sha3_256 } from "@noble/hashes/sha3";
+import { hkdf } from "@noble/hashes/hkdf.js";
+import { sha3_256 } from "@noble/hashes/sha3.js";
 import { b64uDecode } from "@membership-card-protocol/wallet-sdk/notary-types";
 import type { NotarySection } from "@membership-card-protocol/verifier/notary";
 import type { IpfsService, PolicyReader } from "../services.js";

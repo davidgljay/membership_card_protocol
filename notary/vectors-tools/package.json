@@ -16,7 +16,7 @@
     "@hpke/hybridkem-x-wing": "0.7.1",
     "@membership-card-protocol/app-sdk": "file:../../app-sdk/packages/app-sdk",
     "@membership-card-protocol/verifier": "file:../../membership_card_verifier/packages/verifier",
-    "@noble/hashes": "^1.7.2",
+    "@noble/hashes": "^2.5.0",
     "@noble/post-quantum": "^0.7.1"
   },
   "devDependencies": {

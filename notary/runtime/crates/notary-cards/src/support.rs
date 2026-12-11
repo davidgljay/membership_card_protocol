@@ -33,7 +33,7 @@ pub fn b64_lenient(s: &str) -> Vec<u8> {
 /// `HKDF-SHA3-256(pubkey, info = "card-content-v1")`, no salt (ADR-006; `hkdfSha3256`).
 pub fn content_key(pubkey: &[u8]) -> [u8; 32] {
     let mut out = [0u8; 32];
-    hkdf::SimpleHkdf::<sha3_12::Sha3_256>::new(None, pubkey).expand(b"card-content-v1", &mut out).expect("32 bytes");
+    hkdf::SimpleHkdf::<sha3::Sha3_256>::new(None, pubkey).expand(b"card-content-v1", &mut out).expect("32 bytes");
     out
 }
 

@@ -209,7 +209,7 @@ pub fn keccak256(data: &[u8]) -> [u8; 32] {
 
 /// HKDF-SHA256 (RFC 5869).
 pub fn hkdf_sha256(ikm: &[u8], salt: &[u8], info: &[u8], out: &mut [u8]) -> Result<(), CryptoError> {
-    hkdf::Hkdf::<sha2_11::Sha256>::new(Some(salt), ikm).expand(info, out).map_err(|_| CryptoError("HKDF output too long"))
+    hkdf::Hkdf::<sha2::Sha256>::new(Some(salt), ikm).expand(info, out).map_err(|_| CryptoError("HKDF output too long"))
 }
 
 // ---------------------------------------------------------------------------------------------------------------

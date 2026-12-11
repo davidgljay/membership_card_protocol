@@ -9,8 +9,8 @@
  * The Rust twin is notary/runtime/crates/notary-types; both are checked against notary/vectors/.
  * The existing `canonicalize.ts` is not changed: this layer validates first, then calls it.
  */
-import { sha256 } from "@noble/hashes/sha256";
-import { keccak_256 } from "@noble/hashes/sha3";
+import { sha256 } from "@noble/hashes/sha2.js";
+import { keccak_256 } from "@noble/hashes/sha3.js";
 import { canonicalize } from "../canonicalize.js";
 
 export class NotaryFormatError extends Error {
@@ -230,7 +230,7 @@ export function inputCommitment(inputHashes: Uint8Array[]): Uint8Array {
   for (let i = 1; i < inputHashes.length; i++)
     if (compareBytes(inputHashes[i - 1]!, inputHashes[i]!) >= 0) throw new NotaryFormatError("MERKLE_UNSORTED", "inputs must be strictly increasing");
   if (inputHashes.length === 0) return sha256(new Uint8Array(0));
-  let level = inputHashes.map((h) => sha256(cat(Uint8Array.of(0), h)));
+  let level: Uint8Array[] = inputHashes.map((h) => sha256(cat(Uint8Array.of(0), h)));
   while (level.length > 1) {
     const next: Uint8Array[] = [];
     for (let i = 0; i < level.length; i += 2)
