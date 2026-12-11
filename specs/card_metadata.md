@@ -96,12 +96,30 @@ Metadata is a flat object of named fields. Each field uses the protocol's existi
 | Field | Type | Notes |
 |---|---|---|
 | `display_name` | `text` (`^[\s\S]{1,100}$`) | How the holder wants to be addressed |
-| `photo` | `base64url` | Small image (see **[OQ-7]** on format and size) |
+| `photo` | photo reference (below) | Encrypted image stored by the holder's wallet service; see *Photos* below |
 | `pronouns` | `text` (`^[\s\S]{1,40}$`) | |
 | `unit` | `text` (`^[\s\S]{1,40}$`) | Apartment, unit, or room number |
 | `phone` | `text` (E.164 regex) | |
 | `email` | `text` | |
 | `note` | `text` (`^[\s\S]{0,500}$`) | Free-form "about me" |
+
+**Photos** (decided in **[OQ-7]**). The image never travels inside the envelope. The holder's wallet encrypts it and stores the ciphertext as a blob on the holder's own wallet service. The attachment carries a reference:
+
+```json
+"photo": {
+  "url":    "<HTTPS URL of the encrypted blob on the holder's wallet service — unguessable>",
+  "key":    "<base64url — 256-bit AES-256-GCM key for this photo version>",
+  "sha256": "<base64url — SHA-256 of the plaintext image>",
+  "type":   "image/jpeg" | "image/webp"
+}
+```
+
+- The wallet strips embedded metadata (EXIF, XMP), scales the image to at most 512×512, and encrypts it with a fresh key for each photo version. Changing the photo means a new blob, a new key, and a new URL.
+- The wallet service stores only ciphertext and never receives the key. The key reaches recipients only inside the E2E-encrypted, signed attachment. Because the attachment is signed and carries `sha256`, a wallet service that swaps the blob is detected.
+- Recipients fetch the blob, decrypt it, check `sha256`, and cache the image locally. A failed fetch or hash mismatch means the photo is not shown. It never invalidates the attachment's other fields.
+- Recipients SHOULD fetch through OHTTP or a relay where available, because a direct fetch shows the holder's wallet service the recipient's IP address and when they looked.
+- When the holder replaces or deletes the photo, the wallet SHOULD delete the old blob. Recipients who already decrypted it keep their copy (see *No recall* under Privacy Considerations).
+- The blob is part of the profile's backup (§2) only as a reference. The wallet keeps the plaintext image and its key in the encrypted profile.
 
 **Custom fields.** Any other field name MUST be prefixed `x-` (e.g. `x-shift-preference`) so it can never collide with a future standard name. Custom fields are typically introduced by an admin request (§3).
 
@@ -289,7 +307,7 @@ A `ForwardPackage` (`protocol-objects.md §5.1`) MUST NOT carry the `metadata` a
 - **Per-recipient memory.** "Always share my phone with this person" / "never share my photo with this site", stored on device alongside the profile.
 - **Metadata history.** A local log of which fields went to which recipients and when, so the holder can see what each contact or site has.
 - **Request templates.** Common admin request sets ("tenant union: name, unit, phone") offered in the policy creation flow.
-- **Photo thumbnails.** Wallets generate a small, metadata-stripped (EXIF-free) thumbnail for sharing and keep any full-size image local.
+- **Inline thumbnail.** An optional tiny inline preview (a few KB) in the attachment, so a recipient sees something before the blob is fetched.
 
 ### Future Considerations (P2)
 
@@ -303,7 +321,7 @@ A `ForwardPackage` (`protocol-objects.md §5.1`) MUST NOT carry the `metadata` a
 
 - **No recall.** A recipient keeps whatever they received. The wallet's copy of the attachment, the share sheet, and any marketing copy MUST NOT imply that unchecking a field later removes it from people who already have it.
 - **Linkability.** Cards are unlinkable by default. The same phone number, email, or photo attached to two cards links them for anyone who sees both. Wallets SHOULD warn when a holder reuses a linkable value across cards.
-- **Photos.** Images can carry location and device data. Wallets MUST strip embedded metadata (EXIF, XMP) from photos before storing them in a profile.
+- **Photos.** Images can carry location and device data. Wallets MUST strip embedded metadata (EXIF, XMP) from photos before storing or uploading them. A photo blob is ciphertext to the wallet service, but fetch requests show the service roughly who looked at a photo and when, unless recipients fetch through OHTTP or a relay.
 - **Self-assertion.** A malicious holder can claim any name. Display rules (§9) exist so that a self-asserted `display_name` like "Union Steward" cannot pass for an issuer-attested role.
 - **Admin over-collection.** Because requests are public in the policy card, anyone can see what a policy asks members for. That's a feature: members and auditors can push back on over-collection.
 
@@ -317,7 +335,7 @@ A `ForwardPackage` (`protocol-objects.md §5.1`) MUST NOT carry the `metadata` a
 - **[OQ-4] Admin-required vs optional. — Resolved 2026-12-11:** there is no "required". Every metadata request, from an admin or a login site, is optional with a stated purpose, and nothing gates issuance or login on metadata. Rejected: never gating while keeping a "required" label, and letting targeted-offer issuers hold the card back until required fields arrive.
 - **[OQ-5] Where offer-level requests live. — Resolved 2026-12-11:** nowhere. Requests are declared only on the policy card. Rejected: requests inside the signed offer, which would become a permanent field on the issued card, and requests in the delivery wrapper, which the issuer's signature wouldn't cover. Per-offer requests can be revisited if a real need appears.
 - **[OQ-6] When to attach.** Should the protocol specify when attachments are sent (first contact, login, on change), or leave it to wallets and just define the object and the rules for stripping and forwarding?
-- **[OQ-7] Photo format and size.** Inline base64url in an E2E envelope keeps photos off IPFS, but it makes envelopes larger. Proposal: JPEG or WebP, at most 256×256, at most 48 KB before encoding. Alternative: an encrypted blob on the wallet service, with a one-time key in the attachment.
+- **[OQ-7] Photo format and size. — Resolved 2026-12-11:** an encrypted blob on the holder's wallet service, with the URL, key and hash in the signed attachment (§1, *Photos*). Rejected: a small inline image in every envelope. Still to settle in the wallet-service spec: the blob endpoint, its size limit, and its retention rules.
 - **[OQ-8] Backup and multi-device. — Resolved 2026-12-11:** profiles go in an encrypted backup alongside the keyring and sync to the holder's devices (§2). The wallet service can't read them. Rejected: one device only, and a per-card opt-in.
 - **[OQ-9] Audience predicate vocabulary. — Resolved 2026-12-11:** use the existing `chain_includes` leaf on the community's policy card pointer. No new predicate is needed. Rejected: `issued_under_template` on a policy snapshot, which drops members issued after an amendment, and a new `issued_under_policy` leaf.
 - **[OQ-10] Who counts as "admin". — Resolved 2026-12-11 by OQ-5:** only the policy's holder, through `metadata_requests` on the policy card. Issuers of individual offers can't make requests. Requested values still go to the card's issuer when the request's `recipients` include `issuer`.
@@ -339,5 +357,6 @@ Once the open questions above are settled, these documents need matching changes
 | `process_specs/card_offering_and_acceptance.md`, `open_offer_*` | Metadata request display and post-issuance delivery |
 | `process_specs/card_signing.md`, `card_validation.md` | Attachment signing and verification steps |
 | `object_specs/wallet.md` | On-device metadata profile store |
+| wallet-service spec | Encrypted photo blob endpoint: upload, fetch (OHTTP-friendly), delete, size limit, retention |
 | `card_protocol_spec.md` §3, `process_specs/wallet_backup_and_recovery.md` | Metadata profiles included in the encrypted keyring backup and device sync |
 | `plans/card-login-strategic-plan.md` | Metadata as a DCQL claims query |
