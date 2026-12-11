@@ -168,11 +168,10 @@ Example — share the unit number only with cards issued under the building's po
 
 ```json
 { "unit": { "value": "4B", "share_default": "on",
-            "audience": { "any_of": [
-              { "issued_under_template": "<building policy_id CID>" },
-              { "chain_includes": "<building policy card pointer>" } ] } } }
+            "audience": { "chain_includes": "<building policy card pointer>" } } }
 ```
 
+- When a holder scopes a field to a community, the wallet SHOULD build the audience as `chain_includes` on that community's policy card pointer (decided in **[OQ-9]**). Pointer matching keeps members in the audience after the community amends its policy, which a snapshot-based `issued_under_template` would not.
 - The wallet MUST evaluate the predicate against recipients' verified chains (§7 of `card_protocol_spec.md`), not against display names or claims.
 - If any recipient fails the predicate, or the wallet cannot verify a recipient's chain, the field is **unchecked** for that use. The holder may still check it manually; the wallet SHOULD warn that it falls outside the field's audience.
 - For login, the "recipient" is the requester's card (`requester_card`).
@@ -320,7 +319,7 @@ A `ForwardPackage` (`protocol-objects.md §5.1`) MUST NOT carry the `metadata` a
 - **[OQ-6] When to attach.** Should the protocol specify when attachments are sent (first contact, login, on change), or leave it to wallets and just define the object and the rules for stripping and forwarding?
 - **[OQ-7] Photo format and size.** Inline base64url in an E2E envelope keeps photos off IPFS, but it makes envelopes larger. Proposal: JPEG or WebP, at most 256×256, at most 48 KB before encoding. Alternative: an encrypted blob on the wallet service, with a one-time key in the attachment.
 - **[OQ-8] Backup and multi-device. — Resolved 2026-12-11:** profiles go in an encrypted backup alongside the keyring and sync to the holder's devices (§2). The wallet service can't read them. Rejected: one device only, and a per-card opt-in.
-- **[OQ-9] Audience predicate vocabulary.** The existing leaf predicates (`issued_under_template`, `chain_includes`) can express "only my building", as in the §4 example. But `issued_under_template` matches a `policy_id` snapshot CID, so a building that amends its policy would silently drop new members out of the audience. Is `chain_includes` on the building's policy pointer the right default, or does this need a pointer-based `issued_under_policy` leaf?
+- **[OQ-9] Audience predicate vocabulary. — Resolved 2026-12-11:** use the existing `chain_includes` leaf on the community's policy card pointer. No new predicate is needed. Rejected: `issued_under_template` on a policy snapshot, which drops members issued after an amendment, and a new `issued_under_policy` leaf.
 - **[OQ-10] Who counts as "admin". — Resolved 2026-12-11 by OQ-5:** only the policy's holder, through `metadata_requests` on the policy card. Issuers of individual offers can't make requests. Requested values still go to the card's issuer when the request's `recipients` include `issuer`.
 
 ---
