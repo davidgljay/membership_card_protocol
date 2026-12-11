@@ -34,7 +34,7 @@ jobs:
     timeout-minutes: 90
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # contracts/rust-toolchain.toml pins the exact channel + wasm32 target
       # `cargo test --workspace` (run by run.sh) needs; ubuntu-latest ships
