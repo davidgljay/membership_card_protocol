@@ -1,6 +1,6 @@
 # Spec change summary: scope attenuation means capabilities (G1 step 3e)
 
-**Status:** draft for David's approval, 2026-12-11. David chose "define scope as capabilities" on 2026-12-11; this is the wording.
+**Status:** approved by David and applied to the specs, 2026-12-11 (D25): `protocol-objects.md` §2, §16; `card_verifier.md` §7.2 step 13a, §7.3, §9; `card_validation.md` step 15e; `card_protocol_spec.md`; `subcards.md`; `press.md` §5.4 (`P-32`); `wallet_sdk.md` §6.3.
 
 ## The problem
 

@@ -1176,7 +1176,8 @@ A recipient or service needs to determine: whether each signature is cryptograph
    b. Derive the expected on-chain address as `keccak256(entry_pubkey)` and confirm it equals the on-chain address being resolved (the mutable pointer from the prior link). **If the address does not match, reject: the array entry is forged or incorrect.**
    c. Derive the ancestor's content key as `HKDF-SHA3-256(entry_pubkey, info="card-content-v1")` and decrypt the ancestor card document. **If decryption fails (authentication tag mismatch), reject.**
    d. Verify the issuer's ML-DSA-44 signature on the ancestor document using `entry_pubkey`.
-   e. Confirm scope attenuation and confirm the chain array entry matches the per-link issuer reference (array is a hint; per-link on-chain addresses are authoritative).
+   e. Confirm the chain array entry matches the per-link issuer reference (array is a hint; per-link on-chain addresses are authoritative).
+   (Scope attenuation is a sub-card check: `card_verifier.md` §7.2 step 13a, D25.)
    Per-link on-chain addresses always govern; `ancestry_pubkeys` is an untrusted performance hint whose entries are individually validated against those addresses.
 
 4. **Revocation check (current).** Resolve all mutable pointers in the chain on Arbitrum One in parallel. For each link, read the append-only log for entries with codes 8xx or 9xx. Apply semantics by code range:
