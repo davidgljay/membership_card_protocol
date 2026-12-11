@@ -3,6 +3,7 @@
 **Version:** 0.2 (draft)  
 **Date:** 2026-07-04  
 **Status:** Draft  
+**Amended 2026-12-06 (open-offer hosting, wallet v1 D18):** the press hosts the offer and the claim link goes through the login router's `/offer` route to a wallet app; steps 1–2 rewritten, and the new wallet is set up with the wallet service the link names. In the steps below, "wallet service" means the wallet app together with the wallet service it is set up with.  
 **Amended 2026-11-08 (card login):** step 22a registers the wallet with the login router on the way to `redirect_url`.
 **Changes from v0.1:** Corrected wallet creation (Step 7) and the keyring error path to describe the wallet service's keyring storage and federation replication, replacing an earlier IPFS-based description.
 
@@ -23,17 +24,16 @@ For recipients who already have a wallet, see `open_offer_acceptance_existing_wa
 | Actor | Role |
 |---|---|
 | **Recipient** | A first-time user with no existing wallet or cards |
-| **Wallet service** | Hosts the offer; guides the recipient through wallet creation; submits the claim to the press |
-| **Press** | Validates the claim and issues the card on-chain |
+| **Login router** | Forwards the claim link to a wallet app (`login_router.md §3a`) |
+| **Wallet service** | The wallet app the link reaches, with the wallet service it sets the new wallet up with. Fetches and verifies the offer; guides the recipient through wallet creation; submits the claim to the press |
+| **Press** | Hosts the offer (`press.md §5.2`); validates the claim and issues the card on-chain |
 | **Issuer** | Created and signed the open offer (passive during acceptance) |
 
 ---
 
 ## Preconditions
 
-> **Open architecture question.** Which component actually hosts the `OpenCardOffer` document and serves the claim link (wallet service, press, or a new component) is currently undecided — see `open_offer_creation.md` Phase 3 and `wallet.md`'s `OQ-WALLET-6`. The precondition and Step 1 below assume wallet-service hosting as a working placeholder.
-
-- The recipient has followed a valid claim link — a URL hosted by the wallet service (e.g., `https://<wallet-service>/claim/<offer-id>`). This is the wallet service around which the new user's wallet will be initialized; in most cases it is the same service the issuer used to create the open offer.
+- The recipient has followed a valid claim link (`open_offer_creation.md` step 8). Because this browser has no registered wallet, the login router forwarded it to the wallet app named by `wallet_hint`, normally the issuer's, or the recipient picked one on the router's recovery screen. The short `mcard://claim` form opens an installed wallet app directly.
 - The open offer has not expired (`expires_at` is null or in the future).
 - The open offer has not reached `max_acceptances` (or `max_acceptances` is null).
 - The policy card has `allow_open_offers: true`.
@@ -45,7 +45,14 @@ For recipients who already have a wallet, see `open_offer_acceptance_existing_wa
 
 ### Phase 1: Offer Display and Verification
 
-1. The recipient follows the claim link — a URL hosted by the wallet service (e.g., `https://<wallet-service>/claim/<offer-id>`). The wallet service resolves the offer by ID and decodes the `OpenCardOffer` document. Because the link is hosted by the wallet service, the service that serves this page is also the service around which the recipient's wallet will be created.
+1. The recipient follows the claim link. The login router forwards it to the wallet app's `handler_url` with the parameters in an `#offer=` fragment (`login_router.md §3a`). The wallet app:
+   - fetches the offer from the press: `GET <p>/open-offer/<o>`, through the press's OHTTP gateway where available (`press.md §4`). For the short form it decodes the inline offer instead;
+   - recomputes the offer ID from the fetched document (`open_offer_creation.md` step 6) and rejects it if that differs from `o`;
+   - confirms `offer.press_card` equals the `press_card_cid` the press reports at `GET <p>/press`.
+
+   The press is only a host: it can withhold an offer but cannot alter one without failing these checks or step 2.
+
+   The new wallet will be set up with the wallet service named by `w` in the link, or the wallet app's default if `w` is absent. The wallet app may let the recipient choose another before setup finishes. Because keys stay on the recipient's device, this service is not trusted with custody.
 
 2. The wallet service verifies the offer before displaying it:
    - Confirm `keccak256(issuer_pubkey)` equals the `issuer_card` pointer address. A mismatch is a hard rejection — do not display the offer.
@@ -192,3 +199,5 @@ For recipients who already have a wallet, see `open_offer_acceptance_existing_wa
 ---
 
 **Changelog:** Fix #12 (`plans/spec-consistency/inconsistencies/phase-2-consolidated-fixes.md`) — corrected `openOfferUseCounts` to the PascalCase `OpenOfferUseCounts` used by `registry_contract.md §3.5`. Fix #14 — flagged the Precondition/Step 1 claim-link hosting assumption as an open architecture question; cross-referenced `wallet.md`'s `OQ-WALLET-6`.
+
+**Changelog (2026-12-06, wallet v1 D18):** Claim links go through the login router to a wallet app, which fetches the offer from the press that hosts it and checks it (step 1). The new wallet's service comes from the link's `w` parameter. Removed the open architecture question (OQ-WALLET-6, closed).

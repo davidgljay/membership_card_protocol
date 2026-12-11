@@ -3,6 +3,7 @@
 **Version:** 0.2 (draft)  
 **Date:** 2026-07-04  
 **Status:** Draft  
+**Amended 2026-12-06 (open-offer hosting, wallet v1 D18):** step 1 — the claim link reaches the recipient's own wallet through the login router, and the wallet fetches the offer from the press that hosts it.  
 **Amended 2026-11-08 (card login):** step 17a registers the wallet with the login router (add-only).
 **Changes from v0.1:** Corrected the keyring update step (Step 6) to describe the wallet service's keyring storage and federation replication, replacing an earlier IPFS-based description.
 
@@ -31,7 +32,7 @@ For first-time recipients who need to create a wallet, see `open_offer_acceptanc
 
 ## Preconditions
 
-- The recipient has followed a valid claim link.
+- The recipient has followed a valid claim link (`open_offer_creation.md` step 8).
 - The recipient has an existing wallet with at least one active card, a device sub-card private key in secure storage, and a passkey for keyring access.
 - The open offer has not expired and has not reached `max_acceptances`.
 - The policy card has `allow_open_offers: true`.
@@ -42,7 +43,7 @@ For first-time recipients who need to create a wallet, see `open_offer_acceptanc
 
 ### Phase 1: Offer Display and Verification
 
-1. The recipient follows the claim link. The wallet service fetches and decodes the `OpenCardOffer` document.
+1. The recipient follows the claim link. The login router finds the wallet registered in this browser and forwards the link to its `handler_url` with an `#offer=` fragment (`login_router.md §3a`). The link's `wallet_hint` never overrides a registered wallet. If the recipient's wallet isn't registered in this browser, the router sends the link to the issuer's wallet app or the recovery screen; from there the recipient can open it in their own wallet, which receives the offer as the `mcard://claim` short form. The wallet fetches and checks the offer exactly as in `open_offer_acceptance_new_wallet.md` step 1: it fetches from the press, recomputes the offer ID, and confirms the press. The link's `w` parameter is ignored: an existing wallet keeps its wallet service.
 
 2. The wallet service — or the recipient's existing wallet client — verifies the offer before displaying it:
    - Confirm `keccak256(issuer_pubkey)` equals the `issuer_card` pointer address. A mismatch is a hard rejection — do not display the offer.
@@ -187,3 +188,5 @@ For first-time recipients who need to create a wallet, see `open_offer_acceptanc
 ---
 
 **Changelog:** Fix #12 (`plans/spec-consistency/inconsistencies/phase-2-consolidated-fixes.md`) — corrected `openOfferUseCounts` to the PascalCase `OpenOfferUseCounts` used by `registry_contract.md §3.5`.
+
+**Changelog (2026-12-06, wallet v1 D18):** Step 1 now describes routing through the login router to the recipient's own wallet and fetching the offer from the hosting press; `w` is ignored for existing wallets.

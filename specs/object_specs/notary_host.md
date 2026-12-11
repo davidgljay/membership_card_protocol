@@ -6,6 +6,8 @@
 **Architecture:** `ARCHITECTURE.md` ADR-013 · **Runtime:** `object_specs/notary_runtime.md` · **Processes:** `process_specs/notary_lifecycle.md`, `notary_replication_and_recovery.md`, `derived_card_revocation_propagation.md`
 **Amended 2026-11-12:** §8 snapshot entries carry head-event history and `sub_card_doc_cid`; per-card fetch shapes defined; policy, requester and list-card reads use per-card fetches. Source: `plans/notary-spec-wording-e31.md`, approved by David 2026-11-12.
 
+**Changelog (2026-12-07, wallet v1 D22):** `master` identifiers renamed to `primary` (for example `master_card_address` → `primary_card_address`). See `plans/wallet-site/spec-change-primary-rename.md`.
+
 **Amended 2026-11-19 (6.5), for David's review** (`plans/notary-questions-6.5.md` E8): §8 a `sealed_link` job's source policies are snapshotted and updated until `ends_at` + 2 × `nullifier_period`; §10 `chain_submit` op `batch_update_card_heads` is submitted with its `calldata` unchanged; §11 `pin: false` objects (state blobs) are served to peer hosts by `POST /peer { kind: "object", cid }`, and a `fetch ipfs:` the host can't answer asks its peer hosts, keeping only bytes that hash to the CID.
 
 **Amended 2026-11-15 (6.4), for David's review; security items D1, D2, D4 and D8 approved by David 2026-11-19, the rest still for review** (`plans/notary-questions-6.4.md`): §10 `chain_submit.calldata` is the object the enclave names, submitted unchanged; `fetch protocol_version` and `press_auth:<policy>,<press>`; operator route `POST /operator/template-seed`.
@@ -178,12 +180,12 @@ The host stores only ciphertexts, receipts and public objects. It never stores a
 - **Headers.** The host streams new Arbitrum One block headers to each enclave (`chain_headers`). On request (`fetch`) it supplies the headers that link to a wallet's `chain_ref`.
 - **Policy snapshots.** For each policy a live job depends on, the host builds and keeps current a snapshot. Relevant policies are the derived-card job's `source_policy`, and each `issued_under_template` policy in `contributor_predicate`. The snapshot contains:
   - every `CardRegistered` and `CardHeadUpdated` under the policy, giving each card's address, current head CID and last press address, and its head-event history `events: [{ cid, timestamp }]` (the block timestamp of each event, oldest first). Card checks use it for provenance and for authoritative revocation dates;
-  - the `SubCardRegistrations` entries whose primary card is in the set, each with `master_card`, `sub_card`, `sub_card_doc_cid` and `active`;
+  - the `SubCardRegistrations` entries whose primary card is in the set, each with `primary_card`, `sub_card`, `sub_card_doc_cid` and `active`;
   - the IPFS bytes of each current head.
 
   The snapshot names the policy card's current head (`policy_head_cid`). A job's snapshots are sent as soon as the job exists, and the host serves the job's announcement only after every snapshot has reached the enclaves, so that no input can arrive before the enclave can read its contributor's own cards (`notary_runtime.md §9`, `fetch`). It is sent as `policy_snapshot`, then `policy_updates` every `SNAPSHOT_REFRESH_SECONDS`. `policy_updates` entries also carry `timestamp`.
 - **Never filtered.** The host must send **every** update under the policy. It is never told which cards matter, and must not filter. That is what keeps the source card hidden (`derived_card_revocation_propagation.md` §2).
-- **Per-card fetches.** These are answered for ancestors outside snapshotted policies, for the disclosed fallback, for policy and requester reads (algorithm R; jobs are public), and for list cards. The host can log them; they reveal issuers, policies and requesters, not contributors. Shapes: `card_head:<address>` → RFC 8785 JSON `{ "head_cid", "events": [{ "cid", "timestamp" }] }`; `subcard:<address>` → `{ "master_card_address", "sub_card_doc_cid", "active" }`.
+- **Per-card fetches.** These are answered for ancestors outside snapshotted policies, for the disclosed fallback, for policy and requester reads (algorithm R; jobs are public), and for list cards. The host can log them; they reveal issuers, policies and requesters, not contributors. Shapes: `card_head:<address>` → RFC 8785 JSON `{ "head_cid", "events": [{ "cid", "timestamp" }] }`; `subcard:<address>` → `{ "primary_card_address", "sub_card_doc_cid", "active" }`.
 - **List cards.** The runtime reads the two governance list cards through per-card fetches (`notary_runtime.md` §12) and verifies them against its pinned keys, including each version's member `list_approval` (algorithm L).
 
 ---

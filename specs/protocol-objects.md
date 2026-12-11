@@ -5,6 +5,8 @@
 **Status:** In Review  
 **Amended 2026-11-12 (notaries):** §34 `list_approval` gains `single_operator_quorums` (program allowlist only), and rule E keeps it unchanged in emergency updates. Source: `plans/notary-spec-wording-e31.md`, approved by David 2026-11-12.
 
+**Changelog (2026-12-07, wallet v1 D22):** `master` identifiers renamed to `primary` (for example `master_card_address` → `primary_card_address`). See `plans/wallet-site/spec-change-primary-rename.md`.
+
 **Amended 2026-11-19 (notaries, 6.5), for David's review** (`plans/notary-questions-6.5.md` E6, E9): §30 Heartbeat gains optional `identity_states: [{ notary_card, version, header_cid?, serving, holders }]`; the identity-scope handoff payload gains `state_header_cid` and `holders`.
 
 **Amended 2026-11-21 (notary step 6.5a), approved by David** (`plans/notary-spec-6.5a.md`, Q1–Q6): §2.2 `projected_fields` may be empty (a bare membership claim) and every named field must be `derivable` at the source policy's current head.
@@ -1026,11 +1028,11 @@ Maps a sub-card's registry address to the holder's primary card address, a CID p
 
 **App-chain verification is press-side, not on-chain.** Before submitting `RegisterSubCard`, the press fetches the `SubCardDocument` from IPFS, verifies `app_signature`, and walks the `app_card` chain to confirm it reaches the governance authority's app-certification policy root. The contract stores only the `sub_card_doc_cid` pointer to that document; no app-chain check runs on-chain. Runtime verifiers rely on the press having completed this check at registration time and do not re-walk the app-certification chain independently (see §16 Verifier chain walk for runtime verifier responsibilities).
 
-**Note on parent public keys:** The on-chain entry stores only the *address* (`master_card_address`) of the holder's primary card — not its public key. The ML-DSA-44 public keys needed to decrypt the primary card and app cards and walk their chains are carried in the IPFS `SubCardDocument` (§16) as `holder_primary_card_pubkey` and `app_card_pubkey`. Verifiers read those fields from the decrypted sub-card document and apply the keccak256 binding check before using them.
+**Note on parent public keys:** The on-chain entry stores only the *address* (`primary_card_address`) of the holder's primary card — not its public key. The ML-DSA-44 public keys needed to decrypt the primary card and app cards and walk their chains are carried in the IPFS `SubCardDocument` (§16) as `holder_primary_card_pubkey` and `app_card_pubkey`. Verifiers read those fields from the decrypted sub-card document and apply the keccak256 binding check before using them.
 
 ```
 SubCardEntry (on-chain) {
-  master_card_address    — Registry address of the holder's primary card.
+  primary_card_address    — Registry address of the holder's primary card.
   registration_log_head  — Log head CID of the primary card at registration time;
                            used for scope-attenuation verification.
   sub_card_doc_cid       — CID of the SubCardDocument stored on IPFS; points to the
@@ -1045,7 +1047,7 @@ SubCardEntry (on-chain) {
 
 | Field | Type | Notes |
 |---|---|---|
-| `master_card_address` | `bytes32` | Registry address of the holder's primary card; establishes the delegation chain |
+| `primary_card_address` | `bytes32` | Registry address of the holder's primary card; establishes the delegation chain |
 | `registration_log_head` | `bytes` | CID snapshot of primary card log state at registration; used for scope-attenuation verification |
 | `sub_card_doc_cid` | `bytes` | CID of the `SubCardDocument` on IPFS; contains `app_card`, `app_card_pubkey`, `app_signature`, `holder_signature`, and all other sub-card metadata. The app card address is **not** on-chain — it is in this document. |
 | `active` | `bool` | True until `DeregisterSubCard` is called |
@@ -1097,11 +1099,11 @@ The genesis document for a sub-card — a device-bound, app-specific credential 
 | `app_card_pubkey` | `base64url` | Yes | ML-DSA-44 public key (1312 bytes raw) of the card referenced by `app_card`. **Untrusted hint**: the verifier MUST confirm `keccak256(app_card_pubkey)` equals the `app_card` pointer address before using it to derive a content key or verify a signature. A mismatch, or an AES-GCM authentication failure when decrypting the referenced card, is a hard rejection. Set at sub-card issuance; covered by both `app_signature` and `holder_signature`. |
 | `capabilities` | `array of text` | Yes | Whitelist of message type strings this sub-card may sign (e.g. `["auth_response", "exchange_offer"]`). An empty array is valid but non-functional. |
 | `limitations` | `array of objects` | No | Additional constraints on statements this sub-card may sign, beyond the `capabilities` whitelist, expressed using the protocol's existing predicate/`field_requirements` grammar (`card_protocol_spec.md` §The Field Type System, §The Predicate System) rather than a new vocabulary. Absent means no additional limitations. Each entry has an optional `applies_to` (array of message type strings this entry constrains; absent means it applies to all message types in `capabilities`) and `field_requirements` (array of `{ "field": "<dot-path into the signed message payload>", "regex": "<pattern>" }` pairs — the same shape used elsewhere for `card-pointer`/`cid` field validation, here evaluated against the payload of the statement being signed rather than a referenced card's fields). Combinators (`any_of`/`all_of`/`none_of`) may wrap multiple `limitations` entries the same way they wrap predicate leaves elsewhere. Covered by both `app_signature` and `holder_signature`, like `capabilities`. See `subcards.md §Limitations` for worked examples and the stateless-evaluation caveat (count-based rate limits are out of scope for this mechanism — see that section). |
-| `recipient_pubkey` | `base64url` | Yes | ML-DSA-44 public key generated in device hardware-backed secure storage; 1312 bytes raw |
+| `recipient_pubkey` | `base64url` | Yes | ML-DSA-44 public key; the private key is stored device-bound (`subcards.md §Non-Exportability`); 1312 bytes raw |
 | `kem_pubkey` | `base64url` | No | ML-KEM-768 public key (1184 bytes raw) for end-to-end messages to this sub-card. **Required for a sub-card that receives messages**, including `notary_output` (`messaging_protocol.md §24`). The matching decapsulation key lives in the same device secure storage as the `recipient_pubkey` key. A sender, including a notary enclave, encrypts to this key and reads it only from a verified SubCardDocument, so a relaying host can't substitute one: both signatures cover the field. A sub-card with no `kem_pubkey` can't receive encrypted messages. |
 | `issued_at` | `timestamp` | Yes | Set by the app at document assembly time |
 | `valid_until` | `timestamp` | No | Optional expiry; verifiers must reject signatures from expired sub-cards |
-| `attestation_level` | `text` | Yes | `"T2"` (full app attestation; default and required), `"T1"` (hardware-backed key storage only; permitted only if the governing policy explicitly accepts it), or `"S1"` (server key; permitted **only** for server cards — login-service-branch `app_card` equal to `holder_primary_card`). See `subcards.md §Attestation Tiers`. |
+| `attestation_level` | `text` | Yes | `"T2"` (full app attestation; default and required), `"T1"` (device-bound key; app binary not checked; permitted only if the governing policy explicitly accepts it), or `"S1"` (server key; permitted **only** for server cards — login-service-branch `app_card` equal to `holder_primary_card`). See `subcards.md §Attestation Tiers`. |
 | `attestation_proof` | `base64url` | Conditional | Present when `attestation_level` is `"T2"`: the platform attestation assertion (iOS App Attest certificate / Android Play Integrity token) scoped to the hash of `recipient_pubkey`. Omitted when `attestation_level` is `"T1"` or `"S1"`. |
 | `app_signature` | `base64url` | Yes | App's card key signature over canonical RFC 8785 JSON of the document without `app_signature` or `holder_signature`. Covers `holder_primary_card_pubkey` and `app_card_pubkey`. |
 | `holder_signature` | `base64url` | Yes | Holder's primary card key signature over canonical RFC 8785 JSON of the document including `app_signature`, without `holder_signature`. Covers `holder_primary_card_pubkey` and `app_card_pubkey`. |
@@ -1110,7 +1112,7 @@ The genesis document for a sub-card — a device-bound, app-specific credential 
 
 **Signing sequence:**
 
-1. App generates a fresh ML-DSA-44 keypair in device hardware-backed secure storage → `recipient_pubkey`. The private key is scoped to the app's signing identity; it cannot be exported.
+1. App generates a fresh ML-DSA-44 keypair and stores the private key device-bound (`subcards.md §Non-Exportability`) → `recipient_pubkey`. The private key is scoped to the app's signing identity and never leaves the device in usable form.
 2. App requests an attestation assertion scoped to `hash(recipient_pubkey)` from the platform (iOS App Attest / Android Play Integrity for T2; or skips for T1) → `attestation_proof`.
 3. App assembles the document with all fields — including `holder_primary_card_pubkey` (the ML-DSA-44 public key of the holder's primary card) and `app_card_pubkey` (the ML-DSA-44 public key of the app's card) — except the two signature fields.
 4. App signs canonical RFC 8785 JSON of that document → `app_signature`. Both `holder_primary_card_pubkey` and `app_card_pubkey` are present and covered by this signature.
@@ -2006,7 +2008,7 @@ SubCardDocument (IPFS)
        └── policy_id → app-certification PolicyCardDocument (governance root) (IPFS)
        └── app-certification chain walk: performed by the PRESS at registration and again by every runtime verifier (card_verifier.md §7.2 step 16)
   └── on-chain registration → SubCardEntry (Arbitrum One)
-       └── master_card_address → holder's primary card (Arbitrum One)
+       └── primary_card_address → holder's primary card (Arbitrum One)
        └── sub_card_doc_cid → SubCardDocument (IPFS) [this document — the CID pointer back to here]
 
 OpenCardOffer (HTTPS / IPFS)          — issuer-side
@@ -2058,7 +2060,7 @@ Objects marked **RFC 8785-signed** use canonical RFC 8785 JSON per Appendix A of
 | SCIP | In-transit / IPFS | RFC 8785-signed (all except `press_signature`) |
 | PressIssuanceRecord | Delivered by message to auditor card addresses | Not signed separately; delivered E2E encrypted via normal message routing layer |
 | CardEntry | Arbitrum One | On-chain; write authorized by secp256r1 sig verified via RIP-7212 precompile against `PressAuthorizations` table |
-| SubCardRegistration | Arbitrum One | On-chain; stores `master_card_address`, `registration_log_head`, `sub_card_doc_cid` (CID of IPFS SubCardDocument). Write authorized by press secp256r1 sig (§6.1 write gate); primary card holder ML-DSA-44 sig verified off-chain by press; app-certification chain walk also performed off-chain by press before submission. |
+| SubCardRegistration | Arbitrum One | On-chain; stores `primary_card_address`, `registration_log_head`, `sub_card_doc_cid` (CID of IPFS SubCardDocument). Write authorized by press secp256r1 sig (§6.1 write gate); primary card holder ML-DSA-44 sig verified off-chain by press; app-certification chain walk also performed off-chain by press before submission. |
 | SubCardDocument | IPFS | RFC 8785-signed (`app_signature` over all fields except both signature fields; `holder_signature` over all fields including `app_signature`); `holder_primary_card_pubkey` and `app_card_pubkey` are present and covered by both signatures |
 | DomainBindingAttestation | IPFS (in login service card's `domain_binding`) | RFC 8785-signed by the full-domain DNS admin card (all except `admin_signature`) |
 | LoginServiceMetadata | HTTPS (`/.well-known/membership-login`) | RFC 8785-signed by the server card (`metadata` only) |

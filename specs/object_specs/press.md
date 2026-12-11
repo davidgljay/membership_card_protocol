@@ -4,6 +4,10 @@
 **Date:** 2026-06-25
 **Status:** Draft
 
+**Changelog (2026-12-07, wallet v1 D22):** `master` identifiers renamed to `primary` (for example `master_card_address` → `primary_card_address`). See `plans/wallet-site/spec-change-primary-rename.md`.
+
+**Amended 2026-12-06 (open-offer hosting, wallet v1 D18):** The press hosts the open offers it will process. §4 gains `POST /open-offer` and `GET /open-offer/:offer_id`, both also reachable through the OHTTP gateway; §5.2 gains `publishOpenOffer` and `getOpenOffer`; §6 gains a publication rate limit; §7 gains `P-30` and `P-31`. Closes `wallet.md` OQ-WALLET-6.
+
 **Amended 2026-11-11 (notaries, cross-reference only):** Notaries (ADR-013) share object definitions with the press but are not presses, and this spec's behaviour is unchanged. Under governance-registered derived-card template policies, a **notary card** acts as `press_card` for the cards it issues and is authorized through `PressAuthorizations` like a press. See `object_specs/notary_host.md` and `process_specs/derived_card_revocation_propagation.md`. **Terminology:** "Nitro" in this spec means the unjs server framework (nitropack), not AWS Nitro Enclaves (`ARCHITECTURE.md`, terminology note).
 
 **Amended 2026-10-23:** §5.5 `appendIssuanceRecord` delivers each `PressIssuanceRecord` to the issuer card and the policy card as well as to auditors, and the record gains `issuer_card`, `policy_id`, and `offer_id`; §5.1 `issueScip` no longer sends an administrator courtesy copy.
@@ -255,6 +259,8 @@ The press exposes an HTTP API for inbound requests from issuers, holders, and ad
 |---|---|---|
 | `POST` | `/issue` | Submit a targeted issuance request (signed offer + requester card) |
 | `POST` | `/issue/finalize` | Submit a countersigned offer (holder's `holder_signature`) to complete targeted issuance |
+| `POST` | `/open-offer` | Publish a signed `OpenCardOffer` that names this press. Returns `{ offer_id, offer_cid }` (§5.2 `publishOpenOffer`) |
+| `GET`  | `/open-offer/:offer_id` | Return a published `OpenCardOffer` exactly as submitted, or `404`. Public; no authentication (§5.2 `getOpenOffer`) |
 | `POST` | `/open-offer/claim` | Submit an `OpenOfferClaimSubmission` to claim a card under an open offer |
 | `POST` | `/update` | Submit a signed `UpdateIntentPayload` to update or revoke a card |
 | `POST` | `/sub-card/register` | Submit a signed `SubCardDocument` for press registration on-chain. Body: `{ subCardDoc, holderSignature, adminSecpPayload?, adminSecpSignature? }` — the latter two fields carry the DNS admin card holder's `AdminAuthorizeSubCardPayload` and secp256r1 signature (`registry_contract.md §4.3`), required only when the primary card is a DNS admin card (Fix #2). |
@@ -266,6 +272,8 @@ The press exposes an HTTP API for inbound requests from issuers, holders, and ad
 | `POST` | `/ohttp/gateway` | OHTTP gateway/dispatch endpoint: accepts an encapsulated oblivious request (`message/ohttp-req`-shaped body per `oblivious_transport.md §Request Path`), decapsulates it with the press's HPKE private key, forwards the inner request to the wallet-service/press target it addresses, and returns the encapsulated response. Implemented as `press/server/api/ohttp/{key-config,gateway}.*.ts`, consistent with the Nitro `server/api/` convention used by every other endpoint in this table (Fix #7). |
 
 All `POST` endpoints accept `Content-Type: application/json`. All responses are JSON.
+
+**Oblivious access.** Every route in this table except `/health`, `/ohttp/key-config` and `/ohttp/gateway` is also reachable through the OHTTP gateway, so a device can call it without the press learning its IP address. This includes both open-offer routes.
 
 Endpoints return standard HTTP status codes. Press-side error codes (§7) are included in the response body as `{ "error": "<code>", "message": "<human-readable>" }`.
 
@@ -343,7 +351,7 @@ These functions implement the targeted card issuance flow (`card_offering_and_ac
 
 #### `evaluatePredicates(policy, requesterCardAddress, recipientCardAddress)`
 
-**Called by:** `validateIssuanceRequest`, `processOpenOfferClaim`
+**Called by:** `validateIssuanceRequest`, `processOpenOfferClaim`, `publishOpenOffer` (requester side only: `recipientCardAddress` is `null`, and steps 2 and 5 are skipped)
 **Purpose:** Validate the requester and recipient card chains and evaluate the policy's predicates using the verifier package.
 
 **Steps:**
@@ -486,6 +494,34 @@ These functions implement the targeted card issuance flow (`card_offering_and_ac
 
 ### 5.2 Open Offer Processing
 
+The press hosts the open offers it will process. An issuer publishes a signed `OpenCardOffer` to the press named in its `press_card`; anyone holding the offer ID can then fetch it. The claim link that carries the offer ID is built by the issuer's tool, not the press (`open_offer_creation.md` Phase 3). The press is only a host: wallets verify every offer themselves (`open_offer_acceptance_new_wallet.md` step 2), so a misbehaving press can withhold an offer but cannot alter one.
+
+#### `publishOpenOffer(offer)`
+
+**Called by:** `POST /open-offer` handler
+**Purpose:** Check and store a signed `OpenCardOffer` so that wallets can fetch it by offer ID.
+
+**Steps:**
+
+1. Parse and validate the `OpenCardOffer` structure (`protocol-objects.md §6`).
+2. Confirm `offer.press_card` matches `PRESS_CARD_CID`. Reject with `P-30` otherwise.
+3. Confirm the policy has `allow_open_offers: true`. Reject with `P-31` otherwise.
+4. Verify `keccak256(offer.issuer_pubkey)` equals the `offer.issuer_card` pointer address, and verify `offer.issuer_signature` (as in `processOpenOfferClaim` steps 4–5). Reject with `P-05` on failure.
+5. Confirm `expires_at` is null or in the future. Reject with `P-07` otherwise.
+6. Confirm the issuer may issue under the policy: run the requester side of `evaluatePredicates(policy, issuer_card_address, null)`. Reject with `P-02` or `P-04`.
+7. `checkRateLimits('publish_open_offer', issuer_card_address, policy_address)` (§6).
+8. Compute `offer_id` (`open_offer_creation.md` step 6). If it is already stored, return the stored result (idempotent).
+9. Call `pinToIPFS(canonical JSON of offer)` → `offer_cid`.
+10. Store the exact submitted document in KV under `press:open_offer:<offer_id>`, with a TTL of `expires_at` plus 30 days, or no TTL if `expires_at` is null. Call `recordWrite`.
+
+**Returns:** `{ offer_id, offer_cid }`.
+
+#### `getOpenOffer(offerId)`
+
+**Called by:** `GET /open-offer/:offer_id` handler
+
+Read `press:open_offer:<offer_id>` from KV and return the document byte-for-byte as submitted, or `404` if absent. The press does not re-sign or transform the document. An offer that has been dropped from KV after its TTL may still be fetched from IPFS by `offer_cid`.
+
 #### `processOpenOfferClaim(submission)`
 
 **Called by:** `/open-offer/claim` handler
@@ -495,7 +531,7 @@ These functions implement the targeted card issuance flow (`card_offering_and_ac
 
 1. Parse and validate the `OpenOfferClaimSubmission` structure.
 2. Confirm `submission.claim_payload.offer.press_card` matches `PRESS_CARD_CID`.
-3. Confirm the policy has `allow_open_offers: true`.
+3. Confirm the policy has `allow_open_offers: true`. Reject with `P-31` otherwise.
 4. Verify `keccak256(offer.issuer_pubkey)` equals the `offer.issuer_card` pointer address. Reject with `P-05` on mismatch.
 5. Verify `offer.issuer_signature` over canonical RFC 8785 JSON of all offer fields except `issuer_signature`, using `offer.issuer_pubkey`. Reject with `P-05` on failure.
 6. Verify `submission.recipient_signature` over canonical RFC 8785 JSON of `claim_payload`. Reject with `P-06` on failure.
@@ -636,7 +672,7 @@ These functions implement the targeted card issuance flow (`card_offering_and_ac
 4. Verify `holderSignature` over canonical RFC 8785 JSON of the document including `app_signature`, excluding `holder_signature`, using `subCardDoc.holder_primary_card_pubkey`. Reject with `P-14` on failure.
 5. Call `verifyAppCertificationChain(subCardDoc.app_card_address)` → `{ certified, branch }`.
 5b. **Login service scope rule (added 2026-11-08).** If `branch == "login_service"`, reject with `P-26` unless `subCardDoc.app_card == subCardDoc.holder_primary_card` (`subcards.md §Server Cards`) — a login service card may only authorize its own server cards.
-5a. **DNS admin card check (Fix #2).** Read `DnsAdminCardKeys[master_card_address]` via the press's registry contract RPC connection (`GetDnsAdminCardKey(master_card_address)`, `registry_contract.md §5`). If non-zero (the primary card is a DNS admin card), confirm the request supplied `adminSecpPayload`/`adminSecpSignature`, that `adminSecpPayload` encodes `sub_card_address`/`sub_card_doc_cid` matching this registration, and pass both through unmodified to `registerSubCardOnChain` for on-chain RIP-7212 verification — the press does not verify the secp256r1 signature itself; the contract does. If the primary card is not a DNS admin card, pass explicit zero-value/empty `admin_secp_payload`/`admin_secp_signature` to `registerSubCardOnChain`.
+5a. **DNS admin card check (Fix #2).** Read `DnsAdminCardKeys[primary_card_address]` via the press's registry contract RPC connection (`GetDnsAdminCardKey(primary_card_address)`, `registry_contract.md §5`). If non-zero (the primary card is a DNS admin card), confirm the request supplied `adminSecpPayload`/`adminSecpSignature`, that `adminSecpPayload` encodes `sub_card_address`/`sub_card_doc_cid` matching this registration, and pass both through unmodified to `registerSubCardOnChain` for on-chain RIP-7212 verification — the press does not verify the secp256r1 signature itself; the contract does. If the primary card is not a DNS admin card, pass explicit zero-value/empty `admin_secp_payload`/`admin_secp_signature` to `registerSubCardOnChain`.
 6. Confirm `attestation_level` is `"T2"` unless the governing policy explicitly accepts `"T1"`, or is `"S1"` on a server card (`branch == "login_service"` and step 5b passed). If `"T2"`, verify `attestation_proof` against `hash(recipient_pubkey)`. Reject `"S1"` on any other sub-card with `P-27`.
 7. Call `checkRateLimits('register_sub_card', holder_card_address, policy_address)`.
 8. Call `checkRateLimits('register_sub_card_app', app_card_address, policy_address)`.
@@ -675,7 +711,7 @@ Implemented in `press/src/functions/notifications.ts` (`diffActiveSubcards` iden
 
 ---
 
-#### `registerSubCardOnChain(subCardAddress, masterCardAddress, registrationLogHead, subCardDocCid, adminSecpPayload, adminSecpSignature)`
+#### `registerSubCardOnChain(subCardAddress, primaryCardAddress, registrationLogHead, subCardDocCid, adminSecpPayload, adminSecpSignature)`
 
 **Called by:** `processSubCardRegistration`
 **Purpose:** Submit `RegisterSubCard` to the registry contract.
@@ -683,7 +719,7 @@ Implemented in `press/src/functions/notifications.ts` (`diffActiveSubcards` iden
 **Steps:**
 
 1. Confirm the requesting app's gas balance is sufficient. Reject with `P-16` if insufficient (do not sponsor; the press does not self-fund sub-card registration).
-2. Call `RegisterSubCard(sub_card_address, master_card_address, registration_log_head, sub_card_doc_cid, press_address, press_sig_payload, press_signature, admin_secp_payload, admin_secp_signature)` on the registry, per `registry_contract.md §4.3` — as of v0.7, no holder ML-DSA-44 signature is carried in calldata; `sub_card_doc_cid` (a content-addressed CID of the `SubCardDocument`, which contains `holder_signature`) already serves as a tamper-evident on-chain commitment to it. `admin_secp_payload`/`admin_secp_signature` are the values resolved by `processSubCardRegistration` step 5a: the DNS admin holder's `AdminAuthorizeSubCardPayload` + secp256r1 signature when the primary card is a DNS admin card, or explicit zero-value/empty (`bytes[64](0)` / empty bytes) otherwise. On revert with `E-47` (`INVALID_ADMIN_CARD_SIGNATURE`), surface that error to the caller — do not retry.
+2. Call `RegisterSubCard(sub_card_address, primary_card_address, registration_log_head, sub_card_doc_cid, press_address, press_sig_payload, press_signature, admin_secp_payload, admin_secp_signature)` on the registry, per `registry_contract.md §4.3` — as of v0.7, no holder ML-DSA-44 signature is carried in calldata; `sub_card_doc_cid` (a content-addressed CID of the `SubCardDocument`, which contains `holder_signature`) already serves as a tamper-evident on-chain commitment to it. `admin_secp_payload`/`admin_secp_signature` are the values resolved by `processSubCardRegistration` step 5a: the DNS admin holder's `AdminAuthorizeSubCardPayload` + secp256r1 signature when the primary card is a DNS admin card, or explicit zero-value/empty (`bytes[64](0)` / empty bytes) otherwise. On revert with `E-47` (`INVALID_ADMIN_CARD_SIGNATURE`), surface that error to the caller — do not retry.
 
 **Returns:** Transaction hash on success.
 
@@ -699,7 +735,7 @@ Implemented in `press/src/functions/notifications.ts` (`diffActiveSubcards` iden
 **Steps:**
 
 1. Resolve the `SubCardEntry` on-chain for `subCardAddress`; confirm it is active.
-2. Fetch the `SubCardDocument` from IPFS using the `sub_card_doc_cid` from the on-chain entry (via the Filebase gateway). This fetch is already required to resolve `master_card_address` for the `DeregisterSubCard` call, so the app-card and sub-card keys it also contains are available at no extra cost.
+2. Fetch the `SubCardDocument` from IPFS using the `sub_card_doc_cid` from the on-chain entry (via the Filebase gateway). This fetch is already required to resolve `primary_card_address` for the `DeregisterSubCard` call, so the app-card and sub-card keys it also contains are available at no extra cost.
 3. Attempt verification against the two keys already in hand from step 2, in order (cheapest first, no further fetch required):
    a. Verify `signature` over canonical RFC 8785 JSON of `sigPayload` using `SubCardDocument.recipient_pubkey` (the sub-card's own key). If valid, accept and proceed to step 5.
    b. Else, verify `signature` using `SubCardDocument.app_card_pubkey` (the requesting app's own card key). If valid, accept and proceed to step 5.
@@ -820,7 +856,7 @@ Removed. Audit epochs and ML-KEM-based AEK distribution are replaced by direct a
 
 #### `checkRateLimits(operation, entityAddress, policyAddress)`
 
-**Called by:** `validateIssuanceRequest`, `processUpdateIntent`, `processSubCardRegistration`
+**Called by:** `validateIssuanceRequest`, `processUpdateIntent`, `processSubCardRegistration`, `publishOpenOffer`
 **Purpose:** Enforce per-entity and per-policy write rate limits before processing any operation.
 
 **Steps:**
@@ -911,6 +947,7 @@ Default limits per rolling 7-day window. Policy operators may configure stricter
 | `register_sub_card` | Per holder | 10 |
 | `register_sub_card` | Per app card | 500 |
 | `deregister_sub_card` | Per holder | 10 |
+| `publish_open_offer` | Per issuer card | 500 |
 | All press-funded writes | Per policy | 1,000 |
 
 Suspicious-activity alerts are sent to the granting agency when any per-holder or per-app-card count reaches 80% of the configured limit.
@@ -952,6 +989,8 @@ Press-side error codes (not on-chain reverts). Returned in the HTTP response bod
 | `P-27` | `attestation_level: "S1"` on a sub-card that is not a server card. Added 2026-11-08. |
 | `P-28` | Code-520 `domain_binding` intent invalid: target not under the login service branch, binding already set, attestation binding/signature failure, admin card not the domain's current admin, or domain suspended. Added 2026-11-08. |
 | `P-29` | `preferred_services` malformed on a policy card issuance or update. Added 2026-11-08. |
+| `P-30` | Published open offer names a different press: `offer.press_card` ≠ `PRESS_CARD_CID`. Added 2026-12-06. |
+| `P-31` | Open offer under a policy without `allow_open_offers: true` (publication or claim). Added 2026-12-06. |
 
 **On-chain revert codes this spec surfaces (Fix #2).** These are contract-side reverts (`registry_contract.md §8`), not press-generated codes, but `registerSubCardOnChain` (§5.4) explicitly forwards them to the caller rather than retrying:
 

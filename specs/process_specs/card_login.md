@@ -28,7 +28,7 @@ Three properties drive the design:
 | **User** | Holds cards in a wallet; starts and approves logins. |
 | **Browser** | Where the user is logging in. Holds the site's `state` cookie. |
 | **Site** | The website. Its server holds a server card, creates and signs requests, verifies responses, and binds sessions. Uses the app-sdk login module (`object_specs/app_sdk.md §Login`). |
-| **Login router** | Static website that forwards a login request to the user's registered wallet (`object_specs/login_router.md`). Has no server-side state and never sees request contents. |
+| **Login router** | Static website that forwards a login request to the user's registered wallet (`object_specs/login_router.md`). Has no server-side state and never sees request contents. It also routes open-offer claim links the same way (`login_router.md §3a`). |
 | **Wallet** | The user's wallet app (web or native) and its wallet service. Validates requests, asks the user, signs, and delivers responses. Uses the wallet-sdk login module (`object_specs/wallet_sdk.md §Login`). |
 | **Site operator** | Runs the site. Involved during setup only; holds the login service card. |
 | **DNS admin** | Holder of the domain's full-domain DNS admin card (`dns_resolution.md §5.1`). Signs the domain binding during setup. |
@@ -155,7 +155,7 @@ For each entry, the wallet fetches `https://<origin>/.well-known/membership-logi
 
 ## Router Registration
 
-When the user accepts their first card, the wallet registers itself with the login router as part of the redirect that already ends offer acceptance (`open_offer_acceptance_new_wallet.md` step 22a, `open_offer_acceptance_existing_wallet.md` step 17a, `card_offering_and_acceptance.md` step 15a, best effort). Registration needs no consent screen and never replaces an existing default wallet. See `login_router.md §4`.
+When the user accepts their first card, the wallet registers itself with the login router as part of the redirect that already ends offer acceptance (`open_offer_acceptance_new_wallet.md` step 22a, `open_offer_acceptance_existing_wallet.md` step 17a, `card_offering_and_acceptance.md` step 15a, best effort). Registration needs no consent screen and never replaces an existing default wallet. A registration with no `next` ends on the wallet's own page, after one tap on the router's onboarding screen (2026-12-06, wallet v1 D21). See `login_router.md §4`.
 
 ## Latency
 
