@@ -28,7 +28,7 @@ pub enum MessagingError {
 
 fn content_key(shared: &[u8]) -> [u8; 32] {
     let mut out = [0u8; 32];
-    hkdf::SimpleHkdf::<sha3_12::Sha3_256>::new(None, shared).expand(CONTENT_KEY_INFO, &mut out).expect("32 bytes");
+    hkdf::SimpleHkdf::<sha3::Sha3_256>::new(None, shared).expand(CONTENT_KEY_INFO, &mut out).expect("32 bytes");
     out
 }
 

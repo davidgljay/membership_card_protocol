@@ -10,7 +10,7 @@ notary-types = { path = "../notary-types" }
 notary-crypto = { path = "../notary-crypto" }
 ml-kem = { version = "=0.3.4", features = ["getrandom"] }
 hkdf = "0.13"
-sha3_12 = { package = "sha3", version = "0.12" }
+sha3.workspace = true
 aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc"] }
 getrandom = "0.4"
 serde_json.workspace = true
