@@ -376,7 +376,7 @@ Endpoints supporting the Matrix room subsystem (`specs/object_specs/matrix_room.
 - **`pending_security_actions`** (new): `id`, `holder_id`, `kind` (`device_add` | `device_removal_final` | `notification_channels_change` | `backup_removal`), `ref` (the transfer, device or backup affected), `execute_at`, `status` (`pending` | `executed` | `cancelled`), `cancelled_by` (nullable). One row per delayed action, so cancellation has a single endpoint.
 - **`backup_registrations.cancel_credential`** (new, jsonb): `{ webauthn_credential_id, webauthn_public_key }` for the backup factor.
 
-**`POST /accounts/{card_hash}/transfer-window`** — Master card key signs a keyring challenge (§7.3) and `TransferWindow { card_hash, opened_at, expires_at }`. Requires a session token issued within the last 5 minutes (fresh user verification). Rejects `expires_at` more than 15 minutes out. Creates the window and notifies every channel. Response: `{ transfer_window_id, expires_at }`.
+**`POST /accounts/{card_hash}/transfer-window`** — Master card key signs a keyring challenge (§7.3) and `TransferWindow { card_hash, opened_at, expires_at }`. Requires a session token issued within the last 5 minutes (the client-side card-use check, `wallet_backup_and_recovery.md §The Device-Add Delay and the Transfer Window`, is a fresh passkey login). Rejects `expires_at` more than 15 minutes out. Creates the window and notifies every channel. Response: `{ transfer_window_id, expires_at }`.
 
 **`POST /transfer`** — No auth (the target does not yet know which card it is joining). Rate limit: 5 per hashed IP per hour. Request: `{ target_entry }`. Creates an `open` session that expires in 10 minutes unless authorized. Response: `{ transfer_id, expires_at }`.
 

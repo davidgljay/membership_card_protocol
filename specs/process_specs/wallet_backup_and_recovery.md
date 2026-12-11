@@ -371,7 +371,7 @@ The protocol is the same in every direction (phone to phone, phone to desktop, d
    - opens **Settings → Transfer to a new device** (the immediate path), or
    - chooses "Add a device" anywhere else in the app, or reaches the flow from the target's prompt (the delayed path).
 
-   The immediate path asks for fresh user verification (Step 6 below happens here, up front) and opens a **transfer window** at the primary service: the source signs `TransferWindow = { card_hash, opened_at, expires_at }` with the master key, with `expires_at` at most **15 minutes** later, and sends it to the primary service (`POST /accounts/{card_hash}/transfer-window`, `wallet.md §7.11`). The primary service notifies every configured channel that a transfer window was opened. The window closes when one device has been added through it or when it expires, whichever comes first.
+   The immediate path asks for the **card-use check** (the same user verification as signing with a card; see "The Device-Add Delay and the Transfer Window"), so Step 6 below happens here, up front, and opens a **transfer window** at the primary service: the source signs `TransferWindow = { card_hash, opened_at, expires_at }` with the master key, with `expires_at` at most **15 minutes** later, and sends it to the primary service (`POST /accounts/{card_hash}/transfer-window`, `wallet.md §7.11`). The primary service notifies every configured channel that a transfer window was opened. The window closes when one device has been added through it or when it expires, whichever comes first.
 
 **Pairing (target displays, source scans):**
 
@@ -508,7 +508,7 @@ Adding a device gives that device full control of the wallet. By default the pro
 
 **Settings → Transfer to a new device.** This settings option is how the holder skips the delay when they are setting up a new device themselves. Choosing it:
 
-- requires fresh user verification on an active device (biometrics where the platform allows it);
+- requires the **card-use check** on an active device: the same fresh user verification the wallet requires before signing with a card (`card_protocol_spec.md §8` Step 7), that is, a new device-bound passkey assertion with user verification, using biometrics where the platform offers them. Decided 2026-12-10: no additional backup-factor check is required;
 - opens a **transfer window** of at most 15 minutes, signed by the master key and recorded at the primary service;
 - notifies every channel that the window was opened;
 - lets exactly **one** device add complete immediately, then closes. An add that is not bound to an open window takes the delayed path, even if it was started on the same device a minute later.
@@ -524,7 +524,7 @@ The same window also allows early approval of a pending recovery (Process 2c), s
 ## Device Security Trade-offs
 
 **1. Stolen, unlocked device.** Someone who holds one of the holder's devices and can pass its user verification (the holder's biometrics, or the device passcode where the platform falls back to it) can reconstruct the master key on that device, as they could before this version. What changes:
-   - *Cloning the wallet to the thief's own device* takes 72 hours and notifies every channel, and the holder can cancel it with any other device or backup factor, unless the thief uses **Settings → Transfer to a new device**. That option is protected only by the same user verification the thief already passed, so **against a thief who can unlock the device, the transfer window removes the delay**. It still notifies every channel, and the holder can reverse the add with a backup factor for 7 days. See OQ-DEVICE-1.
+   - *Cloning the wallet to the thief's own device* takes 72 hours and notifies every channel, and the holder can cancel it with any other device or backup factor, unless the thief uses **Settings → Transfer to a new device**. That option is protected by the card-use check, the same check that already lets whoever passes it sign with the holder's cards, so **against a thief who can unlock the device, the transfer window removes the delay**. This was accepted deliberately (OQ-DEVICE-1, resolved). It still notifies every channel, and the holder can reverse the add with a backup factor for 7 days.
    - *Locking the holder out* is harder: removing another device only suspends it for 72 hours and a backup factor can restore it, and silencing the notification channels is itself delayed.
    - *Cancelling the holder's recovery* is still possible with the master key. A backup factor can now cancel a recovery too, but nothing stops the thief from cancelling the holder's recovery attempts. See OQ-DEVICE-2.
 
@@ -542,7 +542,7 @@ The same window also allows early approval of a pending recovery (Process 2c), s
 
 ## Open Questions
 
-- **OQ-DEVICE-1: Should opening a transfer window require a backup factor?** Requiring a YubiKey or synced-passkey assertion as well as the device's own user verification would mean a thief with one unlocked phone still faces the 72-hour delay. On a phone that also holds the synced passkey this adds little, because the same biometrics unlock both; it is meaningful for holders with a YubiKey.
+- **OQ-DEVICE-1 (resolved 2026-12-10): Should opening a transfer window require a backup factor?** No. Opening the window requires the card-use check, the same user verification as signing with a card, and nothing more. The consequence (a thief who can pass that check can skip the delay) is recorded in Device Security Trade-offs item 1.
 - **OQ-DEVICE-2: Recovery cancellation by a thief.** The master key can cancel any recovery, so a thief holding an unlocked device can block every recovery attempt. Should a recovery started with a YubiKey be cancellable only by a backup factor (or not by the master key alone)?
 - **OQ-DEVICE-3: Delay length.** 72 hours matches recovery. Should holders be able to choose a different delay (for example 24 hours or 7 days)?
 - **OQ-DEVICE-4: Suspend/restore loops.** A thief holding one device can suspend a holder's other device; the holder restores it with a backup factor; the thief suspends it again. Should a backup-factor restore also suspend the device that issued the removal?
