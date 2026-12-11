@@ -20,7 +20,7 @@ serde_json.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 seccompiler = "0.5"
-nix = { version = "0.30", features = ["resource", "user", "process"] }
+nix = { version = "0.31", features = ["resource", "user", "process"] }
 libc = "0.2"
 
 [dev-dependencies]
