@@ -1,10 +1,10 @@
-# Card Metadata — Feature Specification
+# Holder Details — Feature Specification
 
 **Version:** 0.1 (draft)
 **Date:** 2026-12-10
-**Status:** Draft — for review. Open design questions are collected in [Open Questions](#open-questions) and flagged inline as **[OQ-n]**. Nothing in this file changes a signed object elsewhere in the spec set until those are settled; see [Ripple Edits](#ripple-edits-pending-approval).
+**Status:** Draft. All open design questions (OQ-1 to OQ-10) were resolved on 2026-12-11; see [Design Decisions](#design-decisions-formerly-open-questions). The matching edits to other specs are listed under [Ripple Edits](#ripple-edits-pending-approval).
 
-> **Terminology note.** Older notes in `raw_notes/` and `plans/completed/` use "card metadata" loosely to mean the card document itself. In this spec, **card metadata** means only the holder-supplied, strippable presentation data defined below. It is never part of a `CardDocument`. See **[OQ-1]** on whether to rename the concept to avoid the collision.
+> **Terminology note.** This concept was first drafted as "card metadata". It was renamed to **holder details** (decided in **[OQ-1]**) because older notes in `raw_notes/` and `plans/completed/` use "card metadata" loosely to mean the card document itself. In this spec, holder details means only the holder-supplied, strippable presentation data defined below. It is never part of a `CardDocument`.
 
 ---
 
@@ -14,21 +14,21 @@ A card asserts one thing: the statement its policy defines ("tenant union member
 
 But people often want to share a little more. Members want to see each other's names and faces. A tenant may want neighbours to know their unit number, but only neighbours in their own building. An organizer may want a phone number on file.
 
-**Card metadata** is a small set of holder-supplied fields — name, profile photo, unit number, phone number, and so on — that travel *alongside* a card when it is used, and that can be stripped away at every point of use:
+**Holder details** is a small set of holder-supplied fields — name, profile photo, unit number, phone number, and so on — that travel *alongside* a card when it is used, and that can be stripped away at every point of use:
 
 - The **card** stays PII-free. It is issued, signed, stored on IPFS, and registered on-chain exactly as today.
-- The **metadata** is entered by the holder when they set up the card (optionally prompted by an admin's request), stored on the holder's devices as a set of per-card defaults (with an end-to-end encrypted backup alongside the keyring), and **never** written to the chain, to IPFS, to the press, or to any issuance record.
-- When the holder **sends a message** or **logs in** with the card, the wallet attaches the metadata as a separate, detachable attachment. The holder sees which fields will be shared and can uncheck any of them for that particular use.
+- The **details** are entered by the holder when they set up the card (optionally prompted by an admin's request), stored on the holder's devices as a set of per-card defaults (with an end-to-end encrypted backup alongside the keyring), and **never** written to the chain, to IPFS, to the press, or to any issuance record.
+- When the holder **sends a message** or **logs in** with the card, the wallet attaches the details as a separate, detachable attachment. The holder sees which fields will be shared and can uncheck any of them for that particular use.
 
-The card proves membership. The metadata is the holder's own, self-described introduction, offered with the card and never part of it.
+The card proves membership. The details are the holder's own, self-described introduction, offered with the card and never part of it.
 
 ---
 
-## Background: How Metadata Differs from Card Fields
+## Background: How Details Differs from Card Fields
 
-The protocol already lets a policy put fields on a card (`card_protocol_spec.md` §The Field Type System). Metadata is deliberately a different thing:
+The protocol already lets a policy put fields on a card (`card_protocol_spec.md` §The Field Type System). Details is deliberately a different thing:
 
-| | Card fields | Card metadata |
+| | Card fields | Holder details |
 |---|---|---|
 | Who supplies the value | Issuer (offerer), validated by press against `field_definitions` | Holder |
 | Who signs it | Issuer, holder, and press (three signatures) | Holder only, per use |
@@ -38,7 +38,7 @@ The protocol already lets a policy put fields on a card (`card_protocol_spec.md`
 | Can it be changed? | Only via a policy-authorized update (§5) | Any time, by the holder, on their device |
 | Trust level | Issuer-attested | **Self-asserted** |
 
-Because metadata is self-asserted, a verifier knows it came from the holder of the card, not that it is true. An issuer who needs an attested name or unit number should put it in a card field (with the privacy cost that implies) or use the attested-metadata extension sketched under P2.
+Because holder details are self-asserted, a verifier knows they came from the holder of the card, not that it is true. An issuer who needs an attested name or unit number should put it in a card field (with the privacy cost that implies) or use the attested-details extension sketched under P2.
 
 ---
 
@@ -59,9 +59,9 @@ The protocol needs a standard, privacy-preserving way for holders to share ident
 
 ## Non-Goals
 
-- **Not:** Identity verification. Metadata is self-asserted; the protocol does not check that a name is real. (Issuer-attested metadata is a P2 consideration.)
-- **Not:** Recall. Once a recipient has received metadata, the holder cannot un-share it. Stripping applies to future uses only.
-- **Not:** A cross-card profile. Metadata is per card. A wallet may help prefill, but the protocol never links a holder's cards through shared metadata.
+- **Not:** Identity verification. Holder details are self-asserted; the protocol does not check that a name is real. (Issuer-attested details are a P2 consideration.)
+- **Not:** Recall. Once a recipient has received details, the holder cannot un-share them. Stripping applies to future uses only.
+- **Not:** A cross-card profile. Holder details are per card. A wallet may help prefill, but the protocol never links a holder's cards through shared details.
 - **Not:** Storage on chain, on IPFS, at the press, or in the wallet service in readable form.
 - **Not:** Changing how cards are issued, signed, verified, or revoked.
 
@@ -87,9 +87,9 @@ The protocol needs a standard, privacy-preserving way for holders to share ident
 
 ### Must-Have (P0)
 
-#### 1. Metadata fields
+#### 1. Details fields
 
-Metadata is a flat object of named fields. Each field uses the protocol's existing Field Type System (`card_protocol_spec.md` §The Field Type System), so wallets and verifiers can reuse their validators.
+Details is a flat object of named fields. Each field uses the protocol's existing Field Type System (`card_protocol_spec.md` §The Field Type System), so wallets and verifiers can reuse their validators.
 
 **Standard fields.** Wallets and apps SHOULD recognize these names so the same detail renders consistently everywhere:
 
@@ -123,11 +123,11 @@ Metadata is a flat object of named fields. Each field uses the protocol's existi
 
 **Custom fields.** Any other field name MUST be prefixed `x-` (e.g. `x-shift-preference`) so it can never collide with a future standard name. Custom fields are typically introduced by an admin request (§3).
 
-Metadata MUST NOT contain keys, card pointers, or any protocol-required card field names; it is presentation data only.
+Details MUST NOT contain keys, card pointers, or any protocol-required card field names; it is presentation data only.
 
 #### 2. Storage: device-only defaults
 
-For each card it holds, the wallet keeps a **metadata profile** on the holder's device:
+For each card it holds, the wallet keeps a **details profile** on the holder's device:
 
 ```json
 {
@@ -149,11 +149,11 @@ For each card it holds, the wallet keeps a **metadata profile** on the holder's 
 - Profiles are **per card**. A wallet MAY offer to prefill a new card's profile from another card's, but MUST make that an explicit holder choice and MUST NOT share or sync values across cards automatically. Reusing the same phone number on two cards lets recipients link them; the wallet SHOULD say so when the holder copies a linkable field (`phone`, `email`, `photo`).
 - The holder can edit or delete any field at any time. Editing changes what future uses carry; it does not change what earlier recipients received.
 
-#### 3. Admin metadata requests
+#### 3. Admin details requests
 
-An admin can ask holders for metadata at card setup. A request names the field and says why it is wanted. Every request is optional: the protocol has no notion of a required metadata field (decided in **[OQ-4]**).
+An admin can ask holders for details at card setup. A request names the field and says why it is wanted. Every request is optional: the protocol has no notion of a required details field (decided in **[OQ-4]**).
 
-**Metadata request object:**
+**Details request object:**
 
 ```json
 {
@@ -168,15 +168,15 @@ An admin can ask holders for metadata at card setup. A request names the field a
 - `recipients` says who the admin expects to receive the value: only the issuer, other members when they message each other, or both. It is shown to the holder and used to seed the profile's `share_default`; it does not override the holder's choices.
 - `audience` lets the admin suggest a scope (e.g. "only cards issued under this building's policy"). The holder can widen or narrow it.
 
-**Where requests are declared.** Requests live **only on the policy card**, as a new optional field `metadata_requests` (an array of request objects), applying to every card issued under the policy. Default update policy: `{ "is_holder": true }` (the policy's administrator). Individual offers (targeted `CardDocument` offers and `OpenCardOffer`s) cannot add or change requests (decided in **[OQ-5]**). The wallet reads the list from the policy snapshot at the offer's `policy_id`.
+**Where requests are declared.** Requests live **only on the policy card**, as a new optional field `details_requests` (an array of request objects), applying to every card issued under the policy. Default update policy: `{ "is_holder": true }` (the policy's administrator). Individual offers (targeted `CardDocument` offers and `OpenCardOffer`s) cannot add or change requests (decided in **[OQ-5]**). The wallet reads the list from the policy snapshot at the offer's `policy_id`.
 
 Requests contain field *names* and purposes, never values, so they are safe to publish in a policy card. Because they are public, members and auditors can see exactly what a policy asks for. Because they never appear on an offer, they never land on an issued card.
 
-**At acceptance (`card_protocol_spec.md` §4).** The offer review screen (step 6 of the invitation flow, step 2 of the open offer flow) MUST list the requested fields with their purpose and intended recipients, and let the holder fill each in or skip it. The holder MAY also add fields nobody requested. Values go into the new card's metadata profile on the device.
+**At acceptance (`card_protocol_spec.md` §4).** The offer review screen (step 6 of the invitation flow, step 2 of the open offer flow) MUST list the requested fields with their purpose and intended recipients, and let the holder fill each in or skip it. The holder MAY also add fields nobody requested. Values go into the new card's details profile on the device.
 
-**Delivering requested values to the admin.** The values MUST NOT travel in the `card_offer_accepted` message, the countersigned offer, or the `OpenOfferClaimSubmission`, because those reach the press. Instead, after the card is registered and the SCIP is received, the wallet sends a `card_metadata` message (§6) from the new card to the issuer card, carrying only the fields whose `recipients` include the issuer and that the holder chose to share.
+**Delivering requested values to the admin.** The values MUST NOT travel in the `card_offer_accepted` message, the countersigned offer, or the `OpenOfferClaimSubmission`, because those reach the press. Instead, after the card is registered and the SCIP is received, the wallet sends a `holder_details` message (§6) from the new card to the issuer card, carrying only the fields whose `recipients` include the issuer and that the holder chose to share.
 
-**Requests never gate issuance.** Metadata is never seen by the press and never signed by the issuer, so issuance cannot depend on it, and the request object carries no "required" flag. An admin who needs a detail should say why in `purpose`; what they do if a member declines is outside the protocol. The wallet MUST let the holder skip any requested field.
+**Requests never gate issuance.** Details is never seen by the press and never signed by the issuer, so issuance cannot depend on it, and the request object carries no "required" flag. An admin who needs a detail should say why in `purpose`; what they do if a member declines is outside the protocol. The wallet MUST let the holder skip any requested field.
 
 #### 4. Audience scoping
 
@@ -195,9 +195,9 @@ Example — share the unit number only with cards issued under the building's po
 - For login, the "recipient" is the requester's card (`requester_card`).
 - One attachment goes to every recipient of an envelope, so a group message with one out-of-audience recipient drops the field for the whole group. This is deliberate (decided in **[OQ-3]**): it never over-shares. Per-recipient attachments could be added later as a refinement without breaking this rule.
 
-#### 5. The metadata attachment
+#### 5. The details attachment
 
-Metadata travels as a **`CardMetadataAttachment`**, a holder-signed object that sits next to a signed envelope rather than inside its payload:
+Details travels as a **`HolderDetailsAttachment`**, a holder-signed object that sits next to a signed envelope rather than inside its payload:
 
 ```json
 {
@@ -209,39 +209,39 @@ Metadata travels as a **`CardMetadataAttachment`**, a holder-signed object that 
 }
 ```
 
-Why outside the payload: the message ID is the hash of the payload (`card_protocol_spec.md` §6), and every signature covers it. If metadata were inside the payload, removing it would change the message ID and break every signature, so it could not be stripped after the fact. As a detached attachment, it can be dropped by the sender, by a forwarder, or by a recipient's client without affecting the message. Because it is signed by the same key as the message and names the `message_id`, it cannot be altered or moved onto a different message. (Decided in **[OQ-2]**.)
+Why outside the payload: the message ID is the hash of the payload (`card_protocol_spec.md` §6), and every signature covers it. If details were inside the payload, removing them would change the message ID and break every signature, so it could not be stripped after the fact. As a detached attachment, it can be dropped by the sender, by a forwarder, or by a recipient's client without affecting the message. Because it is signed by the same key as the message and names the `message_id`, it cannot be altered or moved onto a different message. (Decided in **[OQ-2]**.)
 
 **Placement.**
 
-- **Messages:** an optional `metadata` field on the outer `SignedMessageEnvelope`, sibling to `payload` and `signatures`. Only one attachment per signer.
-- **Login:** an optional `metadata` field on the `AuthenticationResponse` (`protocol-objects.md §9`), sibling to `signed_statement`, with `message_id` set to the message ID of `signed_statement.payload`.
+- **Messages:** an optional `holder_details` field on the outer `SignedMessageEnvelope`, sibling to `payload` and `signatures`. Only one attachment per signer.
+- **Login:** an optional `holder_details` field on the `AuthenticationResponse` (`protocol-objects.md §9`), sibling to `signed_statement`, with `message_id` set to the message ID of `signed_statement.payload`.
 
-The whole envelope, attachment included, is E2E encrypted before delivery (ADR-007), so wallet services and relays never see metadata.
+The whole envelope, attachment included, is E2E encrypted before delivery (ADR-007), so wallet services and relays never see details.
 
 **Rules.**
 
 - Only fields the holder left checked for this use are included. An attachment with no fields is omitted, not sent empty.
 - The attachment is signed with the same sub-card key that signs the envelope. The master key is not used.
-- A wallet MUST NOT attach metadata to automated or low-signal message types: `reaction`, `read_receipt`, `delete`, `error`, `api.*`, `mcp.*`, `card_update_notification`, and the `subcard_sibling_*` types. A wallet SHOULD attach metadata only to the first message in a conversation with a given recipient set, to `introduction`, to `auth_response`, and when the holder's profile has changed since their last attachment to that recipient set. Recipients cache the most recent verified attachment per sender card. (Decided in **[OQ-6]**: the MUST NOT list is normative; the SHOULD list is guidance wallets may refine.)
+- A wallet MUST NOT attach details to automated or low-signal message types: `reaction`, `read_receipt`, `delete`, `error`, `api.*`, `mcp.*`, `card_update_notification`, and the `subcard_sibling_*` types. A wallet SHOULD attach details only to the first message in a conversation with a given recipient set, to `introduction`, to `auth_response`, and when the holder's profile has changed since their last attachment to that recipient set. Recipients cache the most recent verified attachment per sender card. (Decided in **[OQ-6]**: the MUST NOT list is normative; the SHOULD list is guidance wallets may refine.)
 
-#### 6. The `card_metadata` message type
+#### 6. The `holder_details` message type
 
-A standalone message for sharing or refreshing metadata with no other content — used to deliver requested values to an admin after acceptance (§3), and to send an updated profile to an existing conversation.
+A standalone message for sharing or refreshing details with no other content — used to deliver requested values to an admin after acceptance (§3), and to send an updated profile to an existing conversation.
 
 ```json
 {
-  "type": "card_metadata",
+  "type": "holder_details",
   "content": {
     "reason": "requested_at_setup" | "updated" | "shared"
   }
 }
 ```
 
-The metadata itself rides in the envelope's `metadata` attachment, as for any other message, so a recipient's client strips and verifies it the same way.
+The details themselves ride in the envelope's `holder_details` attachment, as for any other message, so a recipient's client strips and verifies it the same way.
 
 #### 7. The share sheet: review at every use
 
-Whenever a wallet is about to attach metadata — sending a message, answering a login, or delivering requested values — it MUST show the holder which fields will be shared before the envelope is signed:
+Whenever a wallet is about to attach details — sending a message, answering a login, or delivering requested values — it MUST show the holder which fields will be shared before the envelope is signed:
 
 - Each field appears with a checkbox, pre-set from `share_default` and `audience` (§4).
 - `share_default: "ask"` fields start unchecked and are highlighted.
@@ -251,15 +251,15 @@ Whenever a wallet is about to attach metadata — sending a message, answering a
 
 A wallet MAY skip the share sheet for a conversation the holder has already reviewed, as long as the field set and recipients haven't changed and the holder can reach the controls from the compose screen.
 
-#### 8. Login requests for metadata
+#### 8. Login requests for details
 
-A requesting site may ask for metadata in its `AuthenticationRequest` (`card_protocol_spec.md` §8, `protocol-objects.md §8`) with an optional `metadata_requests` array of request objects (§3), where `recipients` is always the requester. Because the field is covered by `request_signature`, the wallet knows the request really came from the verified requester.
+A requesting site may ask for details in its `AuthenticationRequest` (`card_protocol_spec.md` §8, `protocol-objects.md §8`) with an optional `details_requests` array of request objects (§3), where `recipients` is always the requester. Because the field is covered by `request_signature`, the wallet knows the request really came from the verified requester.
 
 - The wallet shows the requested fields and purposes on the signing screen (§8 step 6), alongside the requester's verified chain.
-- All requested fields are optional, as for admin requests (**[OQ-4]**). The request object has no way to mark a field required, and a login with a valid card and no metadata is a complete, valid login.
-- The card login redesign (`plans/card-login-strategic-plan.md`) moves requests to OpenID4VP DCQL. When that lands, metadata requests map to a DCQL claims query on the `mcard` credential format; this spec's request object defines the semantics either way.
+- All requested fields are optional, as for admin requests (**[OQ-4]**). The request object has no way to mark a field required, and a login with a valid card and no details is a complete, valid login.
+- The card login redesign (`plans/card-login-strategic-plan.md`) moves requests to OpenID4VP DCQL. When that lands, details requests map to a DCQL claims query on the `mcard` credential format; this spec's request object defines the semantics either way.
 
-#### 9. Verifying and displaying metadata
+#### 9. Verifying and displaying details
 
 A recipient (or a site receiving a login) processes an attachment after the envelope itself has verified (`card_protocol_spec.md` §7):
 
@@ -273,7 +273,7 @@ If any step fails, the client discards the attachment and treats the message as 
 The structured verification result gains one entry per signature:
 
 ```json
-"metadata": {
+"holder_details": {
   "present":       true | false,
   "verified":      true | false,
   "self_asserted": true,
@@ -281,38 +281,38 @@ The structured verification result gains one entry per signature:
 }
 ```
 
-**Display.** Clients MUST visually distinguish metadata from card fields. Metadata is labelled as provided by the holder (e.g. "Ana · said by holder" next to "Tenant union member · verified"). A `display_name` MUST NOT be rendered in a way that could pass for the card's policy name, issuer name, or a verified badge.
+**Display.** Clients MUST visually distinguish details from card fields. Details are labelled as provided by the holder (e.g. "Ana · said by holder" next to "Tenant union member · verified"). A `display_name` MUST NOT be rendered in a way that could pass for the card's policy name, issuer name, or a verified badge.
 
 #### 10. Forwarding
 
-A `ForwardPackage` (`protocol-objects.md §5.1`) MUST NOT carry the `metadata` attachment of `original_envelope`. The original sender chose who saw their details; forwarding doesn't extend that choice. The forwarder may attach their own metadata to `forward_envelope` as usual. A recipient's client that receives a `ForwardPackage` whose `original_envelope` has a `metadata` attachment MUST discard it.
+A `ForwardPackage` (`protocol-objects.md §5.1`) MUST NOT carry the `holder_details` attachment of `original_envelope`. The original sender chose who saw their details; forwarding doesn't extend that choice. The forwarder may attach their own details to `forward_envelope` as usual. A recipient's client that receives a `ForwardPackage` whose `original_envelope` has a `holder_details` attachment MUST discard it.
 
 #### Acceptance criteria
 
-- [ ] No `CardDocument`, `PolicyCardDocument` value field, `PressIssuanceRecord`, SCIP, IPFS object, or on-chain entry produced by any flow in this spec contains a metadata value.
-- [ ] The press never receives a metadata value during targeted or open-offer issuance.
+- [ ] No `CardDocument`, `PolicyCardDocument` value field, `PressIssuanceRecord`, SCIP, IPFS object, or on-chain entry produced by any flow in this spec contains a details value.
+- [ ] The press never receives a details value during targeted or open-offer issuance.
 - [ ] A holder can complete card setup while declining every requested field, and the card issues normally.
 - [ ] Requested fields and their purposes appear on the offer review screen before countersigning.
-- [ ] Before any message or login carries metadata, the holder sees the fields and can uncheck each one for that use.
+- [ ] Before any message or login carries details, the holder sees the fields and can uncheck each one for that use.
 - [ ] A field whose `audience` predicate is not satisfied by every recipient's verified chain is unchecked by default.
-- [ ] Removing the `metadata` attachment from an envelope leaves the message ID and every signature valid.
+- [ ] Removing the `holder_details` attachment from an envelope leaves the message ID and every signature valid.
 - [ ] An attachment whose `message_id` does not match its envelope, whose `public_key` is not among the envelope's signers, or whose signature fails is discarded, and the message still verifies.
 - [ ] An attachment moved from one envelope to another is rejected.
-- [ ] A `ForwardPackage` built by a conforming client never includes the original envelope's metadata attachment.
-- [ ] Clients label metadata as holder-provided and render it distinctly from card fields.
-- [ ] Wallet services and relays handling the encrypted envelope cannot read metadata.
+- [ ] A `ForwardPackage` built by a conforming client never includes the original envelope's details attachment.
+- [ ] Clients label details as holder-provided and render them distinctly from card fields.
+- [ ] Wallet services and relays handling the encrypted envelope cannot read details.
 
 ### Nice-to-Have (P1)
 
 - **Per-recipient memory.** "Always share my phone with this person" / "never share my photo with this site", stored on device alongside the profile.
-- **Metadata history.** A local log of which fields went to which recipients and when, so the holder can see what each contact or site has.
+- **Details history.** A local log of which fields went to which recipients and when, so the holder can see what each contact or site has.
 - **Request templates.** Common admin request sets ("tenant union: name, unit, phone") offered in the policy creation flow.
 - **Inline thumbnail.** An optional tiny inline preview (a few KB) in the attachment, so a recipient sees something before the blob is fetched.
 
 ### Future Considerations (P2)
 
-- **Issuer-attested metadata.** An issuer who has checked a detail (e.g. the unit number against a lease) could commit to it without publishing it: the card would carry a salted hash of the value as an ordinary card field, and the holder would reveal the value and salt in the attachment only when they choose. Recipients could then see "unit 4B · confirmed by issuer" for that field. This is selective disclosure in the style of SD-JWT and needs its own spec.
-- **Requests from other members.** A member asking another member for a field they withheld ("can I have your phone number?"), answered with a `card_metadata` message.
+- **Issuer-attested details.** An issuer who has checked a detail (e.g. the unit number against a lease) could commit to it without publishing it: the card would carry a salted hash of the value as an ordinary card field, and the holder would reveal the value and salt in the attachment only when they choose. Recipients could then see "unit 4B · confirmed by issuer" for that field. This is selective disclosure in the style of SD-JWT and needs its own spec.
+- **Requests from other members.** A member asking another member for a field they withheld ("can I have your phone number?"), answered with a `holder_details` message.
 - **Expiring shares.** An attachment with `valid_until`, after which conforming clients stop displaying it. Advisory only, since recipients keep what they received.
 
 ---
@@ -327,36 +327,36 @@ A `ForwardPackage` (`protocol-objects.md §5.1`) MUST NOT carry the `metadata` a
 
 ---
 
-## Open Questions
+## Design Decisions (formerly Open Questions)
 
-- **[OQ-1] Naming.** "Card metadata" collides with older loose use of the phrase for the card document. Alternatives: "holder details", "card profile", "attached details". The object names (`CardMetadataAttachment`, `metadata_requests`) follow whichever term is chosen.
-- **[OQ-2] Integrity model. — Resolved 2026-12-11:** detached signed attachment (§5). Alternatives considered and rejected: unsigned sibling data (a forwarder or relay could alter it); metadata inside the payload (can't be stripped after signing, and rides along with every forward); a hash commitment in the payload with detached values (shows recipients that something was withheld).
+- **[OQ-1] Naming. — Resolved 2026-12-11:** "holder details", replacing "card metadata", which older docs use for the card document. Names: `HolderDetailsAttachment`, `details_requests`, the envelope and `AuthenticationResponse` field `holder_details`, and the `holder_details` message type. Rejected: "card profile" and keeping "card metadata".
+- **[OQ-2] Integrity model. — Resolved 2026-12-11:** detached signed attachment (§5). Alternatives considered and rejected: unsigned sibling data (a forwarder or relay could alter it); details inside the payload (can't be stripped after signing, and rides along with every forward); a hash commitment in the payload with detached values (shows recipients that something was withheld).
 - **[OQ-3] Mixed-audience groups. — Resolved 2026-12-11:** one attachment per envelope. A field is dropped for the whole group if any recipient is outside its audience, unless the holder checks it manually (§4). Rejected for now: per-recipient attachments inside each recipient's encryption layer.
-- **[OQ-4] Admin-required vs optional. — Resolved 2026-12-11:** there is no "required". Every metadata request, from an admin or a login site, is optional with a stated purpose, and nothing gates issuance or login on metadata. Rejected: never gating while keeping a "required" label, and letting targeted-offer issuers hold the card back until required fields arrive.
+- **[OQ-4] Admin-required vs optional. — Resolved 2026-12-11:** there is no "required". Every details request, from an admin or a login site, is optional with a stated purpose, and nothing gates issuance or login on details. Rejected: never gating while keeping a "required" label, and letting targeted-offer issuers hold the card back until required fields arrive.
 - **[OQ-5] Where offer-level requests live. — Resolved 2026-12-11:** nowhere. Requests are declared only on the policy card. Rejected: requests inside the signed offer, which would become a permanent field on the issued card, and requests in the delivery wrapper, which the issuer's signature wouldn't cover. Per-offer requests can be revisited if a real need appears.
-- **[OQ-6] When to attach. — Resolved 2026-12-11:** keep the draft's split (§5). The protocol forbids attaching metadata to automated types (MUST NOT) and recommends when to attach (SHOULD). Rejected: leaving timing entirely to wallets, and fixing exact MUST rules.
+- **[OQ-6] When to attach. — Resolved 2026-12-11:** keep the draft's split (§5). The protocol forbids attaching details to automated types (MUST NOT) and recommends when to attach (SHOULD). Rejected: leaving timing entirely to wallets, and fixing exact MUST rules.
 - **[OQ-7] Photo format and size. — Resolved 2026-12-11:** an encrypted blob on the holder's wallet service, with the URL, key and hash in the signed attachment (§1, *Photos*). Rejected: a small inline image in every envelope. Still to settle in the wallet-service spec: the blob endpoint, its size limit, and its retention rules.
 - **[OQ-8] Backup and multi-device. — Resolved 2026-12-11:** profiles go in an encrypted backup alongside the keyring and sync to the holder's devices (§2). The wallet service can't read them. Rejected: one device only, and a per-card opt-in.
 - **[OQ-9] Audience predicate vocabulary. — Resolved 2026-12-11:** use the existing `chain_includes` leaf on the community's policy card pointer. No new predicate is needed. Rejected: `issued_under_template` on a policy snapshot, which drops members issued after an amendment, and a new `issued_under_policy` leaf.
-- **[OQ-10] Who counts as "admin". — Resolved 2026-12-11 by OQ-5:** only the policy's holder, through `metadata_requests` on the policy card. Issuers of individual offers can't make requests. Requested values still go to the card's issuer when the request's `recipients` include `issuer`.
+- **[OQ-10] Who counts as "admin". — Resolved 2026-12-11 by OQ-5:** only the policy's holder, through `details_requests` on the policy card. Issuers of individual offers can't make requests. Requested values still go to the card's issuer when the request's `recipients` include `issuer`.
 
 ---
 
 ## Ripple Edits (pending approval)
 
-Once the open questions above are settled, these documents need matching changes. They are listed here rather than made now, because several touch signed objects and their canonical field lists.
+With the decisions above settled, these documents need matching changes. Several touch signed objects and their canonical field lists, so they will land as a follow-up change.
 
 | Document | Change |
 |---|---|
-| `card_protocol_spec.md` §1 | Add `metadata_requests` to the protocol-defined policy fields table |
-| `card_protocol_spec.md` §4 | Offer review screen lists requested metadata; post-registration `card_metadata` delivery step |
-| `card_protocol_spec.md` §6, §7 | Optional `metadata` attachment on envelopes; verification of attachments and the `metadata` result entry |
-| `card_protocol_spec.md` §8 | `metadata_requests` on the request; `metadata` on the response; share sheet in the signing step |
-| `protocol-objects.md` §2, §5, §5.1, §8, §9 | New fields and their signed-field lists; new object section for `CardMetadataAttachment` |
-| `messaging_protocol.md` | Common envelope `metadata` sibling; new `card_metadata` type; summary table |
-| `process_specs/card_offering_and_acceptance.md`, `open_offer_*` | Metadata request display and post-issuance delivery |
+| `card_protocol_spec.md` §1 | Add `details_requests` to the protocol-defined policy fields table |
+| `card_protocol_spec.md` §4 | Offer review screen lists requested details; post-registration `holder_details` delivery step |
+| `card_protocol_spec.md` §6, §7 | Optional `holder_details` attachment on envelopes; verification of attachments and the `holder_details` result entry |
+| `card_protocol_spec.md` §8 | `details_requests` on the request; `holder_details` on the response; share sheet in the signing step |
+| `protocol-objects.md` §2, §5, §5.1, §8, §9 | New fields and their signed-field lists; new object section for `HolderDetailsAttachment` |
+| `messaging_protocol.md` | Common envelope `holder_details` sibling; new `holder_details` type; summary table |
+| `process_specs/card_offering_and_acceptance.md`, `open_offer_*` | Details request display and post-issuance delivery |
 | `process_specs/card_signing.md`, `card_validation.md` | Attachment signing and verification steps |
-| `object_specs/wallet.md` | On-device metadata profile store |
+| `object_specs/wallet.md` | On-device details profile store |
 | wallet-service spec | Encrypted photo blob endpoint: upload, fetch (OHTTP-friendly), delete, size limit, retention |
-| `card_protocol_spec.md` §3, `process_specs/wallet_backup_and_recovery.md` | Metadata profiles included in the encrypted keyring backup and device sync |
-| `plans/card-login-strategic-plan.md` | Metadata as a DCQL claims query |
+| `card_protocol_spec.md` §3, `process_specs/wallet_backup_and_recovery.md` | Details profiles included in the encrypted keyring backup and device sync |
+| `plans/card-login-strategic-plan.md` | Details as a DCQL claims query |

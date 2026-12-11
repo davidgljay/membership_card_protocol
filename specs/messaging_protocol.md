@@ -689,7 +689,7 @@ A structured error response to any message type that requires a reply.
 - `process_specs/message_routing.md` — how wallet services route envelopes to the correct destination using card hashes; routing table maintenance; transport extensibility
 - `ARCHITECTURE.md ADR-007` — HTTPS transport layer, sender-side per-subcard encryption, OHTTP/Nym transport flags
 - `protocol-objects.md §5` — `SignedMessageEnvelope` object reference
-- `card_metadata.md` — (draft) holder-supplied, strippable metadata attached alongside envelopes; proposes an envelope `metadata` sibling and a `card_metadata` message type
+- `holder_details.md` — (draft) holder-supplied, strippable details attached alongside envelopes; adds an envelope `holder_details` sibling and a `holder_details` message type
 - `process_specs/card_offering_and_acceptance.md` — `card_offer` flow
 - `process_specs/card_updates.md` — `card_update_notification` source
 - `raw_notes/Card Auth.md` — `auth_request` / `auth_response` detailed flow
