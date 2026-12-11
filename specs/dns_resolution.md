@@ -91,7 +91,7 @@ mcard://<domain>/<path>
 ```
 
 - `<domain>` is a valid DNS domain name as defined by RFC 1123, lowercase-normalized, with no trailing dot. Examples: `nytimes.com`, `volunteer.example.org`.
-- `<path>` is a slash-separated path string with at least one segment. Paths are case-sensitive and must not be empty. The leading slash is not included in the path value stored on-chain (i.e., `mcard://nytimes.com/staff/reporter` has domain `nytimes.com` and path `staff/reporter`). Maximum path length: 512 bytes.
+- `<path>` is a slash-separated path string with at least one segment. Paths are case-sensitive and must not be empty. The leading slash is not included in the path value stored on-chain (i.e., `mcard://nytimes.com/staff/reporter` has domain `nytimes.com` and path `staff/reporter`). Maximum path length: 512 bytes. A path may not contain `"`, `\` or a control character (U+0000–U+001F); these are the characters JSON escapes, and a URL would percent-encode them anyway (`%22` is allowed). *Amended 2026-11-19 (W6, David); enforced on chain from notary step 6.4b (`registry_contract.md` §6.1).* Wallets and resolvers should refuse such a path rather than look it up.
 - Resolution requires an on-chain read (see §3).
 
 **Identifying this form:** The segment immediately after `mcard://` contains at least one dot (`.`) and satisfies the RFC 1123 domain name format. Any URI that passes the CID-form check is treated as Form A regardless of dots.
@@ -293,9 +293,9 @@ The `dns_path_scope` regex constrains which paths the sub-card may pass to `SetP
 - Example: `^volunteers/` allows `volunteers/organizer`, `volunteers/lead`, but not `staff/reporter`.
 - The press MUST reject any `SetPolicyAddress` submission where the card's `dns_path_scope` regex does not match the requested path (press-side error E-44).
 
-**Scope inheritance.** A sub-card of a sub-path-scoped card inherits the parent's scope constraint and may narrow it further (its own `dns_path_scope` must be a subset of the parent's). A sub-card whose `dns_path_scope` would allow paths outside the parent's scope is a press policy violation; the press MUST reject such issuance (press-side error E-22, as this is a master card holder authorization failure).
+**Scope inheritance.** A sub-card of a sub-path-scoped card inherits the parent's scope constraint and may narrow it further (its own `dns_path_scope` must be a subset of the parent's). A sub-card whose `dns_path_scope` would allow paths outside the parent's scope is a press policy violation; the press MUST reject such issuance (press-side error E-22, as this is a primary card holder authorization failure).
 
-**Creating a sub-path-scoped admin card.** Issuing a sub-path-scoped admin sub-card uses the standard `RegisterSubCard` operation, but because the master card is a DNS admin card, the admin card holder must provide an additional secp256r1 signature (`AdminAuthorizeSubCardPayload`) authorizing the specific sub-card address and its IPFS document. This signature is verified on-chain via RIP-7212 against `DnsAdminCardKeys[admin_card_address]` (§4.4). The press cannot register a sub-path-scoped admin card without the domain admin's secp256r1 private key.
+**Creating a sub-path-scoped admin card.** Issuing a sub-path-scoped admin sub-card uses the standard `RegisterSubCard` operation, but because the primary card is a DNS admin card, the admin card holder must provide an additional secp256r1 signature (`AdminAuthorizeSubCardPayload`) authorizing the specific sub-card address and its IPFS document. This signature is verified on-chain via RIP-7212 against `DnsAdminCardKeys[admin_card_address]` (§4.4). The press cannot register a sub-path-scoped admin card without the domain admin's secp256r1 private key.
 
 **Verification responsibility.** The press verifies scope:
 1. Fetches the card document from IPFS.

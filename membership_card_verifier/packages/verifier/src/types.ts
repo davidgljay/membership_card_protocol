@@ -1,3 +1,5 @@
+import type { AttestationVerifier } from "./notary/types.js";
+
 // ─── Provider Interfaces ────────────────────────────────────────────────────
 
 export interface RpcProvider {
@@ -32,6 +34,28 @@ export interface RpcProvider {
    * by the card-login entry points, which throw MISSING_RPC_METHOD without it.
    */
   getDomainRegistration?(domain: string): Promise<DomainRegistration | null>;
+  /**
+   * card_verifier.md §4.1 (added 2026-11-12). The active GovernanceKeyset of a body
+   * (registry_contract.md §5, GetGovernanceKeyset). Used only by the notary checks, to verify governance
+   * list approvals with algorithm L. Optional so existing providers keep compiling; the notary checks
+   * return NOTARY_CONFIG_MISSING without it.
+   */
+  getGovernanceKeyset?(bodyId: "PressRegistryBody"): Promise<GovernanceKeysetRead>;
+  /**
+   * card_verifier.md §4.1 (added 2026-11-12). EAS anchors under the notary job-log schema for one scope: a
+   * job_hash (job log) or a notary card address (identity log), in chain order. `timestamp` is the block
+   * timestamp in milliseconds. Used by algorithm N step 11 and algorithm E.
+   */
+  getNotaryLogAnchors?(scopeId: string): Promise<{ seq: number; record_cid: string; timestamp: number }[]>;
+}
+
+/** A governance body's keyset as read from the registry (registry_contract.md §3.6). */
+export interface GovernanceKeysetRead {
+  /** scheme 0: 64-byte x‖y secp256r1 keys; scheme 1: ML-DSA-44 keys. */
+  keys: Uint8Array[];
+  quorum: number;
+  version: number;
+  key_scheme: 0 | 1;
 }
 
 export interface DomainRegistration {
@@ -145,6 +169,21 @@ export interface FieldRequirement {
 
 // ─── Configuration ────────────────────────────────────────────────────────────
 
+/** What Stage 5 step 3a hands the injected notary check (card_verifier.md §5, §7.5). */
+export interface NotaryStage5Context {
+  cardDoc: Record<string, unknown>;
+  cardAddress: string;
+  rpc: RpcProvider;
+  ipfs: IpfsProvider;
+  nowMs: number;
+  /** Stages 3–5 on a list card by address and pinned key (`CardVerifier.verifyCard`). */
+  listCardTrusted(address: string, pubkey: Uint8Array): Promise<boolean>;
+}
+export type NotaryStage5Result =
+  | { ok: true; warnings: string[]; derived: Record<string, string | undefined> }
+  | { ok: false; code: string; detail: string };
+export type NotaryStage5Hook = (ctx: NotaryStage5Context) => Promise<NotaryStage5Result | null>;
+
 export interface VerifierConfig {
   rpc: RpcProvider;
   ipfs: IpfsProvider;
@@ -175,6 +214,32 @@ export interface VerifierConfig {
   additionalAnnotators?: string[];
   returnChain?: boolean;
   conditions?: PolicyMatchConditions;
+  /**
+   * Added 2026-11-11 (notaries, ADR-013). Needed by verifyNotarization (§6.5) and by the notary-issued-card
+   * checks in Stage 5 (§7.5). Absent: those checks return NOTARY_CONFIG_MISSING. Ordinary card verification
+   * is unaffected. The modules come from `@membership-card-protocol/notary-attestation`; the core entry point
+   * never imports the notary code (only this type).
+   */
+  notary?: {
+    attestation: AttestationVerifier[];
+    attestationRoots: Record<string, Uint8Array>;
+    /** `false` in production. */
+    allowSimulator: boolean;
+    /** protocol-objects.md §34; both lists are checked with algorithm L before use. */
+    acceptedRuntimesCard: string;
+    programAllowlistCard: string;
+    /** Each list card's ML-DSA-44 public key (base64url), pinned; `keccak256(pubkey)` must equal the address (card_verifier.md §5, F4a). */
+    acceptedRuntimesCardPubkey: string;
+    programAllowlistCardPubkey: string;
+    /** NotaryCardPolicy CID. */
+    notaryCardPolicy: string;
+    /**
+     * Added 2026-11-21 (Phase 7, F5). The Stage 5 step 3a implementation. The core never imports notary code, so it
+     * is injected: build it with `notaryStage5Hook(config)` from `@membership-card-protocol/verifier/notary`. Absent:
+     * a card that looks derived gets the warning `NOTARY_CONFIG_MISSING` and no notary checks.
+     */
+    stage5Hook?: NotaryStage5Hook;
+  };
 }
 
 // ─── Chain Data & Policy Matching ─────────────────────────────────────────────
@@ -253,6 +318,8 @@ export interface SignatureVerificationResult {
   errors: VerificationError[];
   annotations: EasAnnotation[];
   chain?: ChainLink[];
+  /** Stage 5 step 3a (card_verifier.md §7.5): present for a notary-issued (derived) card, or a card that looks derived with no notary config (warning `NOTARY_CONFIG_MISSING`). `dup_tag` is returned, not checked. */
+  notary?: { warnings: string[]; derived: Record<string, string | undefined> };
 }
 
 export interface CardVerificationResult
@@ -264,6 +331,8 @@ export interface CardVerificationResult
 export interface RevocationStatus {
   status: "not_revoked" | "revoked" | "loud_revocation" | "unknown";
   code: number | null;
+  /** `"expired"` when the card lapsed at its `expires_at` (card_verifier.md §7.4 step 5a). */
+  reason?: "expired";
   effective_date: string | null;
   data_freshness_seconds: number;
 }
@@ -304,7 +373,14 @@ export interface NonComplianceReport {
 }
 
 export interface FailedCheck {
-  check: "FIELD_POLICY_VIOLATION" | "NO_PRESS_AUTHORIZATION";
+  check:
+    | "FIELD_POLICY_VIOLATION"
+    | "NO_PRESS_AUTHORIZATION"
+    | "NOTARY_GENESIS_INVALID"
+    | "NOTARY_KEY_EXPOSED"
+    | "NOTARY_LINEAGE_INCOMPLETE"
+    | "NOTARY_DERIVED_SHAPE"
+    | "NOTARY_CONFIG_MISSING";
   field?: string;
   detail: string;
 }
