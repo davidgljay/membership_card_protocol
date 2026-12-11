@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
-import { p256 } from "@noble/curves/p256";
+import { p256 } from "@noble/curves/nist.js";
 import { ml_dsa44 } from "@noble/post-quantum/ml-dsa.js";
-import { sha256 } from "@noble/hashes/sha256";
+import { sha256 } from "@noble/hashes/sha2.js";
 import { approvalDigest, b64uEncode, canonicalNotary, H, isRemovalOnly, verifyListApproval, verifyMemberSignature } from "../../src/notary/index.js";
 import type { GovernanceKeyset, ListVersion } from "../../src/notary/index.js";
 
@@ -10,7 +10,7 @@ const CARD = "ab".repeat(32);
 const sk0 = (i: number) => sha256(te.encode(`gov-p256-${i}`));
 const pk0 = (i: number) => p256.getPublicKey(sk0(i), false).slice(1);
 const ks0: GovernanceKeyset = { keys: [0, 1, 2, 3, 4].map(pk0), quorum: 4, version: 3, key_scheme: 0 };
-const sig0 = (i: number, digest: Uint8Array) => b64uEncode(p256.sign(digest, sk0(i), { lowS: false }).toCompactRawBytes());
+const sig0 = (i: number, digest: Uint8Array) => b64uEncode(p256.sign(digest, sk0(i), { prehash: false, lowS: false }));
 const mlk = (i: number) => ml_dsa44.keygen(sha256(te.encode(`gov-mldsa-${i}`)));
 const ks1: GovernanceKeyset = { keys: [0, 1, 2].map((i) => mlk(i).publicKey), quorum: 2, version: 3, key_scheme: 1 };
 const sig1 = (i: number, digest: Uint8Array) => b64uEncode(ml_dsa44.sign(digest, mlk(i).secretKey, { extraEntropy: false }));
@@ -48,7 +48,7 @@ describe("algorithm L (notary_lifecycle.md A.5)", () => {
   it("member signs the 32 raw digest bytes (E6): a signature over the base64url text does not count", () => {
     const approval = { governance_version: 3, kind: "standard", list: "accepted_runtimes", list_card: CARD, list_hash: H(L1), list_version: 1, type: "notary_list_approval" };
     const digest = approvalDigest(approval);
-    const overText = b64uEncode(p256.sign(sha256(te.encode(b64uEncode(digest))), sk0(0), { lowS: false }).toCompactRawBytes());
+    const overText = b64uEncode(p256.sign(sha256(te.encode(b64uEncode(digest))), sk0(0), { prehash: false, lowS: false }));
     expect(verifyMemberSignature(0, ks0.keys[0]!, digest, b64uDecodeLoose(sig0(0, digest)))).toBe(true);
     expect(verifyMemberSignature(0, ks0.keys[0]!, digest, b64uDecodeLoose(overText))).toBe(false);
   });

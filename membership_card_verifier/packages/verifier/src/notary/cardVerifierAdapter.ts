@@ -12,7 +12,7 @@
 import { aes256gcmDecrypt, hkdfSha3256, keccak256 } from "../crypto.js";
 import type { IpfsProvider, NotaryStage5Hook, RpcProvider, VerifierConfig } from "../types.js";
 import { b64uDecode, digestFromCid, b64uEncode } from "./canonical.js";
-import { sha256 } from "@noble/hashes/sha256";
+import { sha256 } from "@noble/hashes/sha2.js";
 import { makeKeyExposureRead } from "./exposure.js";
 import { verifyListApproval } from "./lists.js";
 import type { ListVersion } from "./lists.js";

@@ -15,7 +15,7 @@
  */
 import { singleOperatorQuorum } from "./quorum.js";
 import { contributorPolicySet } from "./policySet.js";
-import { sha256 } from "@noble/hashes/sha256";
+import { sha256 } from "@noble/hashes/sha2.js";
 import { ml_dsa44 } from "@noble/post-quantum/ml-dsa.js";
 import {
   b64uDecode, b64uEncode, canonicalNotary, cardPointer, digestFromCid, encodeUserData, H, hBytes,

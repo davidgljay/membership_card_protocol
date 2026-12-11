@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { sha256 } from "@noble/hashes/sha256";
+import { sha256 } from "@noble/hashes/sha2.js";
 import { ml_dsa44 } from "@noble/post-quantum/ml-dsa.js";
 import { b64uEncode, canonicalNotary, cardPointer, cidOfBytes, exposureTime, judgeItem, keyLineage, makeKeyExposureRead } from "../../src/notary/index.js";
 import type { AcceptedRuntime, ExposureReads } from "../../src/notary/index.js";

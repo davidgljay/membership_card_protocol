@@ -3,7 +3,7 @@
  * normalization, and the domain-binding coverage rule. No network access.
  */
 
-import { keccak_256 } from "@noble/hashes/sha3";
+import { keccak_256 } from "@noble/hashes/sha3.js";
 import { canonicalize } from "../canonicalize.js";
 import { bytesToBase64Url } from "../crypto.js";
 import type { AuthenticationRequest } from "./types.js";

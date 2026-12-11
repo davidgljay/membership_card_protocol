@@ -18,7 +18,7 @@
  */
 import { b64uEncode, parseCanonicalNotary, parseTimestamp, digestFromCid } from "./canonical.js";
 import { assertNotaryObject, NOTARY_CODES } from "./types.js";
-import { sha256 } from "@noble/hashes/sha256";
+import { sha256 } from "@noble/hashes/sha2.js";
 import { verifyGenesis } from "./genesis.js";
 import type { AttestConfig } from "./attest.js";
 import type { AcceptedRuntime, AttestationVerifier, GenesisRequest, NotaryCardFields, NotarySection } from "./types.js";

@@ -10,7 +10,7 @@
  * Scheme 0 is ECDSA secp256r1 (64-byte r‖s) with that digest used directly as the message hash (E12, one
  * pluggable function below); scheme 1 is ML-DSA-44 over the 32 digest bytes.
  */
-import { p256 } from "@noble/curves/p256";
+import { p256 } from "@noble/curves/nist.js";
 import { ml_dsa44 } from "@noble/post-quantum/ml-dsa.js";
 import { b64uDecode, hBytes, H, parseCanonicalNotary, withoutFields, NotaryFormatError } from "./canonical.js";
 import { assertNotaryObject } from "./types.js";
@@ -50,7 +50,7 @@ export function verifyMemberSignature(scheme: 0 | 1, publicKey: Uint8Array, dige
       const uncompressed = new Uint8Array(65);
       uncompressed[0] = 0x04;
       uncompressed.set(publicKey, 1);
-      return p256.verify(signature, digest, uncompressed, { lowS: false });
+      return p256.verify(signature, digest, uncompressed, { prehash: false, lowS: false });
     }
     return ml_dsa44.verify(signature, digest, publicKey);
   } catch {

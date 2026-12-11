@@ -3,7 +3,7 @@ import {
   b64uEncode, b64uDecode, canonicalNotary, parseCanonicalNotary, inputCommitment, encodeUserData, decodeUserData,
   parseTimestamp, parseDuration, cidFromDigest, digestFromCid, assertNotaryObject, NotaryFormatError, H,
 } from "../../src/notary/index.js";
-import { sha256 } from "@noble/hashes/sha256";
+import { sha256 } from "@noble/hashes/sha2.js";
 
 const code = (f: () => unknown) => { try { f(); } catch (e) { return (e as NotaryFormatError).code; } return "none"; };
 

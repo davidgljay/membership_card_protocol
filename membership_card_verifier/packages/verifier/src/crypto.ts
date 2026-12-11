@@ -1,9 +1,9 @@
-import { keccak_256 } from "@noble/hashes/sha3";
-import { hkdf } from "@noble/hashes/hkdf";
-import { sha3_256 } from "@noble/hashes/sha3";
-import { sha256 } from "@noble/hashes/sha256";
+import { keccak_256 } from "@noble/hashes/sha3.js";
+import { hkdf } from "@noble/hashes/hkdf.js";
+import { sha3_256 } from "@noble/hashes/sha3.js";
+import { sha256 } from "@noble/hashes/sha2.js";
 import { ml_dsa44 } from "@noble/post-quantum/ml-dsa.js";
-import { p256 } from "@noble/curves/p256";
+import { p256 } from "@noble/curves/nist.js";
 import { CardProtocolError } from "./errors.js";
 
 export function keccak256(input: Uint8Array): string {
@@ -159,7 +159,7 @@ export function secp256r1Phase1Verify(
   const msgHash = sha256(message);
 
   try {
-    return p256.verify(signature, msgHash, uncompressed);
+    return p256.verify(signature, msgHash, uncompressed, { prehash: false, lowS: false });
   } catch {
     return false;
   }

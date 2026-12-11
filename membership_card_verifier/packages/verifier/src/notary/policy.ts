@@ -5,7 +5,7 @@
  * Reads go through a `CardWorld` (registry entries + IPFS objects); in the enclave they come over vsock `fetch`, with no
  * network connection. Content is checked against its CID; trust comes from the pinned trusted roots.
  */
-import { sha256 } from "@noble/hashes/sha256";
+import { sha256 } from "@noble/hashes/sha2.js";
 import { aes256gcmDecrypt, hkdfSha3256, keccak256 } from "../crypto.js";
 import { verifyStage3 } from "../stages/stage3.js";
 import { verifyStage4 } from "../stages/stage4.js";
