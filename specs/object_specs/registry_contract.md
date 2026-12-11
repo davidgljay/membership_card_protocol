@@ -20,6 +20,8 @@ carry a holder/issuer ML-DSA-44 signature on-chain either — the press's own
 secp256r1 `press_sig_payload`/`press_signature` is the only signature pair
 ever verified on-chain, in any of these operations. See also v0.5→v0.6: DNS admin card secp256r1 on-chain signing added. New storage table `DnsAdminCardKeys` (§3.11) maps DNS admin card addresses to secp256r1 public keys. `RegisterDomain` (§4.17) accepts and stores the admin's secp256r1 public key. `DeregisterDomain` (§4.18) clears it. `RegisterSubCard` (§4.3) gains two new parameters and an on-chain RIP-7212 verification step triggered when the primary card is a DNS admin card; a compromised press can no longer register fraudulent sub-cards of domain admin cards without the admin's secp256r1 private key. Error code E-47 added. See also v0.4→v0.5: DNS authorization model hardened. `SetPolicyAddress` (§4.19) gains explicit domain-card binding check: `admin_card_address` must match `DomainRegistrations[domain].admin_card_address`; optional `sub_card_address` must be a registered direct sub-card of that admin card (`SubCardRegistrations` one-hop check). Governance-quorum write path split into dedicated `GovernanceSetPolicyAddress` (§4.23) for rollback and fraud remediation. `SetDnsGovernancePolicyAddress` (§4.24) added, making `DnsGovernancePolicyAddress` mutable via `DnsGovernanceBody` quorum rather than write-once. `PolicyAddressSet` event gains `sub_card_address` field. Two new events: `PolicyAddressGovernanceSet` and `DnsGovernancePolicyAddressUpdated`. Error codes E-45–E-46 added. See also v0.3→v0.4: DNS resolution support added. `DnsGovernanceBody` added to `GovernanceBodyId` enum (§3.6). New storage tables `DomainRegistrations` (§3.8), `PolicyAddresses` (§3.9), and global variable `DnsGovernancePolicyAddress` (§3.10). Six new write operations §4.17–4.22. Two new read operations in §5. Six new events in §7. Error codes E-37–E-44 in §8. See also `specs/dns_resolution.md` for the full DNS resolution protocol spec. See also v0.2→v0.3: three-contract architecture adopted (storage / logic / verifier). Logic contract is upgradeable via 7-day timelock `UpgradeLogic` (RootPolicyBody). Storage contract is immutable and enforces unconditional audit-trail invariants. §3.7, §4.14, §6.3 added/rewritten; events, error codes, and read operations updated. See also v0.1→v0.2: on-chain verification changed from ML-DSA-44 to secp256r1/RIP-7212 per ADR-012.
 
+**Changelog (2026-12-07, wallet v1 D22):** `master` identifiers renamed to `primary` (for example `master_card_address` → `primary_card_address`). See `plans/wallet-site/spec-change-primary-rename.md`.
+
 **Changelog (2026-11-11, notaries, ADR-013):** §6.1 makes the write-gate calldata binding (the previously known gap) a **requirement**: step 8 lists the fields each operation's payload must match. It is required before notary derived cards ship. The contract change itself is a CP7 item in the notary implementation plan. No storage change; logic contract only.
 
 **Changelog (spec-consistency Phase 1):** §2's `CardEntry` field count corrected from "4-field" to "5-field" (Fix #1); §3.1 gains a clarifying note on currently-supported vs. reserved CID hash algorithms (Fix #6). See `plans/spec-consistency/inconsistencies/phase-1-consolidated-fixes.md`.
@@ -243,7 +245,7 @@ Maps a sub-card's registry address to its primary card's registry address and th
 SubCardRegistrations: mapping (bytes32 → SubCardEntry)
 
 SubCardEntry {
-    master_card_address     bytes32   — Registry address of the primary card (the holder's
+    primary_card_address     bytes32   — Registry address of the primary card (the holder's
                                         primary card). The on-chain entry identifies the primary card
                                         but does not store the app card address; the app card
                                         address and app signature live in the IPFS SubCardDocument
@@ -413,7 +415,7 @@ value: secp256r1_pubkey (bytes[64]) — secp256r1 public key (uncompressed x||y,
 
 **Written by:** `RegisterDomain` (§4.17) — stores the key when a domain admin card is registered. `DeregisterDomain` (§4.18) — clears the entry (sets to zero) when a domain is deregistered.
 
-**Read by:** `RegisterSubCard` (§4.3) — if `DnsAdminCardKeys[master_card_address]` is non-zero, the sub-card registration requires an additional secp256r1 signature from the admin card holder, verified on-chain via RIP-7212. If zero, the standard ML-DSA-44 press-side check applies (unchanged behavior for non-DNS-admin primary cards).
+**Read by:** `RegisterSubCard` (§4.3) — if `DnsAdminCardKeys[primary_card_address]` is non-zero, the sub-card registration requires an additional secp256r1 signature from the admin card holder, verified on-chain via RIP-7212. If zero, the standard ML-DSA-44 press-side check applies (unchanged behavior for non-DNS-admin primary cards).
 
 **Key management.** The secp256r1 keypair is separate from the admin card holder's ML-DSA-44 IPFS identity key. It is generated specifically for DNS admin on-chain operations. The private key must be held by the domain admin card holder — compromise of this key allows an attacker (if they also control a press) to authorize fraudulent sub-card registrations. Key rotation requires re-registration: the governance authority calls `DeregisterDomain` then `RegisterDomain` with the new secp256r1 key.
 
@@ -620,7 +622,7 @@ UpdateCardHead(
 ```
 RegisterSubCard(
     sub_card_address       bytes32,    — Registry address of the new sub-card
-    master_card_address    bytes32,    — Registry address of the primary card (holder's primary card).
+    primary_card_address    bytes32,    — Registry address of the primary card (holder's primary card).
                                          The app card address is NOT stored on-chain; it lives in the
                                          IPFS SubCardDocument pointed to by sub_card_doc_cid.
     registration_log_head  bytes,      — Current log_head_cid of primary card (snapshot for scope check)
@@ -628,11 +630,11 @@ RegisterSubCard(
                                          app card address (app_card), app card pubkey, app signature,
                                          and holder countersignature. Maximum 64 bytes.
     admin_secp_payload     bytes,      — Canonical RFC 8785 JSON of AdminAuthorizeSubCardPayload (see below).
-                                         Required (non-empty) when DnsAdminCardKeys[master_card_address]
+                                         Required (non-empty) when DnsAdminCardKeys[primary_card_address]
                                          is non-zero (primary card is a DNS admin card). Empty bytes otherwise.
     admin_secp_signature   bytes[64]   — secp256r1 signature (r||s) over keccak256(admin_secp_payload),
                                          verified on-chain via RIP-7212 against
-                                         DnsAdminCardKeys[master_card_address].
+                                         DnsAdminCardKeys[primary_card_address].
                                          Required (non-zero) when primary card is a DNS admin card.
                                          Must be bytes[64](0) when primary card is not a DNS admin card.
 ) → void
@@ -644,7 +646,7 @@ RegisterSubCard(
 {
   "op":                  "admin_authorize_sub_card",
   "sub_card_address":    "<base64url — bytes32>",
-  "master_card_address": "<base64url — bytes32>",
+  "primary_card_address": "<base64url — bytes32>",
   "sub_card_doc_cid":    "<base64url — CID bytes of the SubCardDocument on IPFS>",
   "timestamp":           "<ISO 8601>"
 }
@@ -654,17 +656,17 @@ The `sub_card_address` and `sub_card_doc_cid` fields in `AdminAuthorizeSubCardPa
 
 **Preconditions checked by contract:**
 
-1. `master_card_address` exists in `CardEntries`.
+1. `primary_card_address` exists in `CardEntries`.
 2. `sub_card_address` does not already exist in `SubCardRegistrations` with `active == true`. Error: `SUB_CARD_ALREADY_ACTIVE` (E-11).
 2a. **If `sub_card_address` exists in `SubCardRegistrations` with `deregistered_at != 0` (previously registered, since deregistered), this call is rejected with `SUB_CARD_ADDRESS_RETIRED` (E-48)** — a deregistered sub-card address can never be re-registered, matching the `deregistered_at` write-once-non-zero storage invariant (§3.7). Added 2026-07-16, Phase 3 Tier 1 item 3.
-3. `registration_log_head` matches `CardEntries[master_card_address].log_head_cid` at call time.
+3. `registration_log_head` matches `CardEntries[primary_card_address].log_head_cid` at call time.
 4. Press authorization checks (§6.1) pass for the primary card's policy.
 5. **Admin card secp256r1 check (conditional on primary card type):**
-   - If `DnsAdminCardKeys[master_card_address] != bytes[64](0)` (primary card is a DNS admin card):
+   - If `DnsAdminCardKeys[primary_card_address] != bytes[64](0)` (primary card is a DNS admin card):
      - `admin_secp_signature` must be non-zero. Error: E-47.
      - `admin_secp_payload` must encode `sub_card_address` and `sub_card_doc_cid` matching the calldata values. Error: E-47.
-     - `admin_secp_signature` must verify via RIP-7212 against `DnsAdminCardKeys[master_card_address]` over `keccak256(admin_secp_payload)`. Error: E-47.
-   - If `DnsAdminCardKeys[master_card_address] == bytes[64](0)` (primary card is not a DNS admin card):
+     - `admin_secp_signature` must verify via RIP-7212 against `DnsAdminCardKeys[primary_card_address]` over `keccak256(admin_secp_payload)`. Error: E-47.
+   - If `DnsAdminCardKeys[primary_card_address] == bytes[64](0)` (primary card is not a DNS admin card):
      - `admin_secp_signature` must be `bytes[64](0)` and `admin_secp_payload` must be empty. Error: E-47 if either is non-zero/non-empty (prevents spurious signatures).
 
 > **Primary card ML-DSA-44 signature is press-side only.** The press verifies `holder_signature` (ML-DSA-44, part of the `SubCardDocument` at `sub_card_doc_cid`) off-chain against the holder public key from the card's `CardDocument` (fetched from IPFS) before submitting. The contract does not verify this signature, and — as of v0.7 — does not carry a copy of it in calldata either; `sub_card_doc_cid`'s content-addressing already makes it independently verifiable off-chain. A press submitting without a valid ML-DSA-44 holder signature is a press policy violation (press-side error E-22).
@@ -675,14 +677,14 @@ The `sub_card_address` and `sub_card_doc_cid` fields in `AdminAuthorizeSubCardPa
 
 **State changes:**
 
-- Creates `SubCardRegistrations[sub_card_address] = { master_card_address, registration_log_head, sub_card_doc_cid, active: true, registered_at: block.timestamp, deregistered_at: 0 }`.
+- Creates `SubCardRegistrations[sub_card_address] = { primary_card_address, registration_log_head, sub_card_doc_cid, active: true, registered_at: block.timestamp, deregistered_at: 0 }`.
 
 **Acceptance criteria (DNS admin card path):**
 
 - [ ] `RegisterSubCard` with a DNS admin primary card and a valid `AdminAuthorizeSubCardPayload` signed by the correct secp256r1 key succeeds (all other preconditions passing).
 - [ ] Returns E-47 if primary card is a DNS admin card and `admin_secp_signature` is `bytes[64](0)`.
 - [ ] Returns E-47 if `admin_secp_payload` encodes `sub_card_address` or `sub_card_doc_cid` that differ from the calldata values.
-- [ ] Returns E-47 if secp256r1 signature verification against `DnsAdminCardKeys[master_card_address]` fails.
+- [ ] Returns E-47 if secp256r1 signature verification against `DnsAdminCardKeys[primary_card_address]` fails.
 - [ ] Returns E-47 if primary card is not a DNS admin card (`DnsAdminCardKeys` entry is zero) but `admin_secp_signature` is non-zero.
 - [ ] `RegisterSubCard` with a non-DNS-admin primary card and `admin_secp_signature == bytes[64](0)` behaves identically to the pre-v0.6 behavior (no regression).
 
@@ -1573,7 +1575,7 @@ RegisterDomain(
 - [ ] `RegisterDomain` with insufficient governance signatures returns E-18.
 - [ ] `RegisterDomain` always sets `fraud_risk = 0` and `suspension_expires_at = 0` regardless of prior state.
 - [ ] After `RegisterDomain`, `GetDnsAdminCardKey(admin_card_address)` returns the registered secp256r1 key.
-- [ ] After `RegisterDomain`, a `RegisterSubCard` call with `master_card_address == admin_card_address` and no `admin_secp_signature` returns E-47.
+- [ ] After `RegisterDomain`, a `RegisterSubCard` call with `primary_card_address == admin_card_address` and no `admin_secp_signature` returns E-47.
 
 ---
 
@@ -1680,7 +1682,7 @@ SetPolicyAddress(
 4. `admin_card_address == DomainRegistrations[domain].admin_card_address` — the supplied admin card is the registered domain admin. Error: E-46.
 5. If `sub_card_address != bytes32(0)`:
    - `SubCardRegistrations[sub_card_address].active == true`. Error: E-45.
-   - `SubCardRegistrations[sub_card_address].master_card_address == admin_card_address`. Error: E-45.
+   - `SubCardRegistrations[sub_card_address].primary_card_address == admin_card_address`. Error: E-45.
 6. `PressAuthorizations[DnsGovernancePolicyAddress][press_address]` exists and `active == true`. Error: E-03 / E-04 / E-05.
 7. `press_signature` verifies via RIP-7212 against `PressAuthorizations[DnsGovernancePolicyAddress][press_address].press_public_key` over `press_sig_payload`. Error: E-06.
 8. `sequence` in `press_sig_payload` equals `PressAuthorizations[DnsGovernancePolicyAddress][press_address].next_sequence`. On success, `next_sequence` incremented by 1. Error: E-07.
@@ -1711,7 +1713,7 @@ SetPolicyAddress(
 - [ ] Returns E-37 if `DomainRegistrations[domain].exists == false`.
 - [ ] Returns E-39 if domain is actively suspended.
 - [ ] Returns E-46 if `admin_card_address != DomainRegistrations[domain].admin_card_address`.
-- [ ] Returns E-45 if `sub_card_address` is non-zero but not in `SubCardRegistrations` with `master_card_address == admin_card_address` and `active == true`.
+- [ ] Returns E-45 if `sub_card_address` is non-zero but not in `SubCardRegistrations` with `primary_card_address == admin_card_address` and `active == true`.
 - [ ] Returns E-45 if `sub_card_address` is a sub-card of a sub-card of the admin (depth > 1); the one-hop check fails.
 - [ ] Returns E-04 / E-05 on press authorization failure.
 - [ ] Returns E-06 on press signature verification failure.
@@ -2168,7 +2170,7 @@ The following check is applied on every call to `RegisterCard`, `UpdateCardHead`
 >   - `UpdateCardHead`: `card_address`, `prev_log_cid`, `new_log_cid`, `press_address`.
 >   - `ClaimOpenOffer`: `offer_id`, `max_acceptances` and `expires_at` (`null` for the sentinel, §4.5), plus the `RegisterCard` fields. *Limits added 2026-11-20 (6.4b, W4).*
 >   - `BatchUpdateCardHeads`: `policy_address`, `press_address`, and `updates` (same length, same order, each item's `card_address`, `prev_log_cid` and `new_log_cid`).
->   - `RegisterSubCard`: `sub_card_address`, `master_card_address`, `registration_log_head`, `sub_card_doc_cid`, `press_address`.
+>   - `RegisterSubCard`: `sub_card_address`, `primary_card_address`, `registration_log_head`, `sub_card_doc_cid`, `press_address`.
 >   - `DeregisterSubCard`: `sub_card_address`, `press_address`.
 >   - `RegisterAddressForward`: `old_address`, `new_address` in the holder payload the press co-signs.
 >   - `SetPolicyAddress`: `domain`, `path`, `policy_card_address`, `admin_card_address`, `sub_card_address`, `press_address`.
@@ -2181,7 +2183,7 @@ The following check is applied on every call to `RegisterCard`, `UpdateCardHead`
 >
 > **Status 2026-11-15: step 8 is implemented** in the logic contract (notary step 6.4a, approved by David at CP7 for the local devnode), together with the E-47 equality check below. It is deployed only to the local `nitro-devnode` in the integration stack. The Sepolia and mainnet logic contracts still have the gap until they are upgraded, which needs a separate CP7 approval (`plans/notary-questions-6.4a.md` W8).
 >
-> **Known gap, confirmed 2026-07-16 (spec-consistency Phase 3, Tier 3 item (a)) — pending resolution, not yet fixed.** The write-gate implementation (`contracts/logic-contract/src/write_gate.rs`) verifies the press's signature over the signed payload and checks only `op` and `sequence` from that payload against contract state — it does not cross-check any other signed field (`card_address`, CIDs, `policy_address`, the `updates` array in batch operations, `domain`/`path` in DNS operations) against the actual calldata parameters being written. A valid signature+payload pair does not currently bind the signer to specific written content. The DNS-admin `AdminAuthorizeSubCardPayload` check (§4.3) has the same shape of gap: it confirms `sub_card_address`/`sub_card_doc_cid` are *present* in the payload but not that they *equal* the calldata values, despite this section's error `E-47` being intended to enforce that equality. The intended fix is a real field-by-field equality check — confirming the press is authorized to write the specific card/policy/domain named in the calldata, not just that *some* valid signature with the right sequence number exists — to be designed and implemented as a follow-up, not folded silently into this consistency pass. See `plans/spec-consistency/inconsistencies/phase-3-consolidated-fixes.md` Tier 3 item (a). *Resolved 2026-11-15 in the logic contract (step 8, and E-47 now checks equality, `master_card_address` and `op = "admin_authorize_sub_card"`); deployed only to the local devnode so far.*
+> **Known gap, confirmed 2026-07-16 (spec-consistency Phase 3, Tier 3 item (a)) — pending resolution, not yet fixed.** The write-gate implementation (`contracts/logic-contract/src/write_gate.rs`) verifies the press's signature over the signed payload and checks only `op` and `sequence` from that payload against contract state — it does not cross-check any other signed field (`card_address`, CIDs, `policy_address`, the `updates` array in batch operations, `domain`/`path` in DNS operations) against the actual calldata parameters being written. A valid signature+payload pair does not currently bind the signer to specific written content. The DNS-admin `AdminAuthorizeSubCardPayload` check (§4.3) has the same shape of gap: it confirms `sub_card_address`/`sub_card_doc_cid` are *present* in the payload but not that they *equal* the calldata values, despite this section's error `E-47` being intended to enforce that equality. The intended fix is a real field-by-field equality check — confirming the press is authorized to write the specific card/policy/domain named in the calldata, not just that *some* valid signature with the right sequence number exists — to be designed and implemented as a follow-up, not folded silently into this consistency pass. See `plans/spec-consistency/inconsistencies/phase-3-consolidated-fixes.md` Tier 3 item (a). *Resolved 2026-11-15 in the logic contract (step 8, and E-47 now checks equality, `primary_card_address` and `op = "admin_authorize_sub_card"`); deployed only to the local devnode so far.*
 
 ### 6.2 Governance Quorum Verification
 
@@ -2313,7 +2315,7 @@ CardHeadUpdated(
 
 SubCardRegistered(
     sub_card_address   bytes32,
-    master_address     bytes32,
+    primary_address     bytes32,
     sub_card_doc_cid   bytes,    — CID of the SubCardDocument on IPFS; off-chain indexers use
                                    this to read the app card address, app signature, and other
                                    sub-card metadata without a separate on-chain lookup
@@ -2322,7 +2324,7 @@ SubCardRegistered(
 
 SubCardDeregistered(
     sub_card_address   bytes32,
-    master_address     bytes32,
+    primary_address     bytes32,
     timestamp          uint64
 )
 
@@ -2493,7 +2495,7 @@ ProtocolVersionUpdated(
 | E-19 | `QUORUM_TOO_LOW` | `RotateGovernanceKeys` proposes `new_quorum <= len(new_keys)/2` |
 | E-20 | `KEYSET_TOO_SMALL` | `RotateGovernanceKeys` proposes fewer than 3 keys |
 | E-21 | `LOG_CID_TOO_LONG` | CID bytes exceed 64-byte maximum |
-| E-22 | `INVALID_MASTER_SIGNATURE` | **Press-side rejection** — press detected an invalid ML-DSA-44 signature before submitting `RegisterSubCard` (primary card holder signature only) or `DeregisterSubCard` (primary card holder signature, requesting app card signature, or sub-card's own signature — see §4.4, Decision (b)). Not an on-chain revert; the press refuses to submit. |
+| E-22 | `INVALID_PRIMARY_SIGNATURE` | **Press-side rejection** — press detected an invalid ML-DSA-44 signature before submitting `RegisterSubCard` (primary card holder signature only) or `DeregisterSubCard` (primary card holder signature, requesting app card signature, or sub-card's own signature — see §4.4, Decision (b)). Not an on-chain revert; the press refuses to submit. |
 | E-23 | `KEY_SCHEME_ALREADY_UPGRADED` | `RotateOnChainKeyScheme` called for a press already on ML-DSA-44 (`key_scheme == 1`) |
 | E-24 | `SCHEME_UPGRADE_NOT_AVAILABLE` | `RotateOnChainKeyScheme` called while contract is still in Phase 1 (`key_scheme_phase == 0`) |
 | E-25 | `ROTATION_PAYLOAD_EXPIRED` | `RotateOnChainKeyScheme` `deadline_block` has passed |
@@ -2516,7 +2518,7 @@ ProtocolVersionUpdated(
 | E-42 | `DOMAIN_PATH_ENTRY_NOT_FOUND` | `RemovePolicyAddress` called for a domain/path pair whose `PolicyAddresses` entry is already zero (not registered or already removed). |
 | E-43 | `INVALID_DNS_PARAMETER` | A parameter to a DNS write operation failed validation: domain string is empty or exceeds 255 bytes (`RegisterDomain`, `DeregisterDomain`); path contains `"`, `\` or a control character (`SetPolicyAddress`, non-clearing `GovernanceSetPolicyAddress`; added 2026-11-19, W6); `fraud_risk` value is > 2 or inconsistent with `suspension_expires_at` (`FlagDomainFraudRisk`). |
 | E-44 | `DOMAIN_PATH_SCOPE_VIOLATION` | **Press-side rejection only.** The domain admin sub-card's `dns_path_scope` regex (from its IPFS card document) does not match the `path` argument in the `SetPolicyAddress` submission. The press refuses to submit the on-chain transaction. This is not an on-chain revert code. |
-| E-45 | `SUB_CARD_NOT_DOMAIN_ADMIN_SUBCARD` | `sub_card_address` in `SetPolicyAddress` is non-zero but fails the on-chain binding check: either `SubCardRegistrations[sub_card_address]` does not exist, `active == false`, or `master_card_address != admin_card_address`. Sub-sub-cards (depth > 1 from the domain admin) also trigger this error since the one-hop check fails. |
+| E-45 | `SUB_CARD_NOT_DOMAIN_ADMIN_SUBCARD` | `sub_card_address` in `SetPolicyAddress` is non-zero but fails the on-chain binding check: either `SubCardRegistrations[sub_card_address]` does not exist, `active == false`, or `primary_card_address != admin_card_address`. Sub-sub-cards (depth > 1 from the domain admin) also trigger this error since the one-hop check fails. |
 | E-46 | `ADMIN_CARD_MISMATCH` | `admin_card_address` in `SetPolicyAddress` does not match `DomainRegistrations[domain].admin_card_address`. The caller supplied an admin card that is not the registered admin for this domain. |
 | E-47 | `INVALID_ADMIN_CARD_SIGNATURE` | `RegisterSubCard` failed the admin card secp256r1 check (§4.3 precondition 5). Covers: missing signature when primary card is a DNS admin card; payload field mismatch (`sub_card_address` or `sub_card_doc_cid` inconsistent with calldata); RIP-7212 signature verification failure; and spurious non-zero signature when primary card is not a DNS admin card. |
 | E-48 | `SUB_CARD_ADDRESS_RETIRED` | `RegisterSubCard` called for a `sub_card_address` that was previously registered and later deregistered (`SubCardRegistrations[sub_card_address].deregistered_at != 0`). Deregistered sub-card addresses can never be reused — `deregistered_at` is write-once-non-zero (§3.7), so a fresh registration attempt (which would write `deregistered_at = 0`) is rejected by the storage contract's invariant check before it can silently resurrect a retired entry. Added 2026-07-16, Phase 3 Tier 1 item 3 — this behavior was already implemented and intentional (audit-trail preserving); this error code was previously undocumented. |

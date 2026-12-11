@@ -149,21 +149,20 @@ Three rules:
 
 ## Visual direction
 
-### Palette
+### Palette, type and imagery
 
-Deep teal + warm sand, per [color_palette.md](./color_palette.md). Teal 800 `#085041` for card faces and chrome, Gray 50 `#F1EFE8` as the page background — warm white, not clinical white. Teal 600 `#0F6E56` for primary CTAs.
+The visual system is defined in the visual guide, [`design_briefs/visual_guide/guide.md`](../design_briefs/visual_guide/guide.md), with values in `visual_guide/tokens/`. In brief:
+- **Palette:** Park ranger: forest on oat, with sun yellow and a little rust.
+- **Type:** Overpass.
+- **Cards:** the community's own image or colour, with the text at the top over a fade.
+- **Landing page:** flat illustration, as stand-ins for a commissioned artist, with no faces.
+- **The card software:** printed-ephemera texture.
 
-The palette reads as library card and transit card: institutional trust without corporate coldness. It should not read as a startup or a crypto project.
+It should read as a library card or a park pass, never as a startup, a bank or a crypto project.
 
-**Contrast is a real risk.** Teal 100 on Teal 800 and any grey-on-warm-white pairing need checking against WCAG 2.1 AA before shipping — flagged for step 4.6.
+**Card mockups as the hero object.** The card is the one thing that should look designed: a rectangular object with rounded corners you'd keep in a wallet (guide §4). Its lineage is physical: library card, union card, guild card. Not hexagonal badges, not app icons.
 
-### Imagery
-
-**Photography of real gatherings**, following Relationality Lab. People in rooms together, not product screenshots, not abstract network diagrams, not stock photos of diverse hands on laptops. The strongest visual argument for community software is a picture of a community.
-
-**Card mockups as the hero object.** The card is the one thing that should look designed — a rectangular object with rounded corners you'd keep in a wallet, per [card_design_guide.md](./card_design_guide.md). Physical-card lineage: library card, union card, guild card. Not hexagonal badges, not app icons.
-
-**Diagrams only where they earn their place.** Showing the architecture has resonated in conversation, so one clear diagram of issuance-and-verification is worth building. One, not five.
+**Diagrams only where they earn their place.** One clear diagram of issuance and verification. One, not five.
 
 ### Structure
 
