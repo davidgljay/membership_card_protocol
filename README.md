@@ -46,11 +46,31 @@ When a user accepts a new card, their wallet initiates a backup process. The car
 
 If a user loses their device, they authenticate on a new device to retrieve and decrypt their backed-up keys, restoring full access to their cards. The backup scheme is designed so that the wallet service itself cannot read the keys it stores; only the user, with the right combination of credentials, can reconstruct them.
 
+### Logging In
+
+A website can let people log in with a card instead of a password. The site asks for a card issued under policies it names (for example, "any member card from this congregation or its chapters"). The site's login button sends the request through a small static **login router** to whichever wallet the user registered, so the site never needs to know which wallet that is. The wallet checks who is asking before it shows anything: the request must be signed by a **server card** belonging to a **login service card** that is certified for login and bound to the site's domain by that domain's DNS admin card. That binding is what stops a look-alike site from reusing a real site's login.
+
+The wallet shows the user which cards match, the user picks one and confirms with biometrics, and the wallet signs a response with that card. The site checks the response with the verifier — signature, chain, revocation, and that the card falls under an accepted policy — and logs the user in as that card. On the same device the response comes back as a form post tied to the browser's session cookie. When the login starts on another device by QR code, the response travels as a card message and the user types a short one-time code into the site, so a response can't be redeemed in someone else's browser. See [`specs/process_specs/card_login.md`](specs/process_specs/card_login.md).
+
 ### Messaging
 
 Each card has an associated messaging endpoint managed by the user's wallet service. This allows any party who holds a card to receive messages addressed to it without revealing a personal identifier like an email address. Messages are encrypted to the card's public key, so only the cardholder can read them.
 
 Cards can receive card offers, signed statements, update notifications, and general messages through this endpoint. This is also the channel through which presses notify cardholders when a registration or update is complete.
+
+### Notaries
+
+Sometimes a community wants an answer about its members without anyone, including the organizer, seeing what any one member said. A **notary** does that. It collects signed answers from cardholders, runs a program the community has chosen, publishes a signed result, and throws the answers away.
+
+Back to the running club:
+
+- **A club health check.** Before asking the city for a grant, the founder wants to show how connected the club is. She asks members how many other members they've run with this month. Members answer from their wallets, and the notary reports only a rounded total, and only if enough people took part. Nobody, the founder included, ever sees an individual answer. The founder can attach the signed result to her request, and anyone at the city can check it.
+- **A vote.** The club votes on moving Saturday runs to 8am. Members can change their vote until the vote closes, and only their latest vote counts. Each voter gets a receipt proving their ballot was counted. When the vote closes, the notary publishes the tally, and anyone can confirm it.
+- **An "anonymous member" card.** A member wants to post in a city-wide runners' forum as "a member of the Thursday club" without revealing who they are. They show their club card to a notary and get back a new card that says only that they're a club member. The new card can't be traced back to their club card. If they leave the club, the notary can quietly revoke the new card too, without revealing which member it belonged to.
+
+Why trust the notary? It runs inside a sealed hardware environment (AWS Nitro Enclaves) whose code anyone can check. Before your wallet sends anything, it checks exactly which program will run on your answer, who will get the result, and that the person running the notary can't read what you send. If any of that doesn't match what the community published, your wallet refuses to send.
+
+Notaries run as several copies on different machines, so a single crash doesn't lose anyone's vote. If they all fail at once, your wallet sends your answer again automatically. See [`specs/process_specs/notary_lifecycle.md`](specs/process_specs/notary_lifecycle.md).
 
 ---
 
@@ -126,6 +146,18 @@ When an end user sets up a card on their phone, their device will automatically 
 
 If a message comes in, the wallet service will make a POST request to the appropriate relay with a single-use UUID. The relay will look up the user's device info and notify them that a message has been received. To retrieve the message the end user will connect to the wallet service via OHTTP, download the message, and decrypt it locally.
 
+### Notary
+
+A notary is a service that computes results from members' signed answers without seeing them. A notary:
+
+1. Publishes a job (a survey, a vote, or a way to get a reduced card) along with proof of exactly which program it will run
+2. Accepts members' answers, which are encrypted so that only the sealed program can read them
+3. Runs the community's chosen program and applies the community's privacy rules, such as hiding results when too few people took part
+4. Publishes a signed result that anyone can check, and deletes the answers
+5. For reduced cards, issues the new card and can revoke it if the member's original card is revoked
+
+Anyone can run a notary. Because members' wallets check the sealed program before sending anything, communities don't have to trust the person running it, only that it stays online. The Protocol Governance Board keeps the list of approved notary programs and the versions of the sealed software that wallets will accept.
+
 ### Matrix Server
 
 Communities can host card-gated group chat rooms on a Matrix homeserver. A policy module governs who may join and post in a room using the same predicate system that governs card issuance, so access follows a community’s existing policies rather than a separate membership list. This gives cardholders a group messaging surface alongside the protocol’s direct card-to-card messaging, without requiring the homeserver operator to see which cards are talking to each other.
@@ -144,7 +176,7 @@ The full protocol specification covers:
 - Wallet service requirements and backup encryption scheme
 - Card update and revocation status codes (200-range endorsements, 800-range silent revocations, 900-range loud revocations)
 - Open offer format for distributing cards via QR code or link
-- Notary service patterns for anonymization
+- Notaries: attested computation over members' signed answers, votes, and reduced ("derived") cards. See [`specs/card_protocol_spec.md`](specs/card_protocol_spec.md) §9, [`specs/process_specs/notary_lifecycle.md`](specs/process_specs/notary_lifecycle.md), [`specs/process_specs/notary_replication_and_recovery.md`](specs/process_specs/notary_replication_and_recovery.md), [`specs/process_specs/derived_card_revocation_propagation.md`](specs/process_specs/derived_card_revocation_propagation.md), [`specs/object_specs/notary_runtime.md`](specs/object_specs/notary_runtime.md), and [`specs/object_specs/notary_host.md`](specs/object_specs/notary_host.md)
 
 See `/specs` for the current specification documents.
 

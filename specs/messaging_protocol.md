@@ -2,9 +2,13 @@
 
 **Version:** 0.1 (draft)  
 **Date:** 2026-05-28  
-**Status:** Draft
+**Status:** Draft  
+**Amended 2026-11-14 (notaries, 6.1):** §24: where the enclave gets the recipients' ML-KEM keys. David approved 2026-11-14 (`plans/notary-questions-phase-6.md`, Q4; the KEM key's home chosen in the 6.1 session).
 
-**Amended 2026-12-11:** optional `holder_details` envelope attachment (Common Envelope) and new `holder_details` message type (§23). See `holder_details.md`.
+**Amended 2026-11-11 (notaries):** new §24 `notary_output`. The sub-card capability string `"notary_input"` is defined; it authorizes signing a `NotaryInput` (`protocol-objects.md §23`), which is not a message envelope.  
+**Amended 2026-11-08 (card login):** §13 `auth_request` is now a reference to a signed `AuthenticationRequest`; §14 `auth_response` content revised; new §23 `auth_confirmation`; MSG-OQ-8 and MSG-OQ-9 resolved; Summary Table numbering corrected.
+
+**Amended 2026-12-11:** optional `holder_details` envelope attachment (Common Envelope) and new `holder_details` message type (§25). See `holder_details.md`.
 
 > **Terminology note.** This spec uses the canonical "card" terminology per the Naming Convention. The issuance service is the "press".
 
@@ -52,9 +56,9 @@ A card's **registry address** (its mutable pointer hash in the Arbitrum One card
 
 `protocol_version` is required on every message payload. Senders populate it by calling `getProtocolVersion()` on the logic contract (or using the last known value, which is stable between protocol upgrades). Verifiers reject envelopes whose `protocol_version` is missing or not in their known-versions list.
 
-`senders` lists the card hashes of the cards whose identity is being asserted by this message, parallel to the `signatures` array. A signer sub-card maps to exactly one sender master card. For most message types the sender list has one entry; co-signed messages may have several.
+`senders` lists the card hashes of the cards whose identity is being asserted by this message, parallel to the `signatures` array. A signer sub-card maps to exactly one sender primary card. For most message types the sender list has one entry; co-signed messages may have several.
 
-**Holder details.** `holder_details` is an optional, holder-signed attachment that sits outside `payload`. It carries the details (name, photo, unit number, etc.) the sender chose to share with this message's recipients (`protocol-objects.md §17`, `holder_details.md`). It is not part of the message ID, so it can be stripped without invalidating any signature. It names the `message_id` and is signed by the same sub-card key as the payload, so it cannot be altered or moved to another envelope. Senders MUST NOT attach it to `reaction`, `read_receipt`, `delete`, `error`, `api.*`, `mcp.*`, `card_update_notification` or `subcard_sibling_*` messages. They SHOULD attach it to the first message to a recipient set, to `introduction`, to `auth_response`, and after the holder's details change. A `ForwardPackage` never carries the original envelope's `holder_details`.
+**Holder details.** `holder_details` is an optional, holder-signed attachment that sits outside `payload`. It carries the details (name, photo, unit number, etc.) the sender chose to share with this message's recipients (`protocol-objects.md §36`, `holder_details.md`). It is not part of the message ID, so it can be stripped without invalidating any signature. It names the `message_id` and is signed by the same sub-card key as the payload, so it cannot be altered or moved to another envelope. Senders MUST NOT attach it to `reaction`, `read_receipt`, `delete`, `error`, `api.*`, `mcp.*`, `card_update_notification`, `auth_request`, `auth_confirmation`, `notary_output` or `subcard_sibling_*` messages. They SHOULD attach it to the first message to a recipient set, to `introduction`, to `auth_response`, and after the holder's details change. A `ForwardPackage` never carries the original envelope's `holder_details`.
 
 **The entire envelope is E2E encrypted before delivery.** The routing layer (wallet-service-to-wallet-service transport) sees only the recipient card hash from the outer routing header; it does not see `senders`, `type`, `content`, or any other envelope field. See `process_specs/message_routing.md` for the routing envelope format.
 
@@ -138,7 +142,7 @@ A signed revision to a prior message. Both sender and recipient maintain the ful
 
 **Edit log maintenance.** Both sender and recipient store the complete edit chain locally, keyed by the root message hash (the hash of the original `edit_of`-less payload). The root hash is stable across all edits and serves as the canonical conversation-thread anchor. Clients derive the root hash by following `edit_of` pointers until they reach a payload with no `edit_of` field.
 
-**Authorization.** An edit is valid only if its signers chain to the same master card(s) as the original message's signers. Editing from a different sub-card of the same master is permitted (Alice editing from her phone what she sent from her laptop). Edits from an unrelated card are invalid. For co-signed originals, an edit signed by the full original signer set is a full edit; an edit signed by a subset is a partial amendment and should be displayed differently.
+**Authorization.** An edit is valid only if its signers chain to the same primary card(s) as the original message's signers. Editing from a different sub-card of the same primary card is permitted (Alice editing from her phone what she sent from her laptop). Edits from an unrelated card are invalid. For co-signed originals, an edit signed by the full original signer set is a full edit; an edit signed by a subset is a partial amendment and should be displayed differently.
 
 **Recipient set.** Edits are encrypted and delivered to the same recipient set as the original. Delivery is best-effort — a recipient who received the original but not the edit will see the original only.
 
@@ -184,7 +188,7 @@ The holder sends back the countersigned, completed card document.
 }
 ```
 
-**Notes.** Sent from the holder back to the press (and optionally to an administrator). The press uses this to complete on-chain registration and issue the SCIP. The `senders` list contains the holder's existing master card pointer (not the new card's pointer, which doesn't exist yet on-chain). The `card_cid` in this message references the **completed, registered** `CardDocument` that the press posts to IPFS after registration — the first document that has `recipient_pubkey` present and is therefore content-encrypted under ADR-006 (`content_key = HKDF-SHA3-256(recipient_pubkey, info="card-content-v1")`). The `offer_cid` still references the unencrypted offer-phase document.
+**Notes.** Sent from the holder back to the press (and optionally to an administrator). The press uses this to complete on-chain registration and issue the SCIP. The `senders` list contains the holder's existing primary card pointer (not the new card's pointer, which doesn't exist yet on-chain). The `card_cid` in this message references the **completed, registered** `CardDocument` that the press posts to IPFS after registration — the first document that has `recipient_pubkey` present and is therefore content-encrypted under ADR-006 (`content_key = HKDF-SHA3-256(recipient_pubkey, info="card-content-v1")`). The `offer_cid` still references the unencrypted offer-phase document.
 
 ---
 
@@ -229,13 +233,13 @@ The press notifies a holder of a post-issuance update to one of their cards.
 
 ### 9. `subcard_sibling_added`
 
-The press notifies a subcard that a new sibling has been registered on the same master card.
+The press notifies a subcard that a new sibling has been registered on the same primary card.
 
 ```json
 {
   "type": "subcard_sibling_added",
   "content": {
-    "master_card":    "<mutable pointer of the master card>",
+    "master_card":    "<mutable pointer of the primary card>",
     "new_pubkey":     "<base64url — ML-DSA-44 public key of the newly-added subcard>",
     "log_entry_cid":  "<IPFS CID of the code-510 LogEntry that added it>",
     "timestamp":      "<ISO 8601 — when the addition was recorded>"
@@ -243,19 +247,19 @@ The press notifies a subcard that a new sibling has been registered on the same 
 }
 ```
 
-**Notes.** Sent by the press to all existing subcards listed in the master card's `active_subcards` immediately after a code-510 entry is accepted. Security purpose: alerts the holder's legitimate subcards (on their other devices) that a new sibling has been registered, enabling detection of unauthorized additions. The `senders` list contains the press card's pointer; `recipients` is the registry address of the receiving subcard.
+**Notes.** Sent by the press to all existing subcards listed in the primary card's `active_subcards` immediately after a code-510 entry is accepted. Security purpose: alerts the holder's legitimate subcards (on their other devices) that a new sibling has been registered, enabling detection of unauthorized additions. The `senders` list contains the press card's pointer; `recipients` is the registry address of the receiving subcard.
 
 ---
 
 ### 10. `subcard_sibling_removed`
 
-The press notifies a subcard that a sibling has been deregistered from the same master card.
+The press notifies a subcard that a sibling has been deregistered from the same primary card.
 
 ```json
 {
   "type": "subcard_sibling_removed",
   "content": {
-    "master_card":    "<mutable pointer of the master card>",
+    "master_card":    "<mutable pointer of the primary card>",
     "removed_pubkey": "<base64url — ML-DSA-44 public key of the deregistered subcard>",
     "log_entry_cid":  "<IPFS CID of the code-511 LogEntry that removed it>",
     "timestamp":      "<ISO 8601 — when the removal was recorded>"
@@ -269,13 +273,13 @@ The press notifies a subcard that a sibling has been deregistered from the same 
 
 ### 11. `subcard_sibling_rotated`
 
-The press notifies a subcard that a sibling's key has been rotated on the same master card.
+The press notifies a subcard that a sibling's key has been rotated on the same primary card.
 
 ```json
 {
   "type": "subcard_sibling_rotated",
   "content": {
-    "master_card":    "<mutable pointer of the master card>",
+    "master_card":    "<mutable pointer of the primary card>",
     "old_pubkey":     "<base64url — ML-DSA-44 public key that was rotated out>",
     "new_pubkey":     "<base64url — ML-DSA-44 public key that replaced it>",
     "log_entry_cid":  "<IPFS CID of the code-512 LogEntry that performed the rotation>",
@@ -290,49 +294,43 @@ The press notifies a subcard that a sibling's key has been rotated on the same m
 
 ### 13. `auth_request`
 
-A service requests authentication from a card holder — "Sign in with your card."
+A site pushes a login prompt to a card it already knows — "Log in to example.com?" — instead of sending the user through the login router. **Revised 2026-11-08:** the message carries only a reference; the signed `AuthenticationRequest` (`protocol-objects.md §8`) at `request_uri` is the single source of truth for every field.
 
 ```json
 {
   "type": "auth_request",
   "content": {
-    "requester_card": "<mutable pointer of the requesting service's card>",
-    "policy_cid":     "<IPFS CID of the required policy>",
-    "nonce":          "<32-byte random value, base64url — replay prevention>",
-    "purpose":        "<human-readable string — shown to user>",
-    "session_id":     "<opaque string>",
-    "callback":       "<https:<url>>",
-    "expires":        "<ISO 8601>"
+    "request_uri": "<https URL of an AuthenticationRequest>"
   }
 }
 ```
 
-**Notes.** The `senders` list contains the requesting service's card pointer. The `signatures` array contains the service's signature over the request — the keyring verifies this before showing anything to the user, defending against forged auth prompts. The `callback` field is an HTTPS URL; the auth response is POSTed there directly.
+**Notes.** Sent from the login service card (signed by a server card whose `capabilities` include `auth_request`) to the user's card. The wallet fetches `request_uri` and runs `process_specs/card_login.md` from Phase 3, exactly as if it had arrived through the router. The message envelope's own signature is not a substitute for `request_signature`; the wallet validates the fetched request in full. The request should use `response_mode: "mcard_message"`, since the wallet may not be on the device where the user's browser is.
 
-Also deliverable as a deep link: `mcard://auth?r=<base64(envelope)>` or QR code for desktop-to-mobile handoff.
+Also deliverable as a deep link or QR code: `mcard://auth?r=<percent-encoded request_uri>`. The link carries only the URL, never the request itself.
 
 ---
 
 ### 14. `auth_response`
 
-The holder responds to an `auth_request`.
+The user's wallet answers a login request (`process_specs/card_login.md` Phase 5). Used directly as the message on `response_mode: "mcard_message"`, and carried as the `auth_response` form field on `form_post` (`protocol-objects.md §9`).
 
 ```json
 {
   "type": "auth_response",
   "content": {
-    "statement": "<copied from AuthenticationRequest.payload.content — the text the user is signing>",
-    "context":   { "session_id": "<echoed from AuthenticationRequest.session_id — correlation>", "<other contextual fields>": "..." },
-    "nonce":     "<echoed from AuthenticationRequest.payload.nonce — replay prevention>"
+    "audience":     "<origin of AuthenticationRequest.response_uri>",
+    "nonce":        "<copied from AuthenticationRequest.nonce>",
+    "request_hash": "<base64url — keccak256 of the canonical AuthenticationRequest>",
+    "state":        "<copied from AuthenticationRequest.state>",
+    "statement":    "<copied verbatim from AuthenticationRequest.statement>"
   }
 }
 ```
 
-**Notes.** Signed by the holder's current device sub-card (not the master key). `senders` contains the holder's master card pointer (the stable account identifier the service binds the session to); `recipients` contains the requester's card pointer — both are at the envelope level and need not be repeated in `content`.
+**Notes.** `senders` contains the presented card — the card that satisfies the request's DCQL query and the identifier the site binds the account to. `recipients` contains the **login service card** (the server card's `holder_primary_card`), because messages route only to primary cards; the login service card's wallet service delivers a copy to each of its active sub-cards, which include the site's server cards. Signed by one of the presented card's device sub-cards (`capabilities` include `auth_response`); verifiers accept sub-card signatures only.
 
-`content` follows the canonical `auth_response` schema defined in `protocol-objects.md §9` and `card_protocol_spec.md §8`: `{ statement, context, nonce }`. `context` is an **object** (not a plain string) that carries `session_id` and any other correlation metadata — `session_id` lives here so that it is part of the signed payload and the requester can verify the response is bound to the session it initiated. `statement` and `nonce` are copied verbatim from the corresponding fields of the `AuthenticationRequest`.
-
-The service verifies: `content.nonce` matches the issued challenge, `content.context.session_id` matches the issued `session_id`, `timestamp` freshness, signature validity, sub-card to master link, master card chain walk, and policy predicate match — in that order.
+The site verifies with `card_verifier.md §6.3` (`verifyLoginResponse`): signature and sub-card link, chain and revocation, `type`, `state`, `nonce`, `statement`, `request_hash`, `audience`, `recipients`, `timestamp` freshness, then the DCQL match. Error codes: `process_specs/card_login.md §Error Codes`.
 
 ---
 
@@ -599,9 +597,55 @@ A structured error response to any message type that requires a reply.
 
 **Notes.** Used for `card_offer` rejections, `auth_request` failures, `api.invoke` errors that warrant a signed response, and similar. The `code` string space is per-domain (offer errors, auth errors, API errors); a registry of error codes is a follow-on artifact.
 
+**Login.** A user declining a `mcard_message` login sends `error` to the login service card with `code: "access_denied"` and an extra `state` field (the request's `state`); `in_reply_to` is omitted because the request was fetched, not messaged. A site rejecting a response does **not** send `error` to the wallet — the wallet learns of failure by timeout (`card_login.md` step 21). Login error codes: `process_specs/card_login.md §Error Codes`.
+
 ---
 
-### 23. `holder_details`
+### 23. `auth_confirmation`
+
+A site tells the wallet that a `mcard_message` login response was accepted, and hands over the one-time code that binds the login to the user's browser. Added 2026-11-08 (`process_specs/card_login.md` steps 24–26).
+
+```json
+{
+  "type": "auth_confirmation",
+  "in_reply_to": "<message ID of the auth_response>",
+  "content": {
+    "code":         "<8 characters, Crockford base32>",
+    "expires_at":   "<ISO 8601 — 5 minutes after issue>",
+    "request_hash": "<base64url — same value as in the auth_response>"
+  }
+}
+```
+
+**Notes.** Sent from the login service card (signed by a server card whose `capabilities` include `auth_confirmation`) to the presented card. The wallet accepts it only if the signing server card is the request's `requester_card`, `in_reply_to` is its own `auth_response`, and `request_hash` matches; otherwise it reports `LOGIN_CONFIRMATION_INVALID` and does not show the code. On a login reached on the same device, the wallet opens `response_uri?code=<code>`; on a QR-started login, it shows the code for the user to type into their browser. The code works only together with the `state` cookie in the browser that started the login.
+
+---
+
+### 24. `notary_output`
+
+A notary's private result, sent to each recipient listed in the notary policy's `output_recipients`. Added 2026-11-11 (`process_specs/notary_lifecycle.md` step 43).
+
+```json
+{
+  "type": "notary_output",
+  "content": {
+    "job_hash":       "<base64url>",
+    "notarization":   "<cid of the Notarization>",
+    "output":         { "<value matching the policy's output_schema>": "..." },
+    "output_hash":    "<base64url — equals notarization.output_hash>"
+  }
+}
+```
+
+**Notes.**
+- **Signing and encryption.** Signed by the notary card's enclave-held key (`K_id`), and encrypted inside the enclave to each recipient sub-card (§Sender-Side Fan-out in `message_routing.md`). The ML-KEM-768 key comes from the sub-card's verified `SubCardDocument.kem_pubkey` (`protocol-objects.md §16`); the recipient's primary card public key comes from the signed job's `output_recipient_keys`. The notary host only relays it.
+- **Recipient checks.** A recipient checks that `output_hash` matches the notarization, and verifies the notarization (`card_verifier.md §6.5`).
+
+**Capability string `"notary_input"`.** Not a message type. A sub-card whose `capabilities` include it may sign `NotaryInput` objects for notary jobs. Wallets add it to their own device sub-card (`wallet_sdk.md §7b.4`).
+
+---
+
+### 25. `holder_details`
 
 The holder shares or refreshes their holder details, with no other content.
 
@@ -620,7 +664,7 @@ The holder shares or refreshes their holder details, with no other content.
 
 ## Summary Table
 
-| # | Type | Sender | Recipient | Signed | Notes |
+| § | Type | Sender | Recipient | Signed | Notes |
 |---|---|---|---|---|---|
 | 1 | `text` | Any card | Any card(s) | Yes | Core human messaging primitive |
 | 2 | `reaction` | Any card | Message recipients | Yes | References target by payload hash |
@@ -630,23 +674,29 @@ The holder shares or refreshes their holder details, with no other content.
 | 6 | `card_offer_accepted` | Holder | Press (+ admin) | Yes | Triggers on-chain registration |
 | 7 | `card_offer_declined` | Holder | Press | Yes | Audit record of refusal |
 | 8 | `card_update_notification` | Press | Holder | Yes | Covers all 1xx–9xx update codes |
-| 9 | `auth_request` | Service card | User card | Yes | Challenge-response initiation |
-| 10 | `auth_response` | User card | Service | Yes | Signed by device sub-card |
-| 11 | `api.advertise` | API card | Any card(s) | Yes | Schema + auth policy |
-| 11 | `api.invoke` | Caller card | API card | Yes | Includes idempotency key |
-| 11 | `api.response` | API card | Caller card | Yes | Correlates via idempotency key |
-| 12 | `mcp.tool_call` | Agent card | Tool card | Yes | `delegated_by` human card |
-| 12 | `mcp.tool_result` | Tool card | Agent card | Yes | Correlates via call_id |
-| 12 | `mcp.prompt` | Any card | Model card | Yes | |
-| 12 | `mcp.resource` | Model card | Any card | Yes | Content pinned to IPFS |
-| 13 | `introduction` | Any card | Both parties | Yes | `vouch` flag |
-| 14 | `announcement` | Any card | Many cards | Yes | Broadcast |
-| 15 | `read_receipt` | Any card | Original sender | Yes | Opt-in only |
-| 16 | `delete` | Recipient card | Sender / all | Yes | Not honored if flagged |
-| 17 | `flag` | Any card | Press of flagged card | Yes | Entry to 6xx/9xx pipeline; not anonymous |
-| 18 | `error` | Any card | Request sender | Yes | Structured error response |
-| 23 | `holder_details` | Any card | Any card(s) | Yes | Carries only a `holder_details` attachment; never sent to the press |
+| 9 | `subcard_sibling_added` | Press | Holder's other sub-cards | Yes | |
+| 10 | `subcard_sibling_removed` | Press | Holder's remaining sub-cards | Yes | |
+| 11 | `subcard_sibling_rotated` | Press | Holder's remaining sub-cards | Yes | |
+| 13 | `auth_request` | Login service card (server card signs) | User card | Yes | Reference only: `{ request_uri }` |
+| 14 | `auth_response` | Presented card | Login service card | Yes | Signed by device sub-card |
+| 15 | `api.advertise` | API card | Any card(s) | Yes | Schema + auth policy |
+| 15 | `api.invoke` | Caller card | API card | Yes | Includes idempotency key |
+| 15 | `api.response` | API card | Caller card | Yes | Correlates via idempotency key |
+| 16 | `mcp.tool_call` | Agent card | Tool card | Yes | `delegated_by` human card |
+| 16 | `mcp.tool_result` | Tool card | Agent card | Yes | Correlates via call_id |
+| 16 | `mcp.prompt` | Any card | Model card | Yes | |
+| 16 | `mcp.resource` | Model card | Any card | Yes | Content pinned to IPFS |
+| 17 | `introduction` | Any card | Both parties | Yes | `vouch` flag |
+| 18 | `announcement` | Any card | Many cards | Yes | Broadcast |
+| 19 | `read_receipt` | Any card | Original sender | Yes | Opt-in only |
+| 20 | `delete` | Recipient card | Sender / all | Yes | Not honored if flagged |
+| 21 | `flag` | Any card | Press of flagged card | Yes | Entry to 6xx/9xx pipeline; not anonymous |
+| 22 | `error` | Any card | Request sender | Yes | Structured error response |
+| 23 | `auth_confirmation` | Login service card (server card signs) | Presented card | Yes | One-time code for browser binding |
+| 24 | `notary_output` | Notary card (enclave key signs) | Policy's output recipients | Yes | Private notary result; host relays ciphertext only |
+| 25 | `holder_details` | Any card | Any card(s) | Yes | Carries only a `holder_details` attachment; never sent to the press |
 
+Section 12 is unused; the number is retained so existing cross-references stay valid. The `§` column was previously a running count that did not match the section headings (corrected 2026-11-08).
 ---
 
 ## Open Questions
@@ -655,7 +705,7 @@ The holder shares or refreshes their holder details, with no other content.
 
 **MSG-OQ-1: Type field routing vs. encryption.** `type` is inside the payload, covered by the signature. This means a message server cannot route by type without decrypting the envelope. Should `type` (or a coarse routing category like `system | human | machine`) be in an unencrypted outer header, accepting that it leaks traffic metadata? Or should all routing be by recipient address only?
 
-**MSG-OQ-2: `senders` field necessity.** The `signatures` array already implies sender identity via the signing `public_key` (the signer's card hash is `keccak256(public_key)`). The proposed `senders` field (master card pointer) is a convenience, but it requires the sender to include their master card pointer in the plaintext payload — which may be more than they want to reveal. Should `senders` be omitted and clients infer master identity via the sub-card to master link, or is the explicit field worth the disclosure?
+**MSG-OQ-2: `senders` field necessity.** The `signatures` array already implies sender identity via the signing `public_key` (the signer's card hash is `keccak256(public_key)`). The proposed `senders` field (primary card pointer) is a convenience, but it requires the sender to include their primary card pointer in the plaintext payload — which may be more than they want to reveal. Should `senders` be omitted and clients infer primary card identity via the sub-card to primary card link, or is the explicit field worth the disclosure?
 
 **MSG-OQ-3: Message type versioning.** As new types are added, clients that don't recognize a type will fail silently or noisily. Should the envelope include a `min_version` field, a capability negotiation phase, or just rely on `type` namespacing (e.g., `text/v2`)?
 
@@ -675,9 +725,9 @@ The holder shares or refreshes their holder details, with no other content.
 
 ### Auth flow
 
-**MSG-OQ-8: OHTTP for `auth_request` callback.** The `callback` field is HTTPS. Should an OHTTP variant of the callback be included in the `auth_request` message type to give wallet services the option of IP privacy on the response leg?
+**MSG-OQ-8: ~~OHTTP for `auth_request` callback.~~ Resolved 2026-11-08.** Superseded: the HTTPS callback is gone. Same-device responses go through the browser (`form_post`); cross-device responses are card messages (`mcard_message`), which already have transport-privacy options (ADR-007). See `process_specs/card_login.md`.
 
-**MSG-OQ-9: Multi-predicate auth.** Can a single `auth_request` require the holder to present multiple cards simultaneously (e.g., "prove you hold both a student card AND a staff card")? If so, `policy_cid` becomes a list and the response needs to present multiple cards in one signed payload.
+**MSG-OQ-9: ~~Multi-predicate auth.~~ Resolved 2026-11-08.** Out of scope for v2: a request names exactly one DCQL credential. Multi-card statements are a P2 item in `card_protocol_spec.md §8`.
 
 ### API and MCP types
 
@@ -715,5 +765,5 @@ The holder shares or refreshes their holder details, with no other content.
 - `holder_details.md` — (draft) holder-supplied, strippable details attached alongside envelopes; adds an envelope `holder_details` sibling and a `holder_details` message type
 - `process_specs/card_offering_and_acceptance.md` — `card_offer` flow
 - `process_specs/card_updates.md` — `card_update_notification` source
-- `raw_notes/Card Auth.md` — `auth_request` / `auth_response` detailed flow
+- `process_specs/card_login.md` — card login: `auth_request`, `auth_response`, `auth_confirmation` (replaces `raw_notes/Card Auth.md`)
 - `raw_notes/Message composition and verification.md` — envelope design rationale, edit/retraction semantics

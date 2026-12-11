@@ -296,7 +296,7 @@ describe('dns_governance_verifier.md (live stack)', () => {
     // suite in this stack exercising DNS governance at all. ──────────────
     dnsGovVersion = await readGovVersion();
     {
-      const payload = buildGovernancePayload(['--op', 'set_dns_governance_policy_address', '--version', String(dnsGovVersion), '--address', dnsPolicyAddress]);
+      const payload = buildGovernancePayload(['--op', 'set_dns_governance_policy_address', '--version', String(dnsGovVersion), '--b64', `new_policy_address=${dnsPolicyAddress}`]);
       const sigHex = signPayload(devGovernanceKeypair.private_key, payload);
       await submitDnsGovTx('setDnsGovernancePolicyAddress', [dnsPolicyAddress, utf8BytesArg(payload), [hexToBytesArg(sigHex)]]);
     }
@@ -337,9 +337,9 @@ describe('dns_governance_verifier.md (live stack)', () => {
     const payload = buildGovernancePayload([
       '--op', 'register_domain',
       '--version', String(dnsGovVersion),
-      '--policy', domain, // build_governance_payload.rs maps --policy -> domain for this op
-      '--press', adminCardAddress, // --press -> admin_card_address
-      '--press-pubkey', '0x' + Buffer.from(adminSecpPubkeyXY).toString('hex'), // --press-pubkey -> admin_secp256r1_key
+      '--str', `domain=${domain}`,
+      '--b64', `admin_card_address=${adminCardAddress}`,
+      '--b64', `admin_secp256r1_key=0x${Buffer.from(adminSecpPubkeyXY).toString('hex')}`,
     ]);
     const sigHex = signPayload(devGovernanceKeypair.private_key, payload);
 
@@ -397,10 +397,19 @@ describe('dns_governance_verifier.md (live stack)', () => {
       args: [dnsPolicyAddress, pressAddress],
     })) as { next_sequence: bigint };
 
+    // SetPolicyAddressPayload (registry_contract.md §4.19): every written
+    // value is signed, and write-gate step 8 (E-49) checks each against the
+    // calldata. bytes32 values are unpadded base64url.
+    const zero32 = ('0x' + '00'.repeat(32)) as Hex;
+    const b64 = (h: string) => Buffer.from(h.replace(/^0x/, ''), 'hex').toString('base64url');
     const pressPayload = {
       op: 'set_policy_address',
       domain,
       path,
+      policy_card_address: b64(policyCardAddress),
+      admin_card_address: b64(adminCardAddress),
+      sub_card_address: b64(zero32),
+      press_address: b64(pressAddress),
       sequence: Number(nextSequence),
       timestamp: new Date().toISOString(),
     };
@@ -408,7 +417,6 @@ describe('dns_governance_verifier.md (live stack)', () => {
     const msgHash = keccak_256(payloadBytes);
     const pressSignature = secp256r1SignRaw(pressSecp256r1PrivateKey, msgHash);
 
-    const zero32 = ('0x' + '00'.repeat(32)) as Hex;
     const setPolicyHash = await gasWalletClient.writeContract({
       address: logicAddress,
       abi: LOGIC_ABI,
@@ -476,7 +484,7 @@ describe('dns_governance_verifier.md (live stack)', () => {
     const payload = buildGovernancePayload([
       '--op', 'deregister_domain',
       '--version', String(dnsGovVersion),
-      '--policy', domain,
+      '--str', `domain=${domain}`,
     ]);
     const sigHex = signPayload(devGovernanceKeypair.private_key, payload);
 

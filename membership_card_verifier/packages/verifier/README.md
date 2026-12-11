@@ -37,8 +37,8 @@ The Card Protocol uses a chain-of-trust model. Every card that can sign a messag
 When a message arrives signed by a sub-card, the verifier:
 
 1. Checks the cryptographic signature against the envelope payload.
-2. Decrypts the sub-card's IPFS document and confirms it is properly bound to the holder's primary (master) card.
-3. Walks the chain of ancestor public keys from the master card up to a trusted root.
+2. Decrypts the sub-card's IPFS document and confirms it is properly bound to the holder's primary card.
+3. Walks the chain of ancestor public keys from the primary card up to a trusted root.
 4. Reads the on-chain revocation log for every card in the chain.
 5. Fetches the policy snapshot the card was issued under and confirms the card's fields comply with it.
 
@@ -191,6 +191,10 @@ const verifier = new CardVerifier({
   rpc,
   ipfs,
 
+  // Required when verifying sub-card signatures (card_verifier.md §5)
+  appCertificationRoot: "…",            // App-certification root address (bytes32 hex)
+  loginServiceCertificationRoot: "…",   // Login service branch node under that root
+
   // Optional — defaults shown
   trustedRoots: [],                      // Supplement the on-chain PolicyAuthorizerKeys table
   revocationFreshnessWindowSeconds: 300, // Flag revocation data older than this as stale
@@ -203,6 +207,8 @@ const verifier = new CardVerifier({
   conditions: undefined,                 // Policy matching conditions for policy_match field
 });
 ```
+
+A verifier that meets a sub-card signature without `appCertificationRoot` or `loginServiceCertificationRoot` rejects it (`APP_CERTIFICATION_ROOT_NOT_CONFIGURED`, `LOGIN_SERVICE_CERTIFICATION_ROOT_NOT_CONFIGURED`) rather than skipping the check. The login root lets Stage 2 recognize login service cards: one may certify only its own server cards (`LOGIN_SERVICE_SCOPE`), and only server cards may carry attestation level `S1`.
 
 `trustedRoots` is useful when you have a local copy of known governance roots and want to skip the on-chain lookup for them — for example when building a CLI that operates against a known deployment. It supplements the on-chain table; it does not replace it.
 
@@ -255,7 +261,7 @@ for (const sig of result.signatures) {
 }
 ```
 
-This is useful for building policy-enforcement logic, auditing, or displaying card details to the user. The chain is ordered from the signer's master card outward toward the trusted root. If the walk fails partway through, `chain` contains a partial list up to the point of failure.
+This is useful for building policy-enforcement logic, auditing, or displaying card details to the user. The chain is ordered from the signer's primary card outward toward the trusted root. If the walk fails partway through, `chain` contains a partial list up to the point of failure.
 
 ---
 
@@ -271,7 +277,7 @@ interface SignatureVerificationResult {
   signature_valid: boolean | null;               // null if Stage 1 was skipped (verifyCard)
 
   // Stage 2
-  scope_clean: boolean | "skipped";              // sub-card properly bound to master card
+  scope_clean: boolean | "skipped";              // sub-card properly bound to primary card
 
   // Stage 3
   chain_reaches_trusted_root: boolean | "skipped";
@@ -325,7 +331,7 @@ interface ChainLink {
 }
 ```
 
-The array is ordered from the signer's master card outward toward the trusted root. If `returnChain: false` (default), the `chain` field is absent from the result. If the chain walk fails partway through, `chain` contains a partial list up to the point of failure.
+The array is ordered from the signer's primary card outward toward the trusted root. If `returnChain: false` (default), the `chain` field is absent from the result. If the chain walk fails partway through, `chain` contains a partial list up to the point of failure.
 
 ### Policy matching (`policy_match`)
 
@@ -356,11 +362,11 @@ Stage 1 — Signature Validity
   Verify the ML-DSA-44 signature.
   → signature_valid: true | false
 
-Stage 2 — Sub-Card to Master Link
+Stage 2 — Sub-Card to Primary Card Link
   Derive the signer's on-chain address (keccak256 of public key).
   Fetch and decrypt the sub-card document from IPFS.
   Confirm the holder_primary_card and app_card binding checks pass.
-  Fetch and decrypt the master card document.
+  Fetch and decrypt the primary card document.
   Confirm on-chain sub-card registration is active.
   Verify the holder's and app's signatures on the sub-card document.
   → scope_clean: true | false
@@ -369,7 +375,7 @@ Stage 2 — Sub-Card to Master Link
   causes scope_clean: false and skips Stage 3–5.
 
 Stage 3 — Chain Walk
-  Starting from the master card's ancestry_pubkeys, walk each ancestor.
+  Starting from the primary card's ancestry_pubkeys, walk each ancestor.
   At each hop: confirm keccak256(pubkey) matches the expected address,
   decrypt the ancestor's card from IPFS, check isPolicyAuthorizer.
   Stop when a trusted root is found or ancestry_pubkeys is exhausted.
@@ -395,6 +401,29 @@ Stage 6 — EAS Annotations (opt-in)
   Walk each annotator's chain to check if it reaches a trusted root.
   → annotations
 ```
+
+---
+
+## Card login
+
+The verifier has two entry points for card login ([`process_specs/card_login.md`](../../../specs/process_specs/card_login.md)). Both need an `RpcProvider` with `getDomainRegistration` (the `EthersRpcProvider` in `@membership-card-protocol/verifier-rpc-provider` has it).
+
+```typescript
+// Wallet side: who is asking? (card_verifier.md §6.4)
+const server = await verifier.verifyServerCard(request.requester_pubkey, { origin: "https://forum.example.org" });
+if (!server.valid) throw new Error(server.code);   // e.g. LOGIN_ORIGIN_NOT_BOUND, LOGIN_SERVICE_REVOKED
+server.warnings;                                    // e.g. ["LOGIN_WARN_DOMAIN_MONITORED"]
+
+// Site side: check the wallet's answer (card_verifier.md §6.3)
+const login = await verifier.verifyLoginResponse({ response, request, expectedOrigin: "https://forum.example.org" });
+if (login.valid) login.presented_card;              // the card the user logged in as
+```
+
+`verifyServerCard` checks that the requester is a server card (`S1`, `auth_request` capability) under a certified, unrevoked login service card, and that the service card's domain binding is signed by the domain's current admin card and covers the origin. `verifyLoginResponse` checks state, nonce, statement, request hash, audience, recipients, freshness, the envelope signature and chain, and the DCQL policy match. Each failure returns a `code` from the error table in `card_login.md`.
+
+The lower-level helpers are exported too: `requestHash`, `signingBytes`, `domainCovers`, `checkDomainBinding`, `matchMcardQuery`, `effectivePreferredServices`, `readCardFields`, and `decryptCardHead`, plus the login object types (`AuthenticationRequest`, `DomainBindingAttestation`, …). `specs/login-conformance.json` holds shared test vectors.
+
+**Limits today:** a DCQL `predicate` never matches (`PREDICATE_NOT_SUPPORTED`); `include_children` walks a policy's issuance chain only where policies are cards (see the login integration report).
 
 ---
 

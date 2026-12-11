@@ -15,6 +15,14 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js",
       "require": "./dist/index.js"
+    },
+    "./notary": {
+      "types": "./dist/notary/index.d.ts",
+      "import": "./dist/notary/index.js"
+    },
+    "./notary-types": {
+      "types": "./dist/notary/notary-types.d.ts",
+      "import": "./dist/notary/notary-types.js"
     }
   },
   "files": [
@@ -43,6 +51,10 @@
     "@noble/post-quantum": "^0.5.4"
   },
   "devDependencies": {
+    "@hpke/chacha20poly1305": "^1.8.1",
+    "@hpke/core": "^1.10.1",
+    "@hpke/hybridkem-x-wing": "0.7.1",
+    "@membership-card-protocol/notary-attestation": "file:../../../notary/attestation-ts",
     "@membership-card-protocol/sdk-providers-rn": "file:../../../sdk-providers-rn/packages/sdk-providers-rn",
     "@membership-card-protocol/sdk-providers-web": "file:../../../sdk-providers-web/packages/sdk-providers-web",
     "@types/node": "^22.0.0",
@@ -54,5 +66,26 @@
     "prettier": "^3.3.0",
     "typescript": "^5.8.3",
     "vitest": "^3.2.4"
-  }
+  },
+  "peerDependencies": {
+    "@membership-card-protocol/notary-attestation": "^0.0.1",
+    "@hpke/core": "^1.10.1",
+    "@hpke/chacha20poly1305": "^1.8.1",
+    "@hpke/hybridkem-x-wing": "0.7.1"
+  },
+  "peerDependenciesMeta": {
+    "@membership-card-protocol/notary-attestation": {
+      "optional": true
+    },
+    "@hpke/core": {
+      "optional": true
+    },
+    "@hpke/chacha20poly1305": {
+      "optional": true
+    },
+    "@hpke/hybridkem-x-wing": {
+      "optional": true
+    }
+  },
+  "//peer": "Optional peers, needed only by the ./notary subpath (notarized jobs); the core entry point imports none of them. Local builds and tests get them from devDependencies."
 }

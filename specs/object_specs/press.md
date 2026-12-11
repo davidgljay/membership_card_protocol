@@ -4,6 +4,8 @@
 **Date:** 2026-06-25
 **Status:** Draft
 
+**Amended 2026-11-11 (notaries, cross-reference only):** Notaries (ADR-013) share object definitions with the press but are not presses, and this spec's behaviour is unchanged. Under governance-registered derived-card template policies, a **notary card** acts as `press_card` for the cards it issues and is authorized through `PressAuthorizations` like a press. See `object_specs/notary_host.md` and `process_specs/derived_card_revocation_propagation.md`. **Terminology:** "Nitro" in this spec means the unjs server framework (nitropack), not AWS Nitro Enclaves (`ARCHITECTURE.md`, terminology note).
+
 **Amended 2026-10-23:** §5.5 `appendIssuanceRecord` delivers each `PressIssuanceRecord` to the issuer card and the policy card as well as to auditors, and the record gains `issuer_card`, `policy_id`, and `offer_id`; §5.1 `issueScip` no longer sends an administrator courtesy copy.
 
 **Amended 2026-08-11:** §5.3 `processUpdateIntent` gains step 2b and §7 gains `P-25` — the immutable-fields check `process_specs/card_updates.md` step 7 already required (`policy_id`, `issuer_card`, `press_card`, `recipient_pubkey`, `issued_at`, `issuer_signature`, `holder_signature`, `press_signature`, `ancestry_pubkeys`, `past_keys`, `protocol_version`, plus conditionally-immutable `active_subcards`/`successor`/`supersedes`/`supersession_note`) was never actually specified at the implementation level here, and correspondingly never implemented in `press/src/handlers/update.ts` — found live via a real `dev-tests` run finally reaching this code path cleanly for the first time. Implemented in `handleUpdate`, checked immediately after the staleness check, before any registry/IPFS lookup.
@@ -24,7 +26,7 @@
 
 **Amended 2026-07-16 (spec-consistency Phase 3, Tier 1 items 16–17):** §2 and §3.2 document two already-implemented, previously-undocumented items: the gas-paying wallet key (`PRESS_GAS_WALLET_PRIVATE_KEY`) is a deliberate, separate key from the on-chain-authorization secp256r1 key, isolating a gas-wallet compromise from write-authorization compromise; `PRESS_OHTTP_PRIVATE_KEY` (the X25519 HPKE key backing the already-documented OHTTP gateway endpoints) is added to the §3.2 config table. See `plans/spec-consistency/inconsistencies/phase-3-consolidated-fixes.md`.
 
-**Amended 2026-07-16 (spec-consistency Phase 2, Step C):** §4 gains `GET /ohttp/key-config` and `POST /ohttp/gateway` (Fix #7). §7's error table now aliases `P-05` to `E-14` (Fix #13). §5.4 `processSubCardDeregistration` now accepts a signature from any of three independent signers — sub-card key, requesting app card key, or master card holder key — for both suspected-compromise (810) and benign (811) deregistration, with the master-key path retained as a recovery fallback (Decision (b), resolved). See `plans/spec-consistency/inconsistencies/phase-2-consolidated-fixes.md`.
+**Amended 2026-07-16 (spec-consistency Phase 2, Step C):** §4 gains `GET /ohttp/key-config` and `POST /ohttp/gateway` (Fix #7). §7's error table now aliases `P-05` to `E-14` (Fix #13). §5.4 `processSubCardDeregistration` now accepts a signature from any of three independent signers — sub-card key, requesting app card key, or primary card holder key — for both suspected-compromise (810) and benign (811) deregistration, with the primary-card-key path retained as a recovery fallback (Decision (b), resolved). See `plans/spec-consistency/inconsistencies/phase-2-consolidated-fixes.md`.
 
 **Changes from v0.2:**
 - §3 rewritten: Docker/SQLite container model replaced by Nitro serverless architecture with external persistent storage.
@@ -38,6 +40,8 @@
 - `P-10` error description updated.
 - §9 open questions updated.
 
+
+**Changelog (2026-11-08, card login):** §5.3 `processUpdateIntent` handles code 520 (`domain_binding`) and validates `preferred_services`; §5.4 `processSubCardRegistration` enforces the login service scope rule and accepts `attestation_level: "S1"` only on server cards; `verifyAppCertificationChain` returns the app card's branch; new error codes `P-26`–`P-29`. See `process_specs/card_login.md`.
 ---
 
 ## Table of Contents
@@ -253,7 +257,7 @@ The press exposes an HTTP API for inbound requests from issuers, holders, and ad
 | `POST` | `/issue/finalize` | Submit a countersigned offer (holder's `holder_signature`) to complete targeted issuance |
 | `POST` | `/open-offer/claim` | Submit an `OpenOfferClaimSubmission` to claim a card under an open offer |
 | `POST` | `/update` | Submit a signed `UpdateIntentPayload` to update or revoke a card |
-| `POST` | `/sub-card/register` | Submit a signed `SubCardDocument` for press registration on-chain. Body: `{ subCardDoc, holderSignature, adminSecpPayload?, adminSecpSignature? }` — the latter two fields carry the DNS admin card holder's `AdminAuthorizeSubCardPayload` and secp256r1 signature (`registry_contract.md §4.3`), required only when the master card is a DNS admin card (Fix #2). |
+| `POST` | `/sub-card/register` | Submit a signed `SubCardDocument` for press registration on-chain. Body: `{ subCardDoc, holderSignature, adminSecpPayload?, adminSecpSignature? }` — the latter two fields carry the DNS admin card holder's `AdminAuthorizeSubCardPayload` and secp256r1 signature (`registry_contract.md §4.3`), required only when the primary card is a DNS admin card (Fix #2). |
 | `POST` | `/sub-card/deregister` | Submit a signed deregistration request for a sub-card |
 | `GET`  | `/press` | Returns press metadata: `press_card_cid`, `policy_cids`, `log_heads`, `address` |
 | `GET`  | `/health` | Liveness check. Returns `200 OK` with `{ "status": "ok" }` if the press is operational |
@@ -331,6 +335,7 @@ These functions implement the targeted card issuance flow (`card_offering_and_ac
 4. Confirm the press's own `press_card_cid` appears in `policy.approved_presses`.
 5. Call `evaluatePredicates(policy, requester_card_address, recipient_card_address)`.
 6. Call `checkRateLimits('register_card', requester_card_address, policy_address)`.
+7. If the card being issued is itself a policy card carrying `preferred_services`, validate the field's shape as in §5.3 step 5a; reject with `P-29` if malformed. *(Added 2026-11-08.)*
 
 **Returns:** Validated policy snapshot and card verification results, or an error code.
 
@@ -369,7 +374,7 @@ These functions implement the targeted card issuance flow (`card_offering_and_ac
 3. Add `recipient_pubkey` from the countersigned offer.
 4. Add `holder_signature` from the countersigned offer.
 5. Populate `ancestry_pubkeys`: resolve the issuer card chain and the press card chain from IPFS (using the verifier's IpfsProvider for consistency); collect ML-DSA-44 public keys in order from the immediate parent toward the root. Use the cached chain resolved during `evaluatePredicates`.
-6. If this card is the result of a master key rotation, include `past_keys` (supplied by the holder in the rotation request).
+6. If this card is the result of a primary card key rotation, include `past_keys` (supplied by the holder in the rotation request).
 7. Call `getProtocolVersion()` on the logic contract and add `protocol_version` (the returned version string) to the document, per `protocol-objects.md §1`'s signing sequence step 5. This must happen before the document is passed to `signCardDocument`, since `protocol_version` is covered by `press_signature`.
 
 **Returns:** Assembled `CardDocument`, including `protocol_version`, ready for signing (all fields except `press_signature`).
@@ -514,7 +519,7 @@ These functions implement the targeted card issuance flow (`card_offering_and_ac
 **Steps:**
 
 1. Confirm gas balance (see `checkGasBalance`).
-2. Build and sign the `ClaimOpenOffer` press payload (same structure as `RegisterCardPayload` with `"op": "claim_open_offer"`, plus `offer_id`, `max_acceptances`, `expires_at`).
+2. Build and sign the `ClaimOpenOffer` press payload (same structure as `RegisterCardPayload` with `"op": "claim_open_offer"`, plus `offer_id`, `max_acceptances`, `expires_at`). Write `null` for an unconstrained limit, never the sentinel number, and refuse a limit above 2^53−1 (`registry_contract.md §4.5`, 6.4b W4, decided by David 2026-11-20).
 3. Call `ClaimOpenOffer(offer_id, max_acceptances, expires_at, card_address, card_cid, policy_address, payload_bytes, press_signature)` on the registry contract.
 4. If the transaction reverts with `E-12` (offer expired) or `E-13` (offer at capacity), surface that error to the caller. Do not retry.
 
@@ -529,6 +534,12 @@ These functions implement the targeted card issuance flow (`card_offering_and_ac
 **Called by:** `/update` handler
 **Purpose:** Process a signed `UpdateIntentPayload` — field updates (1xx–7xx codes) or revocations (8xx–9xx codes).
 
+**Request** *(2026-11-09)*: `{ update_intent, intent_signature: { public_key, signature }, target_card_pubkey? }` (`card_updates.md` step 5). The press accepts the spec's intent field names (`target_card`, `updater_card`) and its historical `target_card_address`/`updater_card_address`; the signature covers the intent exactly as sent. `target_card_pubkey` must hash to the target address (`P-13`); without it, a non-self update is rejected (`P-01`).
+
+**Event logs** *(2026-11-10)*: `getCardEventLog` scans use viem's public RPC for the configured chain unless `ARBITRUM_LOGS_RPC_URL` is set; deployments whose chain has no usable public RPC (a local devnode) must set it.
+
+**Log entries** *(2026-11-09)*: `appendLogEntry` writes the full `protocol-objects.md §3` LogEntry — `version` (head + 1), `history`, `card_state` — and encrypts it under the target card's content key, like genesis documents. Before this, entries were pinned unencrypted without `card_state`/`history`, so updated cards could not be verified.
+
 **Steps:**
 
 1. Verify `intentSignature` over canonical RFC 8785 JSON of `updateIntent` using the updater's ML-DSA-44 public key. To resolve the updater's public key: call `verifier.verifyCard(updateIntent.updater_card_address)` and extract the public key from the resolved card chain. Reject with `P-09` on signature failure.
@@ -536,8 +547,10 @@ These functions implement the targeted card issuance flow (`card_offering_and_ac
 2b. Confirm no `field_updates` entry targets a protocol-required immutable field (`process_specs/card_updates.md` step 7, `protocol-objects.md` §1/§1.1) outside its own dedicated update-code mechanism, if it has one (`active_subcards` via codes 510/511/512; `successor` via codes 100/101/102). Reject with `P-25`. Checked before any registry/IPFS lookup, since it needs nothing but the request body itself.
 3. Resolve the target card's policy from the on-chain `CardEntry` (via the press's RPC connection).
 4. **Codes 510/511/512 (`active_subcards` directory updates) are a hardcoded special case, evaluated before the generic `update_policy` step below and never subject to it:** reject with `P-23` unless `updater_card_address` equals `target_card_address` (only a card's own holder may touch its own `active_subcards`), and reject with `P-13` unless `keccak256(intentSignature.public_key)` equals `target_card_address` (the address-equality check above is meaningless without also confirming the signature was actually produced by that address's own key — implemented in `press/src/handlers/update.ts`). This is a hardcoded protocol invariant per `update_codes.md §5xx` and `process_specs/card_updates.md` — no policy's `update_policy` is consulted for these three codes, and `verifier.verifyCard` is not called for them.
+4a. **Code 520 (`domain_binding`, added 2026-11-08) is also a hardcoded special case** (`protocol-objects.md §1.1, §17`): reject with `P-23` unless `updater_card_address` equals `target_card_address`; reject with `P-28` unless all of: the target card's chain passes through `loginServiceCertificationRoot`; the card has no `domain_binding` yet; `field_updates` sets only `domain_binding`; the attestation's `login_service_card`/`login_service_card_pubkey` match the target card (binding check); `admin_card_pubkey` binds to `admin_card`; `admin_signature` verifies; `admin_card == DomainRegistrations[domain].admin_card_address` and the admin card is currently valid; and the domain is not suspended (`fraud_risk == 2` with an unexpired `suspension_expires_at`). Skip step 4b for code 520.
 4b. For all other codes: evaluate the relevant `update_policy` predicate for each field in `field_updates` (for 1xx–7xx codes). For revocation codes (8xx–9xx), evaluate `policy.revocation_permissions`. Use `verifier.verifyCard(updateIntent.updater_card_address)` for the chain data required by predicate evaluation.
 5. Confirm the updater card chain satisfies the predicate. Reject with `P-11` if not.
+5a. If the target is a policy card and `field_updates` sets `preferred_services`, validate its shape (`protocol-objects.md §2`): an array (possibly empty) of entries with an `https:` `origin` (scheme + host, default port, no path), a non-empty `name`, an optional `icon` CID and `description`; origins unique. Reject with `P-29` otherwise. The same check applies when a policy card is issued with the field (§5.1 `validateIssuanceRequest`).
 6. Multiple revocation entries on the same card are permitted; if present, the entry with the earliest `effective_date` governs (per `card_updates.md`). Field update codes (1xx–7xx) may be applied to a card that already has a revocation entry — revocation does not block further field updates.
 7. Call `checkRateLimits('update_card_head', updater_card_address, policy_address)` for 1xx codes.
 8. Call `appendLogEntry(target_card, updateIntent)` to build, sign, publish, and register the new `LogEntry`.
@@ -613,7 +626,7 @@ These functions implement the targeted card issuance flow (`card_offering_and_ac
 **Called by:** `/sub-card/register` handler
 **Purpose:** Verify a completed `SubCardDocument` and register the sub-card on-chain.
 
-**Precondition (Fix #2):** if the master card is a DNS admin card (see step 5a below), the request body MUST include `adminSecpPayload` (the DNS admin card holder's `AdminAuthorizeSubCardPayload`, canonical RFC 8785 JSON) and `adminSecpSignature` (the holder's secp256r1 signature over `keccak256(adminSecpPayload)`), per `registry_contract.md §4.3`. The press has no channel to obtain this signature other than the inbound `/sub-card/register` request — the DNS admin holder provides it at the same time as their own countersignature over the sub-card document. When the master card is not a DNS admin card, these fields are omitted (or empty) and the press passes explicit zero-value/empty arguments on-chain.
+**Precondition (Fix #2):** if the primary card is a DNS admin card (see step 5a below), the request body MUST include `adminSecpPayload` (the DNS admin card holder's `AdminAuthorizeSubCardPayload`, canonical RFC 8785 JSON) and `adminSecpSignature` (the holder's secp256r1 signature over `keccak256(adminSecpPayload)`), per `registry_contract.md §4.3`. The press has no channel to obtain this signature other than the inbound `/sub-card/register` request — the DNS admin holder provides it at the same time as their own countersignature over the sub-card document. When the primary card is not a DNS admin card, these fields are omitted (or empty) and the press passes explicit zero-value/empty arguments on-chain.
 
 **Steps:**
 
@@ -621,9 +634,10 @@ These functions implement the targeted card issuance flow (`card_offering_and_ac
 2. Confirm `keccak256(subCardDoc.holder_primary_card_pubkey)` equals the `holder_primary_card` pointer address. Reject with `P-13` on mismatch.
 3. Confirm `keccak256(subCardDoc.app_card_pubkey)` equals the `app_card` pointer address. Reject with `P-13` on mismatch.
 4. Verify `holderSignature` over canonical RFC 8785 JSON of the document including `app_signature`, excluding `holder_signature`, using `subCardDoc.holder_primary_card_pubkey`. Reject with `P-14` on failure.
-5. Call `verifyAppCertificationChain(subCardDoc.app_card_address)`.
-5a. **DNS admin card check (Fix #2).** Read `DnsAdminCardKeys[master_card_address]` via the press's registry contract RPC connection (`GetDnsAdminCardKey(master_card_address)`, `registry_contract.md §5`). If non-zero (the master card is a DNS admin card), confirm the request supplied `adminSecpPayload`/`adminSecpSignature`, that `adminSecpPayload` encodes `sub_card_address`/`sub_card_doc_cid` matching this registration, and pass both through unmodified to `registerSubCardOnChain` for on-chain RIP-7212 verification — the press does not verify the secp256r1 signature itself; the contract does. If the master card is not a DNS admin card, pass explicit zero-value/empty `admin_secp_payload`/`admin_secp_signature` to `registerSubCardOnChain`.
-6. Confirm `attestation_level` is `"T2"` unless the governing policy explicitly accepts `"T1"`. If `"T2"`, verify `attestation_proof` against `hash(recipient_pubkey)`.
+5. Call `verifyAppCertificationChain(subCardDoc.app_card_address)` → `{ certified, branch }`.
+5b. **Login service scope rule (added 2026-11-08).** If `branch == "login_service"`, reject with `P-26` unless `subCardDoc.app_card == subCardDoc.holder_primary_card` (`subcards.md §Server Cards`) — a login service card may only authorize its own server cards.
+5a. **DNS admin card check (Fix #2).** Read `DnsAdminCardKeys[master_card_address]` via the press's registry contract RPC connection (`GetDnsAdminCardKey(master_card_address)`, `registry_contract.md §5`). If non-zero (the primary card is a DNS admin card), confirm the request supplied `adminSecpPayload`/`adminSecpSignature`, that `adminSecpPayload` encodes `sub_card_address`/`sub_card_doc_cid` matching this registration, and pass both through unmodified to `registerSubCardOnChain` for on-chain RIP-7212 verification — the press does not verify the secp256r1 signature itself; the contract does. If the primary card is not a DNS admin card, pass explicit zero-value/empty `admin_secp_payload`/`admin_secp_signature` to `registerSubCardOnChain`.
+6. Confirm `attestation_level` is `"T2"` unless the governing policy explicitly accepts `"T1"`, or is `"S1"` on a server card (`branch == "login_service"` and step 5b passed). If `"T2"`, verify `attestation_proof` against `hash(recipient_pubkey)`. Reject `"S1"` on any other sub-card with `P-27`.
 7. Call `checkRateLimits('register_sub_card', holder_card_address, policy_address)`.
 8. Call `checkRateLimits('register_sub_card_app', app_card_address, policy_address)`.
 9. Post the completed `SubCardDocument` to IPFS via `pinToIPFS` → `sub_card_doc_cid`.
@@ -632,11 +646,11 @@ These functions implement the targeted card issuance flow (`card_offering_and_ac
 
 **Returns:** `{ sub_card_doc_cid, tx_hash }` on success.
 
-**Note — `active_subcards` is a separate update.** `RegisterSubCard` above updates only the on-chain `SubCardEntry`. It does **not** touch the holder's `active_subcards` field on their master card (`protocol-objects.md §1.1`) — that requires a separate code-510 `UpdateIntentPayload` signed by the holder and submitted through the standard card-update flow (`process_specs/card_updates.md`), which may be handled by this press or any other press listed in the master card's `approved_presses`. A press processing that code-510 intent MUST verify it is signed by the master card's own holder key before posting, per `update_codes.md §5xx` — this authorization is hardcoded and not subject to the governing policy's `update_policy`. Implemented in `handleUpdate` (`press/src/handlers/update.ts`) — see §5.3 step 4 above and error codes `P-23`/`P-13`.
+**Note — `active_subcards` is a separate update.** `RegisterSubCard` above updates only the on-chain `SubCardEntry`. It does **not** touch the holder's `active_subcards` field on their primary card (`protocol-objects.md §1.1`) — that requires a separate code-510 `UpdateIntentPayload` signed by the holder and submitted through the standard card-update flow (`process_specs/card_updates.md`), which may be handled by this press or any other press listed in the primary card's `approved_presses`. A press processing that code-510 intent MUST verify it is signed by the primary card's own holder key before posting, per `update_codes.md §5xx` — this authorization is hardcoded and not subject to the governing policy's `update_policy`. Implemented in `handleUpdate` (`press/src/handlers/update.ts`) — see §5.3 step 4 above and error codes `P-23`/`P-13`.
 
-**Notification: Sibling subcard alert.** When the press accepts and appends a code-510 `LogEntry` (subcard addition) to the master card's log, the press reads the now-updated `active_subcards` array and sends a `subcard_sibling_added` message (per `messaging_protocol.md §9`) to each existing subcard listed in that array (not including the newly-added one). This notifies the holder's legitimate subcards on their other devices that a new sibling has been registered, enabling detection of unauthorized additions. The message includes the new subcard's public key and the CID of the code-510 entry. Similarly, when a code-511 entry (removal) is accepted, the press sends `subcard_sibling_removed` to all remaining subcards; when a code-512 entry (rotation) is accepted, it sends `subcard_sibling_rotated` to all remaining subcards.
+**Notification: Sibling subcard alert.** When the press accepts and appends a code-510 `LogEntry` (subcard addition) to the primary card's log, the press reads the now-updated `active_subcards` array and sends a `subcard_sibling_added` message (per `messaging_protocol.md §9`) to each existing subcard listed in that array (not including the newly-added one). This notifies the holder's legitimate subcards on their other devices that a new sibling has been registered, enabling detection of unauthorized additions. The message includes the new subcard's public key and the CID of the code-510 entry. Similarly, when a code-511 entry (removal) is accepted, the press sends `subcard_sibling_removed` to all remaining subcards; when a code-512 entry (rotation) is accepted, it sends `subcard_sibling_rotated` to all remaining subcards.
 
-Implemented in `press/src/functions/notifications.ts` (`diffActiveSubcards` identifies what changed and who the recipients are by diffing the pre-update `active_subcards` — read by decrypting the master card's *previous* IPFS content under ADR-006's public-key-derived content key, which the press can always do since it already confirmed `intent_signature.public_key` is the target card's own key — against the post-update array supplied in `field_updates`; `notifySubcardSiblings` then dispatches) and wired into `handleUpdate` after the log entry is successfully appended. **Delivery is currently best-effort plaintext JSON POSTed to a per-recipient-address endpoint stub**, mirroring the existing Phase 3 auditor-notification precedent in `appendIssuanceRecord` (`press/src/functions/log.ts`) — not full ADR-007 E2E encryption to each subcard's ML-KEM-768 public key, because no field anywhere in this protocol yet records a subcard's ML-KEM public key for the press to resolve (see `plans/milestones/subcard-registry-final-summary.md` "Next Steps"). A notification failure never blocks or fails the underlying `active_subcards` update.
+Implemented in `press/src/functions/notifications.ts` (`diffActiveSubcards` identifies what changed and who the recipients are by diffing the pre-update `active_subcards` — read by decrypting the primary card's *previous* IPFS content under ADR-006's public-key-derived content key, which the press can always do since it already confirmed `intent_signature.public_key` is the target card's own key — against the post-update array supplied in `field_updates`; `notifySubcardSiblings` then dispatches) and wired into `handleUpdate` after the log entry is successfully appended. **Delivery is currently best-effort plaintext JSON POSTed to a per-recipient-address endpoint stub**, mirroring the existing Phase 3 auditor-notification precedent in `appendIssuanceRecord` (`press/src/functions/log.ts`) — not full ADR-007 E2E encryption to each subcard's ML-KEM-768 public key, because no field anywhere in this protocol yet records a subcard's ML-KEM public key for the press to resolve (see `plans/milestones/subcard-registry-final-summary.md` "Next Steps"). A notification failure never blocks or fails the underlying `active_subcards` update.
 
 ---
 
@@ -651,8 +665,9 @@ Implemented in `press/src/functions/notifications.ts` (`diffActiveSubcards` iden
 2. Confirm `result.chain_reaches_trusted_root === true` where the trusted root is the governance authority's app-certification policy root (registered in `PolicyAuthorizerKeys` on-chain and present in the press's `trustedRoots` configuration).
 3. Confirm the app card is not revoked (`result.is_currently_valid === true`).
 4. Reject with `P-15` if the chain does not reach the expected root or the app card is revoked.
+5. Report `branch: "login_service"` if `result.chain_card_addresses` includes the login service branch node (`loginServiceCertificationRoot` in the press's verifier configuration), else `branch: "wallet"`.
 
-**Returns:** `{ certified: true }` or an error.
+**Returns:** `{ certified: true, branch: "login_service" | "other" }` or an error.
 
 **Note:** The press configures the verifier with the app-certification policy root as a trusted root for this check. The verifier's `isPolicyAuthorizer` RPC call is authoritative; no additional chain-walking logic is required.
 
@@ -668,7 +683,7 @@ Implemented in `press/src/functions/notifications.ts` (`diffActiveSubcards` iden
 **Steps:**
 
 1. Confirm the requesting app's gas balance is sufficient. Reject with `P-16` if insufficient (do not sponsor; the press does not self-fund sub-card registration).
-2. Call `RegisterSubCard(sub_card_address, master_card_address, registration_log_head, sub_card_doc_cid, press_address, press_sig_payload, press_signature, admin_secp_payload, admin_secp_signature)` on the registry, per `registry_contract.md §4.3` — as of v0.7, no holder ML-DSA-44 signature is carried in calldata; `sub_card_doc_cid` (a content-addressed CID of the `SubCardDocument`, which contains `holder_signature`) already serves as a tamper-evident on-chain commitment to it. `admin_secp_payload`/`admin_secp_signature` are the values resolved by `processSubCardRegistration` step 5a: the DNS admin holder's `AdminAuthorizeSubCardPayload` + secp256r1 signature when the master card is a DNS admin card, or explicit zero-value/empty (`bytes[64](0)` / empty bytes) otherwise. On revert with `E-47` (`INVALID_ADMIN_CARD_SIGNATURE`), surface that error to the caller — do not retry.
+2. Call `RegisterSubCard(sub_card_address, master_card_address, registration_log_head, sub_card_doc_cid, press_address, press_sig_payload, press_signature, admin_secp_payload, admin_secp_signature)` on the registry, per `registry_contract.md §4.3` — as of v0.7, no holder ML-DSA-44 signature is carried in calldata; `sub_card_doc_cid` (a content-addressed CID of the `SubCardDocument`, which contains `holder_signature`) already serves as a tamper-evident on-chain commitment to it. `admin_secp_payload`/`admin_secp_signature` are the values resolved by `processSubCardRegistration` step 5a: the DNS admin holder's `AdminAuthorizeSubCardPayload` + secp256r1 signature when the primary card is a DNS admin card, or explicit zero-value/empty (`bytes[64](0)` / empty bytes) otherwise. On revert with `E-47` (`INVALID_ADMIN_CARD_SIGNATURE`), surface that error to the caller — do not retry.
 
 **Returns:** Transaction hash on success.
 
@@ -679,7 +694,7 @@ Implemented in `press/src/functions/notifications.ts` (`diffActiveSubcards` iden
 **Called by:** `/sub-card/deregister` handler
 **Purpose:** Verify the deregistration request's authorization and submit `DeregisterSubCard` on-chain.
 
-**Authorization (Decision (b), `plans/spec-consistency/inconsistencies/phase-2-consolidated-fixes.md`): three independent valid signer paths.** The press accepts `signature` (ML-DSA-44, over canonical RFC 8785 JSON of `sig_payload`) from **any one** of: (a) the master card's holder key, (b) the requesting app's own card key (`SubCardDocument.app_card_pubkey`), or (c) the sub-card's own key (`SubCardDocument.recipient_pubkey`). Any single valid signature from any one path is sufficient — this applies whether the deregistration is a suspected-compromise (810) or benign/cooperative (811) removal (`subcard_creation_policy.md`/`wallet_sdk.md §6.4`). **The master-key path remains available as a recovery fallback** — e.g. if the app is uninstalled or unreachable and the holder needs to force-deregister a sub-card the app itself can no longer cooperate on.
+**Authorization (Decision (b), `plans/spec-consistency/inconsistencies/phase-2-consolidated-fixes.md`): three independent valid signer paths.** The press accepts `signature` (ML-DSA-44, over canonical RFC 8785 JSON of `sig_payload`) from **any one** of: (a) the primary card's holder key, (b) the requesting app's own card key (`SubCardDocument.app_card_pubkey`), or (c) the sub-card's own key (`SubCardDocument.recipient_pubkey`). Any single valid signature from any one path is sufficient — this applies whether the deregistration is a suspected-compromise (810) or benign/cooperative (811) removal (`subcard_creation_policy.md`/`wallet_sdk.md §6.4`). **The primary-card-key path remains available as a recovery fallback** — e.g. if the app is uninstalled or unreachable and the holder needs to force-deregister a sub-card the app itself can no longer cooperate on.
 
 **Steps:**
 
@@ -688,7 +703,7 @@ Implemented in `press/src/functions/notifications.ts` (`diffActiveSubcards` iden
 3. Attempt verification against the two keys already in hand from step 2, in order (cheapest first, no further fetch required):
    a. Verify `signature` over canonical RFC 8785 JSON of `sigPayload` using `SubCardDocument.recipient_pubkey` (the sub-card's own key). If valid, accept and proceed to step 5.
    b. Else, verify `signature` using `SubCardDocument.app_card_pubkey` (the requesting app's own card key). If valid, accept and proceed to step 5.
-4. If neither (a) nor (b) verifies, fall back to the master-key path: resolve the master card's public key from its `CardEntry`/`CardDocument` on-chain/IPFS, then verify `signature` using the master card's primary key. Reject with `P-14` if this also fails.
+4. If neither (a) nor (b) verifies, fall back to the primary-card-key path: resolve the primary card's public key from its `CardEntry`/`CardDocument` on-chain/IPFS, then verify `signature` using the primary card's primary key. Reject with `P-14` if this also fails.
 5. Check the requesting app's gas balance.
    - If sufficient: deduct the gas cost from the app balance and submit `DeregisterSubCard`.
    - If zero: sponsor from the issuing organization's press balance and submit. Deregistration must never be blocked by a depleted app balance.
@@ -921,7 +936,7 @@ Press-side error codes (not on-chain reverts). Returned in the HTTP response bod
 | `P-11` | `update_policy` predicate not satisfied for one or more field updates |
 | `P-12` | `STALE_PREV_CID` revert on retry — concurrent log head conflict not resolvable |
 | `P-13` | Pubkey binding check failed: `keccak256(pubkey) ≠ pointer address` |
-| `P-14` | Invalid ML-DSA-44 signature: for sub-card registration, the master card holder's `holderSignature`; for sub-card deregistration, a signature that fails verification against all three permitted signers (sub-card key, app card key, master card holder key — Decision (b), `§5.4 processSubCardDeregistration`) |
+| `P-14` | Invalid ML-DSA-44 signature: for sub-card registration, the primary card holder's `holderSignature`; for sub-card deregistration, a signature that fails verification against all three permitted signers (sub-card key, app card key, primary card holder key — Decision (b), `§5.4 processSubCardDeregistration`) |
 | `P-15` | App card chain does not reach the governance app-certification policy root |
 | `P-16` | App gas account balance insufficient for `RegisterSubCard` |
 | `P-17` | Revocation data is stale — cannot confirm freshness within staleness window |
@@ -933,12 +948,16 @@ Press-side error codes (not on-chain reverts). Returned in the HTTP response bod
 | `P-23` | Code-510/511/512 `active_subcards` update where `updater_card_address` ≠ `target_card_address` (holder-only rule violated) |
 | `P-24` | Filebase upload failed; IPFS pin not confirmed |
 | `P-25` | `field_updates` targets a protocol-required immutable field outside its own dedicated update-code mechanism (if it has one) — see `process_specs/card_updates.md` step 7 and `protocol-objects.md` §1/§1.1 |
+| `P-26` | Login service scope rule violated: a login-service-branch `app_card` on a sub-card whose `holder_primary_card` is a different card (`subcards.md §Server Cards`). Added 2026-11-08. |
+| `P-27` | `attestation_level: "S1"` on a sub-card that is not a server card. Added 2026-11-08. |
+| `P-28` | Code-520 `domain_binding` intent invalid: target not under the login service branch, binding already set, attestation binding/signature failure, admin card not the domain's current admin, or domain suspended. Added 2026-11-08. |
+| `P-29` | `preferred_services` malformed on a policy card issuance or update. Added 2026-11-08. |
 
 **On-chain revert codes this spec surfaces (Fix #2).** These are contract-side reverts (`registry_contract.md §8`), not press-generated codes, but `registerSubCardOnChain` (§5.4) explicitly forwards them to the caller rather than retrying:
 
 | Code | Trigger |
 |---|---|
-| `E-47` | `INVALID_ADMIN_CARD_SIGNATURE` — `RegisterSubCard` failed the DNS admin card secp256r1 check (`registry_contract.md §4.3` precondition 5): missing/invalid `admin_secp_signature` when the master is a DNS admin card, `admin_secp_payload` field mismatch, or a spurious non-zero signature when the master is not a DNS admin card. |
+| `E-47` | `INVALID_ADMIN_CARD_SIGNATURE` — `RegisterSubCard` failed the DNS admin card secp256r1 check (`registry_contract.md §4.3` precondition 5): missing/invalid `admin_secp_signature` when the primary card is a DNS admin card, `admin_secp_payload` field mismatch, or a spurious non-zero signature when the primary card is not a DNS admin card. |
 
 ---
 

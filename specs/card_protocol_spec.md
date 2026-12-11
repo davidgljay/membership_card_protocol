@@ -5,6 +5,18 @@
 **Status:** In Review
 **Changes from v0.3:** Corrected §3's keyring structure description and YubiKey recovery flow to describe wallet-service keyring storage and federation replication, replacing an earlier IPFS-based description (approved via CP-SPEC-2, `plans/wallet-service/spec-discrepancies.md` D-8; second passage found during the Phase 5 consistency pass).
 
+**Amended 2026-11-21 (notary step 6.5a), approved by David** (`plans/notary-spec-6.5a.md`, Q1–Q6): §1 `field_definitions` entries may carry `derivable`.
+
+**Amended 2026-11-12 (notaries):** §9 Replication and close: single-operator quorums are a disclosed bootstrap allowance, retired by governance. Source: `plans/notary-spec-wording-e31.md`, approved by David 2026-11-12.
+**Amended 2026-11-11 (notaries, ADR-013):**
+- New §9 Notaries.
+- §1's protocol-defined policy fields gain `approved_notaries` and `notary`.
+- The Predicate System gains parameter references, which are valid only inside a `notary` section.
+- Protocol-Required Fields notes the optional `expires_at`.
+- The P2 TEE items in §1 and §2 point to §9.
+
+**Amended 2026-11-08 (card login):** §8 rewritten — login router replaces CHAPI; server-card-signed requests bound to a login service card and domain; `form_post` and `mcard_message` response modes; `preferred_services`. Steps in `process_specs/card_login.md`.
+
 **Amended 2026-10-23:** issuance records go to the issuer and the policy card's holder as well as to auditors, so both build up a list of the cards issued through them and can message those cards (§2 Issuance Records, `protocol-objects.md §11`).
 
 **Amended 2026-12-11:** holder details. Cards stay PII-free; holder-supplied, strippable details (name, photo, unit, phone) travel alongside messages and logins as a signed, detachable attachment and are never stored on chain, on IPFS, or at the press. Adds `details_requests` to policy cards (§1), details backup (§3), details requests at acceptance (§4), the `holder_details` envelope attachment (§6, §7), and details in login (§8). Full feature spec: `holder_details.md`.
@@ -17,7 +29,7 @@
 
 The Card Protocol is a decentralized, privacy-preserving credential system. A **card** is a cryptographically signed credential whose current state is tracked via a mutable pointer in the Card registry contract on Arbitrum One, whose full history lives in an append-only log on IPFS, and whose issuance is governed by a **policy card** — itself a card whose content specifies who may issue, what the credential contains, and how it can be updated or revoked.
 
-This document specifies the behavior of eight core features:
+This document specifies the behavior of nine core features:
 
 1. [Creating Card Policies](#1-creating-card-policies)
 2. [Pressing Cards and Updating Logs](#2-pressing-cards-and-updating-logs)
@@ -27,6 +39,7 @@ This document specifies the behavior of eight core features:
 6. [Signing a Message with a Card](#6-signing-a-message-with-a-card)
 7. [Validating That a Message Has Been Signed by a Card](#7-validating-that-a-message-has-been-signed-by-a-card)
 8. [Authenticating with a Card](#8-authenticating-with-a-card)
+9. [Notaries](#9-notaries)
 
 ---
 
@@ -64,7 +77,8 @@ Every issued card contains a fixed set of immutable protocol-required fields set
 | `recipient_pubkey` | `base64url` | The recipient's ML-DSA-44 public key (1,312 bytes) |
 | `issued_at` | `timestamp` | Timestamp of issuance |
 | `ancestry_pubkeys` | `array of base64url` | Ordered array of ML-DSA-44 public keys (1,312 bytes each) for every ancestor card a verifier must resolve to walk this card's chain to a trusted root — covering the issuer chain and the press/policy chain as applicable. Ordered from immediate parent up toward the root. Set at issuance and covered by all three signatures. **Root base case:** a card whose own address is registered in the on-chain `PolicyAuthorizerKeys` table (a trusted root) carries `ancestry_pubkeys: []` — the empty array. `[]` is a legal, signed value distinct from omission; the field is REQUIRED and always present. A card whose immediate parent is a registered trusted root likewise carries `[]`. **Untrusted hint:** the verifier MUST confirm `keccak256(entry_pubkey)` equals the on-chain address being resolved for each entry; a wrong or forged pubkey yields an address mismatch or undecryptable ciphertext and MUST be rejected. Per-link on-chain addresses remain authoritative. |
-| `past_keys` | `array of objects` *(optional)* | **Present only on cards produced by a master key rotation.** Omitted entirely on cards that have never been the product of a rotation (field omission, not `null` or `[]`, consistent with RFC 8785 absent-field convention). When present, lists all prior public keys held by the same holder, **oldest-first**, each as `{ "pubkey": "<base64url ML-DSA-44 public key>", "valid_from": "<ISO 8601>", "rotated_at": "<ISO 8601>" }`. **Provenance:** `past_keys` is the holder's own key history. During a master-key rotation, the holder/wallet supplies their prior-key history to the offerer as part of the rotation request; the offerer includes it verbatim in the assembled offer. The **holder is the authority on their own key history**: the authoritative attestation is the `holder_signature` — the holder countersigns, confirming the listed keys are theirs; `issuer_signature` and `press_signature` also cover the bytes. Immutable after issuance. **Covered by all three signatures** — not in any exclusion list. See `protocol-objects.md §1` for the formal field definition and `key_rotation.md §2.3` for rotation semantics. |
+| `past_keys` | `array of objects` *(optional)* | **Present only on cards produced by a primary card key rotation.** Omitted entirely on cards that have never been the product of a rotation (field omission, not `null` or `[]`, consistent with RFC 8785 absent-field convention). When present, lists all prior public keys held by the same holder, **oldest-first**, each as `{ "pubkey": "<base64url ML-DSA-44 public key>", "valid_from": "<ISO 8601>", "rotated_at": "<ISO 8601>" }`. **Provenance:** `past_keys` is the holder's own key history. During a primary-card-key rotation, the holder/wallet supplies their prior-key history to the offerer as part of the rotation request; the offerer includes it verbatim in the assembled offer. The **holder is the authority on their own key history**: the authoritative attestation is the `holder_signature` — the holder countersigns, confirming the listed keys are theirs; `issuer_signature` and `press_signature` also cover the bytes. Immutable after issuance. **Covered by all three signatures** — not in any exclusion list. See `protocol-objects.md §1` for the formal field definition and `key_rotation.md §2.3` for rotation semantics. |
+| `expires_at` | `timestamp` *(optional)* | Added 2026-11-11. When present, the card lapses at this chain time. Signatures made before it stay valid, as with an 8xx. Set at genesis, covered by all three signatures, never changed. Used by notary-derived cards (§9). Distinct from a policy's `valid_until`. See `protocol-objects.md §1`. |
 | `protocol_version` | `string` | The protocol version in force at the time of card issuance (e.g. `"0.1"`). Added by the press: the press calls `getProtocolVersion()` on the logic contract and includes the returned string in the assembled card document. Covered by `press_signature`. Verifiers reject cards whose `protocol_version` is missing or not in their known-versions list. |
 | `issuer_signature` | `base64url` | The offerer's ML-DSA-44 signature over the constructed offer (first signature); `ancestry_pubkeys` and `past_keys` (if present) are covered; `protocol_version` and `recipient_pubkey` are excluded (not yet present) |
 | `holder_signature` | `base64url` | The recipient's ML-DSA-44 countersignature over the offer including their `recipient_pubkey` (second signature); `ancestry_pubkeys` and `past_keys` (if present) are covered; `protocol_version` is excluded (not yet present) |
@@ -106,6 +120,7 @@ All card fields — whether in policy cards or in issued cards — use a common 
 | `card-pointer-array` | `min_count`, `max_count`, `required_template` (optional), `field_requirements` (optional) |
 | `append-only-array` | `item_type` (any of the above), plus that item type's validation options |
 | `policy-creation-constraint` | Structured object — see §1, *The `policy_creation` Field* |
+| `service-array` | Array of service entries `{ origin, name, icon?, description? }` — see §1, *The `preferred_services` Field* (added 2026-11-08) |
 
 **Notes on types:**
 
@@ -137,9 +152,12 @@ All card fields — whether in policy cards or in issued cards — use a common 
   "required": true | false,
   "description": "<human-readable description>",
   "<validation options for this type>": ...,
-  "update_policy": <predicate expression>
+  "update_policy": <predicate expression>,
+  "derivable": true | false
 }
 ```
+
+`derivable` is optional and defaults to `true` *(added 2026-11-21, notary step 6.5a)*. It says whether a notary may copy this field's value into a **derived card** (`protocol-objects.md §2.2`). Unlike the rest of a policy, which is anchored to the `policy_id` snapshot, `derivable` is read from the policy's **current head** (like `approved_notaries`), so an issuer can change it later with a `field_definitions` update (default update policy: `{ "is_issuer": true }`). It limits only what a job may *project*. It never limits the bare claim "holds a card under this policy", which no policy can prevent a holder from deriving. Cards already derived are not affected. Protocol-reserved fields can't be projected whatever this says.
 
 ### The Predicate System
 
@@ -188,6 +206,8 @@ Combinators may be nested to arbitrary depth.
 Predicates are finite and non-recursive. Evaluation is deterministic from publicly-available chain data; any verifier can re-evaluate independently.
 
 **Predicate evaluation context.** Most leaf predicates (`issued_under_template`, `chain_includes`, `card_field_matches`, `is_holder`, `is_issuer`, `chain_depth_at_most`) evaluate properties of the **subject's card chain** — the chain of the party whose authorization is being checked. `code_equals` is the sole exception: it evaluates a property of the **current operation** (the update code being submitted), not the subject's chain. It is only meaningful inside `revocation_permissions` predicates where a specific code is being authorized.
+
+**Parameter references (added 2026-11-11, notaries).** Inside a policy's `notary` section only (`protocol-objects.md §2.1`), a leaf predicate's value may be `{ "param": "<name>" }` instead of a literal. Before evaluation, it is replaced by the value of that parameter in the notary job's signed `parameters` (`protocol-objects.md §21`). Example: `{ "issued_under_template": { "param": "source_policy" } }`. A reference to a parameter the job doesn't supply makes the predicate fail. Parameter references are invalid anywhere else and must be rejected there. Evaluation stays deterministic, because the job's parameters are signed and fixed.
 
 ### The Update & Revocation Code System
 
@@ -315,6 +335,9 @@ A card authorizer needs to define the rules governing what cards may be issued u
 | `revocation_permissions` | structured object | No | `{ "is_issuer": true }` |
 | `notes` | `append-only-array` of `text` | No | `{ "is_holder": true }` |
 | `policy_creation` | `policy-creation-constraint` | No | `{ "is_issuer": true }` |
+| `preferred_services` | `service-array` | No | `{ "is_holder": true }` |
+| `approved_notaries` | `card-pointer-array` | No | `{ "is_holder": true }` |
+| `notary` | notary section (`protocol-objects.md §2.1`) | No | `{ "is_issuer": true }` |
 | `details_requests` | array of details request objects | No | `{ "is_holder": true }` |
 
 **`details_requests`** lists the holder details (name, photo, unit number, phone, etc.) that the policy's administrator asks members to share when they accept a card under this policy. Each entry is `{ field, type?, purpose, recipients, audience? }`. Every request is optional and never gates issuance. Requests name fields only, never values. They are declared only on the policy card, never on individual offers. See `holder_details.md §3`.
@@ -388,7 +411,7 @@ Example — a student card policy with three fields:
 
 If an auditor card is revoked or removed from `auditors`, the press simply stops sending them future `PressIssuanceRecord`s (resolved from the current policy snapshot at each issuance); there is no retroactive change to notifications already delivered.
 
-**`approved_presses`** is a `card-pointer-array` listing the mutable pointers of press sub-cards authorized to issue under this policy. A press whose sub-card pointer does not appear here must not be accepted by the smart contract.
+**`approved_presses`** is a `card-pointer-array` listing the press sub-cards authorized to issue under this policy. Each entry is the **CID of the press card's published `CardDocument`** — the same value a card carries as `press_card` (`press.md` §2) — which is readable without a content key, so a reader can take the press's public key from it. (A mutable pointer is also accepted where the press card's genesis was published in plain form; a listed pointer whose card can't be read certifies no press, fails closed, and is reported to the operator as a `press_unreadable` alert, but it does not invalidate the other listed presses.) A press whose card does not appear here must not be accepted by the smart contract.
 
 **`allow_open_offers`** is a boolean flag that, when `true`, permits issuers to create open card offers under this policy — pre-signed batch authorizations that any bearer may claim up to a stated limit or expiry window, without individual issuer review at claim time. When absent or `false`, only targeted issuance (press-initiated, addressed to a specific recipient) is permitted. See §2 for the open offer issuance flow.
 
@@ -441,6 +464,19 @@ Example — an NYT employee policy whose holders may only create policies that i
 }
 ```
 
+**The `preferred_services` field** *(added 2026-11-08 for card login — `process_specs/card_login.md §Service Discovery`)*. A policy may list the online services its card holders can log in to. Wallets show these services on the card and offer one-tap login to them.
+
+```json
+"preferred_services": [
+  { "origin": "https://forum.example.org", "name": "Member Forum", "icon": "<CID — optional>", "description": "<text — optional>" }
+]
+```
+
+- `origin`: `https:` scheme and host, default port, no path; unique within the list. `name` is what wallets display (the service's own name is not used). `icon` is an IPFS CID so that showing it never contacts the service.
+- **Inheritance with replace.** If a policy omits the field, its cards use the nearest ancestor policy's list, walking the **issuance chain** (the policy card's issuer card → that card's policy → …, `protocol-objects.md §8.1`) — not the holder-lineage walk below. If a policy sets the field — including to `[]`, meaning "no services" — that list replaces whatever it would inherit. No merging.
+- Wallets read the **live** policy head for this field, not the `policy_id` snapshot: services are discovery data, not compliance data, so the snapshot rule in §Background Concepts does not apply.
+- Updated with code 302 (`update_codes.md`). A listed service appears in a wallet only if its signed `/.well-known/membership-login` (`protocol-objects.md §18`) confirms it accepts the card.
+
 **The policy creation chain walk.** When evaluating whether a holder is permitted to create a given policy, walkers traverse an alternating chain of cards and policies:
 
 1. Start with the **holder's card** (the administrator who is creating the new policy).
@@ -457,14 +493,14 @@ This walk is independent of the standard chain walk used for card issuance. It t
 
 **Enforcement note on regex subsumption.** Exactly verifying that one regex is "at least as restrictive" as another is computationally hard in the general case. The press performs a conservative best-effort check (e.g., literal string matching for simple enumerations). Definitive enforcement happens at card issuance time: when cards are issued under the policy, field values are checked against the policy's regex directly — if the policy's regex would allow a value that the ancestor's `policy_creation` constraint forbids, the issuance fails. Press reputation is at stake if it accepts non-compliant policies; independent verifiers can re-check compliance post-hoc.
 
-**Press authorization.** The policy card holder authorizes presses by issuing a **press sub-card** — a sub-card of the policy card — to each press operator. The press operator countersigns, explicitly accepting authorization and responsibility. The press sub-card's mutable pointer is added to `approved_presses`. Revoking a press sub-card removes the press's ability to issue under this policy; previously-issued cards are unaffected (they pre-date the revocation's effective date).
+**Press authorization.** The policy card holder authorizes presses by issuing a **press sub-card** — a sub-card of the policy card — to each press operator. The press operator countersigns, explicitly accepting authorization and responsibility. The CID of the press card's published document (the `press_card` value) is added to `approved_presses`. Revoking a press sub-card removes the press's ability to issue under this policy; previously-issued cards are unaffected (they pre-date the revocation's effective date).
 
 **Policy creation flow:**
 1. The drafter assembles the policy JSON.
 2. The drafter submits the proposed policy to the authorizer out of band.
 3. The authorizer reviews and, if approved, issues the policy card to the administrator (the holder). The policy JSON is the card's IPFS content.
 4. The policy card is published to IPFS. Its Arbitrum One registry entry is created.
-5. The administrator registers one or more presses by issuing press sub-cards and adding their pointers to `approved_presses`.
+5. The administrator registers one or more presses by issuing press sub-cards and adding the CIDs of their published press card documents to `approved_presses`.
 6. The policy is live. The press begins accepting issuance requests.
 
 **Acceptance criteria:**
@@ -484,7 +520,7 @@ This walk is independent of the standard chain walk used for card issuance. It t
 
 - Visual policy builder UI.
 - Policy composition: a policy that references another policy's predicates by pointer rather than embedding them.
-- Trusted Execution Environment (TEE) hardening for high-stakes policies: an optional path where the press is additionally attested via hardware enclave, providing stronger enforcement of rate limits and revocation freshness timing.
+- Trusted Execution Environment (TEE) hardening for high-stakes policies: an optional path where the press is additionally attested via hardware enclave, providing stronger enforcement of rate limits and revocation freshness timing. *(2026-11-11: attested computation is now specified for notaries, §9 and ADR-013; a TEE-hardened press would reuse its governance runtime list.)*
 
 ### Open Questions
 
@@ -549,7 +585,7 @@ This check does not prevent issuance from proceeding if the press is already reg
 2. The press resolves the requester's card chain and evaluates `requester_predicate`. If absent, this step passes automatically.
 3. The press resolves the recipient's card chain and evaluates `recipient_predicate`. If absent, this step passes automatically.
 4. For each card in both chains, the press checks for revocation entries. For each revocation found, the press confirms the effective date is after the current time (i.e., the card was valid when evaluated). If any ancestor is revoked with an effective date at or before now, the press refuses to issue.
-5. The **offerer's wallet service** assembles the proposed card JSON: protocol-required fields populated (`issuer_card`, `press_card`, `policy_id`, `issued_at`, and `ancestry_pubkeys` — the ordered array of ancestor ML-DSA-44 public keys from immediate parent up toward the root; `recipient_pubkey` left empty; `protocol_version` left absent — it is added by the press in step 9 after reading the current version from the contract), plus `past_keys` if this card is the product of a master key rotation (omitted otherwise), and all `field_definitions` fields populated per the policy. (In targeted mode the offerer constructs the offer; the request at step 1 carries the offerer's parameters.)
+5. The **offerer's wallet service** assembles the proposed card JSON: protocol-required fields populated (`issuer_card`, `press_card`, `policy_id`, `issued_at`, and `ancestry_pubkeys` — the ordered array of ancestor ML-DSA-44 public keys from immediate parent up toward the root; `recipient_pubkey` left empty; `protocol_version` left absent — it is added by the press in step 9 after reading the current version from the contract), plus `past_keys` if this card is the product of a primary card key rotation (omitted otherwise), and all `field_definitions` fields populated per the policy. (In targeted mode the offerer constructs the offer; the request at step 1 carries the offerer's parameters.)
 6. The **offerer** signs the canonical serialization of the offer with the **offerer's own card key**, producing `issuer_signature` — the **signed offer**. `ancestry_pubkeys` and `past_keys` (if present) are included in the signed payload. `protocol_version` and `recipient_pubkey` are excluded (not yet present). The press key is not used here.
 7. The offer is delivered to the recipient: as an invitation link (base64 payload in a URL, e.g., `mcard://invite?o=<base64>`) for first-time recipients, or via HTTPS POST to the recipient's wallet service endpoint for existing holders.
 8. The recipient reviews the offer (see §4), generates a keypair, adds their public key, and countersigns → `holder_signature`. `protocol_version` is excluded from the `holder_signature` payload (not yet present). The countersigned card is returned to the offerer, who validates `holder_signature` and forwards it to the press.
@@ -583,7 +619,7 @@ This check does not prevent issuance from proceeding if the press is already reg
 1. The issuer assembles the open card offer JSON, populates `proposed_fields` with all issuer-defined field values, signs the canonical serialization with their card key, and submits the signed offer to a wallet service.
 2. The wallet service stores the offer and generates a claim link (`mcard://claim?o=<base64>` or a wallet-service-hosted URL) for distribution.
 3. The issuer distributes the claim link via any channel (private message, QR code, email, etc.). The security of the resulting cards is bounded by the channel's trustworthiness.
-4. A recipient follows the claim link. The wallet service presents an offer review screen: issuer identity and chain summary, proposed field values, acceptance constraints (slots remaining if `max_acceptances` is set, expiry if `expires_at` is set), the redirect destination URL, and any `details_requests` from the policy snapshot at `policy_id` (handled as in step 6 of the invitation flow).
+4. A recipient follows the claim link. The wallet service presents an offer review screen: issuer identity and chain summary, proposed field values, acceptance constraints (slots remaining if `max_acceptances` is set, expiry if `expires_at` is set), the redirect destination URL, and any `details_requests` from the policy snapshot at `policy_id` (see §4).
 5. The recipient's client verifies the issuer's card chain to a trusted root and confirms the named press sub-card appears in the policy's `approved_presses`. If either check fails, the offer is rejected before display.
 6. If the recipient accepts: the client generates a fresh ML-DSA-44 keypair for this card, stores the private key in the keyring, and assembles an **open offer claim payload**: `{ "offer": <verbatim OpenCardOffer document>, "recipient_pubkey": <new public key> }`. The client signs the canonical RFC 8785 JSON of this claim payload with the new private key, producing a `recipient_signature`.
 7. The wallet service submits an **OpenOfferClaimSubmission** to the approved press via HTTPS POST: `{ "claim_payload": { "offer": ..., "recipient_pubkey": ... }, "recipient_signature": ... }`. See `protocol-objects.md` §7 for the full schema.
@@ -630,7 +666,7 @@ Every card issuance under a policy is reported point-to-point with a `PressIssua
 
 **Acceptance criteria:**
 
-- [ ] A press whose sub-card pointer does not appear in `approved_presses` cannot write to the Arbitrum One registry.
+- [ ] A press whose press card does not appear in `approved_presses` cannot write to the Arbitrum One registry.
 - [ ] A press whose sub-card is revoked with an effective date at or before now cannot write to the Arbitrum One registry.
 - [ ] A completed card contains all three signatures — the offerer's `issuer_signature`, the recipient's `holder_signature`, and the press's `press_signature` — and any verifier can confirm all three independently without contacting the press.
 - [ ] For every issuance, the issuing card and the policy card each receive a `PressIssuanceRecord` containing the issued card's `recipient_pubkey`, so that both can address and message the issued card. When the issuer card and the policy card are the same, or either is also an auditor, it receives one record.
@@ -657,7 +693,7 @@ Every card issuance under a policy is reported point-to-point with a `PressIssua
 
 #### Future Considerations (P2)
 
-- Trusted Execution Environment (TEE) hardening for high-stakes policies: optional hardware attestation proving the press is running unmodified open-source code.
+- Trusted Execution Environment (TEE) hardening for high-stakes policies: optional hardware attestation proving the press is running unmodified open-source code. *(2026-11-11: see §9 Notaries and ADR-013.)*
 - Multi-tenant press: one press service managing sub-cards for multiple policies simultaneously.
 - Cross-press portability: a recipient can migrate their card from one press to another without reissuance.
 - Open offer waitlist: when an open offer is full, the wallet service optionally collects waitlist registrations and notifies the issuer, who may create a follow-on offer.
@@ -679,7 +715,7 @@ A card holder's private keys are the root of their identity in the protocol. Los
 ### Goals
 
 - Provide a default key management model that is secure, recoverable, and does not require users to manage raw seed phrases.
-- Ensure master card keys are never used for routine operations — sub-card keys handle day-to-day signing.
+- Ensure primary card keys are never used for routine operations — sub-card keys handle day-to-day signing.
 - Make recovery fully independent of the primary service.
 - Resist unauthorized recovery attempts with a time-windowed cancellation mechanism.
 
@@ -691,9 +727,9 @@ A card holder's private keys are the root of their identity in the protocol. Los
 
 ### User Stories
 
-**As a new card holder,** I want my client to create a keyring, generate a master keypair for my first card, and store the private key encrypted with my passkey, so that I do not need to manage raw key material.
+**As a new card holder,** I want my client to create a keyring, generate a primary card keypair for my first card, and store the private key encrypted with my passkey, so that I do not need to manage raw key material.
 
-**As a holder with multiple devices,** I want device-specific sub-card keys stored in secure device storage, so that my master key stays cold while I sign routine operations from any device.
+**As a holder with multiple devices,** I want device-specific sub-card keys stored in secure device storage, so that my primary card key stays cold while I sign routine operations from any device.
 
 **As a holder,** I want a YubiKey-based backup so that if my primary service is unavailable I can recover my full keyring independently.
 
@@ -703,11 +739,13 @@ A card holder's private keys are the root of their identity in the protocol. Los
 
 #### Must-Have (P0)
 
-**Keyring structure.** The keyring is an append-only encrypted blob stored by the wallet service and replicated across the wallet service federation (see `ARCHITECTURE.md` ADR-009-AMEND). It holds the master private key for each card the holder controls, the private keys for any sub-cards registered to those master cards, and metadata associating each key with its corresponding card mutable pointer. The keyring is encrypted with a key derived from `passkey + service_secret`. The primary service holds `service_secret` but never sees plaintext keys or the decryption key. Because the keyring is append-only, new keys are added without destroying prior entries.
+**Keyring structure.** The keyring is an append-only encrypted blob stored by the wallet service and replicated across the wallet service federation (see `ARCHITECTURE.md` ADR-009-AMEND). It holds the primary card private key for each card the holder controls, the private keys for any sub-cards registered to those primary cards, and metadata associating each key with its corresponding card mutable pointer. The keyring is encrypted with a key derived from `passkey + service_secret`. The primary service holds `service_secret` but never sees plaintext keys or the decryption key. Because the keyring is append-only, new keys are added without destroying prior entries.
 
 **Holder details profiles.** The holder's per-card details profiles (`holder_details.md §2`) are stored as a separate encrypted blob alongside the keyring. It is encrypted under the same `passkey + service_secret`-derived key, stored by the wallet service, and replicated across the federation like the keyring. Unlike the keyring it is mutable: each save replaces the previous version. The wallet service never sees profile contents. Recovery (below) restores profiles with the keyring, and a holder's other devices sync them the same way.
 
-**Sub-card keys.** Sub-card private keys are held in secure device storage (Secure Enclave on Apple devices, TPM on others). All routine signing operations use sub-card keys. The master card key is accessed only for: creating new sub-cards, performing key rotations, and other high-stakes operations. Sub-cards are registered to their master card: the master key signs each sub-card registration, making the link verifiable.
+**Sub-card keys.** Sub-card private keys are held in secure device storage (Secure Enclave on Apple devices, TPM on others). All routine signing operations use sub-card keys. The primary card key is accessed only for: creating new sub-cards, performing key rotations, and other high-stakes operations. Sub-cards are registered to their primary card: the primary card key signs each sub-card registration, making the link verifiable.
+
+**Terminology (decided by David, 2026-11-20).** The holder's own identity card, which sub-cards are registered to, is called the **primary card**, and its key the **primary card key**. Earlier text called it the "master card". Identifiers already in code, payloads and on-chain storage keep their `master` names (for example `master_card_address` in `SubCardEntry` and `AdminAuthorizeSubCardPayload`, `master_signature`, `masterSecretKey`); they mean the primary card. Renaming the on-chain and signed-payload fields would need a contract and payload-format change.
 
 **YubiKey backup registration.** The holder registers with one or more backup services, presenting their YubiKey. The backup service stores an encrypted blob containing the keyring decryption key, wrapped under the YubiKey-derived key. The backup service never sees the decryption key in plaintext. The backup service returns a card (proof of registration) and records the holder's notification channels and cancellation credentials.
 
@@ -720,7 +758,7 @@ A card holder's private keys are the root of their identity in the protocol. Los
 6. The holder re-registers with a new primary service, creates a new passkey, re-encrypts the keyring, and optionally rotates their YubiKey backup registration.
 
 **Acceptance criteria:**
-- [ ] A new holder's master key is never stored in plaintext anywhere other than secure device storage during setup.
+- [ ] A new holder's primary card key is never stored in plaintext anywhere other than secure device storage during setup.
 - [ ] A passkey + service_secret combination can decrypt the keyring; neither alone is sufficient.
 - [ ] YubiKey recovery completes in under 5 minutes after the 72-hour window closes, assuming network availability.
 - [ ] A stolen YubiKey cannot complete recovery if a valid cancellation is submitted before the window closes.
@@ -795,7 +833,7 @@ A card recipient — whether a first-time participant or an existing holder — 
 **Open card offer receipt flow.**
 
 1. The recipient follows a claim link to the wallet service hosting the open card offer.
-2. The wallet service presents an offer review screen: issuer identity and chain summary, proposed field values, acceptance constraints (slots remaining if `max_acceptances` is set, expiry if `expires_at` is set), and the redirect destination URL.
+2. The wallet service presents an offer review screen: issuer identity and chain summary, proposed field values, acceptance constraints (slots remaining if `max_acceptances` is set, expiry if `expires_at` is set), the redirect destination URL, and any `details_requests` from the policy snapshot at `policy_id` (handled as in step 6 of the invitation flow).
 3. If no keychain exists, the client presents the keychain setup flow (§3) before proceeding. For first-time recipients, keypair generation and keyring initialization occur in-browser before countersigning.
 4. The client verifies the issuer's card chain to a trusted root and confirms the named press sub-card appears in the policy's `approved_presses`. If either check fails, the offer is rejected before display.
 5. If the recipient accepts: the client generates a fresh ML-DSA-44 keypair for this card, stores the private key in the keyring, and countersigns the canonical serialization of the open card offer document (with the recipient's public key included in the signed payload).
@@ -991,14 +1029,14 @@ This suppresses notification for all 5xx entries (programmatic updates). The upd
 
 ### Problem Statement
 
-Card holders need to sign arbitrary messages using their card identity. Signatures must commit to specific recipients and content, support parallel co-signers, prevent replay, and keep the master card key cold.
+Card holders need to sign arbitrary messages using their card identity. Signatures must commit to specific recipients and content, support parallel co-signers, prevent replay, and keep the primary card key cold.
 
 ### Goals
 
 - Produce signed message envelopes verifiable by anyone without network access.
 - Commit the signature to the specific audience to prevent misquotation.
 - Support parallel co-signing for multi-author statements.
-- Keep the master card key cold during all routine signing.
+- Keep the primary card key cold during all routine signing.
 
 ### Non-Goals
 
@@ -1024,7 +1062,7 @@ Card holders need to sign arbitrary messages using their card identity. Signatur
   "payload": {
     "type":        "<message type — see messaging_protocol.md §2>",
     "content":     { "<type-specific fields>" },
-    "senders":     ["<mutable pointer of sender's master card>"],
+    "senders":     ["<mutable pointer of sender's primary card>"],
     "recipients":  ["<mutable pointer>", "<mutable pointer>"],
     "timestamp":   "<ISO 8601>",
     "in_reply_to": "<hash of prior payload — optional>",
@@ -1044,7 +1082,7 @@ Card holders need to sign arbitrary messages using their card identity. Signatur
 **Signing process.**
 1. The sender assembles the payload: content, recipient mutable pointers, timestamp, and optional reply/edit/retraction fields.
 2. The client canonically serializes the payload (canonical RFC 8785 JSON — see Appendix A).
-3. The client signs the canonical serialization using the current device's sub-card private key. The master key is not accessed.
+3. The client signs the canonical serialization using the current device's sub-card private key. The primary card key is not accessed.
 4. The signature and the ML-DSA-44 public key are added to the `signatures` array. The signing sub-card's registry address is not included — verifiers derive it as `keccak256(public_key)`.
 5. For parallel co-signing, each additional signer independently repeats steps 3–4 and appends their entry.
 6. The message ID is the hash of the canonical payload serialization. There is no separate ID field.
@@ -1052,25 +1090,25 @@ Card holders need to sign arbitrary messages using their card identity. Signatur
 **Recipient binding.** The `recipients` array is part of the signed payload; modifying it invalidates all signatures. A message whose recipient list does not include the receiving card MUST NOT be treated as a valid direct message — delivering an original envelope to a party not in its `recipients` is an unauthenticated relay and is rejected. Such a message is only valid when delivered inside a `ForwardPackage` whose `forward_envelope.payload.recipients` includes the receiving card (see Forwarding below).
 
 **Edit and retraction.**
-- An **edit** is a new signed envelope with `edit_of` pointing to the prior payload hash. The original is not mutated. Authorization: signers must chain to the same master card(s) as the original.
+- An **edit** is a new signed envelope with `edit_of` pointing to the prior payload hash. The original is not mutated. Authorization: signers must chain to the same primary card(s) as the original.
 - A **retraction** is a new signed envelope with `retracts` pointing to the prior payload hash. No new content is proposed; the sender formally withdraws the original statement. Same authorization rules as edits.
 - Successive edits form a linked list (`A → A' → A''`). Each is independently verifiable.
 - `edit_of`, `retracts`, and `forwards` are mutually exclusive.
 
 **Forwarding.** A message forwarded to a party not in the original `recipients` MUST be transmitted as a **ForwardPackage** (see `protocol-objects.md §5.1`): a pair `{ original_envelope, forward_envelope }`. The `forward_envelope` is a new signed envelope by the forwarder whose `payload.forwards` equals the message ID of `original_envelope.payload` and whose `payload.recipients` lists the new recipients. The original envelope is unmodified and its signatures remain independently verifiable; the forwarder's signature commits only to the act of forwarding and the new recipient set, not to the original content. Verifiers establish *forwarded from* (from `original_envelope.signatures[].public_key`), *forwarded by* (from `forward_envelope.signatures[].public_key`), and *forwarded to* (`forward_envelope.payload.recipients`).
 
-**Holder details attachment.** An envelope may carry an optional `holder_details` field, a sibling of `payload` and `signatures` that is outside the signed payload. It holds a `HolderDetailsAttachment` (`protocol-objects.md §17`): the holder-supplied details shared with this message's recipients, plus `message_id`, `shared_at`, `public_key` and `signature`. The sender's client:
+**Holder details attachment.** An envelope may carry an optional `holder_details` field, a sibling of `payload` and `signatures` that is outside the signed payload. It holds a `HolderDetailsAttachment` (`protocol-objects.md §36`): the holder-supplied details shared with this message's recipients, plus `message_id`, `shared_at`, `public_key` and `signature`. The sender's client:
 1. Shows the holder the share sheet (`holder_details.md §7`) and includes only the fields left checked. Fields whose `audience` predicate is not satisfied by every recipient's verified chain start unchecked.
 2. Sets `message_id` to the message ID of the payload, and `public_key` to the signing sub-card's public key.
 3. Signs the canonical RFC 8785 JSON of the attachment (all fields except `signature`) with the same sub-card key used in step 3 of the signing process.
 
-Because the attachment sits outside the payload, removing it leaves the message ID and every signature valid. Because it is signed and names `message_id`, it cannot be altered or moved to another message. Attachments MUST NOT be added to automated message types (`reaction`, `read_receipt`, `delete`, `error`, `api.*`, `mcp.*`, `card_update_notification`, `subcard_sibling_*`). A `ForwardPackage` MUST NOT carry `original_envelope.holder_details`.
+Because the attachment sits outside the payload, removing it leaves the message ID and every signature valid. Because it is signed and names `message_id`, it cannot be altered or moved to another message. Attachments MUST NOT be added to automated message types (`reaction`, `read_receipt`, `delete`, `error`, `api.*`, `mcp.*`, `card_update_notification`, `auth_request`, `auth_confirmation`, `notary_output`, `subcard_sibling_*`). A `ForwardPackage` MUST NOT carry `original_envelope.holder_details`.
 
 **Acceptance criteria:**
 - [ ] Any party with the signed envelope can verify the signature using the inline public key without a network call.
 - [ ] Modifying any field in the payload invalidates all signatures.
 - [ ] Two independent signers over the same canonical payload produce independently-verifiable signatures in the same envelope.
-- [ ] An edit signed by a party who does not chain to the original signer's master card is flagged as unauthorized by verifiers.
+- [ ] An edit signed by a party who does not chain to the original signer's primary card is flagged as unauthorized by verifiers.
 - [ ] A payload with more than one of `edit_of`, `retracts`, `forwards` set is rejected at the client before signing.
 - [ ] An original envelope delivered to a party not in its `recipients` without a `ForwardPackage` is rejected as an unauthenticated relay.
 - [ ] A `ForwardPackage` whose `forward_envelope.payload.forwards` does not match the original payload's message ID is rejected.
@@ -1080,7 +1118,7 @@ Because the attachment sits outside the payload, removing it leaves the message 
 
 #### Nice-to-Have (P1)
 
-- Signer state snapshot: each signature entry includes the sub-card's master pointer, version CID, and log root at signing time, enabling retroactive chain-state verification.
+- Signer state snapshot: each signature entry includes the sub-card's primary card pointer, version CID, and log root at signing time, enabling retroactive chain-state verification.
 
 #### Future Considerations (P2)
 
@@ -1127,13 +1165,13 @@ A recipient or service needs to determine: whether each signature is cryptograph
 
 1. **Signature validity.** Verify the signature against the canonical serialization of the payload using the inline public key. No network call required.
 
-2. **Sub-card to master link.** Derive the signing sub-card's registry address as `keccak256(public_key)` from the `SignatureEntry`. Decrypt the leaf sub-card document (content key = `HKDF-SHA3-256(public_key, info="card-content-v1")`). Read `holder_primary_card_pubkey` and `app_card_pubkey` from the decrypted `SubCardDocument` (see `protocol-objects.md §16`); these are untrusted hints — confirm `keccak256(holder_primary_card_pubkey)` equals the `holder_primary_card` pointer address and `keccak256(app_card_pubkey)` equals the `app_card` pointer address before use (a mismatch or an AES-GCM decryption failure on either parent card is a hard rejection). Derive `HKDF-SHA3-256(holder_primary_card_pubkey, info="card-content-v1")` to decrypt the master card and confirm the sub-card's address (`keccak256(public_key)`) appears among the `keccak256`-derived addresses of the master card's `active_subcards` entries (`protocol-objects.md §1.1`) — hard reject if absent, independent of the on-chain `SubCardEntry.active` flag; verify the master card holder's ML-DSA-44 signature on the sub-card registration using `holder_primary_card_pubkey`. See `process_specs/card_validation.md` Stage 2 for the full procedure.
+2. **Sub-card to primary card link.** Derive the signing sub-card's registry address as `keccak256(public_key)` from the `SignatureEntry`. Decrypt the leaf sub-card document (content key = `HKDF-SHA3-256(public_key, info="card-content-v1")`). Read `holder_primary_card_pubkey` and `app_card_pubkey` from the decrypted `SubCardDocument` (see `protocol-objects.md §16`); these are untrusted hints — confirm `keccak256(holder_primary_card_pubkey)` equals the `holder_primary_card` pointer address and `keccak256(app_card_pubkey)` equals the `app_card` pointer address before use (a mismatch or an AES-GCM decryption failure on either parent card is a hard rejection). Derive `HKDF-SHA3-256(holder_primary_card_pubkey, info="card-content-v1")` to decrypt the primary card and confirm the sub-card's address (`keccak256(public_key)`) appears among the `keccak256`-derived addresses of the primary card's `active_subcards` entries (`protocol-objects.md §1.1`) — hard reject if absent, independent of the on-chain `SubCardEntry.active` flag; verify the primary card holder's ML-DSA-44 signature on the sub-card registration using `holder_primary_card_pubkey`. See `process_specs/card_validation.md` Stage 2 for the full procedure.
 
 2a. **Capability check (sub-cards only).** If the signing sub-card has an associated `SubCardDocument` (see `protocol-objects.md §16`), retrieve it and confirm the message's `type` field appears in the sub-card's `capabilities` array. If the message type is absent from the whitelist, reject the signature regardless of cryptographic validity. If no `SubCardDocument` exists (legacy or wallet primary-key signature), skip this step.
 
 2d. **App card chain walk.** Derive the `app_card` content key from `app_card_pubkey` bytes using `HKDF-SHA3-256(app_card_pubkey_bytes, "card-content-v1")`; fetch and decrypt the app card document from IPFS; walk `ancestry_pubkeys` hop by hop until the chain reaches `VerifierConfig.appCertificationRoot`. Hard-reject with `APP_CARD_CHAIN_NOT_TRUSTED` (`scope_clean: false`, abort) if the chain does not reach the configured root within `maxChainDepth` hops.
 
-3. **Chain walk (historical).** The master card was already decrypted in step 2. Read `ancestry_pubkeys` from the decrypted master card (set at master card issuance, ordered from immediate parent up toward root). Using both `ancestry_pubkeys` (for pubkey/content-key derivation) and the cached chain array of version CIDs (for parallel IPFS fetches), walk every ancestor from the master card up to the trusted root. **Walk termination:** the walk terminates successfully when the next on-chain address to resolve is present in the `PolicyAuthorizerKeys` table — i.e., it is a registered trusted root. Equivalently, when a card's `ancestry_pubkeys` is `[]` (the root base case) and the card's own on-chain address is registered in `PolicyAuthorizerKeys`, the walk ends at that card and `chain_reaches_trusted_root` is set to `true`. If `ancestry_pubkeys` is `[]` but the card is **not** registered in `PolicyAuthorizerKeys`, the chain does not reach a trusted root; record `chain_reaches_trusted_root: false`. For each non-empty ancestor entry:
+3. **Chain walk (historical).** The primary card was already decrypted in step 2. Read `ancestry_pubkeys` from the decrypted primary card (set at primary card issuance, ordered from immediate parent up toward root). Using both `ancestry_pubkeys` (for pubkey/content-key derivation) and the cached chain array of version CIDs (for parallel IPFS fetches), walk every ancestor from the primary card up to the trusted root. **Walk termination:** the walk terminates successfully when the next on-chain address to resolve is present in the `PolicyAuthorizerKeys` table — i.e., it is a registered trusted root. Equivalently, when a card's `ancestry_pubkeys` is `[]` (the root base case) and the card's own on-chain address is registered in `PolicyAuthorizerKeys`, the walk ends at that card and `chain_reaches_trusted_root` is set to `true`. If `ancestry_pubkeys` is `[]` but the card is **not** registered in `PolicyAuthorizerKeys`, the chain does not reach a trusted root; record `chain_reaches_trusted_root: false`. For each non-empty ancestor entry:
    a. Take the next entry from `ancestry_pubkeys` (the ancestor's ML-DSA-44 public key, a hint).
    b. Derive the expected on-chain address as `keccak256(entry_pubkey)` and confirm it equals the on-chain address being resolved (the mutable pointer from the prior link). **If the address does not match, reject: the array entry is forged or incorrect.**
    c. Derive the ancestor's content key as `HKDF-SHA3-256(entry_pubkey, info="card-content-v1")` and decrypt the ancestor card document. **If decryption fails (authentication tag mismatch), reject.**
@@ -1227,151 +1265,285 @@ A recipient or service needs to determine: whether each signature is cryptograph
 
 ## 8. Authenticating with a Card
 
+**Revised 2026-11-08 (card login).** This section was rewritten to the decisions in `plans/card-login-strategic-plan.md`. CHAPI wallet discovery, the required `callbacks.https` back-channel, OHTTP response callbacks, and the `{code}` `redirect_uri` were removed; nothing implemented them. The step-by-step flow now lives in `process_specs/card_login.md`; objects are in `protocol-objects.md §8–9, §17–19`.
+
 ### Problem Statement
 
-A service needs to verify that a user holds a card satisfying some predicate, or to receive a signed statement from a user's card, without knowing in advance which wallet service the user has registered with. The requesting site must be able to route the request to the correct wallet, receive a signed response, and confirm the user's browser session is associated with that response — all without requiring the wallet service to expose its identity to the requesting site, and without routing the full request payload through any intermediary.
+A website wants to let people log in with a membership card — "log in as a verified member of X" — without knowing in advance which wallet the person uses, and in a way that works in every major browser, including all of iOS. The site needs a statement it can verify itself, bound to the right browser session. The person needs to know who is really asking before their card signs anything, because a login prompt is the most phishable surface a wallet has.
 
 ### Goals
 
-- Allow a requesting site to initiate a card authentication or signing request without knowing the user's wallet service in advance.
-- Route the request to the user's wallet via a thin intermediary (CHAPI or future browser-native API) that sees only metadata, not payload content.
-- Support the wallet fetching and responding to the request via a direct channel, with optional IP-level privacy via OHTTP.
-- Provide a confirmation code mechanism that ties the browser session to the signed response received out-of-band.
-- Make the resulting signed statement independently verifiable by any party, using the standard verification flow in §7.
+- Any site with a server can offer "Log in with a membership card," and it works in every major browser.
+- The wallet shows — and enforces — who is asking before a card signs anything: the requester is tied to a certified login service and to the domain the response goes to.
+- The site receives a statement it can verify end-to-end with the standard verifier, bound to the browser session that started the login, on the same device or across devices.
+- Cards lead people to the services that accept them, and logging in from the wallet takes one tap.
 
 ### Non-Goals
 
-- **Not:** A centralized authentication service. The protocol defines request and response formats; the requesting site does its own verification.
-- **Not:** Session management beyond the confirmation code handoff. Cookie and session lifecycle is the requesting site's responsibility.
-- **Not:** Requiring the user to hold a specific named card — the request specifies predicates, not identities.
+- **Not:** A central authentication service. The protocol defines objects and checks; each site verifies responses itself.
+- **Not:** Login for static sites. Every login site runs a server that holds a server card.
+- **Not:** Session management after login. Cookies and session lifetime are the site's responsibility.
+- **Not:** Full OpenID4VP conformance. Parameter names and DCQL are borrowed; encoding stays RFC 8785 + ML-DSA-44.
 
 ### User Stories
 
-**As a site operator,** I want to request that a visitor sign a statement using any card that satisfies a given predicate, so that I can confirm their trust lineage without managing an allowlist of specific public keys.
+**As a site operator,** I want to add a login button, issue a signed request, and verify the response with a small amount of code, so that I can admit members of a community without managing an allowlist.
 
-**As a user,** I want my wallet to receive a signing request, show me clearly what I am being asked to sign and why, and let me approve or decline, so that I am never surprised by what my card has signed.
+**As a user,** I want my wallet to show me which site is asking — verified against the domain the answer will go to — and what I'm signing, so that I am never tricked into logging a phishing site in as me.
 
-**As a user,** I want to see the requesting site's card and verify their trust lineage before signing anything, so that I can assess whether the requester is trustworthy before committing my credential to their request.
+**As a user on a laptop,** I want to scan a QR code with my phone's wallet to log in, and have the login go to my browser, not someone else's.
 
-**As a privacy-conscious user,** I want the wallet service's identity to remain hidden from the requesting site where possible, so that the requesting site cannot learn which wallet service I use.
+**As a user,** I want my card to show me the services my community uses and log me into them with one tap.
 
-**As a wallet service,** I want to respond to signing requests over HTTPS, with the option to use OHTTP for additional IP privacy where the requester supports it.
+**As a community administrator,** I want to list the services our members can use on our policy, so new members find them immediately.
 
 ### Requirements
 
 #### Must-Have (P0)
 
-**Authentication request object.** The requesting site creates a JSON authentication request and hosts it at a single-use URL. The request object:
+**Login request** (`protocol-objects.md §8`). The site creates an `AuthenticationRequest` signed by its **server card** and hosts it at a single-use `request_uri`. It names the cards it accepts with a DCQL query in the `mcard` format (a list of policy pointers, each with `include_children`, plus an optional predicate), a `nonce`, a `state` bound to the starting browser, a `response_mode`, and a `response_uri`.
 
-```json
-{
-  "session_id": "<UUID — stable identifier for this auth session>",
-  "version": "1",
-  "purpose": "<human-readable description shown to user in wallet UI>",
-  "requesting_site": "<origin of the requesting site, for display>",
-  "requester_card": "<mutable pointer of the requesting site's own card>",
-  "requester_pubkey": "<base64url — ML-DSA-44 public key of the card referenced by requester_card, 1312 bytes raw>",
-  "payload": {
-    "content": "<the content the user is being asked to sign>",
-    "context": "<optional: additional human-readable context>",
-    "nonce": "<random value — replay prevention>"
-  },
-  "required_predicate": <optional card predicate expression — same format as §1>,
-  "required_policy": "<optional CID of a required policy card>",
-  "details_requests": [ <optional holder details request objects — see holder_details.md §3, §8> ],
-  "callbacks": {
-    "https": "<HTTPS URL to POST the signed response to — required>",
-    "ohttp": {
-      "relay": "<OHTTP relay URL>",
-      "gateway_key": "<OHTTP gateway public key, base64url — optional>"
-    }
-  },
-  "redirect_uri": "<URL to redirect user to after completion — must contain the literal string {code}>",
-  "expires_at": "<ISO 8601 timestamp>",
-  "request_signature": "<ML-DSA-44 signature from the requester's card key over the canonical serialization of all above fields including requester_pubkey>"
-}
-```
+**Requester identity** (`subcards.md §Server Cards`, `protocol-objects.md §17`). A server card is a sub-card of a **login service card**. Login service cards are issued under the login service branch of the app-certification root (`governance/AppCertificationBody/login_service_certification.md`) and bound to a DNS domain by an attestation from that domain's DNS admin card. The wallet rejects any request whose server card isn't login-service-scoped, whose login service card doesn't chain to the login service branch, or whose domain binding doesn't cover the `response_uri` origin.
 
-`requester_card`, `requester_pubkey`, and `request_signature` are required. A request without any of these must be rejected by the wallet before being shown to the user. The requester's card gives the user a verifiable trust chain for the requesting site. `callbacks.https` is required; `callbacks.ohttp` is optional for deployments that want IP-level privacy on the response leg.
+**Wallet discovery: the login router** (`object_specs/login_router.md`). The site sends the browser to a static login router with the `request_uri` in the URL fragment. The router opens the wallet registered in its own first-party storage. Wallets register silently when the user accepts their first card; registration only adds, never replaces a default. With no wallet registered, the router shows recovery options rather than a dead end. Cross-device logins use a QR code or a `mcard://auth?r=<request_uri>` link instead of the router.
 
-The request URL is single-use and expires at `expires_at`. Requests must not be reused across sessions. The `nonce` in the payload is incorporated into the signed statement and must be verified by the requesting site to prevent replay.
+**Response modes** (`protocol-objects.md §9`).
+- `form_post` (same device): the wallet's browser POSTs the signed response to `response_uri`; the `state` cookie binds it to the session.
+- `mcard_message` (cross-device, native wallets): the wallet sends the signed response as a card message to the login service card; the site answers with an `auth_confirmation` carrying a one-time code. The browser must present both the `state` cookie and the code. On the same device the wallet opens the code link automatically; only QR-started cross-device logins ask the user to type the code. The site records wallet-send → server-receive latency for every `mcard_message` login.
 
-**Wallet discovery via CHAPI.** The requesting site includes the CHAPI polyfill and calls `navigator.credentials.get()` with a Web Credential request containing the authentication request URL (not the full request object). CHAPI routes this to the user's registered wallet service by opening the wallet's credential handler page in a controlled popup. The requesting site's code observes only a call to the CHAPI polyfill — it does not receive the wallet service's URL or identity from this call.
+**Warnings and blocks.** A revoked (8xx/9xx) server card, login service card, or login-service-branch ancestor, a suspended domain, or a stale domain binding blocks the login. Negative-context (6xx) and negative-update (7xx) codes on the login service card, and a monitored domain, show a warning the user can proceed past.
 
-If no wallet is registered in CHAPI, the wallet's credential handler page is not opened. The requesting site should handle this case by presenting a prompt directing the user to register a wallet service.
+**Wallet-initiated login.** The wallet opens the service's start URL with a fresh `wallet_nonce`; the site creates a request echoing it. The wallet signs without a prompt only when the request matches a pending, single-use, short-lived login it started and nothing triggers a warning.
 
-**Direct fetch flow.**
+**Service discovery** (`protocol-objects.md §2`, `§18`). A policy may list `preferred_services`. Child policies inherit the nearest ancestor's list unless they set their own (an empty list means none). The wallet shows a service only if the service's signed `/.well-known/membership-login` confirms it accepts the card.
 
-1. The wallet service's credential handler page, once opened by CHAPI, receives the authentication request URL.
-2. The wallet fetches the request object from that URL via HTTPS.
-3. The wallet validates the request: confirms `expires_at` has not passed; confirms `requester_card`, `requester_pubkey`, and `request_signature` are present; confirms `keccak256(requester_pubkey)` equals the `requester_card` pointer address (a mismatch is a hard rejection — do not display); and verifies `request_signature` against the canonical RFC 8785 JSON of the request object (all fields except `request_signature`) using `requester_pubkey`.
-4. The wallet derives the requester card's content key as `HKDF-SHA3-256(requester_pubkey, info="card-content-v1")`, decrypts the requester card (an AES-GCM failure is a hard rejection), and walks the requester's card chain to a trusted root via that card's `ancestry_pubkeys`, checking for revocation exactly as in §7. If the chain fails verification or any link is revoked, the request is rejected before display.
-5. The wallet confirms the `required_predicate` against the user's available cards. If no qualifying card exists, the wallet shows a clear explanation rather than a generic error.
-6. The wallet presents the signing request to the user: the `purpose`, the requester's verified card identity and chain summary, `payload.content`, and a summary of the `required_predicate` if set. The wallet must clearly show what will be signed and who is asking — including the requester's trust lineage, not just their domain name. The same screen shows the holder details share sheet (`holder_details.md §7`): requested fields from `details_requests` first, each with the site's stated purpose, then any other fields the profile shares by default with this requester. Every field is optional and can be unchecked.
-7. If the user approves: the wallet selects a qualifying card (or presents a chooser if multiple qualify), assembles a signed message envelope per §6 with `type: "auth_response"`, `content: { statement, context: { session_id, ... }, nonce }` (`statement` and `nonce` copied from the request's `payload`; `context` is an **object** whose `session_id` field is echoed from `AuthenticationRequest.session_id`), `senders` (the holder's master card pointer), `recipients` (`requester_card`), and `timestamp` (current time). The wallet signs the canonical RFC 8785 JSON of the payload with the selected sub-card key and assembles the authentication response.
-8. The wallet sends the authentication response to the requester via the preferred transport (see below). On success, the requester returns a `confirmation_code` — a short-lived, single-use opaque token — in the response body.
-9. The wallet redirects the user's browser to `redirect_uri` with `{code}` replaced by the `confirmation_code`. The requesting site's page picks up the code, looks up the associated signed response, and considers the session authenticated.
+**Holder details** (`holder_details.md §8`, *added 2026-12-11*). A request may carry `details_requests`: holder details (name, photo, unit number, etc.) the site asks for, each with a stated purpose. All are optional. The wallet's approval screen includes the share sheet (`holder_details.md §7`). It lists the requested fields first, then any fields the card's details profile shares by default with this login service card, and every field can be unchecked. Shared details go back as a `HolderDetailsAttachment` (`protocol-objects.md §36`) beside `signed_statement`: an extra `holder_details` form field with `form_post`, or the envelope's `holder_details` attachment with `mcard_message`. The site verifies the attachment against `signed_statement` (§7 step 9) after the login itself verifies. A missing or failed attachment never fails a login.
 
-**Authentication response object** (posted by wallet to requester):
+**Verification** (`object_specs/card_verifier.md §6.3`). The site verifies a response with the verifier's `verifyLoginResponse`: signature and sub-card link, chain and revocation, `state`, `nonce`, request hash, audience origin, freshness, and the DCQL match. The session or one-time code is issued only after every check passes.
 
-```json
-{
-  "session_id": "<matches the request>",
-  "signed_statement": <signed message envelope per §6>,
-  "card_pointer": "<mutable pointer of the card used to sign>",
-  "holder_details": <optional HolderDetailsAttachment — protocol-objects.md §17; message_id = message ID of signed_statement.payload>
-}
-```
+**Acceptance criteria** (detailed criteria: `process_specs/card_login.md §Acceptance Criteria`, `object_specs/login_router.md §Acceptance Criteria`):
 
-**Transport options.** The wallet selects the most private transport available, in preference order: OHTTP > HTTPS. Because badges are associated with wallet addresses on-chain, the wallet service's identity is not considered sensitive, and HTTPS is acceptable as the primary transport.
-
-- **OHTTP (Oblivious HTTP, RFC 9458)** — If the requester advertises an OHTTP gateway in `callbacks.ohttp`, the wallet may use it for IP-level privacy. The relay knows the wallet's IP but not the content; the requester's gateway sees the content but not the wallet's IP. No single party observes both. Latency is near-HTTPS (single relay hop).
-
-- **HTTPS** — The wallet posts the response to `callbacks.https`. The requester can observe the wallet service's server IP. This is the standard transport and is required for all conforming implementations.
-
-**Verification.** On receiving an authentication response, the requesting site verifies the signed statement per §7: signature validity, chain walk to a trusted root, revocation check, predicate evaluation, `content.context.session_id` match (against the issued `session_id`), and `content.nonce` match. The confirmation code is only issued after successful verification.
-
-**Acceptance criteria:**
-
-- [ ] The requesting site's JavaScript code does not receive the wallet service's URL or identity from the CHAPI call.
-- [ ] A request missing `requester_card`, `requester_pubkey`, or `request_signature` is rejected by the wallet before display.
-- [ ] A request where `keccak256(requester_pubkey)` does not equal the `requester_card` pointer address is rejected before display.
-- [ ] A request whose `request_signature` does not verify against `requester_pubkey` is rejected before display.
-- [ ] A request whose requester's card cannot be decrypted with `HKDF-SHA3-256(requester_pubkey, info="card-content-v1")` is rejected before display.
-- [ ] A request whose requester's card chain cannot be walked to a trusted root is rejected before display.
-- [ ] The authentication request URL is single-use: a second fetch of the same URL after the response has been posted returns an error.
-- [ ] The `nonce` from the auth request appears in `signed_statement.payload.content.nonce`; a response with a mismatched or absent nonce is rejected.
-- [ ] The `session_id` from the auth request appears in `signed_statement.payload.content.context.session_id`; a response with a mismatched or absent `session_id` in `content.context` is rejected.
-- [ ] The `expires_at` on the request is enforced: a wallet that fetches an expired request must reject it and notify the user.
-- [ ] A confirmation code is only issued after the signed statement passes full §7 verification.
-- [ ] The confirmation code is single-use: presenting the same code twice is rejected.
-- [ ] A user who declines the signing request in the wallet UI is redirected to `redirect_uri?error=declined`.
-- [ ] The wallet sends the authentication response via HTTPS to `callbacks.https`; OHTTP is used instead if `callbacks.ohttp` is present and the wallet supports it.
-- [ ] The wallet presents the requester's verified card chain summary to the user before they approve or decline.
-- [ ] Requested holder details are shown with their purposes before approval, and each can be unchecked. A login with no `holder_details` attachment is a complete, valid login.
-- [ ] A `holder_details` attachment on the response is verified as in §7 step 9 against `signed_statement`. A failed attachment is discarded without failing the login.
+- [ ] A test site completes same-device login through the router in Chromium, Firefox, and WebKit.
+- [ ] The wallet rejects, before display, every request that fails the server card, login service card, domain binding, or status checks — including a correctly signed request from a valid login service card whose `response_uri` is on a different domain.
+- [ ] A response delivered to a browser other than the one that started the login does not establish a session there.
+- [ ] `form_post` and `mcard_message` both complete end-to-end; every `mcard_message` login records its delivery latency.
+- [ ] Wallet-initiated login completes with no prompt only when it matches a pending login.
+- [ ] A card's effective services list can be computed from its policy chain, and the wallet shows only services whose metadata accepts the card.
+- [ ] Requested holder details are shown with their purposes before approval, and each can be unchecked. A login with no holder details is complete and valid.
+- [ ] A holder details attachment that fails verification against `signed_statement` is discarded without failing the login.
 
 #### Nice-to-Have (P1)
 
-- **Wallet chooser UI.** When multiple cards in the user's wallet satisfy `required_predicate`, the wallet presents a chooser showing each qualifying card's policy and issuer, so the user can select which credential to present.
-- **CHAPI-free fallback.** A requesting site that does not use CHAPI can instead display a QR code or deep link (`mcard://auth?r=<request-url>`) that the user opens in their wallet app directly. Enables authentication flows on devices without CHAPI support.
-- **OHTTP relay selection.** A protocol-level registry or well-known discovery endpoint for OHTTP relays trusted by the Card ecosystem, so requesting sites can advertise a relay without requiring wallet services to configure relay trust ad hoc.
+- **Wallet chooser.** When several held cards match the query, the wallet shows each card's policy and issuer so the user can choose.
+- **Login service card annotations.** EAS annotations on login service cards feed the warn/block rules, as they do for app cards.
 
 #### Future Considerations (P2)
 
-- **Digital Credentials API.** When the W3C Digital Credentials API reaches broad browser support, CHAPI can be replaced with a browser-native call (`navigator.identity.get({ digital: ... })`). The request object format and direct fetch flow remain unchanged; only the wallet discovery step changes. The browser-native path provides stronger privacy guarantees (routing is browser-enforced, not polyfill-enforced) and eliminates the CHAPI mediator's metadata visibility entirely.
-- **Requester anonymity.** Currently the user's browser navigates to the requesting site before any credential exchange, so the requester always learns the browser's IP from the page load. Future work could explore flows where the credential exchange precedes site navigation.
-- **Multi-card statements.** A single authentication request that requires signatures from multiple cards simultaneously (e.g., "sign with both your community membership and your identity card").
+- **Digital Credentials API.** On Android, a browser-native path alongside the router, with proximity-based cross-device binding.
+- **URL-bound policy patterns** (e.g. `nytimes.com/staff/*`) in the DCQL query.
+- **Per-service identifiers.** In v2 the site sees the presented card's pointer, so one card has the same identifier at every site.
+- **Multi-card statements.** One request requiring several cards at once.
+- **Requester anonymity.** The browser loads the site before any credential exchange, so the site always learns the browser's IP.
 
 ### Open Questions
 
-- **[Design]** Should `required_predicate` be evaluated by the wallet before showing the request to the user (hiding requests the user can't fulfill), or shown regardless with a clear explanation of why no qualifying card is available?
-- **[Engineering]** How does the requesting site manage confirmation code expiry and cleanup for sessions where the user never completes the redirect?
-- **[Design]** Should the wallet service advertise its supported transports in a well-known manifest (e.g., `/.well-known/card-wallet.json`) so requesting sites can know whether to populate `callbacks.ohttp` before constructing the request?
+- **[Engineering]** Whether `mcard_message` delivery latency is low enough to make it the only response mode. Answered by the latency metric above.
+- **[Design]** Cleanup of unredeemed one-time codes and abandoned `state` values: `card_login.md` sets expiries; storage strategy is left to the site.
 
 ---
 
 
+## 9. Notaries
+
+**Added 2026-11-11.** Architecture: `ARCHITECTURE.md` ADR-013. Processes: `process_specs/notary_lifecycle.md`, `notary_replication_and_recovery.md`, `derived_card_revocation_propagation.md`. Objects: `protocol-objects.md` §2.1, §2.2, §20–§34. Components: `object_specs/notary_runtime.md`, `notary_host.md`. Design record: `plans/notary-design-decisions.md`. This section partly delivers the TEE-hardening items listed as P2 in §1 and §2.
+
+> **Terminology.** "AWS Nitro Enclaves" and "the enclave" mean the trusted execution environment. "nitropack" means the web framework. "Enclave attestation" means the AWS Nitro Enclaves attestation document. See `ARCHITECTURE.md`, terminology note.
+
+### Problem Statement
+
+Communities want verified answers about their members without anyone seeing members' individual data:
+- how much members talk to one another;
+- the result of a vote;
+- a reduced card that proves "Meta employee" without the full employee card.
+
+Today, any service that computes over members' signed data sees all of it. Members have to trust the operator not to read, keep or alter it, and nobody outside can check the answer.
+
+### Goals
+
+- Communities can run trusted analyses over members' signed data, and get results anyone can verify. Aggregation, voting, derived cards and revocation propagation all work end to end.
+- Before sharing anything, contributors can confirm exactly what code will run on their data, who gets the result, and that the operator can't read it.
+- Activating a notary is lightweight. A community uses a template policy and an existing operator, with no code and no new infrastructure of its own.
+- Long-running jobs survive enclave failures, and any data loss is visible and attributable.
+- The specs stay the source of truth, and the AWS dependency is isolated so it can be replaced later.
+
+### Non-Goals
+
+- **Not:** a general cloud computing service. Programs are WASM modules with a fixed, minimal interface (`notary_runtime.md §7`). They have no network, clock or randomness.
+- **Not:** protection against AWS itself, or against enclave side channels. Both are stated assumptions (`notary_lifecycle.md` §Threat Model).
+- **Not:** guaranteed availability. The operator controls I/O and can stall or drop. The design makes that attributable, not impossible.
+- **Not:** differential privacy in v1. It is specified and deferred.
+- **Not:** refactoring the press. Notaries share object definitions with the press, and the press is unchanged.
+
+### User Stories
+
+**As a community organizer,** I want to learn how connected our members are as a k-anonymous aggregate, so that I can show funders evidence of community strength without seeing any member's answers.
+
+**As a member asked to contribute,** I want my wallet to check, before it sends anything, which program will run on my answer, who gets the result, and that the operator can't read it, so that I don't have to take anyone's word for it.
+
+**As a voter,** I want to change my ballot until the vote closes and have only my latest ballot count, and I want a receipt proving it was accepted, so that I can check my vote was counted.
+
+**As a voter,** I want my ballot to survive a server failure, and if it has to be resent I want my wallet to do it automatically, so that an outage doesn't silently disenfranchise me.
+
+**As an employee,** I want a card that says only "Meta employee", and can't be traced back to my full employee card, so that I can prove membership without revealing who I am.
+
+**As a verifier of derived cards,** I want an employee's reduced card to stop being valid soon after their employee card is revoked, so that leaving the company ends the claim.
+
+**As a notary operator,** I want to stand up a notary from documentation and Docker Compose and serve many communities from one deployment, so that running one is a modest operational commitment.
+
+**As anyone,** I want to verify a published result from public data alone, so that I don't have to trust the organizer or the operator.
+
+### Requirements
+
+#### Must-Have (P0)
+
+**Notary policies** (`protocol-objects.md §2.1`).
+- A notary policy is a `PolicyCardDocument` with a `notary` section naming:
+  - the program (`program_cid`) and `mode`;
+  - the input schema and the replacement rule;
+  - `contributor_predicate` and `job_requester_predicate`;
+  - parameter bounds;
+  - the output schema with its privacy transforms;
+  - `output_action` and `output_recipients`;
+  - `retention: "none"`, `platform`, `isolation` and `privacy.k_min`.
+- **The program computes; the policy routes.** A program never chooses who receives its output.
+- New protocol-defined policy fields: `approved_notaries` and `notary` (§1, protocol-defined fields of a policy card).
+- Predicates inside a `notary` section may use **parameter references** (§Background Concepts, The Predicate System).
+
+**Notary cards and operators** (`protocol-objects.md §20`).
+- An operator serves a policy through a notary card. The notary card is issued by the policy holder under the single governance-registered `NotaryCardPolicy`, and listed in `approved_notaries`.
+- The notary card's key is generated inside an enclave, never leaves enclaves, and countersigns the card there.
+- The operator's own card is named on the notary card, for accountability.
+
+**Measured runtime** (`notary_runtime.md`):
+- one audited Rust runtime image, whose PCR0 is on the governance accepted-runtime list, serves many jobs;
+- a broker process holds all keys;
+- each job runs in its own worker process under the wasmi interpreter, with fuel, memory and time limits;
+- program admission checks run before any job key exists;
+- the runtime, not the program, applies the privacy transforms;
+- only allowlisted programs may share an enclave (`isolation: "shared"`).
+
+**Wallet enforcement before encryption** (`notary_lifecycle.md` Appendix A.2, `wallet_sdk.md §7b`). The wallet verifies the AWS root chain, debug off, PCR0 accepted, program hash, job hash, epoch, isolation, job key hash, an approved notary, parameter bounds, and attestation freshness **before** encrypting any input. The consent screen comes only from the policy and the job.
+
+**Transport** (`protocol-objects.md §24`, `oblivious_transport.md`):
+- the outer envelope is the existing oblivious transport to the notary host, which hides IP addresses;
+- the inner envelope is X-Wing (ML-KEM-768 + X25519, draft-06) HPKE to the enclave's per-job key, which hides content from the host;
+- inputs are signed by the contributor's sub-card over `{ job_hash, payload, revision, … }`.
+
+**Receipts and inclusion.**
+- The host signs a receipt for each ciphertext.
+- The enclave returns a validation receipt only after a majority of replicas hold the input, sealed so the host can't read it.
+- Contributors can check that their input is included in the notarization's input commitment.
+
+**Processing.**
+- The enclave checks signatures, chains, revocation and eligibility, using the contributor's evidence bundle and whole-policy snapshots, never per-card lookups.
+- It dedupes by the contributor's root key.
+- It applies the latest valid `revision` under `latest_wins`.
+- It suppresses output below `k_min`.
+
+**Public record** (`protocol-objects.md §27–§28`).
+- A notarization (quorum-cosigned, on IPFS) records only that the notary acted: job, policy, input commitment, counts, attestation and chain state.
+- An EAS-anchored job log records every epoch, handoff and close.
+- Outputs are public only if the policy says so; otherwise they are sent as encrypted card messages.
+
+**Replication and close** (`notary_replication_and_recovery.md`):
+- a job names a replica set (default three instances across availability zones) and `min_live`;
+- key handoff uses mutual attestation and is logged before the new replica acts;
+- a result needs a cosigning majority quorum;
+- a job whose quorum one operator can reach alone (a single-operator quorum) is allowed as a **bootstrap allowance**, for early deployment while few operators are active, and is disclosed: on the consent screen, and as the verifier warning `SINGLE_OPERATOR_QUORUM`. Such an operator could count contributors it invents (`notary_lifecycle.md` L4). As operators join, jobs are expected to use replicas from several operators, and governance retires the allowance (`single_operator_quorums`, `protocol-objects.md §34`);
+- close needs both chain time and enclave hardware time to pass `closes_at`;
+- a total loss starts a new, publicly logged epoch, and wallets resubmit their latest signed input automatically;
+- runtime upgrades move work while it runs:
+  - by rolling handoff between runtimes with the same `close_compat`;
+  - by a logged `runtime_migration` epoch between runtimes whose validation or computation differs.
+- after an emergency (`"vulnerable"`) retirement, every key that lived in that runtime is treated as exposed (algorithm E). Notary cards are rejected for anything dated after the retirement, jobs re-key, and `dup_tag` chains are re-seeded.
+
+**Derived cards** (`derived_card_revocation_propagation.md`, `protocol-objects.md §2.2`):
+- issued only under governance template policies;
+- they state only the source policy and verbatim projected values;
+- they carry `expires_at` and a keyed `dup_tag`;
+- they are issued in batches only once at least `min_anonymity_set` holders share their values;
+- the holder countersigns;
+- they send no `PressIssuanceRecord`s.
+
+**Revocation propagation.**
+- `expiry_only` and `sealed_link` modes are built.
+- Under `sealed_link`, the enclave watches whole-policy updates, follows key-rotation successors, and maps 8xx to 820 and 9xx to 920. It releases revocations after `min_delay`, in batches of at least `min_revocation_batch`.
+- Timing defenses are named parameters with defaults.
+
+**Governance** (`governance/PressRegistryBody/notary_certification.md`):
+- PressRegistryBody maintains the accepted-runtime list and the program allowlist as cards, plus `NotaryCardPolicy` and the derived-card template policies. Every list version carries member signatures that runtimes, wallets and verifiers check: the quorum for any change, and 2 of 5 for a removal-only emergency retirement (`protocol-objects.md §34`, algorithm L);
+- it authorizes each (template, operator) pair with `AuthorizePress`.
+
+**Contract prerequisite.** The registry write gate binds every signed field to the calldata (`registry_contract.md §6.1` step 8) before derived cards ship.
+
+**Acceptance criteria.** These map one to one onto the strategic plan's Key Objectives (`plans/notary-strategic-plan.md`).
+
+*G1, trusted analyses:*
+- [ ] An aggregation job with at least `k_min` contributors produces a notarization that `verifyNotarization` accepts using only CIDs and chain data. With fewer than `k_min`, it outputs `{ "insufficient_participation": true }`.
+- [ ] A vote across a voting period produces a tally matching the cast ballots, finalized only after `closes_at` by chain time and enclave time.
+- [ ] A derived card is issued containing only the projected fields, passes standard card verification, and can't be linked to the source card from the host's records.
+- [ ] With `sealed_link`, revoking a source card revokes its derived card within `min_delay + batch_window` of eligibility, and the host's records alone can't match the two. With `expiry_only`, the derived card lapses at `expires_at`.
+- [ ] *(Deferred until AWS is provisioned)* All four use cases run on real AWS Nitro Enclaves at least once, not only in the simulator.
+
+*G2, contributor assurance:*
+- [ ] The wallet SDK rejects each of: wrong PCR0, debug-mode attestation, program hash ≠ `program_cid`, stale or mismatched nonce, notary not in `approved_notaries`, and parameters outside `parameter_bounds`. Each is covered by a test.
+- [ ] Contributors can verify inclusion of their input in `input_commitment` using their receipt.
+- [ ] The consent screen is derived entirely from the policy and job. A test confirms requester-supplied text appears only as labelled requester text.
+- [ ] The runtime rejects each class of non-compliant program (disallowed import, threads or shared memory, non-deterministic features including floating point, oversize limits, schema mismatch), and refuses to run a non-allowlisted program `shared`. Each is covered by a test.
+- [ ] A deliberately leaky test program can't exceed the policy's privacy bounds, because k-suppression, clamping and rounding are applied by the runtime.
+
+*G3, lightweight activation:*
+- [ ] Three template policies are published: aggregation, vote, and derived card. A community activates each with no code. For aggregation and voting it issues a policy card from the template and signs a job. For derived cards it signs a job under the governance template.
+- [ ] A new operator can stand up a notary from the `notary/` documentation and Docker Compose in under an hour.
+
+*G4, failure tolerance:*
+- [ ] Killing any single replica mid-vote loses no ballots, and tests cover re-replication back to `min_live`.
+- [ ] Killing all replicas starts a new epoch, wallets resubmit stored ballots, and the final tally is correct for online voters, counting each card's latest valid ballot.
+- [ ] Every key handoff appears in the job log, and voters hold enclave-signed receipts proving valid submission.
+
+*G5, spec-first:*
+- [ ] `specs/` contains the notary process and object specs, ADR-013 in `ARCHITECTURE.md`, and a README section, all reviewed before code starts.
+- [ ] Integration tests derived from this section pass against the local simulator and against AWS Nitro Enclaves.
+- [ ] No module outside the attestation verifier modules and runtime image packaging references AWS-specific attestation formats.
+
+#### Nice-to-Have (P1)
+
+- **Notarization verification in Python** (`verifier-py`), alongside the TypeScript verifier.
+- **An EAS audit anchor for state-blob versions**, giving public timing evidence that sealed-link state changed.
+- **Operator capacity reporting.** Per-operator job counts and replica health, published without job data.
+- **Policy-builder integration** of `notary-lint`.
+
+#### Future Considerations (P2)
+
+- **Differential privacy:** per-job, then budgeted across jobs. Specified in `protocol-objects.md §2.1` and refused by v1 runtimes.
+- **`escrowed_link`:** threshold-escrowed source links, opened only on challenge. Specified in `derived_card_revocation_propagation.md`.
+- **Other TEEs** (AMD SEV-SNP, Intel TDX), through new attestation verifier modules and `platform` values.
+- **Cryptographic templates:** Prio/DAP for aggregation, and client-side zero-knowledge proofs for derived cards (including a holder-computed `dup_tag`).
+- **Verified chain reads:** Arbitrum state proofs, or TLS to several RPC providers with a quorum, closing limits L3–L5.
+- **A threshold or oblivious PRF for `dup_tag`**, so that no single enclave holds the template key.
+- **Delegated policy registration**, if communities need their own derived-card policies rather than governance templates.
+- **A TEE-hardened press** reusing the governance list cards (ADR-013, OQ-12).
+- **Web-evidence derived cards** (`source_kind: "web_evidence"`, reserved in `protocol-objects.md §2.1` and §2.2): cards derived from a verified HTTPS response, such as "this GitHub account is older than a year". The preferred approach takes a zkTLS attestor claim (for example from Reclaim Protocol) as the input. The enclave checks the attestor signatures, the claim, and that the claim is bound to the contributor's card key and the job. Checking signatures is deterministic, so the quorum close is unchanged. Accepted attestor sets would be a third governance list card. Making the enclave itself the TLS client is the alternative. It removes the external attestor but adds network egress, a pinned CA store and session credentials to the runtime, and replicas can't recompute a fetch. It is out of scope unless attestor trust is unacceptable.
+
+### Open Questions
+
+- **[Engineering — blocking launch]** Can the parent EC2 instance influence the enclave's attestation timestamp? Close relies on it not being able to (assumption T9). Confirm on real hardware; if it can, stop at CP9.
+- **[Engineering]** Will the X-Wing draft change before it is final? The KEM and draft version are bound into every job, so a later draft can be added as a new `kem` value. Existing jobs keep theirs.
+- **[Engineering]** At what policy size do whole-policy snapshots become too costly? This is measured in the capacity benchmark. Large source policies may need sharded snapshots, which would leak which shard.
+- **[Design]** Is the governance template-policy model enough for communities that want their own derived-card schema or auditors? Revisit after v1 adoption.
+- **[Security — for David, before web-evidence work]** Which zkTLS attestor sets would be accepted for web-evidence derived cards, and who governs that list? In the proxy model an attestor colluding with a user can fake a server, and an attestor learns which site was visited and when unless the traffic is routed obliviously. A proxy-model attestor can't usefully run inside the enclave, because the host controls the enclave's network.
+
+---
 
 ### Leading Indicators (weeks 1–4 post-launch)
 
@@ -1385,7 +1557,7 @@ If no wallet is registered in CHAPI, the wallet's credential handler page is not
 
 - **Recovery success rate:** % of recovery attempts that complete without incident
 - **Revocation propagation time:** time between revocation entry publication and verification clients picking up the change
-- **Developer SDK adoption:** number of services integrating the `CardAuth` npm package
+- **Developer SDK adoption:** number of services integrating the `app-sdk` login module (`object_specs/app_sdk.md §Login`)
 - **Card reuse rate across sessions:** % of authenticated sessions that reuse a previously-established card vs. new issuance
 
 ---

@@ -1,0 +1,39 @@
+{
+  "name": "@membership-card-protocol/notary-host",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "description": "Notary host service (notary_host.md): the operator's nitropack service between the world and its enclaves. Untrusted for confidentiality; responsible for availability and accountability.",
+  "scripts": {
+    "dev": "nitro dev",
+    "build": "nitro build",
+    "start": "node .output/server/index.mjs",
+    "typecheck": "tsc --noEmit",
+    "typecheck:server": "nitro prepare && tsc --noEmit -p tsconfig.server.json",
+    "test": "NODE_OPTIONS=--experimental-global-webcrypto vitest run"
+  },
+  "dependencies": {
+    "@hpke/chacha20poly1305": "^1.8.1",
+    "@hpke/core": "^1.10.1",
+    "@hpke/hybridkem-x-wing": "0.7.1",
+    "@membership-card-protocol/verifier": "file:../../membership_card_verifier/packages/verifier",
+    "@membership-card-protocol/wallet-sdk": "file:../../wallet-sdk/packages/wallet-sdk",
+    "@noble/ciphers": "^1.0.0",
+    "@noble/curves": "^1.9.0",
+    "@noble/hashes": "^1.7.2",
+    "@noble/post-quantum": "^0.5.4",
+    "hpke-js": "^1.8.0",
+    "unstorage": "1.17.6",
+    "viem": "^2.30.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "nitropack": "^2.11.0",
+    "typescript": "^5.8.3",
+    "vitest": "^3.2.4"
+  },
+  "engines": {
+    "node": ">=22",
+    "pnpm": ">=9"
+  }
+}

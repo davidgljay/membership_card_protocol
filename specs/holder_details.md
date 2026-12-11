@@ -197,7 +197,7 @@ Example — share the unit number only with cards issued under the building's po
 
 #### 5. The details attachment
 
-Holder details travel as a **`HolderDetailsAttachment`** (formal schema: `protocol-objects.md §17`), a holder-signed object that sits next to a signed envelope rather than inside its payload:
+Holder details travel as a **`HolderDetailsAttachment`** (formal schema: `protocol-objects.md §36`), a holder-signed object that sits next to a signed envelope rather than inside its payload:
 
 ```json
 {
@@ -214,15 +214,15 @@ Why outside the payload: the message ID is the hash of the payload (`card_protoc
 **Placement.**
 
 - **Messages:** an optional `holder_details` field on the outer `SignedMessageEnvelope`, sibling to `payload` and `signatures`. Only one attachment per signer.
-- **Login:** an optional `holder_details` field on the `AuthenticationResponse` (`protocol-objects.md §9`), sibling to `signed_statement`, with `message_id` set to the message ID of `signed_statement.payload`.
+- **Login:** an optional `holder_details` field on the `AuthenticationResponse` (`protocol-objects.md §9`), sibling to `signed_statement`, with `message_id` set to the message ID of `signed_statement.payload`. It is sent as a `form_post` field or, for `mcard_message`, as the envelope attachment.
 
 The whole envelope, attachment included, is E2E encrypted before delivery (ADR-007), so wallet services and relays never see details.
 
 **Rules.**
 
 - Only fields the holder left checked for this use are included. An attachment with no fields is omitted, not sent empty.
-- The attachment is signed with the same sub-card key that signs the envelope. The master key is not used.
-- A wallet MUST NOT attach details to automated or low-signal message types: `reaction`, `read_receipt`, `delete`, `error`, `api.*`, `mcp.*`, `card_update_notification`, and the `subcard_sibling_*` types. A wallet SHOULD attach details only to the first message in a conversation with a given recipient set, to `introduction`, to `auth_response`, and when the holder's profile has changed since their last attachment to that recipient set. Recipients cache the most recent verified attachment per sender card. (Decided in **[OQ-6]**: the MUST NOT list is normative; the SHOULD list is guidance wallets may refine.)
+- The attachment is signed with the same sub-card key that signs the envelope. The primary card key is not used.
+- A wallet MUST NOT attach details to automated or low-signal message types: `reaction`, `read_receipt`, `delete`, `error`, `api.*`, `mcp.*`, `card_update_notification`, `auth_request`, `auth_confirmation`, `notary_output`, and the `subcard_sibling_*` types. A wallet SHOULD attach details only to the first message in a conversation with a given recipient set, to `introduction`, to `auth_response`, and when the holder's profile has changed since their last attachment to that recipient set. Recipients cache the most recent verified attachment per sender card. (Decided in **[OQ-6]**: the MUST NOT list is normative; the SHOULD list is guidance wallets may refine.)
 
 #### 6. The `holder_details` message type
 
@@ -253,11 +253,13 @@ A wallet MAY skip the share sheet for a conversation the holder has already revi
 
 #### 8. Login requests for details
 
-A requesting site may ask for details in its `AuthenticationRequest` (`card_protocol_spec.md` §8, `protocol-objects.md §8`) with an optional `details_requests` array of request objects (§3), where `recipients` is always the requester. Because the field is covered by `request_signature`, the wallet knows the request really came from the verified requester.
+A site may ask for details in its card login request (`AuthenticationRequest` v2, `card_protocol_spec.md` §8, `protocol-objects.md §8`) with an optional `details_requests` array of request objects (§3). There, `recipients` always means the site's login service card. Because the field is covered by `request_signature` and `request_hash`, the wallet knows the request really came from the verified server card. Step by step: `process_specs/card_login.md` steps 11, 18–21 and 24a.
 
-- The wallet shows the requested fields and purposes on the signing screen (§8 step 6), alongside the requester's verified chain.
+- The wallet shows the requested fields and their purposes in the share sheet on its approval prompt, beside the verified `response_uri` origin and login service card.
 - All requested fields are optional, as for admin requests (**[OQ-4]**). The request object has no way to mark a field required, and a login with a valid card and no details is a complete, valid login.
-- The card login redesign (`plans/card-login-strategic-plan.md`) moves requests to OpenID4VP DCQL. When that lands, details requests map to a DCQL claims query on the `mcard` credential format; this spec's request object defines the semantics either way.
+- Shared details go back as a `HolderDetailsAttachment` beside `signed_statement`. With `form_post` it is an extra `holder_details` form field. With `mcard_message` it is the envelope's `holder_details` attachment.
+- On a wallet-initiated login that skips the prompt, the wallet shares only fields the holder saved as "always share with this service".
+- `details_requests` is a top-level field of the request, not part of `dcql_query`. The DCQL query decides which *card* is presented. Holder details are not claims of that card, so they aren't expressed as DCQL claims.
 
 #### 9. Verifying and displaying details
 
@@ -352,11 +354,11 @@ These changes were made alongside this spec (2026-12-11):
 | `card_protocol_spec.md` §3 | Details profiles backed up alongside the keyring |
 | `card_protocol_spec.md` §4 | Requested details on the offer review screen; post-registration `holder_details` delivery |
 | `card_protocol_spec.md` §6, §7 | `holder_details` envelope attachment; verification step 9 and the `holder_details` result entry |
-| `card_protocol_spec.md` §8 | `details_requests` on the request; share sheet; `holder_details` on the response |
-| `protocol-objects.md` §2, §5, §5.1, §8, §9, §17 | New fields and signed-field lists; new `HolderDetailsAttachment` object |
-| `messaging_protocol.md` | Envelope `holder_details` sibling; `holder_details` message type (§23); summary table |
+| `card_protocol_spec.md` §8, `process_specs/card_login.md` | `details_requests` on the v2 login request; share sheet on the prompt; `holder_details` on the response in both response modes |
+| `protocol-objects.md` §2, §5, §5.1, §8, §9, §36 | New fields; new `HolderDetailsAttachment` object (§36, after the notary objects) |
+| `messaging_protocol.md` | Envelope `holder_details` sibling; `holder_details` message type (§25); summary table |
 | `process_specs/card_offering_and_acceptance.md`, `open_offer_acceptance_*.md` | Requested details at review; delivery to the issuer after issuance |
 | `process_specs/card_signing.md`, `card_validation.md` | Attachment signing (Phase 4a), forwarding rule, verification (Stage 9) |
 | `process_specs/wallet_backup_and_recovery.md` | Details blob backup, sync, and restore |
 | `object_specs/wallet.md` | `details_blobs`, `photo_blobs`, §7.11 endpoints (specified, not yet implemented) |
-| `plans/card-login-strategic-plan.md` | Details requests as an optional DCQL claims query |
+| `plans/card-login-strategic-plan.md` | Holder details recorded as a login design decision and a follow-up objective |
