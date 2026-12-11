@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Token test page</title>
+<link href="https://fonts.googleapis.com/css2?family=Overpass:wght@400;700&family=Overpass+Mono&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="tokens.css">
+<style>
+body{margin:0;background:var(--c-bg);color:var(--c-ink);font:var(--weight-body) var(--type-body-size)/var(--type-body-line) var(--font-body)}
+main{max-width:1000px;margin:0 auto;padding:var(--space-7) var(--space-5)}
+h1,h2{font-family:var(--font-display);font-weight:var(--weight-display);margin:var(--space-6) 0 var(--space-3)}
+h1{font-size:var(--type-h1-size);line-height:var(--type-h1-line)}h2{font-size:var(--type-h2-size);line-height:var(--type-h2-line)}
+.row{display:flex;flex-wrap:wrap;gap:var(--space-3)}
+.sw{width:118px;border:var(--hairline);border-radius:var(--radius-panel);overflow:hidden;font-size:var(--type-meta-size);background:var(--c-surface)}
+.sw i{display:block;height:44px}.sw span{display:block;padding:var(--space-2)}
+.btn{min-height:var(--target);padding:0 var(--space-5);border-radius:var(--radius-control);border:0;font:var(--weight-bold) var(--type-small-size) var(--font-body);background:var(--c-primary);color:var(--c-on-primary)}
+.btn.sec{background:transparent;color:var(--c-ink);border:var(--hairline)}
+a{color:var(--c-link)}
+.card{position:relative;width:300px;aspect-ratio:var(--card-aspect);border-radius:calc(300px * var(--radius-card-ratio));overflow:hidden;box-shadow:var(--elevation-card)}
+.card .face{position:absolute;inset:0;background:linear-gradient(160deg,#F3DDA5,#7BA05B 60%,#4E7A3A)}
+.card .fade{position:absolute;inset:0;background:var(--card-fade)}
+.card .t{position:absolute;left:12px;top:10px;color:var(--c-on-card);font:var(--weight-display) var(--type-h3-size)/1.15 var(--font-display)}
+.chip{position:absolute;right:10px;bottom:10px;background:var(--c-surface);color:var(--c-verified);border-radius:var(--radius-pill);padding:2px 10px;font-size:var(--type-meta-size)}
+.status{border-radius:var(--radius-panel);padding:var(--space-3) var(--space-4);font-size:var(--type-small-size)}
+.mono{font-family:var(--font-mono);font-size:var(--type-meta-size);color:var(--c-muted)}
+</style></head><body><main>
+<p class="row"><button class="btn sec" type="button" onclick="document.documentElement.dataset.mode=document.documentElement.dataset.mode==='dark'?'light':'dark'">Switch light/dark</button></p>
+<h1>Token test page</h1><p>Everything on this page uses only <span class="mono">tokens.css</span>. Generated from tokens.json by build.py.</p>
+<h2>Colour roles</h2><div class="row" id="sw"></div>
+<h2>Granter colours</h2><div class="row" id="gr"></div>
+<h2>Type scale</h2><div id="ty"></div>
+<h2>Controls</h2><p class="row"><button class="btn" type="button">Accept card</button><button class="btn sec" type="button">Decline</button><a href="#">Read the assurances</a></p>
+<h2>Card</h2><div class="card"><div class="face"></div><div class="fade"></div><div class="t">Maple Street Farm</div><span class="chip">Verified</span></div>
+<h2>Status</h2><div style="display:grid;gap:var(--space-2)">
+<div class="status" style="background:var(--c-warn-bg);color:var(--c-warn-ink)">Last checked 3 days ago. We'll check again when you're online.</div>
+<div class="status" style="background:var(--c-surface);border:var(--hairline);color:var(--c-revoked)">This card has ended.</div>
+<div class="status" style="background:var(--c-surface);border:var(--hairline);color:var(--c-verified)">Verified · Offered by Jo Alvarez</div>
+<div class="status" style="background:var(--c-surface);border:var(--hairline);color:var(--c-err)">We couldn't save that. Try again.</div></div>
+<p class="mono">card 4f2a·9c01</p>
+</main><script>
+{
+const roles=['bg','surface','ink','muted','primary','on-primary','link','accent','on-accent','line','verified','warn-bg','warn-ink','err','revoked','stale','focus'];
+document.getElementById('sw').innerHTML=roles.map(r=>`<div class="sw"><i style="background:var(--c-${r})"></i><span>${r}</span></div>`).join('');
+const g=['forest','teal','lake','indigo','plum','berry','brick','olive','slate','charcoal','ochre','sand'];
+document.getElementById('gr').innerHTML=g.map(n=>`<div class="sw"><i style="background:var(--granter-${n});color:var(--granter-${n}-text);display:grid;place-items:center;font-weight:700">Aa</i><span>${n}</span></div>`).join('');
+const t=['display','h1','h2','h3','lead','body','small','meta'];
+document.getElementById('ty').innerHTML=t.map(n=>`<p style="margin:4px 0;font-size:var(--type-${n}-size);line-height:var(--type-${n}-line);${['display','h1','h2','h3'].includes(n)?'font-family:var(--font-display);font-weight:var(--weight-display)':''}">${n}: Maple Street Farm</p>`).join('');
+}
+</script></body></html>
