@@ -49,7 +49,7 @@ fn pins(cfg: &Value) -> CardPins {
 fn snapshot_of(world: &Value) -> Value {
     let entries: Vec<Value> = world["cards"].as_object().unwrap().iter().map(|(a, c)| json!({ "address": a, "head_cid": c["log_head_cid"], "events": c["events"] })).collect();
     let subcards: Vec<Value> = world["subcards"].as_object().unwrap().iter()
-        .map(|(s, e)| json!({ "master_card": e["master_card_address"], "sub_card": s, "sub_card_doc_cid": e["sub_card_doc_cid"], "active": e["active"] })).collect();
+        .map(|(s, e)| json!({ "primary_card": e["primary_card_address"], "sub_card": s, "sub_card_doc_cid": e["sub_card_doc_cid"], "active": e["active"] })).collect();
     json!({ "kind": "policy_snapshot", "policy_address": "p", "entries": entries, "subcards": subcards, "heads": [] })
 }
 
@@ -147,7 +147,7 @@ fn verified_ipfs_objects_are_cached_between_inputs() {
     assert!(o.contributor(&mut host, &c["input"], &notary, &c["parameters"], now).is_ok());
     assert_eq!(host.ipfs_fetches, first, "the second input fetched no IPFS object again");
     // registry state is read fresh: the same oracle, now holding cached objects, still sees a revocation
-    let r = file["cases"].as_array().unwrap().iter().find(|x| x["id"] == "b7_master_revoked_8xx").unwrap();
+    let r = file["cases"].as_array().unwrap().iter().find(|x| x["id"] == "b7_primary_revoked_8xx").unwrap();
     let mut host_r = WorldHost { world: r["world"].clone(), ipfs_fetches: 0 };
     let nr = notary_types::formats::parse_timestamp(r["config"]["nowIso"].as_str().unwrap()).unwrap();
     assert_eq!(o.contributor(&mut host_r, &r["input"], &json!({ "contributor_predicate": r["predicate"] }), &r["parameters"], nr), Err("INPUT_CARD_REVOKED"));

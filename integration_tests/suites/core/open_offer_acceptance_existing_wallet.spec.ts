@@ -1,12 +1,12 @@
 /**
  * `specs/process_specs/open_offer_acceptance_existing_wallet.md` end-to-end — Phase 3 Wave 1
  * (open offer acceptance by an existing wallet user). Covers the flow where a recipient who
- * ALREADY has a wallet (existing keyring, passkey, master keypair, device sub-card)
+ * ALREADY has a wallet (existing keyring, passkey, primary keypair, device sub-card)
  * claims an open offer, generating a FRESH keypair for the NEW card but using their
  * existing wallet's infrastructure.
  *
  * Key difference from new_wallet flow: wallet setup (Steps 5–10 of the new-wallet spec)
- * is SKIPPED ENTIRELY. The recipient already has an active passkey, master keypair in
+ * is SKIPPED ENTIRELY. The recipient already has an active passkey, primary keypair in
  * the keyring, and device sub-card; this spec only covers:
  *  - Phase 1: Offer verification (IDENTICAL to new-wallet flow)
  *  - Phase 2: Key generation for the new card (SIMPLER than new-wallet's full setup)
@@ -15,7 +15,7 @@
  *
  * This suite exercises:
  *  1. Phase 1: Offer verification before display (issuer binding, signature)
- *  2. Phase 2: Fresh keypair generation (NOT master keypair, NOT sub-card)
+ *  2. Phase 2: Fresh keypair generation (NOT primary keypair, NOT sub-card)
  *  3. Phase 3: Claim assembly and countersigning with the new card key
  *  4. Claim submission to press via HTTP
  *  5. Phase 4: Press validation (recipient signature, expiry/capacity checks)
@@ -83,9 +83,9 @@ describe('open_offer_acceptance_existing_wallet.md (live stack)', () => {
   // integration test suite). Once the ancestry/chain-of-trust infrastructure is in place,
   // this test can be enabled with identical assertions to new_wallet suite's happy path.
   it.todo('Phase 3 + Phase 4: happy path — existing wallet claims open offer, press issues card', async () => {
-    // Phase 1–2: An existing wallet user already has a passkey, master keypair, and device sub-card.
-    // They now generate a FRESH keypair specifically for the new card (NOT reusing master or device keys).
-    // Per spec Phase 2 Step 5: "Do not reuse any existing card keypair, sub-card key, or master key."
+    // Phase 1–2: An existing wallet user already has a passkey, primary keypair, and device sub-card.
+    // They now generate a FRESH keypair specifically for the new card (NOT reusing primary or device keys).
+    // Per spec Phase 2 Step 5: "Do not reuse any existing card keypair, sub-card key, or primary key."
     // For this test, we simulate having already stored this new key in the keyring (Phase 2 Step 6).
 
     const unsignedOffer: Omit<SignedOpenCardOffer, 'issuer_signature'> = {
@@ -107,7 +107,7 @@ describe('open_offer_acceptance_existing_wallet.md (live stack)', () => {
       issuer_signature: bytesToBase64Url(issuerSignature),
     };
 
-    // Phase 2: Generate fresh keypair for the new card (NOT the master or device keys).
+    // Phase 2: Generate fresh keypair for the new card (NOT the primary or device keys).
     const newCardKeypair = mlDsa44GenerateKeypair();
     const newCardPubkeyB64 = bytesToBase64Url(newCardKeypair.publicKey);
 

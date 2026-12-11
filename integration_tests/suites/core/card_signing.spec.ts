@@ -151,8 +151,8 @@ describe('card_signing.md (live stack)', () => {
     expect(edit.retracts).toBeUndefined();
     expect(edit.forwards).toBeUndefined();
 
-    // "The edit is only valid if the signer's master card chains to the
-    // same master as the original signer" — trivially satisfied here since
+    // "The edit is only valid if the signer's primary card chains to the
+    // same primary as the original signer" — trivially satisfied here since
     // it's literally the same signer; a cross-signer edit is a separate,
     // chain-of-trust-dependent concern out of this spec's client-side scope.
     const editEnvelope = await signMessageEnvelope(edit, [signerFrom(signer)]);

@@ -127,7 +127,7 @@ sol_interface! {
         function incrementPressSequence(bytes32 policy_address, bytes32 press_address) external;
         function setSubCardEntry(
             bytes32 sub_card_address,
-            bytes32 master_card_address,
+            bytes32 primary_card_address,
             uint8[] registration_log_head,
             uint8[] sub_card_doc_cid,
             bool active,
@@ -217,14 +217,14 @@ stylus_sdk::alloy_sol_types::sol! {
 
     event SubCardRegistered(
         bytes32 indexed sub_card_address,
-        bytes32 indexed master_address,
+        bytes32 indexed primary_address,
         bytes sub_card_doc_cid,
         uint64 timestamp
     );
 
     event SubCardDeregistered(
         bytes32 indexed sub_card_address,
-        bytes32 master_address,
+        bytes32 primary_address,
         uint64 timestamp
     );
 
@@ -669,11 +669,11 @@ impl LogicContract {
     // Sub-card operations (§4.3, §4.4)
     // ════════════════════════════════════════════════════════════════════════
 
-    /// §4.3 RegisterSubCard — Register a new sub-card under a master card.
+    /// §4.3 RegisterSubCard — Register a new sub-card under a primary card.
     ///
-    /// When `master_card_address` is a DNS admin card (`DnsAdminCardKeys[master]` is non-zero),
+    /// When `primary_card_address` is a DNS admin card (`DnsAdminCardKeys[primary]` is non-zero),
     /// `admin_secp_payload` and `admin_secp_signature` are required and verified on-chain (E-47).
-    /// For non-DNS-admin master cards, both must be empty/zero.
+    /// For non-DNS-admin primary cards, both must be empty/zero.
     ///
     /// No holder ML-DSA-44 signature is carried in calldata — matching `RegisterCard`/
     /// `UpdateCardHead`/`ClaimOpenOffer`, none of which carry a holder/issuer ML-DSA-44
@@ -683,21 +683,21 @@ impl LogicContract {
     /// couldn't already verify — while costing ~88KB of `uint8[]`-encoded calldata per call
     /// (ML-DSA-44 signatures are large, and Stylus's function-dispatch ABI encodes `Vec<u8>`
     /// as `uint8[]`, 32 bytes per element). A prior version of this function accepted
-    /// `master_sig_payload`/`master_signature` for this purpose; removed 2026-07-21 (see
+    /// `primary_sig_payload`/`primary_signature` for this purpose; removed 2026-07-21 (see
     /// registry_contract.md §4.3's changelog).
     pub fn register_sub_card(
         &mut self,
         sub_card_address: B256,
-        master_card_address: B256,
+        primary_card_address: B256,
         registration_log_head: Vec<u8>,
         sub_card_doc_cid: Vec<u8>,
         press_address: B256,
         press_sig_payload: Vec<u8>,
         press_signature: Vec<u8>,
-        admin_secp_payload: Vec<u8>,    // AdminAuthorizeSubCardPayload; required for DNS admin masters
-        admin_secp_signature: Vec<u8>,  // secp256r1 sig; required for DNS admin masters (E-47)
+        admin_secp_payload: Vec<u8>,    // AdminAuthorizeSubCardPayload; required for DNS admin primarys
+        admin_secp_signature: Vec<u8>,  // secp256r1 sig; required for DNS admin primarys (E-47)
     ) -> Result<(), Vec<u8>> {
-        subcard_ops::register_sub_card(self, sub_card_address, master_card_address, registration_log_head, sub_card_doc_cid, press_address, press_sig_payload, press_signature, admin_secp_payload, admin_secp_signature)
+        subcard_ops::register_sub_card(self, sub_card_address, primary_card_address, registration_log_head, sub_card_doc_cid, press_address, press_sig_payload, press_signature, admin_secp_payload, admin_secp_signature)
     }
 
     /// §4.4 DeregisterSubCard — Mark a sub-card as inactive.

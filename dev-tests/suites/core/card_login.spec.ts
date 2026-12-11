@@ -77,7 +77,7 @@ describe.skipIf(!sdkHasLogin || !provisioned)('card_login.md (dev environment)',
       registerSubCard: a['createPressSubCardRegistrar']!({ transport, pressBaseUrl: PRESS_BASE_URL }),
       postActiveSubcardAddition: async (pk: string) => {
         const fields = await (verifierPkg as unknown as { readCardFields: (pk: string, c: unknown) => Promise<{ fields: Record<string, unknown> } | null> }).readCardFields(servicePk, (await import('../../support/devVerifier.js')).devChain());
-        return ws['postSubCardAddedToDirectory']!({ transport, pressBaseUrl: PRESS_BASE_URL, masterCardPointer: serviceAddr, masterSecretKey: serviceSk, masterPublicKey: servicePk, currentActiveSubcards: (fields?.fields['active_subcards'] as string[]) ?? null, newSubCardPublicKey: pk });
+        return ws['postSubCardAddedToDirectory']!({ transport, pressBaseUrl: PRESS_BASE_URL, primaryCardPointer: serviceAddr, primarySecretKey: serviceSk, primaryPublicKey: servicePk, currentActiveSubcards: (fields?.fields['active_subcards'] as string[]) ?? null, newSubCardPublicKey: pk });
       },
     })) as { registered: boolean; code?: string };
     if (!authorized.registered) throw new Error(`server card not registered: ${authorized.code}`);

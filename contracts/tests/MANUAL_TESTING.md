@@ -114,7 +114,7 @@ cast call $LOGIC "get_next_sequence(bytes32,bytes32)(uint64)" $POLICY_ADDR $PRES
 
 ### get_sub_card_entry
 
-Returns: `(master_card_address bytes32, registration_log_head bytes, sub_card_doc_cid bytes, active bool, registered_at uint64, deregistered_at uint64)`
+Returns: `(primary_card_address bytes32, registration_log_head bytes, sub_card_doc_cid bytes, active bool, registered_at uint64, deregistered_at uint64)`
 
 ```bash
 SUB_ADDR=0x<32-byte-hex>
@@ -526,8 +526,8 @@ SUB_ADDR=0x$(xxd -p -l 32 /dev/urandom | tr -d '\n')
 SUB_DOC_CID="0x1220$(xxd -p -l 32 /dev/urandom | tr -d '\n')"
 
 # Get primary card's current head CID (registration_log_head must match current head)
-MASTER_CID=$(cast call $LOGIC "get_card_entry(bytes32)(bytes,bytes32,bytes32,bytes32,bool)" \
-  $MASTER_CARD --rpc-url "$ARBITRUM_SEPOLIA_RPC" | awk 'NR==1{print $1}')
+PRIMARY_CID=$(cast call $LOGIC "get_card_entry(bytes32)(bytes,bytes32,bytes32,bytes32,bool)" \
+  $PRIMARY_CARD --rpc-url "$ARBITRUM_SEPOLIA_RPC" | awk 'NR==1{print $1}')
 
 SEQ=$(cast call $LOGIC "get_next_sequence(bytes32,bytes32)(uint64)" \
   $POLICY_ADDR $PRESS_ADDR --rpc-url "$ARBITRUM_SEPOLIA_RPC")
@@ -539,7 +539,7 @@ PAYLOAD_HEX="0x$(echo -n "$PAYLOAD_STR" | xxd -p | tr -d '\n')"
 
 cast send $LOGIC \
   "register_sub_card(bytes32,bytes32,bytes,bytes,bytes32,bytes,bytes,bytes,bytes)" \
-  $SUB_ADDR $MASTER_CARD "$MASTER_CID" "$SUB_DOC_CID" $PRESS_ADDR \
+  $SUB_ADDR $PRIMARY_CARD "$PRIMARY_CID" "$SUB_DOC_CID" $PRESS_ADDR \
   "$PAYLOAD_HEX" "$SIG" \
   "0x" "0x" \
   --private-key $PRIVATE_KEY --rpc-url "$ARBITRUM_SEPOLIA_RPC"

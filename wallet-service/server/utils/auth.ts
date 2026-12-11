@@ -2,7 +2,7 @@
  * H3/Nitro request helpers wrapping the framework-agnostic auth functions
  * in src/auth/. Not registered as global middleware — each protected route
  * calls the relevant helper explicitly, since auth requirements differ
- * per-endpoint (session token vs. master card signature vs. peer signature).
+ * per-endpoint (session token vs. primary card signature vs. peer signature).
  */
 
 import { loadConfig } from '../../src/config.js';

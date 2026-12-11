@@ -26,6 +26,7 @@ export type {
   SignedMessageEnvelope,
   SignatureEntry,
   VerifyCardOptions,
+  VerifyEnvelopeOptions,
   EnvelopeVerificationResult,
   SignatureVerificationResult,
   CardVerificationResult,

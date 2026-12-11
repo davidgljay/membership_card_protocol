@@ -33,9 +33,9 @@ describe("policy snapshots and updates are NEVER filtered (notary_host.md §8)",
   it("respects the snapshot block; a card registered later is absent", () => {
     expect(buildSnapshot(POL, events, [], heads, 2).entries.map((e) => e.address)).toEqual(["c1", "c2"]);
   });
-  it("includes sub-card registrations only for master cards in the set, with their current active flag", () => {
-    const subs: SubCardEvent[] = [{ masterCard: "c1", subCard: "s1", subCardDocCid: "bafkreisub1", active: true, block: 3 }, { masterCard: "c1", subCard: "s1", subCardDocCid: "bafkreisub1", active: false, block: 7 }, { masterCard: "zz", subCard: "s9", subCardDocCid: "bafkreisub9", active: true, block: 3 }];
-    expect(buildSnapshot(POL, events, subs, heads, 10).subcards).toEqual([{ master_card: "c1", sub_card: "s1", sub_card_doc_cid: "bafkreisub1", active: false }]);
+  it("includes sub-card registrations only for primary cards in the set, with their current active flag", () => {
+    const subs: SubCardEvent[] = [{ primaryCard: "c1", subCard: "s1", subCardDocCid: "bafkreisub1", active: true, block: 3 }, { primaryCard: "c1", subCard: "s1", subCardDocCid: "bafkreisub1", active: false, block: 7 }, { primaryCard: "zz", subCard: "s9", subCardDocCid: "bafkreisub9", active: true, block: 3 }];
+    expect(buildSnapshot(POL, events, subs, heads, 10).subcards).toEqual([{ primary_card: "c1", sub_card: "s1", sub_card_doc_cid: "bafkreisub1", active: false }]);
   });
   it("updates since a block are every registration and head change under the policy, in order, unfiltered", () => {
     const u = buildUpdates(POL, events, 1, heads);

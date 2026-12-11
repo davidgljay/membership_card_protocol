@@ -66,20 +66,21 @@ async def test_stage3_depth_exceeded_skips_stages_4_5():
     sub_doc = make_sub_card_doc(
         holder.public_key, holder.secret_key, app.public_key, app.secret_key, sub.public_key
     )
-    # Master card has ancestry_pubkeys pointing to fake_ancestor (which points to itself —
+    # Primary card has ancestry_pubkeys pointing to fake_ancestor (which points to itself —
     # causes depth exceeded in stage 3)
-    master_doc = make_card_doc(
+    # The sub-card is in active_subcards so Stage 2 passes; the documents are
+    # signed by their issuers (D24) so the walk reaches the depth check.
+    primary_doc = make_card_doc(
         holder.public_key,
-        issuer.secret_key,
+        fake_ancestor.secret_key,
         holder.secret_key,
         press.secret_key,
         [b64url(fake_ancestor.public_key)],
+        {"active_subcards": [b64url(sub.public_key)]},
     )
-    # Add sub-card to active_subcards so Stage 2 passes
-    master_doc["active_subcards"] = [b64url(sub.public_key)]
     ancestor_doc = make_card_doc(
         fake_ancestor.public_key,
-        issuer.secret_key,
+        fake_ancestor.secret_key,
         fake_ancestor.secret_key,
         press.secret_key,
         [b64url(fake_ancestor.public_key)],  # cycle
@@ -94,14 +95,14 @@ async def test_stage3_depth_exceeded_skips_stages_4_5():
     )
 
     enc_sub = encrypt_for_card(sub.public_key, json.dumps(sub_doc).encode("utf-8"))
-    enc_master = encrypt_for_card(holder.public_key, json.dumps(master_doc).encode("utf-8"))
+    enc_primary = encrypt_for_card(holder.public_key, json.dumps(primary_doc).encode("utf-8"))
     enc_ancestor = encrypt_for_card(
         fake_ancestor.public_key, json.dumps(ancestor_doc).encode("utf-8")
     )
     enc_app = encrypt_for_card(app.public_key, json.dumps(app_card_doc).encode("utf-8"))
 
     sub_entry = SubCardEntry(
-        master_card_address=holder.address,
+        primary_card_address=holder.address,
         registration_log_head="0x",
         sub_card_doc_cid="QmSub",
         active=True,
@@ -110,6 +111,8 @@ async def test_stage3_depth_exceeded_skips_stages_4_5():
     )
 
     async def get_card_entry(addr: str):
+        if addr == app_cert_root.address:
+            return None  # a configured anchor with no CardEntry
         if addr == sub.address:
             return CardEntry(
                 log_head_cid="QmSub",
@@ -120,7 +123,7 @@ async def test_stage3_depth_exceeded_skips_stages_4_5():
             )
         if addr == holder.address:
             return CardEntry(
-                log_head_cid="QmMaster",
+                log_head_cid="QmPrimary",
                 policy_address="0x",
                 last_press_address="0x",
                 forward_to=None,
@@ -148,7 +151,7 @@ async def test_stage3_depth_exceeded_skips_stages_4_5():
         is_policy_authorizer=AsyncMock(return_value=False),
     )
     ipfs = mock_ipfs(
-        {"QmSub": enc_sub, "QmMaster": enc_master, "QmAncestor": enc_ancestor, "QmApp": enc_app}
+        {"QmSub": enc_sub, "QmPrimary": enc_primary, "QmAncestor": enc_ancestor, "QmApp": enc_app}
     )
 
     verifier = CardVerifier(

@@ -27,7 +27,7 @@ import type { SecureKeyProvider } from '../providers/SecureKeyProvider.js';
  * specifically — it's whichever card the offerer is acting as (`issuer_
  * card`). This accepts a `SecureKeyProvider` + `keyId` pair rather than
  * hardcoding a device-sub-card assumption, matching the SDK's established
- * "routine signing never touches the master key" pattern (`deviceSubCard.
+ * "routine signing never touches the primary key" pattern (`deviceSubCard.
  * ts`).
  */
 export interface PastKeyInput {
@@ -50,7 +50,7 @@ export interface AssembleTargetedOfferOptions {
   ancestryPubkeys: Uint8Array[];
   /** Policy-defined field values for this offer. Must not use a protocol-reserved field name. */
   fieldValues: Record<string, unknown>;
-  /** Present only when this card is the product of a master-key rotation (`protocol-objects.md §1`'s `past_keys`), oldest-first. */
+  /** Present only when this card is the product of a primary-key rotation (`protocol-objects.md §1`'s `past_keys`), oldest-first. */
   pastKeys?: PastKeyInput[];
   /** Defaults to now. */
   issuedAt?: string;

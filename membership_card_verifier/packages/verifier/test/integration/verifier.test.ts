@@ -44,7 +44,7 @@ describe("CardVerifier", () => {
 
   it("verifyEnvelope returns deterministic envelope_id", async () => {
     const sub = generateKeypair();
-    const payload = { message: "hello", protocol_version: "0.1", timestamp: "2026-06-20T00:00:00Z" };
+    const payload = { type: "note", message: "hello", protocol_version: "0.1", timestamp: "2026-06-20T00:00:00Z" };
     const envelope: SignedMessageEnvelope = {
       payload,
       signatures: [
@@ -69,7 +69,7 @@ describe("CardVerifier", () => {
   it("verifyEnvelope returns one result per signature entry", async () => {
     const sub1 = generateKeypair();
     const sub2 = generateKeypair();
-    const payload = { message: "multi-sig", protocol_version: "0.1", timestamp: "2026-06-20T00:00:00Z" };
+    const payload = { type: "note", message: "multi-sig", protocol_version: "0.1", timestamp: "2026-06-20T00:00:00Z" };
     const canonical = canonicalize(payload);
     const envelope: SignedMessageEnvelope = {
       payload,
@@ -126,7 +126,7 @@ describe("CardVerifier", () => {
 
   it("stage2 hard rejection propagates skipped to stages 3–5", async () => {
     const sub = generateKeypair();
-    const payload = { message: "test", protocol_version: "0.1", timestamp: "2026-06-20T00:00:00Z" };
+    const payload = { type: "note", message: "test", protocol_version: "0.1", timestamp: "2026-06-20T00:00:00Z" };
     const canonical = canonicalize(payload);
     const envelope: SignedMessageEnvelope = {
       payload,

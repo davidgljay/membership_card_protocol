@@ -112,7 +112,7 @@ async def test_get_press_authorization_returns_entry_when_active() -> None:
 @pytest.mark.asyncio
 async def test_get_sub_card_entry_deregistered_at_none_when_zero() -> None:
     provider = _make_provider(
-        {"GetSubCardEntry": ("0xmaster", b"QmRegHead", b"QmDocCid", True, 500, 0)}
+        {"GetSubCardEntry": ("0xprimary", b"QmRegHead", b"QmDocCid", True, 500, 0)}
     )
     result = await provider.get_sub_card_entry("0xsub")
     assert result is not None

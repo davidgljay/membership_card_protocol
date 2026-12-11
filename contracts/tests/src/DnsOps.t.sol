@@ -393,12 +393,12 @@ contract DnsOpsTest is Test {
         assertEq(stored, POLICY_CARD);
     }
 
-    function test_set_policy_address_sub_card_wrong_master_reverts() public {
+    function test_set_policy_address_sub_card_wrong_primary_reverts() public {
         _registerDomain();
-        bytes32 OTHER_MASTER = keccak256("other_master");
+        bytes32 OTHER_PRIMARY = keccak256("other_primary");
 
         vm.prank(address(logic));
-        storage_.set_sub_card_entry(SUB_CARD, OTHER_MASTER, CID1, CID1, true, uint64(block.timestamp), 0);
+        storage_.set_sub_card_entry(SUB_CARD, OTHER_PRIMARY, CID1, CID1, true, uint64(block.timestamp), 0);
 
         vm.expectRevert(MockLogic.SubCardNotDomainAdminSubcard.selector);
         logic.set_policy_address(
@@ -813,14 +813,14 @@ contract DnsOpsTest is Test {
             new bytes(64)      // 64-byte signature (accepted by MockVerifierAlwaysTrue)
         );
 
-        (bytes32 master,,, bool active,,) = storage_.get_sub_card_entry(SUB);
-        assertEq(master, ADMIN_CARD);
+        (bytes32 primary,,, bool active,,) = storage_.get_sub_card_entry(SUB);
+        assertEq(primary, ADMIN_CARD);
         assertTrue(active);
     }
 
     function test_register_sub_card_non_dns_admin_no_secp_sig_succeeds() public {
-        // Non-DNS-admin master (no entry in DnsAdminCardKeys).
-        bytes32 REGULAR_MASTER = keccak256("regular_master");
+        // Non-DNS-admin primary (no entry in DnsAdminCardKeys).
+        bytes32 REGULAR_PRIMARY = keccak256("regular_primary");
         bytes32 REGULAR_POLICY = keccak256("regular_policy");
 
         vm.prank(address(logic));
@@ -829,26 +829,26 @@ contract DnsOpsTest is Test {
         // Use a fresh press auth entry with sequence=0 for the new policy.
         storage_.set_press_auth_entry(REGULAR_POLICY, PRESS_ADDR, DEPLOYER_KEY, bytes32(0), 0, true, 0, uint64(block.timestamp), 0);
         vm.prank(address(logic));
-        storage_.set_card_entry(REGULAR_MASTER, CID1, REGULAR_POLICY, PRESS_ADDR, true);
+        storage_.set_card_entry(REGULAR_PRIMARY, CID1, REGULAR_POLICY, PRESS_ADDR, true);
 
         bytes32 SUB = keccak256("sub_of_regular");
         bytes memory SUB_DOC = hex"12205566";
 
         // Sequence for REGULAR_POLICY/PRESS_ADDR is 0 (freshly set above).
-        // No admin secp sig (empty) — should succeed for non-DNS-admin master.
+        // No admin secp sig (empty) — should succeed for non-DNS-admin primary.
         logic.register_sub_card(
-            SUB, REGULAR_MASTER, CID1, SUB_DOC,
+            SUB, REGULAR_PRIMARY, CID1, SUB_DOC,
             PRESS_ADDR, bytes32(0), new bytes(64), 0,
             new bytes(0), new bytes(0)
         );
 
-        (bytes32 master,,, bool active,,) = storage_.get_sub_card_entry(SUB);
-        assertEq(master, REGULAR_MASTER);
+        (bytes32 primary,,, bool active,,) = storage_.get_sub_card_entry(SUB);
+        assertEq(primary, REGULAR_PRIMARY);
         assertTrue(active);
     }
 
     function test_register_sub_card_non_dns_admin_spurious_secp_sig_reverts() public {
-        bytes32 REGULAR_MASTER = keccak256("regular_master2");
+        bytes32 REGULAR_PRIMARY = keccak256("regular_primary2");
         bytes32 REGULAR_POLICY = keccak256("regular_policy2");
 
         vm.prank(address(logic));
@@ -856,16 +856,16 @@ contract DnsOpsTest is Test {
         vm.prank(address(logic));
         storage_.set_press_auth_entry(REGULAR_POLICY, PRESS_ADDR, DEPLOYER_KEY, bytes32(0), 0, true, 0, uint64(block.timestamp), 0);
         vm.prank(address(logic));
-        storage_.set_card_entry(REGULAR_MASTER, CID1, REGULAR_POLICY, PRESS_ADDR, true);
+        storage_.set_card_entry(REGULAR_PRIMARY, CID1, REGULAR_POLICY, PRESS_ADDR, true);
 
         bytes32 SUB = keccak256("sub_of_regular2");
         bytes memory SUB_DOC = hex"12207788";
 
-        // Non-zero admin secp sig when master is NOT a DNS admin card → E-47.
+        // Non-zero admin secp sig when primary is NOT a DNS admin card → E-47.
         // The E-47 check fires before the press write gate, so sequence doesn't matter.
         vm.expectRevert(MockLogic.InvalidAdminCardSignature.selector);
         logic.register_sub_card(
-            SUB, REGULAR_MASTER, CID1, SUB_DOC,
+            SUB, REGULAR_PRIMARY, CID1, SUB_DOC,
             PRESS_ADDR, bytes32(0), new bytes(64), 0,
             new bytes(32), // non-empty payload hash
             new bytes(64)  // non-empty sig

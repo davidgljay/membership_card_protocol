@@ -4,7 +4,7 @@
  *
  * Card validation is the process by which a verifier checks a
  * `SignedMessageEnvelope` across multiple independent stages:
- * Stage 1 (signature validity, no network), Stage 2 (sub-card→master link),
+ * Stage 1 (signature validity, no network), Stage 2 (sub-card→primary link),
  * Stage 3 (chain-of-trust to trusted root), Stage 4 (revocation status),
  * Stage 5 (policy compliance), and optional Stage 6 (annotations).
  *
@@ -27,7 +27,7 @@
  *
  * This test suite covers:
  * - Stage 1: Signature validity (pass & fail cases via tampered signature)
- * - Stage 2: Sub-card→master link (full chain binding checks)
+ * - Stage 2: Sub-card→primary link (full chain binding checks)
  * - Stage 3: Chain-of-trust walk to trusted root (core use case)
  * - Negative case: Untrusted card (not in trustedRoots) failing
  *   chain_reaches_trusted_root
@@ -64,7 +64,8 @@ import { EthersRpcProvider } from '@membership-card-protocol/verifier-rpc-provid
 import { FilebaseIpfsProvider } from '@membership-card-protocol/verifier-ipfs-provider';
 import { createPublicClient, http, parseAbi, type Hex, type PublicClient } from 'viem';
 import { arbitrumSepolia } from 'viem/chains';
-import { mintLiveCard, ensureLiveGovernance, ARBITRUM_RPC_URL, KUBO_API_URL, type LiveIdentity } from '../support/liveCard.js';
+import { mintLiveCard, ensureLiveGovernance, ARBITRUM_RPC_URL, KUBO_API_URL, PRESS_BASE_URL, type LiveIdentity } from '../support/liveCard.js';
+import { mintChildCard } from '@membership-card-protocol/integration-fixtures';
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '../../..');
 
@@ -87,7 +88,7 @@ interface RegistryContract {
     revoked_at: string | null;
   } | null>;
   getSubCardEntry(subCardAddress: string): Promise<{
-    master_card_address: string;
+    primary_card_address: string;
     registration_log_head: string;
     sub_card_doc_cid: string;
     active: boolean;
@@ -111,7 +112,7 @@ const STORAGE_ABI = parseAbi([
   'function getCardEntry(bytes32 card_address) external view returns ((uint8[] log_head_cid, bytes32 policy_address, bytes32 last_press_address, bytes32 forward_to, bool exists) r)',
   'function isPressActive(bytes32 policy_address, bytes32 press_address) external view returns (bool)',
   'function getPressAuthorization(bytes32 policy_address, bytes32 press_address) external view returns ((uint8[] press_public_key, bytes32 mldsa44_key_hash, uint8 key_scheme, bool active, uint64 next_sequence, uint64 authorized_at, uint64 revoked_at) r)',
-  'function getSubCardEntry(bytes32 sub_card_address) external view returns ((bytes32 master_card_address, uint8[] registration_log_head, uint8[] sub_card_doc_cid, bool active, uint64 registered_at, uint64 deregistered_at) r)',
+  'function getSubCardEntry(bytes32 sub_card_address) external view returns ((bytes32 primary_card_address, uint8[] registration_log_head, uint8[] sub_card_doc_cid, bool active, uint64 registered_at, uint64 deregistered_at) r)',
 ]);
 
 const ZERO_BYTES32 = '0x' + '00'.repeat(32);
@@ -189,16 +190,16 @@ function createRegistryContract(storageAddress: Hex, client: PublicClient): Regi
         args: [toHex0x(subCardAddress)],
       });
       const tuple = result as unknown as {
-        master_card_address: Hex;
+        primary_card_address: Hex;
         registration_log_head: readonly number[];
         sub_card_doc_cid: readonly number[];
         active: boolean;
         registered_at: bigint;
         deregistered_at: bigint;
       };
-      if (tuple.master_card_address === ZERO_BYTES32) return null;
+      if (tuple.primary_card_address === ZERO_BYTES32) return null;
       return {
-        master_card_address: tuple.master_card_address,
+        primary_card_address: tuple.primary_card_address,
         registration_log_head: toCidString(tuple.registration_log_head),
         sub_card_doc_cid: toCidString(tuple.sub_card_doc_cid),
         active: tuple.active,
@@ -290,33 +291,34 @@ describe('card_validation.md (live stack, full CardVerifier)', () => {
     });
   }, 120_000);
 
-  it.todo('Stage 3: verifyCard walks chain to trusted root (primary test)', async () => {
-    // BLOCKED: CardVerifier.verifyCard checks a card's chain-of-trust without requiring
-    // a signature (no Stage 1 needed here). This tests Stage 3 chain walking —
-    // the core of card_validation.md: does the card's ancestry chain reach
-    // a trusted root? The spec says "the process is fully independent — any
-    // party with access to IPFS and the Arbitrum registry can perform it
-    // without contacting the signer."
-    //
-    // This test is deferred because:
-    // - Freshly minted cards by the press have ancestry_pubkeys pointing to the
-    //   issuer press's card (per card_protocol_spec.md card issuance).
-    // - Those ancestor cards are not yet registered on-chain in the local dev
-    //   environment, causing "Ancestor card not found" errors during chain walk.
-    // - To make this work, either:
-    //   (a) The press must register its governance/issuer card on-chain before
-    //       issuing member cards, OR
-    //   (b) We must configure PolicyAuthorizers on-chain for the press/root, OR
-    //   (c) We must test with a manually-crafted minimal card lacking ancestry.
-    //
-    // The infrastructure for governance registration is in place (fixtures'
-    // ensureGovernanceBootstrap), but doesn't currently set up the press's own
-    // card on the registry. This is a pre-condition for end-to-end testing but
-    // is beyond the scope of this integration suite's initial scope.
-    //
-    // Related: will be addressed in Phase 3 Wave-2 or 3 when governance card
-    // registration and policy/press authorization chains are fully integrated.
-  });
+  it('Stage 3: verifyCard walks a chain of real cards to a trusted root (primary test)', async () => {
+    // card_validation.md step 15 / card_verifier.md §7.3: a member card issued
+    // by a branch card, issued in turn by the trusted root. Every hop is a
+    // registered card, so the walk resolves each ancestor, checks its
+    // signatures (D24), and stops at the root.
+    const { policyId } = await ensureLiveGovernance();
+    const run = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const branch = await mintChildCard({ pressBaseUrl: PRESS_BASE_URL, policyId, issuerHolderLabel: `holder:${trustedRoot.label}`, label: `cv-branch-${run}`, fieldValues: { display_name: 'Card Validation Suite — Branch' } });
+    const member = await mintChildCard({ pressBaseUrl: PRESS_BASE_URL, policyId, issuerHolderLabel: `holder:cv-branch-${run}`, label: `cv-member-${run}`, fieldValues: { display_name: 'Card Validation Suite — Member' } });
+
+    const result = await cardVerifier.verifyCard(member.address, { pubkey: bytesToBase64Url(member.publicKey) });
+
+    expect(result.errors).toEqual([]);
+    expect(result.chain_reaches_trusted_root).toBe(true);
+    expect(result.chain_card_addresses).toEqual([member.address, branch.address, trustedRoot.address]);
+    expect(result.revocation?.status).toBe('not_revoked');
+  }, 120_000);
+
+  it('Stage 3: a chain of real cards under an untrusted card does not reach a trusted root', async () => {
+    const { policyId } = await ensureLiveGovernance();
+    const run = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const member = await mintChildCard({ pressBaseUrl: PRESS_BASE_URL, policyId, issuerHolderLabel: `holder:${secondCard.label}`, label: `cv-untrusted-member-${run}`, fieldValues: { display_name: 'Card Validation Suite — Untrusted Member' } });
+
+    const result = await cardVerifier.verifyCard(member.address, { pubkey: bytesToBase64Url(member.publicKey) });
+
+    expect(result.chain_reaches_trusted_root).toBe(false);
+    expect(result.chain_card_addresses?.slice(0, 2)).toEqual([member.address, secondCard.address]);
+  }, 120_000);
 
   it('Stage 3: card outside trustedRoots fails chain walk', async () => {
     // A card not listed in trustedRoots (and with no chain to one) should

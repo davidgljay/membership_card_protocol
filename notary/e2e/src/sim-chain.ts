@@ -10,8 +10,8 @@
  *   PUT  /ipfs                       raw bytes → { cid }              GET /ipfs/:cid → bytes
  *   POST /registry/card              { address, policy, press, head_cid } → { block, timestamp }
  *   GET  /registry/card/:address     → { head_cid, events: [{ cid, timestamp }], policy, press }
- *   POST /registry/subcard           { master_card, sub_card, sub_card_doc_cid, active }
- *   GET  /registry/subcard/:address  → { master_card_address, sub_card_doc_cid, active }
+ *   POST /registry/subcard           { primary_card, sub_card, sub_card_doc_cid, active }
+ *   GET  /registry/subcard/:address  → { primary_card_address, sub_card_doc_cid, active }
  *   POST /deliver                    a routing envelope the host delivered   GET /delivered → all of them
  *   POST /registry/policy            { policy_id, address }  (the policy's own card)
  *   GET  /registry/events?policy=P   → { events: RegistryEvent[], subcards: SubCardEvent[], block, policy_head }
@@ -32,7 +32,7 @@ const iso = (ms: number) => new Date(ms).toISOString();
 
 export interface Block { number: number; hash: string; header_rlp: string; timestamp: number }
 interface RegEvent { kind: "CardRegistered" | "CardHeadUpdated"; policyAddress: string; cardAddress: string; headCid: string; pressAddress: string; block: number; timestamp: string }
-interface SubEvent { masterCard: string; subCard: string; subCardDocCid: string; active: boolean; block: number }
+interface SubEvent { primaryCard: string; subCard: string; subCardDocCid: string; active: boolean; block: number }
 
 export function createSimChain(o: { blockMs?: number; startMs?: number } = {}) {
   const ipfs = new Map<string, Uint8Array>();
@@ -46,7 +46,7 @@ export function createSimChain(o: { blockMs?: number; startMs?: number } = {}) {
   /** policy id → the address of the policy's own card (stands for the registry's `RegisterPolicy`) */
   const policyCards = new Map<string, string>();
   /** `PressAuthorizations`: "policyHex:pressHex" → the press's secp256r1 key (x||y), next sequence. Test setup stands for `AuthorizePress`. */
-  const pressAuths = new Map<string, { key: Uint8Array; next: number; active: boolean }>();
+  const pressAuths = new Map<string, { key: Uint8Array; next: number; active: boolean; mldsa44KeyHash?: string }>();
   let lastTs = 0;
   /** Test time warp (`POST /warp`): added to wall time for every block, so a run can cross an hour or a period boundary. */
   let warpMs = 0;
@@ -112,16 +112,16 @@ export function createSimChain(o: { blockMs?: number; startMs?: number } = {}) {
       const evs = events.filter((e) => e.cardAddress === address);
       if (!evs.length) return null;
       const last = evs[evs.length - 1]!;
-      return { head_cid: last.headCid, events: evs.map((e) => ({ cid: e.headCid, timestamp: e.timestamp })), policy: last.policyAddress, press: last.pressAddress };
+      return { head_cid: last.headCid, events: evs.map((e) => ({ cid: e.headCid, timestamp: e.timestamp, press_address: e.pressAddress })), policy: last.policyAddress, press: last.pressAddress };
     },
-    registerSub(s: { master_card: string; sub_card: string; sub_card_doc_cid: string; active: boolean }) {
+    registerSub(s: { primary_card: string; sub_card: string; sub_card_doc_cid: string; active: boolean }) {
       const b = mine();
-      subs.push({ masterCard: s.master_card, subCard: s.sub_card, subCardDocCid: s.sub_card_doc_cid, active: s.active, block: b.number });
+      subs.push({ primaryCard: s.primary_card, subCard: s.sub_card, subCardDocCid: s.sub_card_doc_cid, active: s.active, block: b.number });
       return { block: b.number };
     },
     sub(address: string) {
       const s = [...subs].reverse().find((x) => x.subCard === address);
-      return s ? { master_card_address: s.masterCard, sub_card_doc_cid: s.subCardDocCid, active: s.active } : null;
+      return s ? { primary_card_address: s.primaryCard, sub_card_doc_cid: s.subCardDocCid, active: s.active } : null;
     },
     anchor(a: { scope_id: string; seq: number; record_cid: string }) {
       const b = mine();
@@ -139,16 +139,17 @@ export function createSimChain(o: { blockMs?: number; startMs?: number } = {}) {
         c.log_head_cid = e.headCid; c.last_press_address = e.pressAddress; c.events.push({ cid: e.headCid, timestamp: e.timestamp });
         cards[e.cardAddress] = c;
       }
-      const subcards: Record<string, { master_card_address: string; sub_card_doc_cid: string; active: boolean }> = {};
-      for (const s of subs) subcards[s.subCard] = { master_card_address: s.masterCard, sub_card_doc_cid: s.subCardDocCid, active: s.active };
+      const subcards: Record<string, { primary_card_address: string; sub_card_doc_cid: string; active: boolean }> = {};
+      for (const s of subs) subcards[s.subCard] = { primary_card_address: s.primaryCard, sub_card_doc_cid: s.subCardDocCid, active: s.active };
       const ip: Record<string, string> = {};
       for (const [k, v] of ipfs) ip[k] = b64u(v);
       return { cards, subcards, ipfs: ip };
     },
-    authorizePress(policyHex: string, pressHex: string, keyXY: Uint8Array) { pressAuths.set(`${policyHex}:${pressHex}`, { key: keyXY, next: 0, active: true }); },
+    /** `mldsa44KeyHash` (hex): keccak256 of the press's ML-DSA-44 key, which verifiers check `press_pubkey` against (D24). */
+    authorizePress(policyHex: string, pressHex: string, keyXY: Uint8Array, mldsa44KeyHash = "") { pressAuths.set(`${policyHex}:${pressHex}`, { key: keyXY, next: 0, active: true, mldsa44KeyHash }); },
     pressAuth(policyHex: string, pressHex: string) {
       const a = pressAuths.get(`${policyHex}:${pressHex}`);
-      return a ? { next_sequence: a.next, active: a.active, press_public_key: b64u(a.key) } : null;
+      return a ? { next_sequence: a.next, active: a.active, press_public_key: b64u(a.key), mldsa44_key_hash: a.mldsa44KeyHash } : null;
     },
     /**
      * `chain_submit` payloads. `register_card` goes through the write gate of registry_contract §4.1 and §6.1: press
@@ -232,7 +233,7 @@ export function serveSimChain(chain: SimChain, port: number, host = "0.0.0.0") {
       if (m === "POST" && p[0] === "eas") return send(res, 200, chain.anchor(JSON.parse((await body(req)).toString())));
       if (m === "GET" && p[0] === "eas" && p[1]) return send(res, 200, chain.anchors.get(p[1]) ?? []);
       if (m === "POST" && p[0] === "tx") { const r = chain.submitTx(JSON.parse((await body(req)).toString())); return send(res, "failed" in r ? 409 : 200, r); }
-      if (m === "POST" && p[0] === "registry" && p[1] === "press-auth") { const b = JSON.parse((await body(req)).toString()) as { policy: string; press: string; key: string }; chain.authorizePress(b.policy, b.press, b64uDecode(b.key)); return send(res, 200, { ok: true }); }
+      if (m === "POST" && p[0] === "registry" && p[1] === "press-auth") { const b = JSON.parse((await body(req)).toString()) as { policy: string; press: string; key: string; mldsa44_key_hash?: string }; chain.authorizePress(b.policy, b.press, b64uDecode(b.key), b.mldsa44_key_hash ?? ""); return send(res, 200, { ok: true }); }
       if (m === "GET" && p[0] === "registry" && p[1] === "press" && p[2] && p[3]) { const a = chain.pressAuth(p[2], p[3]); return a ? send(res, 200, a) : send(res, 404, { error: "not found" }); }
       if (m === "GET" && p[0] === "registry" && p[1] === "policies") return send(res, 200, Object.fromEntries(chain.policyCards));
       if (m === "GET" && p[0] === "txs") return send(res, 200, chain.txs);

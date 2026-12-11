@@ -5,13 +5,13 @@ import { describe, it, expect, vi } from "vitest";
 import { ml_dsa44 } from "@noble/post-quantum/ml-dsa.js";
 import { CardVerifier } from "../../src/CardVerifier.js";
 import { canonicalize } from "../../src/canonicalize.js";
-import { generateKeypair, encryptForCard, makeCardDoc, makeSubCardDoc } from "../fixtures.js";
+import { generateKeypair, encryptForCard, makeCardDoc, makeSubCardDoc , TEST_PRESS_AUTH } from "../fixtures.js";
 import type { RpcProvider, IpfsProvider, SignedMessageEnvelope, SubCardEntry } from "../../src/types.js";
 
 const DUMMY_APP_CERT_ROOT = "0x" + "d".repeat(64);
 
 function makeEnvelope(publicKey: Uint8Array, secretKey: Uint8Array): SignedMessageEnvelope {
-  const payload = { message: "test", protocol_version: "0.1", timestamp: "2026-06-20T00:00:00Z" };
+  const payload = { type: "note", message: "test", protocol_version: "0.1", timestamp: "2026-06-20T00:00:00Z" };
   const sig = ml_dsa44.sign(canonicalize(payload), secretKey);
   return {
     payload,
@@ -28,7 +28,7 @@ function mockRpc(overrides: Partial<RpcProvider> = {}): RpcProvider {
   return {
     getCardEntry: vi.fn().mockResolvedValue(null),
     isPolicyAuthorizer: vi.fn().mockResolvedValue(false),
-    getPressAuthorization: vi.fn().mockResolvedValue(null),
+    getPressAuthorization: vi.fn().mockResolvedValue(TEST_PRESS_AUTH),
     getSubCardEntry: vi.fn().mockResolvedValue(null),
     getCardEventLog: vi.fn().mockResolvedValue([]),
     getEasAnnotations: vi.fn().mockResolvedValue([]),
@@ -86,38 +86,39 @@ describe("hard rejection skip propagation", () => {
     const fakeAncestor = generateKeypair();
 
     const subDoc = makeSubCardDoc(holder.publicKey, holder.secretKey, app.publicKey, app.secretKey, sub.publicKey);
-    // Master card has ancestry_pubkeys pointing to fakeAncestor (which points to itself — causes depth exceeded in stage 3)
-    const masterDoc = makeCardDoc(
-      holder.publicKey, issuer.secretKey, holder.secretKey, press.secretKey,
-      [Buffer.from(fakeAncestor.publicKey).toString("base64url")]
+    // Primary card has ancestry_pubkeys pointing to fakeAncestor (which points to itself — causes depth exceeded in stage 3)
+    // active_subcards lists the sub-card so Stage 2 passes; set before signing (D24 checks the signatures).
+    const primaryDoc = makeCardDoc(
+      holder.publicKey, fakeAncestor.secretKey, holder.secretKey, press.secretKey,
+      [Buffer.from(fakeAncestor.publicKey).toString("base64url")],
+      { active_subcards: [Buffer.from(sub.publicKey).toString("base64url")] }
     );
-    // Add sub-card to active_subcards so Stage 2 passes
-    masterDoc.active_subcards = [Buffer.from(sub.publicKey).toString("base64url")];
     const ancestorDoc = makeCardDoc(
-      fakeAncestor.publicKey, issuer.secretKey, fakeAncestor.secretKey, press.secretKey,
+      fakeAncestor.publicKey, fakeAncestor.secretKey, fakeAncestor.secretKey, press.secretKey,
       [Buffer.from(fakeAncestor.publicKey).toString("base64url")] // cycle
     );
     // App card chains to appCertRoot (direct hop) — stage 2 must pass before stage 3 runs
     const appCardDoc = makeCardDoc(app.publicKey, appCertRoot.secretKey, app.secretKey, press.secretKey, [Buffer.from(appCertRoot.publicKey).toString("base64url")]);
 
     const encSub = encryptForCard(sub.publicKey, new TextEncoder().encode(JSON.stringify(subDoc)));
-    const encMaster = encryptForCard(holder.publicKey, new TextEncoder().encode(JSON.stringify(masterDoc)));
+    const encPrimary = encryptForCard(holder.publicKey, new TextEncoder().encode(JSON.stringify(primaryDoc)));
     const encAncestor = encryptForCard(fakeAncestor.publicKey, new TextEncoder().encode(JSON.stringify(ancestorDoc)));
     const encApp = encryptForCard(app.publicKey, new TextEncoder().encode(JSON.stringify(appCardDoc)));
 
-    const subEntry: SubCardEntry = { master_card_address: holder.address, registration_log_head: "0x", sub_card_doc_cid: "QmSub", active: true, registered_at: "2026-01-01T00:00:00Z", deregistered_at: null };
+    const subEntry: SubCardEntry = { primary_card_address: holder.address, registration_log_head: "0x", sub_card_doc_cid: "QmSub", active: true, registered_at: "2026-01-01T00:00:00Z", deregistered_at: null };
 
     const rpc = mockRpc({
       getCardEntry: vi.fn().mockImplementation((addr: string) => {
         if (addr === sub.address) return Promise.resolve({ exists: true, log_head_cid: "QmSub", policy_address: "0x", last_press_address: "0x", forward_to: null });
-        if (addr === holder.address) return Promise.resolve({ exists: true, log_head_cid: "QmMaster", policy_address: "0x", last_press_address: "0x", forward_to: null });
+        if (addr === holder.address) return Promise.resolve({ exists: true, log_head_cid: "QmPrimary", policy_address: "0x", last_press_address: "0x", forward_to: null });
         if (addr === app.address) return Promise.resolve({ exists: true, log_head_cid: "QmApp", policy_address: "0x", last_press_address: "0x", forward_to: null });
+        if (addr === appCertRoot.address) return Promise.resolve(null); // a configured anchor with no CardEntry
         return Promise.resolve({ exists: true, log_head_cid: "QmAncestor", policy_address: "0x", last_press_address: "0x", forward_to: null });
       }),
       getSubCardEntry: vi.fn().mockResolvedValue(subEntry),
       isPolicyAuthorizer: vi.fn().mockResolvedValue(false),
     });
-    const ipfs = mockIpfs({ QmSub: encSub, QmMaster: encMaster, QmAncestor: encAncestor, QmApp: encApp });
+    const ipfs = mockIpfs({ QmSub: encSub, QmPrimary: encPrimary, QmAncestor: encAncestor, QmApp: encApp });
 
     const verifier = new CardVerifier({ rpc, ipfs, maxChainDepth: 2, appCertificationRoot: appCertRoot.address, loginServiceCertificationRoot: '5e'.repeat(32) });
     const result = await verifier.verifyEnvelope(makeEnvelope(sub.publicKey, sub.secretKey));

@@ -74,7 +74,7 @@ const same = (a: unknown, b: unknown) => {
 
 async function chainOk(w: CardWorld, doc: Record<string, unknown>, address: string, pubkey: Uint8Array, cfg: PolicyReadConfig): Promise<{ ok: true; chain: { address: string; content: Record<string, unknown> }[]; addresses: string[] } | { ok: false; detail: string }> {
   const { rpc, ipfs } = worldProviders(w);
-  const s3 = await verifyStage3(doc as never, address, rpc, ipfs, { trustedRoots: cfg.trustedRoots, maxChainDepth: cfg.maxChainDepth ?? 64 }, pubkey);
+  const s3 = await verifyStage3(doc as never, address, rpc, ipfs, { trustedRoots: cfg.trustedRoots, maxChainDepth: cfg.maxChainDepth ?? 64, checkCardSignatures: false }, pubkey);
   if (s3.chain_reaches_trusted_root !== true) return { ok: false, detail: s3.errors[0]?.code ?? "no trusted root" };
   const s4 = await verifyStage4(s3.chain, cfg.nowIso, rpc, { revocationFreshnessWindowSeconds: 3600, rejectStaleRevocation: false });
   if (s4.errors.some((e) => e.code === "HISTORY_MISMATCH")) return { ok: false, detail: "HISTORY_MISMATCH" };

@@ -9,15 +9,15 @@ import type { ObliviousProtocolTransport } from '@membership-card-protocol/app-s
  * Submitted via the general card-update-intent flow (`POST /update`), these
  * are 5xx field-update entries (not 8xx revocations) that add (510) or
  * remove (511) one entry to/from the holder's `active_subcards` directory on
- * the master card. Code 512 (atomic rotation) is out of scope for this step.
+ * the primary card. Code 512 (atomic rotation) is out of scope for this step.
  *
  * **Who signs:** Always the holder's primary card key — the `updater_card` in
- * the payload is the master card itself (`target_card === updater_card`), and
- * `intent_signature` is produced with the holder's master key. There is no
+ * the payload is the primary card itself (`target_card === updater_card`), and
+ * `intent_signature` is produced with the holder's primary key. There is no
  * cross-card scenario for these codes, and no signer callback path
  * (`UpdateIntentSigner` from `revocation.ts`) — {@link
  * postSubCardAddedToDirectory} and {@link postSubCardRemovedFromDirectory}
- * take `masterSecretKey: Uint8Array` directly and sign internally via
+ * take `primarySecretKey: Uint8Array` directly and sign internally via
  * `mlDsa44Sign`, so there is no SDK-exposed code path that could construct an
  * update signed by anything else. This mirrors {@link deregisterSubCard}'s
  * structural enforcement from `subCardDeregistration.ts`.
@@ -42,12 +42,12 @@ interface ActiveSubcardsUpdateBaseOptions {
   transport: ObliviousProtocolTransport;
   /** Any press listed in the card's `approved_presses` — a holder can submit through any of them. */
   pressBaseUrl: string;
-  /** `target_card` — mutable pointer of the holder's own master card. Since these codes are hardcoded holder-only, `updater_card` is always identical. */
-  masterCardPointer: string;
-  /** The holder's primary (master) card private key — the only signer these operations accept. */
-  masterSecretKey: Uint8Array;
-  /** base64url public key of the master card — the press needs it to verify the signature and to encrypt the log entry (press.md §5.3). */
-  masterPublicKey: string;
+  /** `target_card` — mutable pointer of the holder's own primary card. Since these codes are hardcoded holder-only, `updater_card` is always identical. */
+  primaryCardPointer: string;
+  /** The holder's primary (primary) card private key — the only signer these operations accept. */
+  primarySecretKey: Uint8Array;
+  /** base64url public key of the primary card — the press needs it to verify the signature and to encrypt the log entry (press.md §5.3). */
+  primaryPublicKey: string;
   /** Defaults to now. */
   timestamp?: string;
   /** Defaults to `false`. */
@@ -115,8 +115,8 @@ export async function postSubCardAddedToDirectory(
   }
 
   const updateIntent: UpdateIntentPayload = {
-    target_card: options.masterCardPointer,
-    updater_card: options.masterCardPointer,
+    target_card: options.primaryCardPointer,
+    updater_card: options.primaryCardPointer,
     code: 510,
     field_updates: [{ field: 'active_subcards', value: newArray }],
     timestamp: options.timestamp ?? new Date().toISOString(),
@@ -128,8 +128,8 @@ export async function postSubCardAddedToDirectory(
       transport: options.transport,
       pressBaseUrl: options.pressBaseUrl,
       intent: updateIntent,
-      sign: (message) => mlDsa44Sign(options.masterSecretKey, message),
-      signerPublicKey: options.masterPublicKey,
+      sign: (message) => mlDsa44Sign(options.primarySecretKey, message),
+      signerPublicKey: options.primaryPublicKey,
     });
   } catch (err) {
     throw new Error(`postSubCardAddedToDirectory: ${(err as Error).message}`);
@@ -155,8 +155,8 @@ export async function postSubCardRemovedFromDirectory(
   const newArray = options.currentActiveSubcards.filter((pk) => pk !== options.removedSubCardPublicKey);
 
   const updateIntent: UpdateIntentPayload = {
-    target_card: options.masterCardPointer,
-    updater_card: options.masterCardPointer,
+    target_card: options.primaryCardPointer,
+    updater_card: options.primaryCardPointer,
     code: 511,
     field_updates: [{ field: 'active_subcards', value: newArray }],
     timestamp: options.timestamp ?? new Date().toISOString(),
@@ -169,8 +169,8 @@ export async function postSubCardRemovedFromDirectory(
       transport: options.transport,
       pressBaseUrl: options.pressBaseUrl,
       intent: updateIntent,
-      sign: (message) => mlDsa44Sign(options.masterSecretKey, message),
-      signerPublicKey: options.masterPublicKey,
+      sign: (message) => mlDsa44Sign(options.primarySecretKey, message),
+      signerPublicKey: options.primaryPublicKey,
     });
   } catch (err) {
     throw new Error(`postSubCardRemovedFromDirectory: ${(err as Error).message}`);

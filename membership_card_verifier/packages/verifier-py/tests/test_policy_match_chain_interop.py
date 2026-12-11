@@ -78,7 +78,7 @@ class DatasetRpcProvider:
         if raw is None:
             return None
         return SubCardEntry(
-            master_card_address=raw["master_card_address"],
+            primary_card_address=raw["primary_card_address"],
             registration_log_head=raw["registration_log_head"],
             sub_card_doc_cid=raw["sub_card_doc_cid"],
             active=raw["active"],
@@ -166,6 +166,14 @@ async def test_policy_match_and_chain_match_ts_output(case: dict) -> None:
     assert result.policy_match == _policy_match_to_comparable(expected["envelope_policy_match"])
     assert result.signatures[0].policy_match == _policy_match_to_comparable(expected["signature_policy_match"])
     assert _chain_to_comparable(result.signatures[0].chain) == expected["chain"]
+    # D24 cases (PMC-07, PMC-08) also pin the chain verdict and the error codes.
+    if "chain_reaches_trusted_root" in expected:
+        assert result.signatures[0].chain_reaches_trusted_root == expected["chain_reaches_trusted_root"]
+    if "error_codes" in expected:
+        assert [e.code for e in result.signatures[0].errors] == expected["error_codes"]
+    for key in ("scope_clean", "is_currently_valid", "was_valid_at_signing_time"):
+        if key in expected:
+            assert getattr(result.signatures[0], key) == expected[key], key
 
 
 async def test_policy_match_envelope_level_or_matches_ts_output() -> None:

@@ -7,7 +7,7 @@ import type { UpdateIntentSigner } from './revocation.js';
  * Operations on a holder's `active_subcards` directory via update codes 510/511/512.
  *
  * These codes are hardcoded to holder-only authorization per `protocol-objects.md §1.1`
- * and `update_codes.md §5xx`: only the holder's own master card key may sign these
+ * and `update_codes.md §5xx`: only the holder's own primary card key may sign these
  * updates, regardless of the governing policy's `update_policy`. The holder is
  * simultaneously the updater and the target (the update is posted to their own card).
  *
@@ -24,9 +24,9 @@ export interface UpdateActiveSubcardsOptions {
   transport: ObliviousProtocolTransport;
   /** Any press listed in the policy's `approved_presses`. */
   pressBaseUrl: string;
-  /** The holder's own master card pointer (`target_card` and `updater_card` are identical). */
+  /** The holder's own primary card pointer (`target_card` and `updater_card` are identical). */
   holderCardPointer: string;
-  /** The holder's signing identity (their own master card key). */
+  /** The holder's signing identity (their own primary card key). */
   holder: UpdateIntentSigner;
   /** Defaults to now. May predate posting, per `card_updates.md`. */
   effectiveDate?: string;
@@ -106,7 +106,7 @@ async function submitActiveSubcardsUpdate(
 /**
  * Add a sub-card public key to the holder's `active_subcards` directory.
  *
- * Submits a code-510 update intent to the holder's own master card. The holder
+ * Submits a code-510 update intent to the holder's own primary card. The holder
  * must provide the full new `active_subcards` array (including the newly added pubkey).
  *
  * @param options Configuration: holder identity, press endpoint, new array.
@@ -119,7 +119,7 @@ export async function addActiveSubCard(options: AddActiveSubCardOptions): Promis
 /**
  * Remove a sub-card public key from the holder's `active_subcards` directory.
  *
- * Submits a code-511 update intent to the holder's own master card. The holder
+ * Submits a code-511 update intent to the holder's own primary card. The holder
  * must provide the full new `active_subcards` array (with the removed pubkey deleted).
  *
  * @param options Configuration: holder identity, press endpoint, new array.
@@ -132,7 +132,7 @@ export async function removeActiveSubCard(options: RemoveActiveSubCardOptions): 
 /**
  * Atomically rotate a sub-card public key in the holder's `active_subcards` directory.
  *
- * Submits a code-512 update intent to the holder's own master card. Code-512 is
+ * Submits a code-512 update intent to the holder's own primary card. Code-512 is
  * a single atomic entry (one old pubkey swapped for one new pubkey), not a 511+510 pair.
  *
  * The holder must provide the full new `active_subcards` array with the rotation applied

@@ -23,7 +23,9 @@ import {
   generateKeypair,
   makeCardDoc,
   makeSubCardDoc,
+  resignCardDoc,
   sign,
+  TEST_PRESS_AUTH,
 } from '../../../../../membership_card_verifier/packages/verifier/test/fixtures.js';
 
 const CARD_SECRET_KEY = mlDsa44GenerateKeypair().secretKey;
@@ -204,14 +206,14 @@ describe('discoverRooms (orchestration logic, verifyEnvelope mocked)', () => {
  * The test that would have caught the original bug: exercises the real
  * `CardVerifier` class (not a mock of its methods) end-to-end, with a real
  * signed envelope and a real multi-hop card chain fixture — the same
- * fixture shape (root -> parent -> master -> sub, sub signs) used by the
+ * fixture shape (root -> parent -> primary -> sub, sub signs) used by the
  * verifier package's own tests and by wallet-service/matrix-policy-module's
  * Python equivalent (test_chain_context.py), since verifyEnvelope's Stage 2
- * requires the signer to resolve as a sub-card, not a bare master card.
+ * requires the signer to resolve as a sub-card, not a bare primary card.
  */
 describe('discoverRooms against a real CardVerifier (no mocked verifier methods)', () => {
   function buildRealChainFixture(policyId: string, status: string) {
-    // root (trusted) <- parent <- holder (master) <- sub (signs the statement),
+    // root (trusted) <- parent <- holder (primary) <- sub (signs the statement),
     // plus a separate app <- appCertRoot chain (Stage 2 also walks the
     // signer's app-card certification chain, distinct from the card-holder
     // ancestry chain) — mirrors matrix-policy-module's Python
@@ -232,6 +234,7 @@ describe('discoverRooms against a real CardVerifier (no mocked verifier methods)
     ]);
     (parentDoc as Record<string, unknown>)['policy_id'] = policyId;
     (parentDoc as Record<string, unknown>)['status'] = status;
+    resignCardDoc(parentDoc); // D24: the edited document still reads as issued
     const PARENT_CID = 'QmParent';
 
     const holderDoc = makeCardDoc(holder.publicKey, parent.secretKey, holder.secretKey, press.secretKey, [
@@ -240,9 +243,11 @@ describe('discoverRooms against a real CardVerifier (no mocked verifier methods)
     (holderDoc as Record<string, unknown>)['policy_id'] = policyId;
     (holderDoc as Record<string, unknown>)['status'] = status;
     (holderDoc as Record<string, unknown>)['active_subcards'] = [Buffer.from(sub.publicKey).toString('base64url')];
-    const MASTER_CID = 'QmMaster';
+    resignCardDoc(holderDoc);
+    const PRIMARY_CID = 'QmPrimary';
 
-    const subDoc = makeSubCardDoc(holder.publicKey, holder.secretKey, app.publicKey, app.secretKey, sub.publicKey);
+    // Stage 2 step 7: the signed message type must be a granted capability.
+    const subDoc = makeSubCardDoc(holder.publicKey, holder.secretKey, app.publicKey, app.secretKey, sub.publicKey, { capabilities: ['room-discovery-chain-walk'] });
     const SUB_CID = 'QmSub';
 
     const appDoc = makeCardDoc(app.publicKey, appCertRoot.secretKey, app.secretKey, press.secretKey, [
@@ -251,7 +256,7 @@ describe('discoverRooms against a real CardVerifier (no mocked verifier methods)
     const APP_CID = 'QmApp';
 
     const encSubDoc = encryptForCard(sub.publicKey, Buffer.from(JSON.stringify(subDoc)));
-    const encMasterDoc = encryptForCard(holder.publicKey, Buffer.from(JSON.stringify(holderDoc)));
+    const encPrimaryDoc = encryptForCard(holder.publicKey, Buffer.from(JSON.stringify(holderDoc)));
     const encParentDoc = encryptForCard(parent.publicKey, Buffer.from(JSON.stringify(parentDoc)));
     const encAppDoc = encryptForCard(app.publicKey, Buffer.from(JSON.stringify(appDoc)));
 
@@ -259,7 +264,7 @@ describe('discoverRooms against a real CardVerifier (no mocked verifier methods)
       async getCardEntry(address: string) {
         const entries: Record<string, { log_head_cid: string }> = {
           [sub.address]: { log_head_cid: SUB_CID },
-          [holder.address]: { log_head_cid: MASTER_CID },
+          [holder.address]: { log_head_cid: PRIMARY_CID },
           [parent.address]: { log_head_cid: PARENT_CID },
           [app.address]: { log_head_cid: APP_CID },
         };
@@ -279,7 +284,7 @@ describe('discoverRooms against a real CardVerifier (no mocked verifier methods)
       async getPressAuthorization() {
         return {
           press_public_key: Buffer.from(press.publicKey).toString('hex'),
-          mldsa44_key_hash: '0x',
+          mldsa44_key_hash: TEST_PRESS_AUTH.mldsa44_key_hash,
           active: true,
           authorized_at: '2026-01-01T00:00:00Z',
           revoked_at: null,
@@ -288,7 +293,7 @@ describe('discoverRooms against a real CardVerifier (no mocked verifier methods)
       async getSubCardEntry(address: string) {
         if (address !== sub.address) return null;
         return {
-          master_card_address: holder.address,
+          primary_card_address: holder.address,
           registration_log_head: '0x',
           sub_card_doc_cid: SUB_CID,
           active: true,
@@ -308,7 +313,7 @@ describe('discoverRooms against a real CardVerifier (no mocked verifier methods)
       async fetch(cid: string) {
         const docs: Record<string, Uint8Array> = {
           [SUB_CID]: encSubDoc,
-          [MASTER_CID]: encMasterDoc,
+          [PRIMARY_CID]: encPrimaryDoc,
           [PARENT_CID]: encParentDoc,
           [APP_CID]: encAppDoc,
         };

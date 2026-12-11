@@ -11,7 +11,7 @@ import type { ObliviousProtocolTransport } from '@membership-card-protocol/app-s
  * signature from the holder's primary card key — not from the sub-card key
  * itself, and not from the app"): unlike `registerSubCard`'s injected
  * callback shape (`deviceSubCard.ts`), this module has no "signer" callback
- * at all — {@link deregisterSubCard} takes `masterSecretKey: Uint8Array`
+ * at all — {@link deregisterSubCard} takes `primarySecretKey: Uint8Array`
  * directly and signs internally, so there is no SDK-exposed code path that
  * could construct a deregistration request signed by anything else.
  */
@@ -28,8 +28,8 @@ export interface DeregisterSubCardOptions {
   press: { baseUrl: string };
   /** Raw ML-DSA-44 public key of the sub-card being deregistered. */
   subCardPublicKey: Uint8Array;
-  /** The holder's primary (master) card private key — the only signer this operation accepts. */
-  masterSecretKey: Uint8Array;
+  /** The holder's primary (primary) card private key — the only signer this operation accepts. */
+  primarySecretKey: Uint8Array;
 }
 
 export interface DeregisterSubCardResult {
@@ -41,7 +41,7 @@ interface DeregisterSubCardResponseBody {
 }
 
 /**
- * `POST /sub-card/deregister` (`press.md §5.4`). Submits a master-key-signed
+ * `POST /sub-card/deregister` (`press.md §5.4`). Submits a primary-key-signed
  * request marking `subCardPublicKey`'s sub-card inactive on-chain.
  */
 export async function deregisterSubCard(options: DeregisterSubCardOptions): Promise<DeregisterSubCardResult> {
@@ -51,7 +51,7 @@ export async function deregisterSubCard(options: DeregisterSubCardOptions): Prom
     sub_card_address: subCardAddress,
     timestamp: new Date().toISOString(),
   };
-  const masterSignature = mlDsa44Sign(options.masterSecretKey, canonicalize(sigPayload));
+  const primarySignature = mlDsa44Sign(options.primarySecretKey, canonicalize(sigPayload));
 
   const response = await options.transport.request(
     { kind: 'press', baseUrl: options.press.baseUrl },
@@ -63,7 +63,7 @@ export async function deregisterSubCard(options: DeregisterSubCardOptions): Prom
         JSON.stringify({
           sub_card_address: subCardAddress,
           sig_payload: sigPayload,
-          master_signature: bytesToBase64Url(masterSignature),
+          primary_signature: bytesToBase64Url(primarySignature),
         })
       ),
     }
@@ -110,7 +110,7 @@ export interface SubCardDeregistrationOutcome {
  */
 export async function deregisterSubCardsAfterRecovery(
   transport: ObliviousProtocolTransport,
-  masterSecretKey: Uint8Array,
+  primarySecretKey: Uint8Array,
   previouslyActiveSubCards: PreviouslyActiveSubCard[]
 ): Promise<SubCardDeregistrationOutcome[]> {
   const outcomes: SubCardDeregistrationOutcome[] = [];
@@ -121,7 +121,7 @@ export async function deregisterSubCardsAfterRecovery(
         transport,
         press: subCard.press,
         subCardPublicKey: subCard.subCardPublicKey,
-        masterSecretKey,
+        primarySecretKey,
       });
       outcomes.push({ subCardAddress, deregistered: true, txHash });
     } catch (err) {

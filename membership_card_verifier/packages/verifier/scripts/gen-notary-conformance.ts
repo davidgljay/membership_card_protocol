@@ -47,7 +47,7 @@ function encrypt(forKey: Key, obj: unknown, nonceSeed: string): Uint8Array {
 
 type World = {
   cards: Record<string, { log_head_cid: string; policy_address: string; last_press_address: string; events: { cid: string; timestamp: string }[] }>;
-  subcards: Record<string, { master_card_address: string; sub_card_doc_cid: string; active: boolean }>;
+  subcards: Record<string, { primary_card_address: string; sub_card_doc_cid: string; active: boolean }>;
   ipfs: Record<string, string>;
 };
 
@@ -65,7 +65,7 @@ interface Spec {
   appSigner: string;
   holderSigner: string;
   subActive: boolean;
-  subMaster: string;
+  subPrimary: string;
   input: Record<string, unknown>;
   inputSigner: string;
   inputSigKey: string;
@@ -90,7 +90,7 @@ function base(): Spec {
     aDoc: card(A!, "bafkreiapps", [AC!.b64]),
     sDoc: { app_card: A!.addr, app_card_pubkey: A!.b64, attestation_level: "T2", capabilities: ["notary_input"], holder_primary_card: M!.addr,
       holder_primary_card_pubkey: M!.b64, issued_at: T_ISSUED, recipient_pubkey: S!.b64, valid_until: "2099-01-01T00:00:00.000Z" },
-    appSigner: "A", holderSigner: "M", subActive: true, subMaster: M!.addr,
+    appSigner: "A", holderSigner: "M", subActive: true, subPrimary: M!.addr,
     input: { chain_ref: { block_hash: b64uEncode(new Uint8Array(32)), block_number: 1 }, contributor_card: M!.addr, contributor_card_pubkey: M!.b64,
       evidence: [], job_hash: b64uEncode(sha256(te.encode("job"))), payload: { choice: "yes" }, revision: 0, signed_at: "2027-05-01T00:00:00.000Z", type: "notary.input.v1" },
     inputSigner: "S", inputSigKey: "S",
@@ -124,7 +124,7 @@ function build(s: Spec): { world: World; input: Record<string, unknown> } {
   const appSig = sign(key(s.appSigner), canonicalize(withoutFields(unsigned, "app_signature", "holder_signature")));
   const withApp = { ...unsigned, app_signature: appSig };
   const sub = { ...withApp, holder_signature: sign(key(s.holderSigner), canonicalize(withoutFields(withApp, "holder_signature"))) };
-  w.subcards[key("S").addr] = { master_card_address: s.subMaster, sub_card_doc_cid: put(canonicalNotary(sub)), active: s.subActive };
+  w.subcards[key("S").addr] = { primary_card_address: s.subPrimary, sub_card_doc_cid: put(canonicalNotary(sub)), active: s.subActive };
   const sigKey = key(s.inputSigKey);
   const input = { ...s.input, contributor_signature: { public_key: sigKey.b64, signature: sign(key(s.inputSigner), canonicalNotary(s.input)) } };
   s.post?.(w);
@@ -144,9 +144,9 @@ const cases: Case[] = [
   { id: "b5_subcard_recipient_mismatch", checks: ["B5.recipient_binding"], mutate: (s) => { s.sDoc["recipient_pubkey"] = K("X").b64; } },
   { id: "b5_holder_pointer_mismatch", checks: ["B5.holder_binding"], mutate: (s) => { s.sDoc["holder_primary_card"] = K("P").addr; } },
   { id: "b5_app_pointer_mismatch", checks: ["B5.app_binding"], mutate: (s) => { s.sDoc["app_card"] = K("P").addr; } },
-  { id: "b5_master_card_missing", checks: ["B5.master_exists"], mutate: (s) => { s.post = (w) => { delete w.cards[K("M").addr]; }; } },
+  { id: "b5_primary_card_missing", checks: ["B5.primary_exists"], mutate: (s) => { s.post = (w) => { delete w.cards[K("M").addr]; }; } },
   { id: "b5_not_in_active_subcards", checks: ["B5.active_subcards"], mutate: (s) => { s.mDoc["active_subcards"] = []; } },
-  { id: "b5_registration_other_master", checks: ["B5.registration_master"], mutate: (s) => { s.subMaster = K("P").addr; } },
+  { id: "b5_registration_other_primary", checks: ["B5.registration_primary"], mutate: (s) => { s.subPrimary = K("P").addr; } },
   { id: "b5_bad_holder_signature", checks: ["B5.holder_signature"], mutate: (s) => { s.holderSigner = "X"; } },
   { id: "b5_subcard_inactive", checks: ["B5.active"], mutate: (s) => { s.subActive = false; } },
   { id: "b5_bad_app_signature", checks: ["B5.app_signature"], mutate: (s) => { s.appSigner = "X"; } },
@@ -170,10 +170,10 @@ const cases: Case[] = [
     s.post = (w) => { const c = w.cards[K("P").addr]!; const bytes = encrypt(K("X"), s.pDoc, "wrong-key"); const cid = cidOfBytes(bytes); w.ipfs[cid] = b64uEncode(bytes); c.log_head_cid = cid; c.events = [{ cid, timestamp: T_ISSUED }]; };
   } },
   { id: "b7_chain_too_deep", checks: ["B7.depth"], mutate: (s) => { s.config.maxChainDepth = 1; } },
-  { id: "b7_master_revoked_8xx", checks: ["B7.revocation"], mutate: (s) => { s.heads = { M: revoked(810, "2027-03-01T00:00:00.000Z") }; } },
+  { id: "b7_primary_revoked_8xx", checks: ["B7.revocation"], mutate: (s) => { s.heads = { M: revoked(810, "2027-03-01T00:00:00.000Z") }; } },
   { id: "b7_ancestor_revoked_9xx", checks: ["B7.revocation"], mutate: (s) => { s.heads = { P: revoked(910, "2027-02-01T00:00:00.000Z") }; } },
   { id: "b7_revoked_after_chain_time", checks: ["B7.revocation"], mutate: (s) => { s.heads = { M: revoked(810, "2027-09-01T00:00:00.000Z") }; } },
-  { id: "b7_master_expired", checks: ["B7.expires_at"], mutate: (s) => { s.mDoc["expires_at"] = "2026-06-01T00:00:00.000Z"; } },
+  { id: "b7_primary_expired", checks: ["B7.expires_at"], mutate: (s) => { s.mDoc["expires_at"] = "2026-06-01T00:00:00.000Z"; } },
   { id: "b7_not_yet_expired", checks: ["B7.expires_at"], mutate: (s) => { s.mDoc["expires_at"] = "2099-06-01T00:00:00.000Z"; } },
   { id: "b7_history_mismatch", checks: ["B7.history"], mutate: (s) => { s.heads = { M: { ...revoked(810, "2027-09-01T00:00:00.000Z"), claimedHistory: (g) => [g, "bafkreiaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"] } }; } },
   { id: "b7_history_empty_breaks_state", checks: ["B7.history"], mutate: (s) => { s.heads = { M: { ...revoked(810, "2027-09-01T00:00:00.000Z"), claimedHistory: () => [] } }; } },

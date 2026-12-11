@@ -5,10 +5,10 @@ import { keccak256 } from '@membership-card-protocol/app-sdk';
 /**
  * The append-only encrypted keyring blob (`wallet_backup_and_recovery.md
  * §Process 1` Step 5, `ARCHITECTURE.md` ADR-009): "the blob contains the
- * master card private key, keyed by card address" and "is encrypted with
+ * primary card private key, keyed by card address" and "is encrypted with
  * `decryption_key` (AES-GCM)".
  *
- * Step 2.1 only ever initializes a keyring containing the single master
+ * Step 2.1 only ever initializes a keyring containing the single primary
  * card private key entry; later steps (device sub-card issuance, additional
  * cards accepted via offers) append further entries — this module only
  * covers the shape needed for initial setup.

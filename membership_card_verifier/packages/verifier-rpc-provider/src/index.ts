@@ -35,7 +35,7 @@ export interface RegistryContract {
     revoked_at: string | null;
   } | null>;
   getSubCardEntry(subCardAddress: string): Promise<{
-    master_card_address: string;
+    primary_card_address: string;
     registration_log_head: string;
     sub_card_doc_cid: string;
     active: boolean;
@@ -53,6 +53,8 @@ export interface RegistryContract {
   getCardEventLog(cardAddress: string): Promise<Array<{
     cid: string;
     timestamp: string;
+    /** The press that wrote the object (D24's genesis press-signature check). */
+    press_address?: string;
   }>>;
   getEasAnnotations(cardAddress: string, annotatorAddresses: string[]): Promise<Array<{
     uid: string;

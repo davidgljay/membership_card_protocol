@@ -46,9 +46,9 @@ function rpc(c: typeof chain) {
   return {
     getCardEntry: async (a: string) => { const x = c.card(a); return x ? { log_head_cid: x.head_cid, policy_address: c.policyCards.get(x.policy) ?? x.policy, last_press_address: x.press, forward_to: null, exists: true } : null; },
     isPolicyAuthorizer: async (a: string) => [...c.policyCards.values()].includes(a),
-    getPressAuthorization: async (policy: string, press: string) => { const p = c.pressAuth(policy, press); return p ? { press_public_key: p.press_public_key, mldsa44_key_hash: "", active: p.active, authorized_at: "2027-01-01T00:00:00Z", revoked_at: null } : null; },
+    getPressAuthorization: async (policy: string, press: string) => { const p = c.pressAuth(policy, press); return p ? { press_public_key: p.press_public_key, mldsa44_key_hash: p.mldsa44_key_hash, active: p.active, authorized_at: "2027-01-01T00:00:00Z", revoked_at: null } : null; },
     getSubCardEntry: async () => null,
-    getCardEventLog: async (a: string) => (c.card(a)?.events ?? []).map((e: { cid: string; timestamp: string }) => ({ cid: e.cid, timestamp: e.timestamp })),
+    getCardEventLog: async (a: string) => (c.card(a)?.events ?? []).map((e: { cid: string; timestamp: string; press_address: string }) => ({ cid: e.cid, timestamp: e.timestamp, press_address: e.press_address })),
     getEasAnnotations: async () => [],
   };
 }
@@ -66,10 +66,14 @@ beforeAll(() => {
   chain.policyCards.set(fx.template_policy_id, T_ADDR);
   const requestCid = chain.pin(canonicalNotary(notary.request));
   chain.pin(b64uDecode(notary.attestation));
-  const card = { ...notary.offer, genesis_request: requestCid, operator_host_pubkey: notary.request.operator_host_pubkey, issued_at: new Date(fx.now_ms - 86_400_000).toISOString(), ancestry_pubkeys: [fx.template_pubkey] };
+  // the notary card as the policy holder issued it and a press registered it (lifecycle step 7; D24: fully signed, by the
+  // fixture's broker): its chain runs through the notary policy card, a trusted root here
+  const card = notary.card;
+  expect(card.genesis_request).toBe(requestCid);
   chain.registerCard({ address: fx.notary_card, policy: "notary-card-policy", press: "11".repeat(32), head_cid: chain.pin(seal(kid, card)) });
-  chain.authorizePress(T_ADDR, fx.notary_card, chainKey);
-  verifier = new CardVerifier({ rpc: rpc(chain) as never, ipfs: { fetch: async (cid: string) => { const b = chain.ipfs.get(cid); if (!b) throw new Error(`no ${cid}`); return b; } }, trustedRoots: [] });
+  chain.authorizePress("notary-card-policy", "11".repeat(32), new Uint8Array(64), hex(keccak_256(b64uDecode(card.press_pubkey, 1312))));
+  chain.authorizePress(T_ADDR, fx.notary_card, chainKey, hex(keccak_256(kid)));
+  verifier = new CardVerifier({ rpc: rpc(chain) as never, ipfs: { fetch: async (cid: string) => { const b = chain.ipfs.get(cid); if (!b) throw new Error(`no ${cid}`); return b; } }, trustedRoots: [fx.genesis.card.issuer_card] });
   for (const r of registrations) expect(chain.submitTx(r as never), "registration").toHaveProperty("tx_hash");
 });
 

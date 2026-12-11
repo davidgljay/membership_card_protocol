@@ -91,7 +91,7 @@
     },
     "subcards": {
      "f5797e331bbde20c1ab1b294f61f415bfc9e4e3c8bca53d6a6f75dd2c2662887": {
-      "master_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
+      "primary_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
       "sub_card_doc_cid": "bafkreifnyco327x6w2nbdr3zgw6rr2h35h7emtckvzslmmurz3su6x5r3i",
       "active": true
      }
@@ -203,7 +203,7 @@
     },
     "subcards": {
      "f5797e331bbde20c1ab1b294f61f415bfc9e4e3c8bca53d6a6f75dd2c2662887": {
-      "master_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
+      "primary_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
       "sub_card_doc_cid": "bafkreifnyco327x6w2nbdr3zgw6rr2h35h7emtckvzslmmurz3su6x5r3i",
       "active": true
      }
@@ -416,7 +416,7 @@
     },
     "subcards": {
      "f5797e331bbde20c1ab1b294f61f415bfc9e4e3c8bca53d6a6f75dd2c2662887": {
-      "master_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
+      "primary_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
       "sub_card_doc_cid": "bafkreifnyco327x6w2nbdr3zgw6rr2h35h7emtckvzslmmurz3su6x5r3i",
       "active": true
      }
@@ -523,7 +523,7 @@
     },
     "subcards": {
      "f5797e331bbde20c1ab1b294f61f415bfc9e4e3c8bca53d6a6f75dd2c2662887": {
-      "master_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
+      "primary_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
       "sub_card_doc_cid": "bafkreibjyw64jrpe5a336mrry7mwysvejzvl6ce6iobsuiss6xnu3unnl4",
       "active": true
      }
@@ -630,7 +630,7 @@
     },
     "subcards": {
      "f5797e331bbde20c1ab1b294f61f415bfc9e4e3c8bca53d6a6f75dd2c2662887": {
-      "master_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
+      "primary_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
       "sub_card_doc_cid": "bafkreihjylymozsyxkol2eandgivzlzcmn5iubuqpvqd2se5wt42akwphm",
       "active": true
      }
@@ -737,7 +737,7 @@
     },
     "subcards": {
      "f5797e331bbde20c1ab1b294f61f415bfc9e4e3c8bca53d6a6f75dd2c2662887": {
-      "master_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
+      "primary_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
       "sub_card_doc_cid": "bafkreif4sqfv7pnnmsezyw3arfbtfl5a2e2jwqzvyugxvlli6c6cvojkvq",
       "active": true
      }
@@ -755,9 +755,9 @@
    }
   },
   {
-   "id": "b5_master_card_missing",
+   "id": "b5_primary_card_missing",
    "checks": [
-    "B5.master_exists"
+    "B5.primary_exists"
    ],
    "config": {
     "trustedRoots": [
@@ -833,7 +833,7 @@
     },
     "subcards": {
      "f5797e331bbde20c1ab1b294f61f415bfc9e4e3c8bca53d6a6f75dd2c2662887": {
-      "master_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
+      "primary_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
       "sub_card_doc_cid": "bafkreifnyco327x6w2nbdr3zgw6rr2h35h7emtckvzslmmurz3su6x5r3i",
       "active": true
      }
@@ -940,7 +940,7 @@
     },
     "subcards": {
      "f5797e331bbde20c1ab1b294f61f415bfc9e4e3c8bca53d6a6f75dd2c2662887": {
-      "master_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
+      "primary_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
       "sub_card_doc_cid": "bafkreifnyco327x6w2nbdr3zgw6rr2h35h7emtckvzslmmurz3su6x5r3i",
       "active": true
      }
@@ -958,9 +958,9 @@
    }
   },
   {
-   "id": "b5_registration_other_master",
+   "id": "b5_registration_other_primary",
    "checks": [
-    "B5.registration_master"
+    "B5.registration_primary"
    ],
    "config": {
     "trustedRoots": [
@@ -1047,7 +1047,7 @@
     },
     "subcards": {
      "f5797e331bbde20c1ab1b294f61f415bfc9e4e3c8bca53d6a6f75dd2c2662887": {
-      "master_card_address": "5b5fcde8b4cf42a4009b5f757f83960d3bd16628d03be6396a81e94e9507f6e6",
+      "primary_card_address": "5b5fcde8b4cf42a4009b5f757f83960d3bd16628d03be6396a81e94e9507f6e6",
       "sub_card_doc_cid": "bafkreifnyco327x6w2nbdr3zgw6rr2h35h7emtckvzslmmurz3su6x5r3i",
       "active": true
      }
@@ -1154,7 +1154,7 @@
     },
     "subcards": {
      "f5797e331bbde20c1ab1b294f61f415bfc9e4e3c8bca53d6a6f75dd2c2662887": {
-      "master_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
+      "primary_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
       "sub_card_doc_cid": "bafkreig5xgu645swxgms5ikk4vvhr3ki3un3bc6lhals7ufj6toknemrau",
       "active": true
      }
@@ -1261,7 +1261,7 @@
     },
     "subcards": {
      "f5797e331bbde20c1ab1b294f61f415bfc9e4e3c8bca53d6a6f75dd2c2662887": {
-      "master_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
+      "primary_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
       "sub_card_doc_cid": "bafkreifnyco327x6w2nbdr3zgw6rr2h35h7emtckvzslmmurz3su6x5r3i",
       "active": false
      }
@@ -1368,7 +1368,7 @@
     },
     "subcards": {
      "f5797e331bbde20c1ab1b294f61f415bfc9e4e3c8bca53d6a6f75dd2c2662887": {
-      "master_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
+      "primary_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
       "sub_card_doc_cid": "bafkreie2vvd5k2fiqcpns4kkpau6sgnd3hfls4ldr6q4href7qnwf7tjwm",
       "active": true
      }
@@ -1475,7 +1475,7 @@
     },
     "subcards": {
      "f5797e331bbde20c1ab1b294f61f415bfc9e4e3c8bca53d6a6f75dd2c2662887": {
-      "master_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
+      "primary_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
       "sub_card_doc_cid": "bafkreifnyco327x6w2nbdr3zgw6rr2h35h7emtckvzslmmurz3su6x5r3i",
       "active": true
      }
@@ -1593,7 +1593,7 @@
     },
     "subcards": {
      "f5797e331bbde20c1ab1b294f61f415bfc9e4e3c8bca53d6a6f75dd2c2662887": {
-      "master_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
+      "primary_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
       "sub_card_doc_cid": "bafkreifnyco327x6w2nbdr3zgw6rr2h35h7emtckvzslmmurz3su6x5r3i",
       "active": true
      }
@@ -1701,7 +1701,7 @@
     },
     "subcards": {
      "f5797e331bbde20c1ab1b294f61f415bfc9e4e3c8bca53d6a6f75dd2c2662887": {
-      "master_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
+      "primary_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
       "sub_card_doc_cid": "bafkreietp3pi52xnkibogqfgwv3er65j7v3zk2lav2zsszh3u2g2xxvun4",
       "active": true
      }
@@ -1808,7 +1808,7 @@
     },
     "subcards": {
      "f5797e331bbde20c1ab1b294f61f415bfc9e4e3c8bca53d6a6f75dd2c2662887": {
-      "master_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
+      "primary_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
       "sub_card_doc_cid": "bafkreif4hgjxn62coiutks527sebrhzppwky7p3xdplfxrbch7lq65zm3q",
       "active": true
      }
@@ -1915,7 +1915,7 @@
     },
     "subcards": {
      "f5797e331bbde20c1ab1b294f61f415bfc9e4e3c8bca53d6a6f75dd2c2662887": {
-      "master_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
+      "primary_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
       "sub_card_doc_cid": "bafkreihvs7xfylzle4kxayev6asddvjvnp6uyr2mxze2nqtvgjoteev7ba",
       "active": true
      }
@@ -2022,7 +2022,7 @@
     },
     "subcards": {
      "f5797e331bbde20c1ab1b294f61f415bfc9e4e3c8bca53d6a6f75dd2c2662887": {
-      "master_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
+      "primary_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
       "sub_card_doc_cid": "bafkreiceqmkexpnpsgyn6vcv2cyhndpyfn2uccghm3dbidh3zituaan4sm",
       "active": true
      }
@@ -2129,7 +2129,7 @@
     },
     "subcards": {
      "f5797e331bbde20c1ab1b294f61f415bfc9e4e3c8bca53d6a6f75dd2c2662887": {
-      "master_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
+      "primary_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
       "sub_card_doc_cid": "bafkreifnyco327x6w2nbdr3zgw6rr2h35h7emtckvzslmmurz3su6x5r3i",
       "active": true
      }
@@ -2236,7 +2236,7 @@
     },
     "subcards": {
      "f5797e331bbde20c1ab1b294f61f415bfc9e4e3c8bca53d6a6f75dd2c2662887": {
-      "master_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
+      "primary_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
       "sub_card_doc_cid": "bafkreifnyco327x6w2nbdr3zgw6rr2h35h7emtckvzslmmurz3su6x5r3i",
       "active": true
      }
@@ -2343,7 +2343,7 @@
     },
     "subcards": {
      "f5797e331bbde20c1ab1b294f61f415bfc9e4e3c8bca53d6a6f75dd2c2662887": {
-      "master_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
+      "primary_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
       "sub_card_doc_cid": "bafkreifnyco327x6w2nbdr3zgw6rr2h35h7emtckvzslmmurz3su6x5r3i",
       "active": true
      }
@@ -2448,7 +2448,7 @@
     },
     "subcards": {
      "f5797e331bbde20c1ab1b294f61f415bfc9e4e3c8bca53d6a6f75dd2c2662887": {
-      "master_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
+      "primary_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
       "sub_card_doc_cid": "bafkreifnyco327x6w2nbdr3zgw6rr2h35h7emtckvzslmmurz3su6x5r3i",
       "active": true
      }
@@ -2544,7 +2544,7 @@
     },
     "subcards": {
      "f5797e331bbde20c1ab1b294f61f415bfc9e4e3c8bca53d6a6f75dd2c2662887": {
-      "master_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
+      "primary_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
       "sub_card_doc_cid": "bafkreifnyco327x6w2nbdr3zgw6rr2h35h7emtckvzslmmurz3su6x5r3i",
       "active": true
      }
@@ -2651,7 +2651,7 @@
     },
     "subcards": {
      "f5797e331bbde20c1ab1b294f61f415bfc9e4e3c8bca53d6a6f75dd2c2662887": {
-      "master_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
+      "primary_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
       "sub_card_doc_cid": "bafkreifnyco327x6w2nbdr3zgw6rr2h35h7emtckvzslmmurz3su6x5r3i",
       "active": true
      }
@@ -2760,7 +2760,7 @@
     },
     "subcards": {
      "f5797e331bbde20c1ab1b294f61f415bfc9e4e3c8bca53d6a6f75dd2c2662887": {
-      "master_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
+      "primary_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
       "sub_card_doc_cid": "bafkreifnyco327x6w2nbdr3zgw6rr2h35h7emtckvzslmmurz3su6x5r3i",
       "active": true
      }
@@ -2778,7 +2778,7 @@
    }
   },
   {
-   "id": "b7_master_revoked_8xx",
+   "id": "b7_primary_revoked_8xx",
    "checks": [
     "B7.revocation"
    ],
@@ -2871,7 +2871,7 @@
     },
     "subcards": {
      "f5797e331bbde20c1ab1b294f61f415bfc9e4e3c8bca53d6a6f75dd2c2662887": {
-      "master_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
+      "primary_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
       "sub_card_doc_cid": "bafkreifnyco327x6w2nbdr3zgw6rr2h35h7emtckvzslmmurz3su6x5r3i",
       "active": true
      }
@@ -2983,7 +2983,7 @@
     },
     "subcards": {
      "f5797e331bbde20c1ab1b294f61f415bfc9e4e3c8bca53d6a6f75dd2c2662887": {
-      "master_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
+      "primary_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
       "sub_card_doc_cid": "bafkreifnyco327x6w2nbdr3zgw6rr2h35h7emtckvzslmmurz3su6x5r3i",
       "active": true
      }
@@ -3095,7 +3095,7 @@
     },
     "subcards": {
      "f5797e331bbde20c1ab1b294f61f415bfc9e4e3c8bca53d6a6f75dd2c2662887": {
-      "master_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
+      "primary_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
       "sub_card_doc_cid": "bafkreifnyco327x6w2nbdr3zgw6rr2h35h7emtckvzslmmurz3su6x5r3i",
       "active": true
      }
@@ -3119,7 +3119,7 @@
    }
   },
   {
-   "id": "b7_master_expired",
+   "id": "b7_primary_expired",
    "checks": [
     "B7.expires_at"
    ],
@@ -3208,7 +3208,7 @@
     },
     "subcards": {
      "f5797e331bbde20c1ab1b294f61f415bfc9e4e3c8bca53d6a6f75dd2c2662887": {
-      "master_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
+      "primary_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
       "sub_card_doc_cid": "bafkreifnyco327x6w2nbdr3zgw6rr2h35h7emtckvzslmmurz3su6x5r3i",
       "active": true
      }
@@ -3315,7 +3315,7 @@
     },
     "subcards": {
      "f5797e331bbde20c1ab1b294f61f415bfc9e4e3c8bca53d6a6f75dd2c2662887": {
-      "master_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
+      "primary_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
       "sub_card_doc_cid": "bafkreifnyco327x6w2nbdr3zgw6rr2h35h7emtckvzslmmurz3su6x5r3i",
       "active": true
      }
@@ -3431,7 +3431,7 @@
     },
     "subcards": {
      "f5797e331bbde20c1ab1b294f61f415bfc9e4e3c8bca53d6a6f75dd2c2662887": {
-      "master_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
+      "primary_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
       "sub_card_doc_cid": "bafkreifnyco327x6w2nbdr3zgw6rr2h35h7emtckvzslmmurz3su6x5r3i",
       "active": true
      }
@@ -3543,7 +3543,7 @@
     },
     "subcards": {
      "f5797e331bbde20c1ab1b294f61f415bfc9e4e3c8bca53d6a6f75dd2c2662887": {
-      "master_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
+      "primary_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
       "sub_card_doc_cid": "bafkreifnyco327x6w2nbdr3zgw6rr2h35h7emtckvzslmmurz3su6x5r3i",
       "active": true
      }
@@ -3655,7 +3655,7 @@
     },
     "subcards": {
      "f5797e331bbde20c1ab1b294f61f415bfc9e4e3c8bca53d6a6f75dd2c2662887": {
-      "master_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
+      "primary_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
       "sub_card_doc_cid": "bafkreifnyco327x6w2nbdr3zgw6rr2h35h7emtckvzslmmurz3su6x5r3i",
       "active": true
      }
@@ -3769,7 +3769,7 @@
     },
     "subcards": {
      "f5797e331bbde20c1ab1b294f61f415bfc9e4e3c8bca53d6a6f75dd2c2662887": {
-      "master_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
+      "primary_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
       "sub_card_doc_cid": "bafkreifnyco327x6w2nbdr3zgw6rr2h35h7emtckvzslmmurz3su6x5r3i",
       "active": true
      }
@@ -3874,7 +3874,7 @@
     },
     "subcards": {
      "f5797e331bbde20c1ab1b294f61f415bfc9e4e3c8bca53d6a6f75dd2c2662887": {
-      "master_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
+      "primary_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
       "sub_card_doc_cid": "bafkreifnyco327x6w2nbdr3zgw6rr2h35h7emtckvzslmmurz3su6x5r3i",
       "active": true
      }
@@ -3982,7 +3982,7 @@
     },
     "subcards": {
      "f5797e331bbde20c1ab1b294f61f415bfc9e4e3c8bca53d6a6f75dd2c2662887": {
-      "master_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
+      "primary_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
       "sub_card_doc_cid": "bafkreifnyco327x6w2nbdr3zgw6rr2h35h7emtckvzslmmurz3su6x5r3i",
       "active": true
      }
@@ -4089,7 +4089,7 @@
     },
     "subcards": {
      "f5797e331bbde20c1ab1b294f61f415bfc9e4e3c8bca53d6a6f75dd2c2662887": {
-      "master_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
+      "primary_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
       "sub_card_doc_cid": "bafkreifnyco327x6w2nbdr3zgw6rr2h35h7emtckvzslmmurz3su6x5r3i",
       "active": true
      }
@@ -4187,7 +4187,7 @@
     },
     "subcards": {
      "f5797e331bbde20c1ab1b294f61f415bfc9e4e3c8bca53d6a6f75dd2c2662887": {
-      "master_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
+      "primary_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
       "sub_card_doc_cid": "bafkreifnyco327x6w2nbdr3zgw6rr2h35h7emtckvzslmmurz3su6x5r3i",
       "active": true
      }
@@ -4303,7 +4303,7 @@
     },
     "subcards": {
      "f5797e331bbde20c1ab1b294f61f415bfc9e4e3c8bca53d6a6f75dd2c2662887": {
-      "master_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
+      "primary_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
       "sub_card_doc_cid": "bafkreifnyco327x6w2nbdr3zgw6rr2h35h7emtckvzslmmurz3su6x5r3i",
       "active": true
      }
@@ -4398,7 +4398,7 @@
     },
     "subcards": {
      "f5797e331bbde20c1ab1b294f61f415bfc9e4e3c8bca53d6a6f75dd2c2662887": {
-      "master_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
+      "primary_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
       "sub_card_doc_cid": "bafkreifnyco327x6w2nbdr3zgw6rr2h35h7emtckvzslmmurz3su6x5r3i",
       "active": true
      }
@@ -4497,7 +4497,7 @@
     },
     "subcards": {
      "f5797e331bbde20c1ab1b294f61f415bfc9e4e3c8bca53d6a6f75dd2c2662887": {
-      "master_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
+      "primary_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
       "sub_card_doc_cid": "bafkreifnyco327x6w2nbdr3zgw6rr2h35h7emtckvzslmmurz3su6x5r3i",
       "active": true
      }
@@ -4596,7 +4596,7 @@
     },
     "subcards": {
      "f5797e331bbde20c1ab1b294f61f415bfc9e4e3c8bca53d6a6f75dd2c2662887": {
-      "master_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
+      "primary_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
       "sub_card_doc_cid": "bafkreifnyco327x6w2nbdr3zgw6rr2h35h7emtckvzslmmurz3su6x5r3i",
       "active": true
      }
@@ -4690,7 +4690,7 @@
     },
     "subcards": {
      "f5797e331bbde20c1ab1b294f61f415bfc9e4e3c8bca53d6a6f75dd2c2662887": {
-      "master_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
+      "primary_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
       "sub_card_doc_cid": "bafkreifnyco327x6w2nbdr3zgw6rr2h35h7emtckvzslmmurz3su6x5r3i",
       "active": true
      }
@@ -4789,7 +4789,7 @@
     },
     "subcards": {
      "f5797e331bbde20c1ab1b294f61f415bfc9e4e3c8bca53d6a6f75dd2c2662887": {
-      "master_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
+      "primary_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
       "sub_card_doc_cid": "bafkreifnyco327x6w2nbdr3zgw6rr2h35h7emtckvzslmmurz3su6x5r3i",
       "active": true
      }
@@ -4887,7 +4887,7 @@
     },
     "subcards": {
      "f5797e331bbde20c1ab1b294f61f415bfc9e4e3c8bca53d6a6f75dd2c2662887": {
-      "master_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
+      "primary_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
       "sub_card_doc_cid": "bafkreifnyco327x6w2nbdr3zgw6rr2h35h7emtckvzslmmurz3su6x5r3i",
       "active": true
      }
@@ -4985,7 +4985,7 @@
     },
     "subcards": {
      "f5797e331bbde20c1ab1b294f61f415bfc9e4e3c8bca53d6a6f75dd2c2662887": {
-      "master_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
+      "primary_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
       "sub_card_doc_cid": "bafkreifnyco327x6w2nbdr3zgw6rr2h35h7emtckvzslmmurz3su6x5r3i",
       "active": true
      }
@@ -5091,7 +5091,7 @@
     },
     "subcards": {
      "f5797e331bbde20c1ab1b294f61f415bfc9e4e3c8bca53d6a6f75dd2c2662887": {
-      "master_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
+      "primary_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
       "sub_card_doc_cid": "bafkreifnyco327x6w2nbdr3zgw6rr2h35h7emtckvzslmmurz3su6x5r3i",
       "active": true
      }
@@ -5190,7 +5190,7 @@
     },
     "subcards": {
      "f5797e331bbde20c1ab1b294f61f415bfc9e4e3c8bca53d6a6f75dd2c2662887": {
-      "master_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
+      "primary_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
       "sub_card_doc_cid": "bafkreifnyco327x6w2nbdr3zgw6rr2h35h7emtckvzslmmurz3su6x5r3i",
       "active": true
      }
@@ -5284,7 +5284,7 @@
     },
     "subcards": {
      "f5797e331bbde20c1ab1b294f61f415bfc9e4e3c8bca53d6a6f75dd2c2662887": {
-      "master_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
+      "primary_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
       "sub_card_doc_cid": "bafkreifnyco327x6w2nbdr3zgw6rr2h35h7emtckvzslmmurz3su6x5r3i",
       "active": true
      }
@@ -5383,7 +5383,7 @@
     },
     "subcards": {
      "f5797e331bbde20c1ab1b294f61f415bfc9e4e3c8bca53d6a6f75dd2c2662887": {
-      "master_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
+      "primary_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
       "sub_card_doc_cid": "bafkreifnyco327x6w2nbdr3zgw6rr2h35h7emtckvzslmmurz3su6x5r3i",
       "active": true
      }
@@ -5477,7 +5477,7 @@
     },
     "subcards": {
      "f5797e331bbde20c1ab1b294f61f415bfc9e4e3c8bca53d6a6f75dd2c2662887": {
-      "master_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
+      "primary_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
       "sub_card_doc_cid": "bafkreifnyco327x6w2nbdr3zgw6rr2h35h7emtckvzslmmurz3su6x5r3i",
       "active": true
      }
@@ -5571,7 +5571,7 @@
     },
     "subcards": {
      "f5797e331bbde20c1ab1b294f61f415bfc9e4e3c8bca53d6a6f75dd2c2662887": {
-      "master_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
+      "primary_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
       "sub_card_doc_cid": "bafkreifnyco327x6w2nbdr3zgw6rr2h35h7emtckvzslmmurz3su6x5r3i",
       "active": true
      }
@@ -5666,7 +5666,7 @@
     },
     "subcards": {
      "f5797e331bbde20c1ab1b294f61f415bfc9e4e3c8bca53d6a6f75dd2c2662887": {
-      "master_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
+      "primary_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
       "sub_card_doc_cid": "bafkreifnyco327x6w2nbdr3zgw6rr2h35h7emtckvzslmmurz3su6x5r3i",
       "active": true
      }
@@ -5764,7 +5764,7 @@
     },
     "subcards": {
      "f5797e331bbde20c1ab1b294f61f415bfc9e4e3c8bca53d6a6f75dd2c2662887": {
-      "master_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
+      "primary_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
       "sub_card_doc_cid": "bafkreifnyco327x6w2nbdr3zgw6rr2h35h7emtckvzslmmurz3su6x5r3i",
       "active": true
      }
@@ -5862,7 +5862,7 @@
     },
     "subcards": {
      "f5797e331bbde20c1ab1b294f61f415bfc9e4e3c8bca53d6a6f75dd2c2662887": {
-      "master_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
+      "primary_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
       "sub_card_doc_cid": "bafkreifnyco327x6w2nbdr3zgw6rr2h35h7emtckvzslmmurz3su6x5r3i",
       "active": true
      }
@@ -5960,7 +5960,7 @@
     },
     "subcards": {
      "f5797e331bbde20c1ab1b294f61f415bfc9e4e3c8bca53d6a6f75dd2c2662887": {
-      "master_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
+      "primary_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
       "sub_card_doc_cid": "bafkreifnyco327x6w2nbdr3zgw6rr2h35h7emtckvzslmmurz3su6x5r3i",
       "active": true
      }
@@ -6056,7 +6056,7 @@
     },
     "subcards": {
      "f5797e331bbde20c1ab1b294f61f415bfc9e4e3c8bca53d6a6f75dd2c2662887": {
-      "master_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
+      "primary_card_address": "07e76aaf2f963c2ed539dfebe0bf0b9311c237f6c24ec561bae08b420730ee66",
       "sub_card_doc_cid": "bafkreifnyco327x6w2nbdr3zgw6rr2h35h7emtckvzslmmurz3su6x5r3i",
       "active": true
      }

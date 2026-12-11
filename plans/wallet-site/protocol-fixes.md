@@ -21,7 +21,7 @@ Spec changes wait for David's approval of a change summary (Checkpoint B). Contr
   - (b) keep its storage contract and apply the W8 logic upgrade, plus governance bootstrap, onto it.
 - Either way, the strategic plan's "where things stand" and rationale 5 need correcting.
 
-**G-SIG: the verifier never checks the signatures on card documents.**
+**G-SIG: the verifier never checks the signatures on card documents.** *Status 2026-12-11: FIXED in TypeScript (`src/cardSignatures.ts`, Stage 3 on the start card, each ancestor and a registered root), after the spec change D24 (`spec-change-card-signatures.md`: `press_pubkey` in the document, §1.0a/§1.0b of protocol-objects.md). The press now writes `press_pubkey` and spec-shaped open-offer cards. Python port done (`card_signatures.py`). Shared TS→Python vectors PMC-07 (forged ancestor) and PMC-08 (unregistered press key) in `verifier-py/vectors/policy_match_chain_vectors.json`. Notary-side reads are out of scope for now (G12); Stage 2's certification chains are G15.*
 - **What it does check:** Stage 1 (envelope) and Stage 2 (sub-card holder and app signatures) verify ML-DSA-44 signatures.
 - **What it doesn't check:**
   - the card document's `issuer_signature` or `press_signature`;
@@ -35,6 +35,8 @@ Spec changes wait for David's approval of a change summary (Checkpoint B). Contr
 ## Known gaps (strategic plan §Where things stand, plus F13)
 
 ### G1: the verifier chain walk (the "ancestry-chain gap"): PARTIAL
+- **Update 2026-12-11:** the root's revocation and the ancestry-array comparison are FIXED in both ports (`ANCESTRY_MISMATCH`; a truncated start array is allowed). Per-hop signatures are G-SIG. Step 3e (attenuation) and the shared vectors are still open.
+- **Update 2026-12-11 (later):** `card_validation.spec.ts`'s Stage 3 `todo` is now two live tests: a member → branch → trusted root chain of real cards reaches the root, and a chain under an untrusted card doesn't. **Step 3e can't be built as written:** no spec defines a card's or sub-card's "scope", so "the sub-card's registered scope does not exceed the primary card's scope" has nothing to compare. It also sits in the card chain walk, where there's no sub-card. Needs a spec decision (see the open question in the thread).
 - **Code:**
   - TS: `membership_card_verifier/packages/verifier/src/stages/stage3.ts:61-118`.
   - Python: `verifier-py/src/membership_card_verifier/stages/stage3.py:61-118`.
@@ -65,7 +67,8 @@ Spec changes wait for David's approval of a change summary (Checkpoint B). Contr
 - **Follow-up for C3 History:** add a public history reader that walks `history` and returns the decrypted, signature-checked entries. It depends on G-SIG for the LogEntry `press_signature`. There is no concrete RPC provider for Python, which is fine for the wallet.
 - **Proving test:** a unit test of the history reader in TS, plus a vector.
 
-### G3: Phase 2 policy fields: PARTIAL
+### G3: Phase 2 policy fields: FIXED 2026-12-11
+- **Update 2026-12-11:** both ports now enforce, in the general pipeline, step 7 (`CAPABILITY_NOT_GRANTED`; the type is `payload.type`, or `payload.message` on a generic signed document, a spec wording fix), step 8 (`SUBCARD_EXPIRED`), step 14 (`acceptedAttestationLevels`, default `["T2"]`) and Stage 7 (`verifierCardAddress`, per-call override). The login and notary paths keep their own capability checks. **Integrators:** a verifier that accepts wallet-signed messages must set `acceptedAttestationLevels: ["T1", "T2"]` (D17); the live login world does. Tests in `stage2-phase2-fields.test.ts` and `test_stage2_phase2_fields.py`.
 - **Code:** `verifier/src/stages/stage2.ts`. Python: `stages/stage2.py`.
 - **Fixed already:**
   - `chain_card_addresses` is exposed;
@@ -141,7 +144,8 @@ Spec changes wait for David's approval of a change summary (Checkpoint B). Contr
 - **Spec impact:** `wallet_sdk.md` §5.3's note that the "web provider lacks PRF" is stale (web now reads PRF). Native's fallback may need a spec change (Checkpoint B).
 - **Proving test:** the 0.1 runtime spike, per target. **Feed this into the 0.1 spike brief: it is the most likely Checkpoint A failure.**
 
-### G10: the Python verifier lacks the card `expires_at` check: OPEN
+### G10: the Python verifier lacks the card `expires_at` check: FIXED 2026-12-11
+- Python Stage 4 now lapses on `expires_at` with `reason: "expired"` (`tests/stages/test_stage4.py`). Shared vector PMC-09 (expired primary card) added 2026-12-11, with PMC-10 (a T1 sub-card under the default levels, G3).
 - **Detail:** TS Stage 4 rejects lapsed cards (`stage4.ts:142-152`, 2026-11-11). Python Stage 4 has no `expires_at` check, so the two ports disagree.
 - **Fix:** port the check to Python.
 - **Proving test:** a shared conformance vector with an expired card.
@@ -149,6 +153,24 @@ Spec changes wait for David's approval of a change summary (Checkpoint B). Contr
 ### G11: `readCardFields` does no verification: NOT-A-BUG, but a usage rule
 - **Detail:** it decrypts the head only (`verifier/src/login/chain.ts:30-43`, exported).
 - **Rule for SdkCore:** a card is shown as Verified only from a full `verifyCard` result, never from `readCardFields`. `readCardFields` may fill in the face while the status is `checking`.
+
+### G12: the notary-side chain read doesn't check card signatures: OPEN
+- **Detail:** the notary adapters (`verifier/src/notary/policy.ts`, `contributor.ts`) and the enclave's own read (`notary/runtime/crates/notary-cards`) work over a `CardWorld` that carries no PressAuthorizations, and the shared vectors in `notary/vectors/cards/` are unsigned. The TS adapters pass `checkCardSignatures: false` to Stage 3 so they stay in step with the Rust enclave.
+- **Fix:** add press authorizations to `CardWorld`, sign the generated vectors (`gen-notary-conformance.ts`), and port the D24 checks to `notary-cards`. Then drop the opt-out.
+- **Spec impact:** notary_lifecycle.md Appendix A.7 should name the signature checks.
+
+### G13: the DNS press is bootstrapped with an all-zero ML-DSA hash: OPEN
+- **Detail:** `contracts/scripts/setup_dns.sh` authorizes the DNS press with `MLDSA_HASH` of zeros. Under D24 every card that press writes fails the press-key check.
+- **Fix:** derive the hash from the DNS press's real ML-DSA key in the script, and re-run it on Sepolia (step 1.7).
+
+### G14: key rotation may leave `past_keys` outside the holder's signature: TO CHECK
+- **Detail:** in the press's targeted finalize path, the holder signs before `past_keys` is set, so a rotated card's `holder_signature` may not cover it, or may fail once it's added. Not reproduced yet.
+- **Fix:** check against protocol-objects.md §1.0a; either sign after `past_keys` is set or list it as excluded.
+
+### G15: Stage 2's app-certification chain isn't signature-checked: FIXED 2026-12-11
+- Both ports now run the D24 checks on the app card, each ancestor and a registered root during the Stage 2 walk. A failure reports `INVALID_CARD_SIGNATURE` and `APP_CARD_CHAIN_NOT_TRUSTED` (so login maps it to `LOGIN_SERVICE_NOT_CERTIFIED`). The TS notary contributor adapter opts out, as with Stage 3 (G12).
+- **Detail:** D24's checks run in Stage 3. The app card and login-service chains that Stage 2 walks only check sub-card and app signatures, not the card documents of the certification chain.
+- **Fix:** run `checkCardSignatures` on each card Stage 2 resolves.
 
 ## Missing SDK functions (from step 0.3)
 

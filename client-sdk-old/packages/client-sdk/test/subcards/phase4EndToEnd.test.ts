@@ -172,7 +172,7 @@ describe('Phase 4 end-to-end: request -> validate -> consent -> countersign -> r
     const countersignOutcome = await countersignSubCardRequest({
       consentData: consent,
       decision: { approved: true, approvedCapabilities: consent.requestedCapabilities },
-      masterSecretKey: holder.secretKey,
+      primarySecretKey: holder.secretKey,
       registerSubCard,
     });
     expect(countersignOutcome.countersigned).toBe(true);
@@ -186,7 +186,7 @@ describe('Phase 4 end-to-end: request -> validate -> consent -> countersign -> r
     const subCardAddress = keccak256(base64UrlToBytes(countersignOutcome.document.recipient_pubkey));
 
     // Now revoke it — user-initiated, signed by the wallet's own device
-    // sub-card (a separate keypair from both the master and the requesting
+    // sub-card (a separate keypair from both the primary and the requesting
     // app's sub-card).
     const deviceSubCard = mlDsa44GenerateKeypair();
     const revocation = await revokeSubCard({

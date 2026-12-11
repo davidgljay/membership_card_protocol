@@ -255,6 +255,37 @@ describe("getCardEventLogChunked", () => {
     expect(result[0]?.timestamp).toMatch(/2021-01-01T/);
   });
 
+  it("carries each event's press_address, which D24 checks the genesis press key against", async () => {
+    const genesisPress = "0x" + "a1".repeat(32);
+    const updatePress = "0x" + "b2".repeat(32);
+    const queryFilterMock = vi.fn(async (filter: unknown) => {
+      const filterType = (filter as any)?.type;
+      if (filterType === "CardRegistered") {
+        return [{ blockNumber: 10, index: 0, args: { initial_log_cid: new TextEncoder().encode("QmGenesis"), press_address: genesisPress, timestamp: 1000 } } as unknown as EventLog];
+      }
+      if (filterType === "CardHeadUpdated") {
+        return [{ blockNumber: 20, index: 0, args: { new_log_cid: new TextEncoder().encode("QmUpdate"), press_address: updatePress, timestamp: 2000 } } as unknown as EventLog];
+      }
+      return [];
+    });
+    const contract = createMockContract({ queryFilter: queryFilterMock, getBlockNumber: async () => 100 });
+
+    const result = await getCardEventLogChunked(contract, "0xcard");
+
+    expect(result.map((e) => [e.cid, e.press_address])).toEqual([["QmGenesis", genesisPress], ["QmUpdate", updatePress]]);
+  });
+
+  it("leaves press_address out when an event doesn't carry it", async () => {
+    const queryFilterMock = vi.fn(async (filter: unknown) =>
+      (filter as any)?.type === "CardRegistered"
+        ? [{ blockNumber: 10, index: 0, args: { initial_log_cid: new TextEncoder().encode("QmGenesis"), timestamp: 1000 } } as unknown as EventLog]
+        : []
+    );
+    const contract = createMockContract({ queryFilter: queryFilterMock, getBlockNumber: async () => 100 });
+    const result = await getCardEventLogChunked(contract, "0xcard");
+    expect(result[0]).not.toHaveProperty("press_address");
+  });
+
   it("should filter out logs without args", async () => {
     const queryFilterMock = vi.fn(async (filter: unknown, from: number, to: number) => {
       const filterType = (filter as any)?.type;

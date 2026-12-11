@@ -62,14 +62,14 @@ contract MockLogic {
 
     event SubCardRegistered(
         bytes32 indexed sub_card_address,
-        bytes32 indexed master_address,
+        bytes32 indexed primary_address,
         bytes sub_card_doc_cid,
         uint64 timestamp
     );
 
     event SubCardDeregistered(
         bytes32 indexed sub_card_address,
-        bytes32 master_address,
+        bytes32 primary_address,
         uint64 timestamp
     );
 
@@ -394,7 +394,7 @@ contract MockLogic {
 
     function register_sub_card(
         bytes32 sub_card_address,
-        bytes32 master_card_address,
+        bytes32 primary_card_address,
         bytes calldata registration_log_head,
         bytes calldata sub_card_doc_cid,
         bytes32 press_address,
@@ -404,22 +404,22 @@ contract MockLogic {
         bytes calldata admin_secp_payload_hash_bytes, // keccak256 of AdminAuthorizeSubCardPayload; zero = not a DNS admin
         bytes calldata admin_secp_signature           // 64-byte secp256r1 sig; empty = not a DNS admin
     ) external {
-        (bytes memory master_cid, bytes32 master_policy,,, bool master_exists) =
-            storageContract.get_card_entry(master_card_address);
-        if (!master_exists) revert CardNotFound();
+        (bytes memory primary_cid, bytes32 primary_policy,,, bool primary_exists) =
+            storageContract.get_card_entry(primary_card_address);
+        if (!primary_exists) revert CardNotFound();
 
         (,,, bool sub_active,,) = storageContract.get_sub_card_entry(sub_card_address);
         if (sub_active) revert SubCardAlreadyActive();
 
-        if (keccak256(master_cid) != keccak256(registration_log_head)) revert StaleRegistrationLogHead();
+        if (keccak256(primary_cid) != keccak256(registration_log_head)) revert StaleRegistrationLogHead();
         if (registration_log_head.length > MAX_CID_LEN) revert LogCidTooLong();
         if (sub_card_doc_cid.length > MAX_CID_LEN) revert LogCidTooLong();
 
         // Admin secp256r1 check (§4.3 precondition 5).
-        bytes memory dns_admin_key = storageContract.get_dns_admin_card_key(master_card_address);
-        bool is_dns_admin_master = dns_admin_key.length == 64;
+        bytes memory dns_admin_key = storageContract.get_dns_admin_card_key(primary_card_address);
+        bool is_dns_admin_primary = dns_admin_key.length == 64;
 
-        if (is_dns_admin_master) {
+        if (is_dns_admin_primary) {
             if (admin_secp_signature.length != 64 || admin_secp_payload_hash_bytes.length != 32)
                 revert InvalidAdminCardSignature();
             bytes32 admin_msg_hash = bytes32(admin_secp_payload_hash_bytes);
@@ -431,14 +431,14 @@ contract MockLogic {
             if (admin_secp_signature.length != 0) revert InvalidAdminCardSignature();
         }
 
-        _runWriteGate(master_policy, press_address, payload_hash, press_signature, expected_sequence);
+        _runWriteGate(primary_policy, press_address, payload_hash, press_signature, expected_sequence);
 
         storageContract.set_sub_card_entry(
-            sub_card_address, master_card_address, registration_log_head, sub_card_doc_cid,
+            sub_card_address, primary_card_address, registration_log_head, sub_card_doc_cid,
             true, uint64(block.timestamp), 0
         );
 
-        emit SubCardRegistered(sub_card_address, master_card_address, sub_card_doc_cid, uint64(block.timestamp));
+        emit SubCardRegistered(sub_card_address, primary_card_address, sub_card_doc_cid, uint64(block.timestamp));
     }
 
     // ── §4.4 DeregisterSubCard ────────────────────────────────────────────────
@@ -450,19 +450,19 @@ contract MockLogic {
         bytes calldata press_signature,
         uint64 expected_sequence
     ) external {
-        (bytes32 master_card, bytes memory reg_head, bytes memory doc_cid, bool sub_active, uint64 reg_at,) =
+        (bytes32 primary_card, bytes memory reg_head, bytes memory doc_cid, bool sub_active, uint64 reg_at,) =
             storageContract.get_sub_card_entry(sub_card_address);
-        if (master_card == bytes32(0) || !sub_active) revert SubCardNotFound();
+        if (primary_card == bytes32(0) || !sub_active) revert SubCardNotFound();
 
-        (,bytes32 master_policy,,,bool master_exists) = storageContract.get_card_entry(master_card);
-        if (!master_exists) revert CardNotFound();
+        (,bytes32 primary_policy,,,bool primary_exists) = storageContract.get_card_entry(primary_card);
+        if (!primary_exists) revert CardNotFound();
 
-        _runWriteGate(master_policy, press_address, payload_hash, press_signature, expected_sequence);
+        _runWriteGate(primary_policy, press_address, payload_hash, press_signature, expected_sequence);
 
         uint64 ts = uint64(block.timestamp);
-        storageContract.set_sub_card_entry(sub_card_address, master_card, reg_head, doc_cid, false, reg_at, ts);
+        storageContract.set_sub_card_entry(sub_card_address, primary_card, reg_head, doc_cid, false, reg_at, ts);
 
-        emit SubCardDeregistered(sub_card_address, master_card, ts);
+        emit SubCardDeregistered(sub_card_address, primary_card, ts);
     }
 
     // ── §4.6 RegisterPolicy ───────────────────────────────────────────────────
@@ -763,8 +763,8 @@ contract MockLogic {
         if (admin_card_address != registered_admin) revert AdminCardMismatch();
 
         if (sub_card_address != bytes32(0)) {
-            (bytes32 sc_master,,, bool sc_active,,) = storageContract.get_sub_card_entry(sub_card_address);
-            if (!sc_active || sc_master != admin_card_address) revert SubCardNotDomainAdminSubcard();
+            (bytes32 sc_primary,,, bool sc_active,,) = storageContract.get_sub_card_entry(sub_card_address);
+            if (!sc_active || sc_primary != admin_card_address) revert SubCardNotDomainAdminSubcard();
         }
 
         _runWriteGate(dns_policy, press_address, payload_hash, press_signature, expected_sequence);

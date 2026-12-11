@@ -21,7 +21,7 @@ import { evaluatePredicate } from "./predicates.js";
 
 export interface CardWorld {
   cards: Record<string, { log_head_cid: string; policy_address: string; last_press_address: string; events: { cid: string; timestamp: string }[] }>;
-  subcards: Record<string, { master_card_address: string; sub_card_doc_cid: string; active: boolean }>;
+  subcards: Record<string, { primary_card_address: string; sub_card_doc_cid: string; active: boolean }>;
   /** CID → base64url bytes. */
   ipfs: Record<string, string>;
 }
@@ -51,7 +51,7 @@ export function worldProviders(w: CardWorld): { rpc: RpcProvider; ipfs: IpfsProv
     async getPressAuthorization() { return null; },
     async getSubCardEntry(a) {
       const s = w.subcards[a];
-      return s ? { master_card_address: s.master_card_address, registration_log_head: "", sub_card_doc_cid: s.sub_card_doc_cid, active: s.active, registered_at: "", deregistered_at: null } : null;
+      return s ? { primary_card_address: s.primary_card_address, registration_log_head: "", sub_card_doc_cid: s.sub_card_doc_cid, active: s.active, registered_at: "", deregistered_at: null } : null;
     },
     async getCardEventLog(a) { return w.cards[a]?.events ?? []; },
     async getEasAnnotations() { return []; },
@@ -84,8 +84,8 @@ export async function checkContributor(o: {
   } catch { return fail("INPUT_SIGNER_INVALID", "contributor_signature.public_key"); }
 
   // B5: a valid sub-card (Stage 2), with the notary_input capability, in date, at T2, whose key signed the input.
-  const s2 = await verifyStage2(signerPk, rpc, ipfs, { appCertificationRoot: config.appCertificationRoot, loginServiceCertificationRoot: config.loginServiceCertificationRoot, maxChainDepth: config.maxChainDepth ?? 64 });
-  if (s2.scope_clean !== true || !s2.sub_card_doc || !s2.master_card_doc || !s2.master_card_pubkey) {
+  const s2 = await verifyStage2(signerPk, rpc, ipfs, { appCertificationRoot: config.appCertificationRoot, loginServiceCertificationRoot: config.loginServiceCertificationRoot, maxChainDepth: config.maxChainDepth ?? 64, checkCardSignatures: false });
+  if (s2.scope_clean !== true || !s2.sub_card_doc || !s2.primary_card_doc || !s2.primary_card_pubkey) {
     return fail("INPUT_SIGNER_INVALID", s2.errors[0]?.code ?? "stage 2");
   }
   const sub = s2.sub_card_doc;
@@ -101,9 +101,9 @@ export async function checkContributor(o: {
   try { cpk = b64uDecode(String(input["contributor_card_pubkey"]), 1312); } catch { return fail("INPUT_BINDING_MISMATCH", "contributor_card_pubkey"); }
   if (keccak256(cpk) !== input["contributor_card"] || input["contributor_card"] !== sub.holder_primary_card) return fail("INPUT_BINDING_MISMATCH", "binding");
 
-  // B7: the master card chains to a pinned trusted root (Stage 3) and no chain card is revoked by chain time (Stage 4)
-  const master = sub.holder_primary_card;
-  const s3 = await verifyStage3(s2.master_card_doc, master, rpc, ipfs, { trustedRoots: config.trustedRoots, maxChainDepth: config.maxChainDepth ?? 64 }, s2.master_card_pubkey);
+  // B7: the primary card chains to a pinned trusted root (Stage 3) and no chain card is revoked by chain time (Stage 4)
+  const primary = sub.holder_primary_card;
+  const s3 = await verifyStage3(s2.primary_card_doc, primary, rpc, ipfs, { trustedRoots: config.trustedRoots, maxChainDepth: config.maxChainDepth ?? 64, checkCardSignatures: false }, s2.primary_card_pubkey);
   if (s3.chain_reaches_trusted_root !== true) return fail("INPUT_CARD_UNTRUSTED", s3.errors[0]?.code ?? "no trusted root");
   const s4 = await verifyStage4(s3.chain, config.nowIso, rpc, { revocationFreshnessWindowSeconds: 3600, rejectStaleRevocation: false });
   if (s4.errors.some((e) => e.code === "HISTORY_MISMATCH")) return fail("INPUT_CARD_UNTRUSTED", "HISTORY_MISMATCH");
@@ -113,7 +113,7 @@ export async function checkContributor(o: {
   }
   if (r.status === "unknown") return fail("INPUT_CARD_UNTRUSTED", "revocation unknown");
 
-  // B8: contributor_predicate over the master card's chain, parameter references resolved
+  // B8: contributor_predicate over the primary card's chain, parameter references resolved
   const ctx = {
     chain: s3.chain.map((l) => ({ address: l.card_address, content: l.card_content })),
     addresses: s3.chain_card_addresses,
@@ -122,7 +122,7 @@ export async function checkContributor(o: {
   if (!evaluatePredicate(o.contributorPredicate, ctx)) return fail("INPUT_NOT_ELIGIBLE", "contributor_predicate");
 
   // the contributor's root key (B10): past_keys[0].pubkey if present, else recipient_pubkey
-  const m = s2.master_card_doc as unknown as Record<string, unknown>;
+  const m = s2.primary_card_doc as unknown as Record<string, unknown>;
   const past = Array.isArray(m["past_keys"]) ? (m["past_keys"] as { pubkey?: string }[]) : [];
   const rootKey = past[0]?.pubkey ?? (m["recipient_pubkey"] as string);
   return { ok: true, root_key_hash: b64uEncode(sha256(b64uDecode(rootKey))), chain_addresses: s3.chain_card_addresses };

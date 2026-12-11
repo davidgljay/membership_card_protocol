@@ -22,8 +22,8 @@ from typing import Any, Optional
 from membership_card_verifier import CardVerifier, VerifierConfig
 from membership_card_verifier.canonicalize import canonicalize
 from membership_card_verifier.login.encoding import request_hash
-from membership_card_verifier.types import CardEntry, DomainRegistration, LogUpdate, PressAuthEntry, SubCardEntry
-from tests.fixtures import Keypair, _b64url_encode, encrypt_for_card, generate_keypair, make_card_doc, make_sub_card_doc, sign
+from membership_card_verifier.types import CardChainEvent, CardEntry, DomainRegistration, LogUpdate, PressAuthEntry, SubCardEntry
+from tests.fixtures import TEST_PRESS, TEST_PRESS_AUTH, Keypair, _b64url_encode, encrypt_for_card, generate_keypair, make_card_doc, make_sub_card_doc, sign
 
 ORIGIN = "https://forum.example.org"
 NOW = "2026-11-09T12:05:00Z"
@@ -65,17 +65,20 @@ class _Rpc:
         return addr in (self.w.keys["app_root"].address, self.w.keys["user_root"].address)
 
     async def get_press_authorization(self, policy_address: str, press_address: str) -> PressAuthEntry:
-        return PressAuthEntry(press_public_key="", mldsa44_key_hash="0x", active=True, authorized_at="2026-01-01T00:00:00Z")
+        return TEST_PRESS_AUTH
 
     async def get_sub_card_entry(self, addr: str) -> Optional[SubCardEntry]:
         k = self.w.keys
         if addr == k["server"].address:
-            return SubCardEntry(master_card_address=k["service"].address, registration_log_head="0x", sub_card_doc_cid="QmServer", active=True, registered_at="2026-01-01T00:00:00Z")
+            return SubCardEntry(primary_card_address=k["service"].address, registration_log_head="0x", sub_card_doc_cid="QmServer", active=True, registered_at="2026-01-01T00:00:00Z")
         if addr == k["device"].address:
-            return SubCardEntry(master_card_address=k["user"].address, registration_log_head="0x", sub_card_doc_cid="QmDevice", active=True, registered_at="2026-01-01T00:00:00Z")
+            return SubCardEntry(primary_card_address=k["user"].address, registration_log_head="0x", sub_card_doc_cid="QmDevice", active=True, registered_at="2026-01-01T00:00:00Z")
         return None
 
     async def get_card_event_log(self, card_address: str) -> list[Any]:
+        # The service card's genesis was written by the test press (D24 reads its press_address).
+        if card_address == self.w.keys["service"].address:
+            return [CardChainEvent(cid="QmServiceGenesis", timestamp="2026-10-01T00:00:00.000Z", press_address=self.w.keys["press"].address)]
         return []
 
     async def get_eas_annotations(self, card_address: str, annotator_addresses: list[str]) -> list[Any]:
@@ -162,6 +165,8 @@ class World:
             "history": ["QmServiceGenesis"],
             "card_state": {"active_subcards": [b64(k["server"])], **({} if o.no_binding else {"domain_binding": binding})},
         }
+        # D24: the press signs the LogEntry (SignatureEntry form, protocol-objects.md §3).
+        head["press_signature"] = {"public_key": _b64url_encode(TEST_PRESS.public_key), "signature": sign(TEST_PRESS.secret_key, head)}
         self.blobs["QmServiceHead"] = encrypt_for_card(k["service"].public_key, _json(head))
         self.entries[k["service"].address] = "QmServiceHead"
 

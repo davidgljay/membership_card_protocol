@@ -42,14 +42,14 @@ describe('registerDeviceSubCard (Step 2.2)', () => {
   it('assembles a SignedSubCardDocument with both signatures verifiable, and submits it for registration', async () => {
     const secureKeyProvider = makeFakeSecureKeyProvider();
     const walletAppCard = makeWalletAppCard();
-    const master = mlDsa44GenerateKeypair();
+    const primary = mlDsa44GenerateKeypair();
     const registerSubCard = vi.fn(async (_doc: SignedSubCardDocument) => ({ registered: true }));
 
     const result = await registerDeviceSubCard({
       secureKeyProvider,
       cardHash: 'deadbeef',
-      masterPublicKey: master.publicKey,
-      masterSecretKey: master.secretKey,
+      primaryPublicKey: primary.publicKey,
+      primarySecretKey: primary.secretKey,
       walletAppCard,
       registerSubCard,
       capabilities: ['auth_response'],
@@ -72,22 +72,22 @@ describe('registerDeviceSubCard (Step 2.2)', () => {
     );
     const withAppSignature = { ...withoutSignatures, app_signature };
     expect(
-      mlDsa44Verify(master.publicKey, canonicalize(withAppSignature), base64UrlToBytes(holder_signature))
+      mlDsa44Verify(primary.publicKey, canonicalize(withAppSignature), base64UrlToBytes(holder_signature))
     ).toBe(true);
   });
 
   it('respects an explicit subCardKeyId and validUntil', async () => {
     const secureKeyProvider = makeFakeSecureKeyProvider();
     const walletAppCard = makeWalletAppCard();
-    const master = mlDsa44GenerateKeypair();
+    const primary = mlDsa44GenerateKeypair();
     const registerSubCard = vi.fn(async () => ({ registered: true }));
     const validUntil = '2027-01-01T00:00:00.000Z';
 
     const result = await registerDeviceSubCard({
       secureKeyProvider,
       cardHash: 'cafebabe',
-      masterPublicKey: master.publicKey,
-      masterSecretKey: master.secretKey,
+      primaryPublicKey: primary.publicKey,
+      primarySecretKey: primary.secretKey,
       walletAppCard,
       registerSubCard,
       capabilities: [],
@@ -103,14 +103,14 @@ describe('registerDeviceSubCard (Step 2.2)', () => {
   it('propagates registered: false when the test registry rejects the submission', async () => {
     const secureKeyProvider = makeFakeSecureKeyProvider();
     const walletAppCard = makeWalletAppCard();
-    const master = mlDsa44GenerateKeypair();
+    const primary = mlDsa44GenerateKeypair();
     const registerSubCard = vi.fn(async () => ({ registered: false }));
 
     const result = await registerDeviceSubCard({
       secureKeyProvider,
       cardHash: 'abc123',
-      masterPublicKey: master.publicKey,
-      masterSecretKey: master.secretKey,
+      primaryPublicKey: primary.publicKey,
+      primarySecretKey: primary.secretKey,
       walletAppCard,
       registerSubCard,
       capabilities: [],

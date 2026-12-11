@@ -25,7 +25,7 @@ function readJsonBody(options: RequestOptions): Record<string, unknown> {
 }
 
 const PRESS_BASE_URL = 'https://press.example';
-const HOLDER_CARD_POINTER = 'holder-master-card-pointer';
+const HOLDER_CARD_POINTER = 'holder-primary-card-pointer';
 
 function makeStubPress() {
   const calls: Array<{ destination: ObliviousDestination; body: Record<string, unknown> }> = [];

@@ -6,6 +6,8 @@
 
 **Changelog (2026-12-07, wallet v1 D22):** `master` identifiers renamed to `primary` (for example `master_card_address` → `primary_card_address`). See `plans/wallet-site/spec-change-primary-rename.md`.
 
+**Amended 2026-12-11 (card signatures, wallet v1 D24):** `assembleCardDocument` adds `press_pubkey` to every card, and builds open-offer cards with `open_offer` and `claim_signature` instead of copying the offer's fields and signatures (`protocol-objects.md` §1.0b). `signCardDocument` writes `press_signature` as a bare signature, matching `protocol-objects.md` §1. See `plans/wallet-site/spec-change-card-signatures.md`.
+
 **Amended 2026-12-06 (open-offer hosting, wallet v1 D18):** The press hosts the open offers it will process. §4 gains `POST /open-offer` and `GET /open-offer/:offer_id`, both also reachable through the OHTTP gateway; §5.2 gains `publishOpenOffer` and `getOpenOffer`; §6 gains a publication rate limit; §7 gains `P-30` and `P-31`. Closes `wallet.md` OQ-WALLET-6.
 
 **Amended 2026-11-11 (notaries, cross-reference only):** Notaries (ADR-013) share object definitions with the press but are not presses, and this spec's behaviour is unchanged. Under governance-registered derived-card template policies, a **notary card** acts as `press_card` for the cards it issues and is authorized through `PressAuthorizations` like a press. See `object_specs/notary_host.md` and `process_specs/derived_card_revocation_propagation.md`. **Terminology:** "Nitro" in this spec means the unjs server framework (nitropack), not AWS Nitro Enclaves (`ARCHITECTURE.md`, terminology note).
@@ -384,6 +386,9 @@ These functions implement the targeted card issuance flow (`card_offering_and_ac
 5. Populate `ancestry_pubkeys`: resolve the issuer card chain and the press card chain from IPFS (using the verifier's IpfsProvider for consistency); collect ML-DSA-44 public keys in order from the immediate parent toward the root. Use the cached chain resolved during `evaluatePredicates`.
 6. If this card is the result of a primary card key rotation, include `past_keys` (supplied by the holder in the rotation request).
 7. Call `getProtocolVersion()` on the logic contract and add `protocol_version` (the returned version string) to the document, per `protocol-objects.md §1`'s signing sequence step 5. This must happen before the document is passed to `signCardDocument`, since `protocol_version` is covered by `press_signature`.
+8. Add `press_pubkey: PRESS_MLDSA44_PUBKEY` (D24). It is covered by `press_signature`, and verifiers check it against `mldsa44_key_hash` in `PressAuthorizations`, so it must be the key registered by `AuthorizePress`.
+
+**Open-offer claims (D24, `protocol-objects.md` §1.0b).** Steps 1, 3 and 4 differ. The press does not copy the offer's fields or signatures. It sets `policy_id`, `issuer_card` and `press_card` from the offer, copies each `proposed_fields` entry as a top-level field, sets `issued_at` to the claim time, sets `ancestry_pubkeys` to at least `[offer.issuer_pubkey]`, and adds `open_offer` (the verbatim signed offer) and `claim_signature` (the claim's `recipient_signature`). It adds no `issuer_signature` or `holder_signature`.
 
 **Returns:** Assembled `CardDocument`, including `protocol_version`, ready for signing (all fields except `press_signature`).
 
@@ -400,7 +405,7 @@ These functions implement the targeted card issuance flow (`card_offering_and_ac
 
 1. Serialize the card document as canonical RFC 8785 JSON, excluding the `press_signature` field.
 2. Sign the canonical bytes with the press's ML-DSA-44 private key.
-3. Add `press_signature: { public_key: PRESS_MLDSA44_PUBKEY, signature: <sig> }` to the document.
+3. Add `press_signature: <sig>` (bare base64url, `protocol-objects.md` §1) to the document. The key is in `press_pubkey` (`assembleCardDocument` step 8).
 
 **Returns:** Fully signed `CardDocument`.
 

@@ -29,21 +29,21 @@ export type SubcardSiblingNotificationType =
   | 'subcard_sibling_rotated';
 
 export interface SubcardSiblingAddedContent {
-  master_card: string;
+  primary_card: string;
   new_pubkey: string;
   log_entry_cid: string;
   timestamp: string;
 }
 
 export interface SubcardSiblingRemovedContent {
-  master_card: string;
+  primary_card: string;
   removed_pubkey: string;
   log_entry_cid: string;
   timestamp: string;
 }
 
 export interface SubcardSiblingRotatedContent {
-  master_card: string;
+  primary_card: string;
   old_pubkey: string;
   new_pubkey: string;
   log_entry_cid: string;
@@ -51,31 +51,31 @@ export interface SubcardSiblingRotatedContent {
 }
 
 export function buildSubcardSiblingAddedContent(
-  masterCardPointer: string,
+  primaryCardPointer: string,
   newPubkey: string,
   logEntryCid: string,
   timestamp: string
 ): SubcardSiblingAddedContent {
-  return { master_card: masterCardPointer, new_pubkey: newPubkey, log_entry_cid: logEntryCid, timestamp };
+  return { primary_card: primaryCardPointer, new_pubkey: newPubkey, log_entry_cid: logEntryCid, timestamp };
 }
 
 export function buildSubcardSiblingRemovedContent(
-  masterCardPointer: string,
+  primaryCardPointer: string,
   removedPubkey: string,
   logEntryCid: string,
   timestamp: string
 ): SubcardSiblingRemovedContent {
-  return { master_card: masterCardPointer, removed_pubkey: removedPubkey, log_entry_cid: logEntryCid, timestamp };
+  return { primary_card: primaryCardPointer, removed_pubkey: removedPubkey, log_entry_cid: logEntryCid, timestamp };
 }
 
 export function buildSubcardSiblingRotatedContent(
-  masterCardPointer: string,
+  primaryCardPointer: string,
   oldPubkey: string,
   newPubkey: string,
   logEntryCid: string,
   timestamp: string
 ): SubcardSiblingRotatedContent {
-  return { master_card: masterCardPointer, old_pubkey: oldPubkey, new_pubkey: newPubkey, log_entry_cid: logEntryCid, timestamp };
+  return { primary_card: primaryCardPointer, old_pubkey: oldPubkey, new_pubkey: newPubkey, log_entry_cid: logEntryCid, timestamp };
 }
 
 // ---------------------------------------------------------------------------

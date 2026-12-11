@@ -19,10 +19,10 @@ pub enum ContributorResult {
     Ok {
         root_key_hash: [u8; 32],
         chain_addresses: Vec<String>,
-        /// The master card's root key (`past_keys[0].pubkey`, else `recipient_pubkey`), raw bytes: `dup_tag` takes it (step 6.4).
+        /// The primary card's root key (`past_keys[0].pubkey`, else `recipient_pubkey`), raw bytes: `dup_tag` takes it (step 6.4).
         root_key: Vec<u8>,
-        /// The master card's decrypted document: the values a derived-card job projects (step 6.4).
-        master_doc: Map<String, Value>,
+        /// The primary card's decrypted document: the values a derived-card job projects (step 6.4).
+        primary_doc: Map<String, Value>,
     },
     Err { code: &'static str, detail: String },
 }
@@ -73,10 +73,10 @@ pub fn check_contributor(src: &dyn CardSource, input: &Value, predicate: &Value,
     if card != Some(crate::support::address_of(&cpk).as_str()) || card != holder {
         return fail("INPUT_BINDING_MISMATCH", "binding");
     }
-    let master = holder.expect("checked").to_string();
+    let primary = holder.expect("checked").to_string();
 
     // B7
-    let s3 = match stage3(src, s2.master_doc.clone(), &master, &roots) {
+    let s3 = match stage3(src, s2.primary_doc.clone(), &primary, &roots) {
         Ok(s) => s,
         Err(c) => return fail("INPUT_CARD_UNTRUSTED", c),
     };
@@ -98,7 +98,7 @@ pub fn check_contributor(src: &dyn CardSource, input: &Value, predicate: &Value,
     }
 
     // root key: past_keys[0].pubkey, else recipient_pubkey
-    let m = &s2.master_doc;
+    let m = &s2.primary_doc;
     let root = m
         .get("past_keys")
         .and_then(Value::as_array)
@@ -107,5 +107,5 @@ pub fn check_contributor(src: &dyn CardSource, input: &Value, predicate: &Value,
         .and_then(Value::as_str)
         .or_else(|| m.get("recipient_pubkey").and_then(Value::as_str));
     let Some(root) = root.and_then(|r| b64u::decode(r).ok()) else { return fail("INPUT_CARD_UNTRUSTED", "root key") };
-    ContributorResult::Ok { root_key_hash: notary_crypto::sha256(&root), chain_addresses: s3.addresses, root_key: root, master_doc: s2.master_doc.clone() }
+    ContributorResult::Ok { root_key_hash: notary_crypto::sha256(&root), chain_addresses: s3.addresses, root_key: root, primary_doc: s2.primary_doc.clone() }
 }

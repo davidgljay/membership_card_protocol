@@ -12,7 +12,7 @@
  *     `/federation/keyrings*` endpoints' own signature verification.
  *   § Process 2a (Synced Passkey Recovery): initiation, multi-channel
  *     notification, the 72-hour cancellation window's "too early" (425)
- *     state, and cancellation via the master card key.
+ *     state, and cancellation via the primary card key.
  *   § Process 3 (Post-Recovery Re-registration): full recovery — unwrap,
  *     fetch, decrypt, re-register with a rotated service_secret/keyring_id,
  *     new device sub-card, and post-recovery sub-card deregistration.
@@ -328,7 +328,7 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
       expect(sharedSetup.keyringId).toBeTruthy();
       expect(sharedSetup.sessionToken).toBeTruthy();
       expect(sharedSetup.expiresAt).toBeTruthy();
-      expect(keccak256(sharedSetup.masterPublicKey)).toBe(sharedSetup.cardHash);
+      expect(keccak256(sharedSetup.primaryPublicKey)).toBe(sharedSetup.cardHash);
 
       // Postcondition: the wallet service actually stored the final blob
       // under the keyring_id setupWallet reports — fetchable by the same
@@ -348,7 +348,7 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
       expect(sharedSetup.subCardRegistered).toBe(true);
     });
 
-    it('Steps 11-13: registers a synced-passkey backup (default, automatic) with the holder\'s master key as cancellation_pubkey', async () => {
+    it('Steps 11-13: registers a synced-passkey backup (default, automatic) with the holder\'s primary key as cancellation_pubkey', async () => {
       expect(sharedSetup.syncedPasskeyBackupId).toBeTruthy();
       expect(sharedSetup.yubiKeyBackupId).toBeUndefined();
 
@@ -365,7 +365,7 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
       const body = (await res.json()) as { type?: string; keyring_id?: string; cancellation_pubkey?: string };
       expect(body.type).toBe('synced_passkey');
       expect(body.keyring_id).toBe(sharedSetup.keyringId);
-      expect(body.cancellation_pubkey).toBe(bytesToBase64Url(sharedSetup.masterPublicKey));
+      expect(body.cancellation_pubkey).toBe(bytesToBase64Url(sharedSetup.primaryPublicKey));
     });
 
     it('Error path: POST /accounts/{card_hash}/backups rejects a registration with no notification channel', async () => {
@@ -378,7 +378,7 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
           wrapped_blob: bytesToBase64Url(wrappedBlob),
           keyring_id: sharedSetup.keyringId,
           notification_channels: {},
-          cancellation_pubkey: bytesToBase64Url(sharedSetup.masterPublicKey),
+          cancellation_pubkey: bytesToBase64Url(sharedSetup.primaryPublicKey),
         }),
       });
       expect(res.status).toBe(400);
@@ -565,13 +565,13 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
       ).rejects.toThrow(/returned status 409/);
     }, 30_000);
 
-    it('Steps 4-5: a cancellation signed by the registered master card key aborts recovery; a wrong-key attempt is rejected and leaves the window pending', async () => {
+    it('Steps 4-5: a cancellation signed by the registered primary card key aborts recovery; a wrong-key attempt is rejected and leaves the window pending', async () => {
       // A second, independent backup on the same account (registerBackup
       // is not rate-limited the way account creation/recovery-initiation
       // are), with a cancellation_pubkey this test directly controls the
-      // secret key for — the "legitimate holder's device/master key is
+      // secret key for — the "legitimate holder's device/primary key is
       // still intact" threat model Process 2a's Security notes describe.
-      const masterKeypair = mlDsa44GenerateKeypair();
+      const primaryKeypair = mlDsa44GenerateKeypair();
       const backup = await registerBackup({
         transport: bypassTransport(),
         sessionToken: sharedSetup.sessionToken,
@@ -581,7 +581,7 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
         wrappingKey: crypto.getRandomValues(new Uint8Array(32)),
         keyringId: sharedSetup.keyringId,
         notificationChannels: { email: `holder-cancel-${Date.now()}@example.com` },
-        cancellationPubkey: masterKeypair.publicKey,
+        cancellationPubkey: primaryKeypair.publicKey,
       });
       const initiation = await initiateRecovery(bypassTransport(), sharedSetup.cardHash, backup.backupId);
 
@@ -592,7 +592,7 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
       expect(stillPending.status).toBe('too_early');
 
       // Correct key cancels.
-      const cancelResult = await cancelRecovery(bypassTransport(), initiation.recoveryId, masterKeypair.secretKey);
+      const cancelResult = await cancelRecovery(bypassTransport(), initiation.recoveryId, primaryKeypair.secretKey);
       expect(cancelResult.cancelled).toBe(true);
 
       // Postcondition (Step 5): release afterward is 'cancelled', never a
@@ -669,7 +669,7 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
       // test, so the batch deregistration call against press is expected
       // to report a failure outcome for it — this verifies recoverWallet
       // drives the batch deregistration step at all, signed by the
-      // just-recovered master key, and reports one outcome per supplied
+      // just-recovered primary key, and reports one outcome per supplied
       // sub-card, regardless of whether press accepts it.
       const lostSecureKeyProvider = new InMemorySecureKeyProvider();
       const lostSubCardPubkey = await lostSecureKeyProvider.generateKey('lost-device-sub-card');
@@ -696,7 +696,7 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
       // service_secret/keyring_id, compromised sub-card deregistration
       // attempted.
       expect(recovered.cardHash).toBe(sharedSetup.cardHash);
-      expect(bytesToBase64Url(recovered.masterPublicKey)).toBe(bytesToBase64Url(sharedSetup.masterPublicKey));
+      expect(bytesToBase64Url(recovered.primaryPublicKey)).toBe(bytesToBase64Url(sharedSetup.primaryPublicKey));
       expect(recovered.keyringId).not.toBe(sharedSetup.keyringId);
       expect(recovered.subCardRegistered).toBe(true);
       expect(recovered.subCardDocument.holder_primary_card).toBe(sharedSetup.cardHash);

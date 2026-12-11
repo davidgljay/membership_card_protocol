@@ -176,9 +176,9 @@ export async function buildLoginWorld(options: { run?: string } = {}): Promise<L
     return postSubCardAddedToDirectory({
       transport: directTransport,
       pressBaseUrl: PRESS_BASE_URL,
-      masterCardPointer: card.address,
-      masterSecretKey: card.secretKey,
-      masterPublicKey: card.pubkey,
+      primaryCardPointer: card.address,
+      primarySecretKey: card.secretKey,
+      primaryPublicKey: card.pubkey,
       currentActiveSubcards: current ?? null,
       newSubCardPublicKey: newPubkey,
     });
@@ -226,6 +226,8 @@ export async function buildLoginWorld(options: { run?: string } = {}): Promise<L
     trustedRoots: [appRoot.address],
     appCertificationRoot: appRoot.address,
     loginServiceCertificationRoot: loginBranch.address,
+    // The wallet's device sub-card is T1 (D17); a site that accepts wallet logins lists it.
+    acceptedAttestationLevels: ['T1', 'T2'],
     fetchAnnotations: false,
   });
   return {

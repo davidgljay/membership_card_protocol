@@ -8,7 +8,7 @@ import { ml_dsa44 } from '@noble/post-quantum/ml-dsa.js';
 import { canonicalize } from '../canonicalize.js';
 import { keccak256OfBase64Url } from '../crypto.js';
 import { verifyPeerWalletSignature } from '../auth/peer-wallet-signature.js';
-import { verifyMasterCardSignature } from '../auth/master-card-signature.js';
+import { verifyPrimaryCardSignature } from '../auth/primary-card-signature.js';
 import type { BindingType, RoutingTableRow } from '../../server/db/routing.js';
 
 export interface CardBindingAnnouncementPayload {
@@ -98,7 +98,7 @@ export function verifyAnnouncementEnvelope(envelope: AnnouncementEnvelope): Veri
     if (keccak256OfBase64Url(cardholderSig.public_key).toLowerCase() !== claimedCardHash) {
       return { ok: false, reason: 'cardholder public key does not match card_hash' };
     }
-    const cardholderValid = verifyMasterCardSignature(message, cardholderSig.signature, cardholderSig.public_key);
+    const cardholderValid = verifyPrimaryCardSignature(message, cardholderSig.signature, cardholderSig.public_key);
     if (!cardholderValid) {
       return { ok: false, reason: 'invalid cardholder signature' };
     }

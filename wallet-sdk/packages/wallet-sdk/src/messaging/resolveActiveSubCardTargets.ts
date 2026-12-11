@@ -3,7 +3,7 @@ import type { CardDocument } from '@membership-card-protocol/app-sdk';
 
 /**
  * A sub-card message target: the public key and derived address
- * from an entry in the master card's `active_subcards` directory.
+ * from an entry in the primary card's `active_subcards` directory.
  */
 export interface SubCardMessageTarget {
   /** The ML-DSA-44 public key (base64url) from active_subcards entry. */
@@ -13,12 +13,12 @@ export interface SubCardMessageTarget {
 }
 
 /**
- * Read the master card's `active_subcards` directory and resolve each entry
+ * Read the primary card's `active_subcards` directory and resolve each entry
  * to a `SubCardMessageTarget` (pubkey + derived address).
  *
  * This is a pure, synchronous function with no network I/O: it operates only
- * on the already-decrypted master `CardDocument`. The caller is responsible
- * for fetching and decrypting the master card independently.
+ * on the already-decrypted primary `CardDocument`. The caller is responsible
+ * for fetching and decrypting the primary card independently.
  *
  * A card with no `active_subcards` field (or an empty array) returns `[]`,
  * matching the protocol's "absence = no active sub-cards" convention.
@@ -34,11 +34,11 @@ export interface SubCardMessageTarget {
  * This is the **read side** of the `active_subcards` directory only — see
  * §6.6 for the write side (code-510/511 posting on registration/deregistration).
  *
- * @param masterCard - The decrypted master `CardDocument`.
+ * @param primaryCard - The decrypted primary `CardDocument`.
  * @returns Array of `SubCardMessageTarget`, one per active sub-card.
  */
-export function resolveActiveSubCardTargets(masterCard: CardDocument): SubCardMessageTarget[] {
-  const activeSubcards = masterCard.active_subcards;
+export function resolveActiveSubCardTargets(primaryCard: CardDocument): SubCardMessageTarget[] {
+  const activeSubcards = primaryCard.active_subcards;
   if (!Array.isArray(activeSubcards)) {
     return [];
   }

@@ -10,7 +10,7 @@ async function makeAccount(pool: Pool) {
   const suffix = crypto.randomUUID();
   return createAccount(pool, {
     cardHash: `0xtest-card-${suffix}`,
-    masterPubkey: `pubkey-${suffix}`,
+    primaryPubkey: `pubkey-${suffix}`,
     keyringId: `0xtest-keyring-${suffix}`,
     serviceSecretEnc: `enc-${suffix}`,
     serviceSecretDekEnc: `dek-${suffix}`,

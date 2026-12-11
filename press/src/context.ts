@@ -115,7 +115,7 @@ export function createRpcProvider(registry: RegistryClient, kv: KvStore): RpcPro
       try {
         const entry = await registry.getSubCardEntry(subCardAddress as Hex);
         return {
-          master_card_address: entry.master_card_address,
+          primary_card_address: entry.primary_card_address,
           registration_log_head: cidBytesToString(entry.registration_log_head),
           sub_card_doc_cid: cidBytesToString(entry.sub_card_doc_cid),
           active: entry.active,
@@ -132,6 +132,7 @@ export function createRpcProvider(registry: RegistryClient, kv: KvStore): RpcPro
       return events.map((e) => ({
         cid: cidBytesToString(e.cid),
         timestamp: new Date(Number(e.timestamp) * 1000).toISOString(),
+        ...(e.press_address ? { press_address: e.press_address } : {}),
       }));
     },
 

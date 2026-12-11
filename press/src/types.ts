@@ -205,7 +205,7 @@ export interface SubCardRegistrationRequest {
   sub_card_document: SubCardDocument;
   /** Base64url ML-DSA-44 signature — see `SubCardDocument.app_signature`'s doc for why this is a plain string, not `SignatureField`. */
   holder_signature: string;
-  /** Required when the master card is a DNS admin card. */
+  /** Required when the primary card is a DNS admin card. */
   admin_secp_payload?: string;
   admin_secp_signature?: string;
 }
@@ -222,8 +222,8 @@ export interface SubCardDeregistrationRequest {
     sub_card_address: string;
     timestamp: string;
   };
-  /** base64url ML-DSA-44 signature from master card holder */
-  master_signature: string;
+  /** base64url ML-DSA-44 signature from primary card holder */
+  primary_signature: string;
 }
 
 export interface SubCardDeregistrationResponse {

@@ -77,15 +77,19 @@ async function genesisFor(o: { lists: Awaited<ReturnType<typeof verifiedLists>>;
   check(gr.ok, `algorithm G accepts the genesis attestation${gr.ok ? "" : ` (${(gr as { code: string }).code})`}`);
   const requestCid = cidOfBytes(canonicalNotary(completed));
   check(await chain.bytes(requestCid), "the completed genesis request is pinned (E17)");
-  const offer: Record<string, unknown> = { chain_pubkey: g["chain_pubkey"], genesis_attestation: attCid, genesis_request: requestCid, issuer_card: o.issuer.addr,
-    operator_card: K.operator.addr, operator_host_pubkey: b64uEncode(hostPub), platform: "simulator", policy_id: IDS.notaryCardPolicy, recipient_pubkey: g["id_pubkey"] };
-  offer["issuer_signature"] = signBytes(o.issuer, canonicalize(offer));
+  // the card's chain runs through the issuer (`ancestry_pubkeys`), which a derived card's chain walk needs; the issuer signs
+  // everything but the holder's key (protocol-objects §1, D24)
+  const offer: Record<string, unknown> = { ancestry_pubkeys: [o.issuer.b64], chain_pubkey: g["chain_pubkey"], genesis_attestation: attCid, genesis_request: requestCid,
+    issued_at: new Date().toISOString(), issuer_card: o.issuer.addr, operator_card: K.operator.addr, operator_host_pubkey: b64uEncode(hostPub), platform: "simulator",
+    policy_id: IDS.notaryCardPolicy, recipient_pubkey: g["id_pubkey"] };
+  offer["issuer_signature"] = signBytes(o.issuer, canonicalize(withoutFields(offer, "recipient_pubkey")));
   // step 6: countersign
   const signed = (await host("/genesis/countersign", { offer }, true))["offer"] as Record<string, unknown>;
   check(ml_dsa44.verify(b64uDecode(String(signed["holder_signature"])), canonicalNotary(withoutFields(signed, "holder_signature")), b64uDecode(String(g["id_pubkey"]))), "the enclave countersigned with K_id");
   // step 7: a press for NotaryCardPolicy registers the card (encrypted under K_id)
-  // the card the policy holder issued: its chain runs through the issuer (`ancestry_pubkeys`), which a derived card's chain walk needs
-  const cardDoc = { ...signed, ancestry_pubkeys: [o.issuer.b64], issued_at: new Date().toISOString() };
+  // the press adds protocol_version and its own key, and signs last (D24)
+  const pressedDoc: Record<string, unknown> = { ...signed, protocol_version: "0.1", press_pubkey: K.press.b64 };
+  const cardDoc = { ...pressedDoc, press_signature: signBytes(K.press, canonicalize(pressedDoc)) };
   const head = await chain.pin(encrypt(b64uDecode(String(g["id_pubkey"])), cardDoc, `notary-card-${card}`));
   await chain.registerCard({ address: card, policy: IDS.notaryCardPolicy, press: PRESS_ADDR, head_cid: head });
   // step 9 (E26): identity-log seq 0, anchored
@@ -269,7 +273,7 @@ async function derive() {
   // a notary card is issued under one policy (W10: its `issuer_card` is the job's policy): the template gets its own, from its holder
   const n = await genesisFor({ lists, policyDocId: TEMPLATE_ID, issuer: K.template });
   const post = async (path: string, body: unknown) => (await fetch(`${SIM}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })).json();
-  const templateStateCid = await registerTemplate(chain, n.card, n.chainPubkey, post);
+  const templateStateCid = await registerTemplate(chain, n.card, n.chainPubkey, post, undefined, n.kId);
   const st = { ...n, templateStateCid };
   const notary = { card: st.card, kId: st.kId, genesisAttestation: st.genesisAttestation };
   const reads = walletReads(chain, notary, lists, ATT);
@@ -621,7 +625,7 @@ async function expiry() {
   const lists = await verifiedLists(chain);
   const n = await genesisFor({ lists, policyDocId: EXPIRY_ID, issuer: K.templateExp });
   const post = async (path: string, body: unknown) => (await fetch(`${SIM}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })).json();
-  const stateCid = await registerTemplate(chain, n.card, n.chainPubkey, post, EXPIRY);
+  const stateCid = await registerTemplate(chain, n.card, n.chainPubkey, post, EXPIRY, n.kId);
   const notary = { card: n.card, kId: n.kId, genesisAttestation: n.genesisAttestation };
   const seeded = await host("/operator/template-seed", { template: EXPIRY_ID, notary_card: n.card, nullifier_period: "P1D" }, true);
   check(seeded["status"] === "seeded", `the operator seeded the expiry_only template's tag key (generation ${seeded["generation"]})`);

@@ -24,8 +24,8 @@ function readJsonBody(options: RequestOptions): Record<string, unknown> {
 }
 
 describe('deregisterSubCard', () => {
-  it('signs sig_payload with the master key only and submits to the given press', async () => {
-    const master = mlDsa44GenerateKeypair();
+  it('signs sig_payload with the primary key only and submits to the given press', async () => {
+    const primary = mlDsa44GenerateKeypair();
     const subCardKeypair = mlDsa44GenerateKeypair();
     const calls: Array<{ destination: ObliviousDestination; options: RequestOptions }> = [];
     const transport: ObliviousProtocolTransport = {
@@ -39,7 +39,7 @@ describe('deregisterSubCard', () => {
       transport,
       press: { baseUrl: 'https://press.example' },
       subCardPublicKey: subCardKeypair.publicKey,
-      masterSecretKey: master.secretKey,
+      primarySecretKey: primary.secretKey,
     });
 
     expect(result.txHash).toBe('0xdeadbeef');
@@ -55,28 +55,28 @@ describe('deregisterSubCard', () => {
     expect((body.sig_payload as { sub_card_address: string }).sub_card_address).toBe(expectedSubCardAddress);
     expect((body.sig_payload as { op: string }).op).toBe('deregister_sub_card');
 
-    // The signature verifies against the MASTER public key over the exact
+    // The signature verifies against the PRIMARY public key over the exact
     // canonicalized sig_payload — never the sub-card key.
-    const signature = base64UrlToBytes(body.master_signature as string);
-    expect(mlDsa44Verify(master.publicKey, canonicalize(body.sig_payload), signature)).toBe(true);
+    const signature = base64UrlToBytes(body.primary_signature as string);
+    expect(mlDsa44Verify(primary.publicKey, canonicalize(body.sig_payload), signature)).toBe(true);
     expect(mlDsa44Verify(subCardKeypair.publicKey, canonicalize(body.sig_payload), signature)).toBe(false);
   });
 
   it('has no parameter through which a sub-card or app key could be used as the signer', () => {
     // Structural check: deregisterSubCard's only signing-key-shaped input
-    // is `masterSecretKey`. There is no injectable "signer" callback (unlike
+    // is `primarySecretKey`. There is no injectable "signer" callback (unlike
     // deviceSubCard.ts's WalletAppCardIdentity.sign) that a caller could
     // point at a different key — the function signature itself is the
     // enforcement mechanism subcards.md's "Authorization for Deregistration"
     // requires (a sub-card/app key literally cannot be substituted without
-    // passing it as `masterSecretKey`, which then IS what gets used, by
+    // passing it as `primarySecretKey`, which then IS what gets used, by
     // construction — there is no way to have this call sign with one key
     // while claiming to be another).
     expect(deregisterSubCard.length).toBe(1); // single `options` object parameter
   });
 
   it('throws on a non-2xx response', async () => {
-    const master = mlDsa44GenerateKeypair();
+    const primary = mlDsa44GenerateKeypair();
     const subCardKeypair = mlDsa44GenerateKeypair();
     const transport: ObliviousProtocolTransport = {
       request: vi.fn(async () => jsonResponse(500, { error: 'press unavailable' })),
@@ -87,7 +87,7 @@ describe('deregisterSubCard', () => {
         transport,
         press: { baseUrl: 'https://press.example' },
         subCardPublicKey: subCardKeypair.publicKey,
-        masterSecretKey: master.secretKey,
+        primarySecretKey: primary.secretKey,
       })
     ).rejects.toThrow(/returned status 500/);
   });
@@ -95,7 +95,7 @@ describe('deregisterSubCard', () => {
 
 describe('deregisterSubCardsAfterRecovery', () => {
   it('submits one request per sub-card, to each one\'s own press, and reports per-item outcomes', async () => {
-    const master = mlDsa44GenerateKeypair();
+    const primary = mlDsa44GenerateKeypair();
     const subCardA = mlDsa44GenerateKeypair();
     const subCardB = mlDsa44GenerateKeypair();
 
@@ -107,7 +107,7 @@ describe('deregisterSubCardsAfterRecovery', () => {
       }),
     };
 
-    const outcomes = await deregisterSubCardsAfterRecovery(transport, master.secretKey, [
+    const outcomes = await deregisterSubCardsAfterRecovery(transport, primary.secretKey, [
       { subCardPublicKey: subCardA.publicKey, press: { baseUrl: 'https://press-a.example' } },
       { subCardPublicKey: subCardB.publicKey, press: { baseUrl: 'https://press-b.example' } },
     ]);
@@ -122,7 +122,7 @@ describe('deregisterSubCardsAfterRecovery', () => {
   });
 
   it('does not let one failed deregistration abort the rest of the batch', async () => {
-    const master = mlDsa44GenerateKeypair();
+    const primary = mlDsa44GenerateKeypair();
     const subCardA = mlDsa44GenerateKeypair();
     const subCardB = mlDsa44GenerateKeypair();
 
@@ -135,7 +135,7 @@ describe('deregisterSubCardsAfterRecovery', () => {
       }),
     };
 
-    const outcomes = await deregisterSubCardsAfterRecovery(transport, master.secretKey, [
+    const outcomes = await deregisterSubCardsAfterRecovery(transport, primary.secretKey, [
       { subCardPublicKey: subCardA.publicKey, press: { baseUrl: 'https://press-a.example' } },
       { subCardPublicKey: subCardB.publicKey, press: { baseUrl: 'https://press-b.example' } },
     ]);

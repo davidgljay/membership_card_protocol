@@ -5,7 +5,7 @@
       "ohttp_gateway_url": "https://wallet-service-tls:3443/ohttp/gateway"
     },
     {
-      "target_id": "0xed551eda1e9e29c47ce36fa163be041e22bc95381498730125b970d0bdc233cd",
+      "target_id": "0x30a5061cd97b50902a5d41219d8c86d8e1bb518443973199b47d9b36d0da3f2f",
       "ohttp_gateway_url": "https://press-tls:3443/ohttp/gateway"
     }
   ]

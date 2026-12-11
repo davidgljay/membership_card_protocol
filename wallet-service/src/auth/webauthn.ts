@@ -7,7 +7,7 @@
  *
  * New-wallet account creation does not use this module: the passkey
  * credential is registered (not verified) as part of `POST /accounts`
- * (Step 2.2), authenticated instead by the freshly-generated master card
+ * (Step 2.2), authenticated instead by the freshly-generated primary card
  * key signing the account-creation challenge.
  */
 

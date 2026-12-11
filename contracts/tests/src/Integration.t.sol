@@ -127,8 +127,8 @@ contract IntegrationTest is Test {
             PRESS_ADDR, bytes32(0), _pressSig(), 2,
             new bytes(0), new bytes(0)
         );
-        (bytes32 master,,,bool sub_active,,) = storageContract.get_sub_card_entry(sub_card);
-        assertEq(master, card1, "Sub-card master should be card1");
+        (bytes32 primary,,,bool sub_active,,) = storageContract.get_sub_card_entry(sub_card);
+        assertEq(primary, card1, "Sub-card primary should be card1");
         assertTrue(sub_active, "Sub-card should be active");
         assertEq(storageContract.get_next_sequence(POLICY_ADDR, PRESS_ADDR), 3);
 

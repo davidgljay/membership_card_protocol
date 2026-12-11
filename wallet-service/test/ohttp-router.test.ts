@@ -67,7 +67,7 @@ describe('OHTTP gateway dispatch (client-sdk implementation plan Step 1.4c)', ()
     expect(response.status).toBe(400);
   });
 
-  it('POST /accounts with an invalid master card signature is rejected with 401 identically through both entry points', async () => {
+  it('POST /accounts with an invalid primary card signature is rejected with 401 identically through both entry points', async () => {
     // Both the direct call and the gateway dispatch hit the exact same
     // handleAccountsCreate function, so auth-check parity is true by
     // construction — this test pins that down concretely for the
@@ -77,7 +77,7 @@ describe('OHTTP gateway dispatch (client-sdk implementation plan Step 1.4c)', ()
       challenge: Buffer.from('not-a-real-challenge').toString('base64url'),
       signature: Buffer.from('not-a-real-signature').toString('base64url'),
       card_hash: '0xtest-invalid-signature-card',
-      master_pubkey: Buffer.from('not-a-real-pubkey').toString('base64url'),
+      primary_pubkey: Buffer.from('not-a-real-pubkey').toString('base64url'),
       webauthn_credential_id: 'cred-1',
       webauthn_public_key: 'pubkey-1',
       encrypted_keyring_blob: 'blob-1',

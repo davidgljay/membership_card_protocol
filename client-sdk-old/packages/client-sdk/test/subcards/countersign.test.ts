@@ -124,7 +124,7 @@ describe('countersignSubCardRequest', () => {
     const outcome = await countersignSubCardRequest({
       consentData: consent,
       decision: { approved: true, approvedCapabilities: ['auth_response'] },
-      masterSecretKey: holder.secretKey,
+      primarySecretKey: holder.secretKey,
       registerSubCard,
     });
 
@@ -147,7 +147,7 @@ describe('countersignSubCardRequest', () => {
     const outcome = await countersignSubCardRequest({
       consentData: consent,
       decision: { approved: true, approvedCapabilities: consent.grantableCapabilities }, // narrower than requested
-      masterSecretKey: holder.secretKey,
+      primarySecretKey: holder.secretKey,
       registerSubCard,
     });
 
@@ -164,7 +164,7 @@ describe('countersignSubCardRequest', () => {
     const outcome = await countersignSubCardRequest({
       consentData: consent,
       decision: { approved: false, approvedCapabilities: [] },
-      masterSecretKey: holder.secretKey,
+      primarySecretKey: holder.secretKey,
       registerSubCard,
     });
 
@@ -178,16 +178,16 @@ describe('self-signing exception (Step 2.2, unchanged)', () => {
   it('registers the wallet\'s own device sub-card without any SubCardConsentData ever being constructed', async () => {
     const secureKeyProvider = makeFakeSecureKeyProvider();
     const walletAppCard = makeFakeAppCard().identity; // stands in for the wallet's own app card
-    const master = mlDsa44GenerateKeypair();
+    const primary = mlDsa44GenerateKeypair();
     const registerSubCard = vi.fn(async (_doc: SignedSubCardDocument) => ({ registered: true }));
 
     // Directly calling registerDeviceSubCard — no assembleSubCardConsent or
     // countersignSubCardRequest call anywhere in this path.
     const result = await registerDeviceSubCard({
       secureKeyProvider,
-      cardHash: keccak256(master.publicKey),
-      masterPublicKey: master.publicKey,
-      masterSecretKey: master.secretKey,
+      cardHash: keccak256(primary.publicKey),
+      primaryPublicKey: primary.publicKey,
+      primarySecretKey: primary.secretKey,
       walletAppCard,
       registerSubCard,
       capabilities: ['auth_response'],

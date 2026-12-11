@@ -7,7 +7,7 @@ from membership_card_verifier.card_verifier import CardVerifier
 from membership_card_verifier.errors import CardProtocolError
 from membership_card_verifier.types import CardEntry, SubCardEntry, VerifierConfig
 
-from tests.fixtures import encrypt_for_card, generate_keypair, make_card_doc, make_sub_card_doc, sign
+from tests.fixtures import encrypt_for_card, generate_keypair, make_card_doc, make_sub_card_doc, resign_card_doc, sign
 from tests.integration._helpers import b64url, make_envelope, mock_ipfs, mock_rpc
 
 DUMMY_APP_CERT_ROOT = "0x" + "e" * 64
@@ -51,6 +51,7 @@ async def test_verify_envelope_returns_one_result_per_signature_entry():
     sub1 = generate_keypair()
     sub2 = generate_keypair()
     payload = {
+        "type": "note",
         "message": "multi-sig",
         "protocol_version": "0.1",
         "timestamp": "2026-06-20T00:00:00Z",
@@ -134,8 +135,9 @@ async def test_sub_card_signature_on_unconfigured_verifier_hard_rejects():
     sub_doc = make_sub_card_doc(
         holder.public_key, holder.secret_key, app.public_key, app.secret_key, sub.public_key
     )
-    master_doc = make_card_doc(holder.public_key, press.secret_key, holder.secret_key, press.secret_key)
-    master_doc["active_subcards"] = [b64url(sub.public_key)]
+    primary_doc = make_card_doc(holder.public_key, press.secret_key, holder.secret_key, press.secret_key)
+    primary_doc["active_subcards"] = [b64url(sub.public_key)]
+    resign_card_doc(primary_doc)
     app_card_doc = make_card_doc(
         app.public_key,
         app_cert_root.secret_key,
@@ -145,14 +147,14 @@ async def test_sub_card_signature_on_unconfigured_verifier_hard_rejects():
     )
 
     enc_sub_doc = encrypt_for_card(sub.public_key, json.dumps(sub_doc).encode("utf-8"))
-    enc_master_doc = encrypt_for_card(holder.public_key, json.dumps(master_doc).encode("utf-8"))
+    enc_primary_doc = encrypt_for_card(holder.public_key, json.dumps(primary_doc).encode("utf-8"))
     enc_app_doc = encrypt_for_card(app.public_key, json.dumps(app_card_doc).encode("utf-8"))
 
     def get_card_entry(addr: str):
         if addr == sub.address:
             return CardEntry(log_head_cid="QmSub", policy_address="0x", last_press_address="0x", forward_to=None, exists=True)
         if addr == holder.address:
-            return CardEntry(log_head_cid="QmMaster", policy_address="0x", last_press_address="0x", forward_to=None, exists=True)
+            return CardEntry(log_head_cid="QmPrimary", policy_address="0x", last_press_address="0x", forward_to=None, exists=True)
         if addr == app.address:
             return CardEntry(log_head_cid="QmApp", policy_address="0x", last_press_address="0x", forward_to=None, exists=True)
         return None
@@ -161,7 +163,7 @@ async def test_sub_card_signature_on_unconfigured_verifier_hard_rejects():
         get_card_entry=AsyncMock(side_effect=get_card_entry),
         get_sub_card_entry=AsyncMock(
             return_value=SubCardEntry(
-                master_card_address=holder.address,
+                primary_card_address=holder.address,
                 registration_log_head="0x",
                 sub_card_doc_cid="QmSub",
                 active=True,
@@ -170,7 +172,7 @@ async def test_sub_card_signature_on_unconfigured_verifier_hard_rejects():
             )
         ),
     )
-    ipfs = mock_ipfs({"QmSub": enc_sub_doc, "QmMaster": enc_master_doc, "QmApp": enc_app_doc})
+    ipfs = mock_ipfs({"QmSub": enc_sub_doc, "QmPrimary": enc_primary_doc, "QmApp": enc_app_doc})
 
     envelope = make_envelope(sub.public_key, sub.secret_key)
     verifier = CardVerifier(VerifierConfig(rpc=rpc, ipfs=ipfs))  # no app_certification_root
@@ -231,18 +233,20 @@ async def test_verify_card_with_correct_pubkey_populates_real_chain():
         [b64url(root.public_key)],
     )
     parent_doc["policy_id"] = POLICY_CID
+    resign_card_doc(parent_doc)
     PARENT_CID = "QmParent"
 
-    master_doc = make_card_doc(
+    primary_doc = make_card_doc(
         holder.public_key,
         parent.secret_key,
         holder.secret_key,
         press.secret_key,
         [b64url(parent.public_key)],
     )
-    master_doc["policy_id"] = POLICY_CID
-    master_doc["active_subcards"] = [b64url(sub.public_key)]
-    MASTER_CID = "QmMaster"
+    primary_doc["policy_id"] = POLICY_CID
+    primary_doc["active_subcards"] = [b64url(sub.public_key)]
+    resign_card_doc(primary_doc)
+    PRIMARY_CID = "QmPrimary"
 
     sub_doc = make_sub_card_doc(
         holder.public_key, holder.secret_key, app.public_key, app.secret_key, sub.public_key
@@ -259,7 +263,7 @@ async def test_verify_card_with_correct_pubkey_populates_real_chain():
     APP_CID = "QmApp"
 
     enc_sub_doc = encrypt_for_card(sub.public_key, json.dumps(sub_doc).encode("utf-8"))
-    enc_master_doc = encrypt_for_card(holder.public_key, json.dumps(master_doc).encode("utf-8"))
+    enc_primary_doc = encrypt_for_card(holder.public_key, json.dumps(primary_doc).encode("utf-8"))
     enc_parent_doc = encrypt_for_card(parent.public_key, json.dumps(parent_doc).encode("utf-8"))
     enc_app_doc = encrypt_for_card(app.public_key, json.dumps(app_card_doc).encode("utf-8"))
 
@@ -267,7 +271,7 @@ async def test_verify_card_with_correct_pubkey_populates_real_chain():
         if addr == sub.address:
             return CardEntry(log_head_cid=SUB_CID, policy_address="0x", last_press_address="0x", forward_to=None, exists=True)
         if addr == holder.address:
-            return CardEntry(log_head_cid=MASTER_CID, policy_address="0x", last_press_address="0x", forward_to=None, exists=True)
+            return CardEntry(log_head_cid=PRIMARY_CID, policy_address="0x", last_press_address="0x", forward_to=None, exists=True)
         if addr == parent.address:
             return CardEntry(log_head_cid=PARENT_CID, policy_address="0x", last_press_address="0x", forward_to=None, exists=True)
         if addr == app.address:
@@ -280,7 +284,7 @@ async def test_verify_card_with_correct_pubkey_populates_real_chain():
         # root ends the walk immediately (stage 3 start-root check).
         is_policy_authorizer=AsyncMock(side_effect=lambda addr: addr == root.address),
     )
-    ipfs = mock_ipfs({SUB_CID: enc_sub_doc, MASTER_CID: enc_master_doc, PARENT_CID: enc_parent_doc, APP_CID: enc_app_doc, POLICY_CID: policy_bytes})
+    ipfs = mock_ipfs({SUB_CID: enc_sub_doc, PRIMARY_CID: enc_primary_doc, PARENT_CID: enc_parent_doc, APP_CID: enc_app_doc, POLICY_CID: policy_bytes})
 
     verifier = CardVerifier(
         VerifierConfig(rpc=rpc, ipfs=ipfs, app_certification_root=app_cert_root.address, return_chain=True)
@@ -294,7 +298,7 @@ async def test_verify_card_with_correct_pubkey_populates_real_chain():
     assert result.chain is not None
     assert len(result.chain) > 0, f"Expected non-empty chain, got {len(result.chain)}"
 
-    # First hop: master card (holder) - should be present
+    # First hop: primary card (holder) - should be present
     assert result.chain[0].card_address == holder.address
     assert result.chain[0].public_key is not None
     assert isinstance(result.chain[0].public_key, str)

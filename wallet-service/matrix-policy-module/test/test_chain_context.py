@@ -7,9 +7,9 @@ re-author fixture-building crypto helpers matrix-policy-module doesn't own.
 
 Per messaging_protocol.md, protocol messages (and, per
 matrix_join_attestation_and_revocation.md §1, join attestations) are signed
-by a sub-card, not a master card directly — verify_envelope's Stage 2
+by a sub-card, not a primary card directly — verify_envelope's Stage 2
 expects a SubCardDocument shape for the signer, so the fixture below builds
-the full root -> parent -> master -> sub-card chain the same way
+the full root -> parent -> primary -> sub-card chain the same way
 test_full_pipeline.py does, not a simplified two-hop version.
 
 Exercises the full path an actual join-attestation verification takes:
@@ -35,8 +35,10 @@ from membership_card_verifier.types import CardEntry, EnvelopeVerificationResult
 from tests.fixtures import (  # noqa: E402
     encrypt_for_card,
     generate_keypair,
+    TEST_PRESS_AUTH,
     make_card_doc,
     make_sub_card_doc,
+    resign_card_doc,
     sign,
 )
 from tests.integration._helpers import b64url, mock_ipfs, mock_rpc  # noqa: E402
@@ -50,7 +52,7 @@ LOGIN_SERVICE_ROOT = "0x" + "11" * 32
 
 
 def _build_join_attestation_fixture():
-    """root (trusted) <- parent <- holder (master) <- sub (signs the attestation)."""
+    """root (trusted) <- parent <- holder (primary) <- sub (signs the attestation)."""
     root = generate_keypair()
     parent = generate_keypair()
     holder = generate_keypair()
@@ -64,6 +66,7 @@ def _build_join_attestation_fixture():
     )
     parent_doc["policy_id"] = POLICY_CID
     parent_doc["status"] = "active"
+    resign_card_doc(parent_doc)  # D24: the fields are part of the signed card
     PARENT_CID = "QmParent"
 
     holder_doc = make_card_doc(
@@ -76,10 +79,12 @@ def _build_join_attestation_fixture():
     holder_doc["policy_id"] = POLICY_CID
     holder_doc["status"] = "active"
     holder_doc["active_subcards"] = [b64url(sub.public_key)]
-    MASTER_CID = "QmMaster"
+    resign_card_doc(holder_doc)
+    PRIMARY_CID = "QmPrimary"
 
     sub_doc = make_sub_card_doc(
-        holder.public_key, holder.secret_key, app.public_key, app.secret_key, sub.public_key
+        holder.public_key, holder.secret_key, app.public_key, app.secret_key, sub.public_key,
+        {"capabilities": ["join-attestation"]},  # Stage 2 step 7: the signed message type is a granted capability
     )
     SUB_CID = "QmSub"
 
@@ -89,7 +94,7 @@ def _build_join_attestation_fixture():
     APP_CID = "QmApp"
 
     enc_sub_doc = encrypt_for_card(sub.public_key, json.dumps(sub_doc).encode("utf-8"))
-    enc_master_doc = encrypt_for_card(holder.public_key, json.dumps(holder_doc).encode("utf-8"))
+    enc_primary_doc = encrypt_for_card(holder.public_key, json.dumps(holder_doc).encode("utf-8"))
     enc_parent_doc = encrypt_for_card(parent.public_key, json.dumps(parent_doc).encode("utf-8"))
     enc_app_doc = encrypt_for_card(app.public_key, json.dumps(app_card_doc).encode("utf-8"))
 
@@ -108,7 +113,7 @@ def _build_join_attestation_fixture():
     }
 
     sub_card_entry = SubCardEntry(
-        master_card_address=holder.address,
+        primary_card_address=holder.address,
         registration_log_head="0x",
         sub_card_doc_cid=SUB_CID,
         active=True,
@@ -117,7 +122,7 @@ def _build_join_attestation_fixture():
     )
     press_entry = PressAuthEntry(
         press_public_key=press.public_key.hex(),
-        mldsa44_key_hash="0x",
+        mldsa44_key_hash=TEST_PRESS_AUTH.mldsa44_key_hash,
         active=True,
         authorized_at="2026-01-01T00:00:00Z",
         revoked_at=None,
@@ -132,7 +137,7 @@ def _build_join_attestation_fixture():
     async def get_card_entry(addr: str):
         return {
             sub.address: make_card_entry(SUB_CID),
-            holder.address: make_card_entry(MASTER_CID),
+            holder.address: make_card_entry(PRIMARY_CID),
             parent.address: make_card_entry(PARENT_CID),
             app.address: make_card_entry(APP_CID),
         }.get(addr)
@@ -150,7 +155,7 @@ def _build_join_attestation_fixture():
         get_sub_card_entry=AsyncMock(side_effect=get_sub_card_entry),
     )
     ipfs = mock_ipfs(
-        {SUB_CID: enc_sub_doc, MASTER_CID: enc_master_doc, PARENT_CID: enc_parent_doc, APP_CID: enc_app_doc}
+        {SUB_CID: enc_sub_doc, PRIMARY_CID: enc_primary_doc, PARENT_CID: enc_parent_doc, APP_CID: enc_app_doc}
     )
 
     return root, app_cert_root, rpc, ipfs, envelope

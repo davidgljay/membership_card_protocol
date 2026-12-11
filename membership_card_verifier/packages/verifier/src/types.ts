@@ -88,7 +88,7 @@ export interface PressAuthEntry {
 }
 
 export interface SubCardEntry {
-  master_card_address: string;
+  primary_card_address: string;
   registration_log_head: string;
   sub_card_doc_cid: string;
   active: boolean;
@@ -107,6 +107,8 @@ export interface SubCardEntry {
 export interface CardChainEvent {
   cid: string;
   timestamp: string; // ISO 8601 — on-chain block timestamp
+  /** bytes32 hex of the press that wrote this object (D24, card_verifier.md §4.1). */
+  press_address?: string;
 }
 
 export interface EasAttestation {
@@ -206,6 +208,18 @@ export interface VerifierConfig {
    */
   loginServiceCertificationRoot?: string | undefined;
   trustedRoots?: string[];
+  /**
+   * Stage 2 step 14 (card_verifier.md §5): the sub-card attestation levels this verifier accepts.
+   * Default ["T2"]. Verifiers that accept wallet-signed messages list ["T1", "T2"]: wallet device
+   * sub-cards are T1 (D17). "S1" (server cards) is not configurable: step 16f decides it.
+   */
+  acceptedAttestationLevels?: ("T1" | "T2")[];
+  /**
+   * This verifier's own card address (bytes32 hex), for Stage 7's recipient-set check
+   * (addressed_to_verifier). Omitted: addressed_to_verifier is false unless a per-call
+   * verifierCardAddress is given.
+   */
+  verifierCardAddress?: string;
   revocationFreshnessWindowSeconds?: number;
   rejectStaleRevocation?: boolean;
   maxChainDepth?: number;
@@ -276,6 +290,11 @@ export interface SignatureEntry {
   key_scheme?: "mldsa44" | "secp256r1_phase1";
   public_key: string;
   signature: string;
+}
+
+export interface VerifyEnvelopeOptions {
+  /** Overrides config.verifierCardAddress for this call (Stage 7, card_verifier.md §7.7). */
+  verifierCardAddress?: string;
 }
 
 export interface VerifyCardOptions {

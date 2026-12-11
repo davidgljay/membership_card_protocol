@@ -1,5 +1,7 @@
 import base64
 import json
+import time
+from datetime import datetime
 from dataclasses import dataclass, field
 from typing import Any, Literal, Optional
 
@@ -11,7 +13,8 @@ from membership_card_verifier.crypto import (
     ml_dsa44_verify,
 )
 from membership_card_verifier.errors import CardProtocolError
-from membership_card_verifier.head import decrypt_card_head
+from membership_card_verifier.card_signatures import INVALID_CARD_SIGNATURE, check_card_signatures
+from membership_card_verifier.head import CardHeadParts, decrypt_card_head, merge_card_head, read_card_head
 from membership_card_verifier.types import IpfsProvider, RpcProvider, VerificationError
 
 
@@ -26,12 +29,19 @@ class Stage2Result:
     signer_card: str
     app_card_chain_valid: bool | Literal["skipped"]
     errors: list[VerificationError] = field(default_factory=list)
-    master_card_doc: Optional[dict[str, Any]] = None
-    master_card_pubkey: Optional[bytes] = None
+    primary_card_doc: Optional[dict[str, Any]] = None
+    primary_card_pubkey: Optional[bytes] = None
     # Set once the app card chain walk completes (step 16f).
     app_card_branch: Optional[Literal["login_service", "other"]] = None
     # The decrypted SubCardDocument, when the signer is a sub-card.
     sub_card_doc: Optional[dict[str, Any]] = None
+
+
+def _parse_iso_seconds(value: Any) -> Optional[float]:
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
 
 
 async def verify_stage2(
@@ -153,17 +163,38 @@ async def verify_stage2(
             errors=errors,
         )
 
-    # Step 7: derive master card content key
-    master_content_key = hkdf_sha3_256(holder_pubkey_bytes, "card-content-v1")
+    # Step 7 (§7.2): the message type must be one of the sub-card's capabilities. None skips it:
+    # verify_card has no message, and the login path checks its own capability.
+    message_type = getattr(config, "message_type", None)
+    if message_type is not None:
+        caps = sub_card_doc.get("capabilities")
+        if not isinstance(caps, list) or message_type not in caps:
+            errors.append(
+                VerificationError(stage=2, code="CAPABILITY_NOT_GRANTED", message=f'Sub-card lacks the "{message_type}" capability')
+            )
+            return Stage2Result(scope_clean=False, signer_card=signer_card, app_card_chain_valid=False, errors=errors)
 
-    # Step 8: fetch and decrypt master card document
-    master_card_entry = await rpc.get_card_entry(holder_card_address)
-    if not master_card_entry or not master_card_entry.exists:
+    # Step 8 (§7.2): an expired sub-card signs nothing. Absent valid_until means no expiry.
+    valid_until = sub_card_doc.get("valid_until")
+    if valid_until is not None:
+        now_ms = getattr(config, "now_ms", None)
+        now = now_ms / 1000 if now_ms is not None else time.time()
+        until = _parse_iso_seconds(valid_until)
+        if until is None or until <= now:
+            errors.append(VerificationError(stage=2, code="SUBCARD_EXPIRED", message=f"Sub-card valid_until {valid_until} has passed"))
+            return Stage2Result(scope_clean=False, signer_card=signer_card, app_card_chain_valid=False, errors=errors)
+
+    # Step 7: derive primary card content key
+    primary_content_key = hkdf_sha3_256(holder_pubkey_bytes, "card-content-v1")
+
+    # Step 8: fetch and decrypt primary card document
+    primary_card_entry = await rpc.get_card_entry(holder_card_address)
+    if not primary_card_entry or not primary_card_entry.exists:
         errors.append(
             VerificationError(
                 stage=2,
                 code="CARD_NOT_FOUND",
-                message=f"Master card not found: {holder_card_address}",
+                message=f"Primary card not found: {holder_card_address}",
             )
         )
         return Stage2Result(
@@ -173,9 +204,9 @@ async def verify_stage2(
             errors=errors,
         )
 
-    master_card_doc: dict[str, Any]
+    primary_card_doc: dict[str, Any]
     try:
-        master_card_doc = await decrypt_card_head(master_card_entry.log_head_cid, master_content_key, ipfs)
+        primary_card_doc = await decrypt_card_head(primary_card_entry.log_head_cid, primary_content_key, ipfs)
     except CardProtocolError as e:
         errors.append(
             VerificationError(stage=2, code=e.code, message=str(e))
@@ -199,8 +230,8 @@ async def verify_stage2(
             errors=errors,
         )
 
-    # Step 9: confirm sub-card appears in master's active_subcards field
-    active_subcards_array = master_card_doc.get("active_subcards") or []
+    # Step 9: confirm sub-card appears in primary's active_subcards field
+    active_subcards_array = primary_card_doc.get("active_subcards") or []
     found_in_active_subcards = False
     for subcard_pubkey_b64 in active_subcards_array:
         try:
@@ -216,7 +247,7 @@ async def verify_stage2(
             VerificationError(
                 stage=2,
                 code="SUB_CARD_NOT_IN_ACTIVE_DIRECTORY",
-                message=f"Sub-card {signer_card} not found in master card's active_subcards directory",
+                message=f"Sub-card {signer_card} not found in primary card's active_subcards directory",
             )
         )
         return Stage2Result(
@@ -226,14 +257,14 @@ async def verify_stage2(
             errors=errors,
         )
 
-    # Step 10: confirm sub-card appears in master's registrations (via on-chain SubCardEntry)
+    # Step 10: confirm sub-card appears in primary's registrations (via on-chain SubCardEntry)
     sub_card_entry = await rpc.get_sub_card_entry(signer_card)
-    if not sub_card_entry or sub_card_entry.master_card_address != holder_card_address:
+    if not sub_card_entry or sub_card_entry.primary_card_address != holder_card_address:
         errors.append(
             VerificationError(
                 stage=2,
                 code="ADDRESS_BINDING_MISMATCH",
-                message="Sub-card on-chain entry does not link to expected master card",
+                message="Sub-card on-chain entry does not link to expected primary card",
             )
         )
         return Stage2Result(
@@ -243,7 +274,7 @@ async def verify_stage2(
             errors=errors,
         )
 
-    # Step 11: verify master card holder's ML-DSA-44 signature on sub-card registration
+    # Step 11: verify primary card holder's ML-DSA-44 signature on sub-card registration
     holder_signature = sub_card_doc["holder_signature"]
     sub_card_doc_without_holder_sig = {
         k: v for k, v in sub_card_doc.items() if k != "holder_signature"
@@ -311,6 +342,19 @@ async def verify_stage2(
             errors=errors,
         )
 
+    # Step 14 (§7.2): the attestation level. T2 always; T1 only when configured; S1 is decided at step 16f.
+    accepted = getattr(config, "accepted_attestation_levels", None) or ["T2"]
+    level = sub_card_doc.get("attestation_level")
+    if level != "S1" and level not in accepted:
+        errors.append(
+            VerificationError(
+                stage=2,
+                code="ATTESTATION_LEVEL_INSUFFICIENT",
+                message=f'attestation_level "{level}" is not accepted (accepted: {", ".join(accepted)})',
+            )
+        )
+        return Stage2Result(scope_clean=False, signer_card=signer_card, app_card_chain_valid=False, errors=errors)
+
     # Step 14: [Planned] sub-card limitations enforcement
     # TODO: Check that the message payload conforms to all limitations in subCardDoc.limitations
     # (This requires passing the message payload through the verification pipeline)
@@ -363,9 +407,29 @@ async def verify_stage2(
             errors=errors,
         )
 
-    app_card_doc: dict[str, Any]
+    # D24 (card_verifier.md §7.3 step 3d, applied to this walk too, G15): every card on the
+    # certification chain, the root included when it is registered, must carry valid issuer,
+    # holder and press signatures. A failure means the chain is not trusted.
+    def chain_untrusted() -> Stage2Result:
+        return Stage2Result(scope_clean=False, signer_card=signer_card, app_card_chain_valid=False, errors=errors)
+
+    async def signature_failure(address: str, entry: Any, parts: CardHeadParts) -> bool:
+        sig_error = await check_card_signatures(address, parts, entry, rpc)
+        if sig_error is None:
+            return False
+        errors.append(VerificationError(stage=2, code=INVALID_CARD_SIGNATURE, message=sig_error.message))
+        errors.append(
+            VerificationError(
+                stage=2,
+                code="APP_CARD_CHAIN_NOT_TRUSTED",
+                message=f"app_card chain for {app_card_address}: {sig_error.message}",
+            )
+        )
+        return True
+
+    app_parts: CardHeadParts
     try:
-        app_card_doc = await decrypt_card_head(app_card_entry.log_head_cid, app_card_content_key, ipfs)
+        app_parts = await read_card_head(app_card_entry.log_head_cid, app_card_content_key, ipfs)
     except CardProtocolError as e:
         errors.append(
             VerificationError(stage=2, code=e.code, message=str(e))
@@ -389,6 +453,9 @@ async def verify_stage2(
             errors=errors,
         )
 
+    if await signature_failure(app_card_address, app_card_entry, app_parts):
+        return chain_untrusted()
+    app_card_doc = merge_card_head(app_parts)
     current_doc = app_card_doc
     current_address = app_card_address
     # Every address on the app card's chain below the root, for step 16f.
@@ -411,6 +478,21 @@ async def verify_stage2(
         next_address = keccak256(next_pubkey_bytes)
 
         if next_address == app_cert_root:
+            # The root needn't be registered (a configured anchor), but when it is, its signatures count too.
+            root_entry = await rpc.get_card_entry(next_address)
+            if root_entry and root_entry.exists:
+                try:
+                    root_parts = await read_card_head(
+                        root_entry.log_head_cid, hkdf_sha3_256(next_pubkey_bytes, "card-content-v1"), ipfs
+                    )
+                except CardProtocolError as e:
+                    errors.append(VerificationError(stage=2, code=e.code, message=str(e)))
+                    return chain_untrusted()
+                except Exception as e:
+                    errors.append(VerificationError(stage=2, code="DECRYPTION_FAILED", message=str(e)))
+                    return chain_untrusted()
+                if await signature_failure(next_address, root_entry, root_parts):
+                    return chain_untrusted()
             chain_reached = True
             break
         visited.append(next_address)
@@ -433,8 +515,7 @@ async def verify_stage2(
 
         next_content_key = hkdf_sha3_256(next_pubkey_bytes, "card-content-v1")
         try:
-            current_doc = await decrypt_card_head(next_entry.log_head_cid, next_content_key, ipfs)
-            current_address = next_address
+            next_parts = await read_card_head(next_entry.log_head_cid, next_content_key, ipfs)
         except CardProtocolError as e:
             errors.append(
                 VerificationError(stage=2, code=e.code, message=str(e))
@@ -457,6 +538,10 @@ async def verify_stage2(
                 app_card_chain_valid=False,
                 errors=errors,
             )
+        if await signature_failure(next_address, next_entry, next_parts):
+            return chain_untrusted()
+        current_doc = merge_card_head(next_parts)
+        current_address = next_address
 
     if not chain_reached:
         errors.append(
@@ -503,7 +588,7 @@ async def verify_stage2(
                 stage=2,
                 code="LOGIN_SERVICE_SCOPE",
                 message=(
-                    f"app_card {app_card_address} is a login service card but the sub-card's master is "
+                    f"app_card {app_card_address} is a login service card but the sub-card's primary is "
                     f"{holder_card_address}; a login service card may only authorize its own server cards"
                 ),
             )
@@ -534,8 +619,8 @@ async def verify_stage2(
     return Stage2Result(
         scope_clean=True,
         signer_card=signer_card,
-        master_card_doc=master_card_doc,
-        master_card_pubkey=holder_pubkey_bytes,
+        primary_card_doc=primary_card_doc,
+        primary_card_pubkey=holder_pubkey_bytes,
         app_card_chain_valid=True,
         app_card_branch=app_card_branch,
         sub_card_doc=sub_card_doc,

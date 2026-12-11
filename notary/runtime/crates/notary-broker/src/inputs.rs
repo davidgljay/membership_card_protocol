@@ -180,7 +180,7 @@ impl Broker {
                 Err(c) => return Err(reject(c, rev)),
             }
         };
-        // 6.0a (runtime §9, `fetch`): the contributor's own master card and signing sub-card must come from a snapshot
+        // 6.0a (runtime §9, `fetch`): the contributor's own primary card and signing sub-card must come from a snapshot
         // of one of the job's contributor policies, never from the per-card fallback.
         let policies = notary_types::policy_set::policy_set(notary.get("contributor_predicate").unwrap_or(&Value::Null), &params).unwrap_or_default();
         let sub_pk = b64u::decode(&typed.contributor_signature.public_key).unwrap_or_default();

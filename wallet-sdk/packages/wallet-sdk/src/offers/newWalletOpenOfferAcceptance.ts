@@ -28,7 +28,7 @@ import type { SignedOpenCardOffer, Scip } from '@membership-card-protocol/app-sd
  *
  * Extends all `WalletSetupOptions` fields (providers, passkey credential, etc.)
  * except `postSetupHook`, which is managed internally to chain the claim
- * countersigning within the master-key's scoped lifetime.
+ * countersigning within the primary-key's scoped lifetime.
  *
  * @property offer - The signed open-card offer to review and accept.
  * @property chainVerification - Chain/press verification inputs for the review gate.
@@ -46,7 +46,7 @@ export interface AcceptOpenOfferForNewWalletOptions extends Omit<WalletSetupOpti
  * Result of successfully accepting an open offer during initial wallet setup.
  *
  * @property approved - Always `true` — rejection cases return `OfferRejection` instead.
- * @property walletSetup - The newly-created wallet state (master key, keyring, backups, device sub-card).
+ * @property walletSetup - The newly-created wallet state (primary key, keyring, backups, device sub-card).
  * @property cardCid - IPFS CID of the newly-issued card from the press.
  * @property scip - Short-circuit-issuance proof from the press.
  * @property newCardPublicKey - The newly-generated public key for the accepted card.

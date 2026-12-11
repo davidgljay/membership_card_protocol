@@ -54,7 +54,7 @@ export function encrypt(forPub: Uint8Array, obj: unknown, nonceSeed: string, can
 export interface ChainWrites {
   pin(bytes: Uint8Array): Promise<string>;
   registerCard(c: { address: string; policy: string; press: string; head_cid: string }): Promise<unknown>;
-  registerSub(s: { master_card: string; sub_card: string; sub_card_doc_cid: string; active: boolean }): Promise<unknown>;
+  registerSub(s: { primary_card: string; sub_card: string; sub_card_doc_cid: string; active: boolean }): Promise<unknown>;
   /** Records which card is a policy's own card (the registry's `RegisterPolicy`), so a snapshot can name the policy's head. */
   registerPolicy(policy_id: string, address: string): Promise<unknown>;
 }
@@ -79,6 +79,27 @@ export const K = {
   listRuntimes: key("list-runtimes"), listPrograms: key("list-programs"), listHolder: key("list-holder"), press: key("press"),
   host: key("host"), template: key("derive-template"), srcPress: key("source-press"), vote: key("vote-policy"), templateExp: key("expiry-template"), adv: key("adversarial-policy"),
 };
+/** Fields an issuer never signs over (protocol-objects §1, D24): the holder's key and everything added after it. */
+const NOT_ISSUER_SIGNED = ["recipient_pubkey", "holder_signature", "protocol_version", "press_pubkey", "press_signature", "issuer_signature"];
+/**
+ * A card as a press registers it (protocol-objects §1.0a, D24): `issuer` (whose key is `ancestry_pubkeys[0]`) signs the offer,
+ * `holder` countersigns, and this world's press `K.press` adds `protocol_version` and its key, then signs last. Deterministic
+ * (no signing entropy), so a document's CID is stable across runs.
+ */
+export function issueCard<T extends Record<string, unknown>>(doc: T, issuer: Key, holder: Key): T {
+  const offer: Record<string, unknown> = { ...doc, ancestry_pubkeys: (doc["ancestry_pubkeys"] as string[] | undefined) ?? [issuer.b64], issuer_card: issuer.addr };
+  for (const f of ["holder_signature", "press_signature", "issuer_signature", "protocol_version", "press_pubkey"]) delete offer[f];
+  const issued = { ...offer, issuer_signature: signBytes(issuer, canonicalize(withoutFields(offer, ...NOT_ISSUER_SIGNED))) };
+  const pressed: Record<string, unknown> = { ...issued, holder_signature: signBytes(holder, canonicalize(issued)), protocol_version: "0.1", press_pubkey: K.press.b64 };
+  return { ...pressed, press_signature: signBytes(K.press, canonicalize(pressed)) } as unknown as T;
+}
+/** A LogEntry as this world's press writes it: `press_signature` is a SignatureEntry by `K.press` (protocol-objects §3). */
+export function pressEntry<T extends Record<string, unknown>>(entry: T): T {
+  return { ...entry, press_signature: { public_key: K.press.b64, signature: signBytes(K.press, canonicalize(entry)) } };
+}
+/** keccak256 of `K.press`, the ML-DSA key hash the registry holds for this world's press (`PRESS_ADDR`) under every policy. */
+export const PRESS_MLDSA_HASH = () => hex(keccak_256(K.press.pub));
+
 /** The ML-KEM-768 seed of contributor `i`'s sub-card (a device would keep the key in secure storage). */
 export const kemSeed = (i: number) => Uint8Array.from({ length: 64 }, (_, j) => (j * 13 + i * 7 + 1) & 0xff);
 export const kemKeypair = (i: number) => mlKem768GenerateKeypair(kemSeed(i));
@@ -122,14 +143,16 @@ export const DERIVE_PARAMS = { issuance_batch_interval: "PT1H", min_anonymity_se
 export const DERIVE_PROPAGATION = { batch_window: "PT1H", min_delay: "PT1H", min_revocation_batch: 2, mode: "sealed_link" };
 export const DERIVE_NOTARY_SECTION = { ...DERIVE_POLICY.notary, platform: "simulator", program_cid: DERIVE_PROGRAM_CID, derived_card: DERIVE_PARAMS, revocation_propagation: DERIVE_PROPAGATION };
 /** The template policy T: a plain document (`field_definitions` in the object form Stage 5 reads, as in the broker fixture) with the template's `notary` section. */
-export const templateDoc = () => ({
+const rawTemplateDoc = () => ({
   ancestry_pubkeys: [K.root.b64], approved_notaries: [] as string[], field_definitions: { dup_tag: { required: true, type: "base64url" }, projected: { required: true, type: "text" }, source_policy: { required: true, type: "cid" } },
-  issued_at: ISSUED_AT, issuer_card: "x", notary: DERIVE_NOTARY_SECTION, policy_id: META_MARKER, recipient_pubkey: K.template.b64, type: "policy",
+  issued_at: ISSUED_AT, notary: DERIVE_NOTARY_SECTION, policy_id: META_MARKER, recipient_pubkey: K.template.b64, type: "policy",
 });
+/** Signed (D24): a derived card's chain walk runs through T's card, so its genesis carries real issuer, holder and press signatures. */
+export const templateDoc = () => issueCard(rawTemplateDoc(), K.root, K.template);
 export const TEMPLATE_ID = cidOfBytes(canonicalNotary(templateDoc()));
 /** The same template with `expiry_only` (§5): no link is kept, a source revocation causes no event, and a card lapses at `expires_at`. Its own policy card and notary card. */
 export const EXPIRY_NOTARY_SECTION = { ...DERIVE_NOTARY_SECTION, revocation_propagation: { mode: "expiry_only" } };
-export const expiryDoc = () => ({ ...templateDoc(), notary: EXPIRY_NOTARY_SECTION, recipient_pubkey: K.templateExp.b64 });
+export const expiryDoc = () => issueCard({ ...rawTemplateDoc(), notary: EXPIRY_NOTARY_SECTION, recipient_pubkey: K.templateExp.b64 }, K.root, K.templateExp);
 export const EXPIRY_ID = cidOfBytes(canonicalNotary(expiryDoc()));
 export type TemplateSpec = { key: Key; doc: () => unknown; id: string };
 export const SEALED: TemplateSpec = { key: K.template, doc: templateDoc, id: TEMPLATE_ID };
@@ -188,9 +211,8 @@ export function approval(list: string, cardAddr: string, value: unknown): string
 }
 
 function listGenesis(k: Key, field: string, value: unknown) {
-  const doc: Record<string, unknown> = { [field]: value, ancestry_pubkeys: [K.root.b64], list_approval: approval(field, k.addr, value), policy_id: IDS.listsPolicy, recipient_pubkey: k.b64 };
-  doc["press_signature"] = signBytes(K.press, canonicalize(doc));
-  return doc;
+  // D24: a list card is verified (Stages 3-5) before it is read, so it is issued by the root and pressed by K.press
+  return issueCard({ [field]: value, ancestry_pubkeys: [K.root.b64], list_approval: approval(field, k.addr, value), policy_id: IDS.listsPolicy, recipient_pubkey: k.b64 }, K.root, k);
 }
 
 // ---- pins (runtime §12, E29) --------------------------------------------------------------------------------------
@@ -245,7 +267,7 @@ export async function registerWorld(c: ChainWrites, nContributors: number) {
       holder_primary_card_pubkey: m.b64, issued_at: ISSUED_AT, kem_pubkey: b64uEncode(kemKeypair(i).publicKey), recipient_pubkey: s.b64, valid_until: "2099-01-01T00:00:00.000Z" };
     const withApp = { ...unsigned, app_signature: signBytes(K.app, canonicalize(unsigned)) };
     const sub = { ...withApp, holder_signature: signBytes(m, canonicalize(withApp)) };
-    await c.registerSub({ master_card: m.addr, sub_card: s.addr, sub_card_doc_cid: await c.pin(canonicalNotary(sub)), active: true });
+    await c.registerSub({ primary_card: m.addr, sub_card: s.addr, sub_card_doc_cid: await c.pin(canonicalNotary(sub)), active: true });
   }
   return { policyGenesisCid };
 }
@@ -265,16 +287,18 @@ export async function approveNotary(c: ChainWrites, policyGenesisCid: string, no
  * `press-auth`) gives it the notary's chain key, so the write gate accepts the notary's `RegisterCard` for derived cards.
  * Returns the state CID of the template's head after the approval.
  */
-export async function registerTemplate(c: ChainWrites, notaryCard: string, notaryChainKeyB64: string, post: (path: string, body: unknown) => Promise<unknown>, t: TemplateSpec = SEALED): Promise<string> {
+export async function registerTemplate(c: ChainWrites, notaryCard: string, notaryChainKeyB64: string, post: (path: string, body: unknown) => Promise<unknown>, t: TemplateSpec = SEALED, notaryIdKeyB64?: string): Promise<string> {
   await c.pin(canonicalNotary(t.doc()));
   await c.pin(DERIVE_MODULE);
   const genesis = await c.pin(encrypt(t.key.pub, t.doc(), `template-genesis-${t.id}`));
   await c.registerCard({ address: t.key.addr, policy: IDS.metaPolicy, press: PRESS_ADDR, head_cid: genesis });
   await c.registerPolicy(t.id, t.key.addr);
-  const entry = { card_state: { approved_notaries: [notaryCard] }, code: 300, entry_type: "field_update", history: [genesis], prev_log_root: genesis, version: 1 };
+  const entry = pressEntry({ card_state: { approved_notaries: [notaryCard] }, code: 300, entry_type: "field_update", history: [genesis], prev_log_root: genesis, version: 1 });
   const head = await c.pin(encrypt(t.key.pub, entry, `template-approve-${notaryCard}`));
   await c.registerCard({ address: t.key.addr, policy: IDS.metaPolicy, press: PRESS_ADDR, head_cid: head });
-  await post("/registry/press-auth", { policy: t.key.addr, press: notaryCard, key: notaryChainKeyB64 });
+  // D24: the notary is the press for its derived cards, and they carry its K_id; the entry holds that key's hash
+  const mldsa44_key_hash = notaryIdKeyB64 ? hex(keccak_256(b64uDecode(notaryIdKeyB64, 1312))) : "";
+  await post("/registry/press-auth", { policy: t.key.addr, press: notaryCard, key: notaryChainKeyB64, mldsa44_key_hash });
   return head;
 }
 

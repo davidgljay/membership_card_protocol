@@ -36,7 +36,7 @@ function makeRegistryClient(pubkeyB64: string, overrides: Partial<SubCardEntry> 
   );
   return {
     getSubCardEntry: vi.fn().mockResolvedValue({
-      master_card_address: ('0x' + '11'.repeat(32)) as Hex,
+      primary_card_address: ('0x' + '11'.repeat(32)) as Hex,
       registration_log_head: new Uint8Array(),
       sub_card_doc_cid: cid,
       active: true,

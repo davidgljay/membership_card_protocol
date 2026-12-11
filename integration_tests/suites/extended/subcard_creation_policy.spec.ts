@@ -76,7 +76,7 @@ function parseDevVars(path: string): Record<string, string> {
 /** On-chain registry contract reader (viem-based, reusing registryContract.ts pattern) */
 function createRegistryContractReader(storageAddress: Hex, rpcUrl: string) {
   const STORAGE_ABI = parseAbi([
-    'function getSubCardEntry(bytes32 sub_card_address) external view returns ((bytes32 master_card_address, uint8[] registration_log_head, uint8[] sub_card_doc_cid, bool active, uint64 registered_at, uint64 deregistered_at) r)',
+    'function getSubCardEntry(bytes32 sub_card_address) external view returns ((bytes32 primary_card_address, uint8[] registration_log_head, uint8[] sub_card_doc_cid, bool active, uint64 registered_at, uint64 deregistered_at) r)',
   ]);
 
   const client = createPublicClient({
@@ -96,7 +96,7 @@ function createRegistryContractReader(storageAddress: Hex, rpcUrl: string) {
         args: [toHex0x(address)],
       });
       const tuple = result as unknown as {
-        master_card_address: Hex;
+        primary_card_address: Hex;
         registration_log_head: readonly number[];
         sub_card_doc_cid: readonly number[];
         active: boolean;
@@ -104,7 +104,7 @@ function createRegistryContractReader(storageAddress: Hex, rpcUrl: string) {
         deregistered_at: bigint;
       };
       return {
-        master_card_address: tuple.master_card_address,
+        primary_card_address: tuple.primary_card_address,
         active: tuple.active,
         sub_card_doc_cid: new TextDecoder().decode(Uint8Array.from(tuple.sub_card_doc_cid)),
       };
@@ -219,7 +219,7 @@ describe('subcard_creation_policy.md (live stack)', () => {
     // Step 6: Verify on-chain state (SubCardEntry.active == true).
     const subCardEntry = await registryReader.getSubCardEntry(subCardAddress);
     expect(subCardEntry.active).toBe(true);
-    expect(subCardEntry.master_card_address.toLowerCase()).toBe(('0x' + holderCard.address).toLowerCase());
+    expect(subCardEntry.primary_card_address.toLowerCase()).toBe(('0x' + holderCard.address).toLowerCase());
     expect(subCardEntry.sub_card_doc_cid).toBe(body.sub_card_doc_cid);
 
     // Store for later deregistration test.
@@ -345,8 +345,8 @@ describe('subcard_creation_policy.md (live stack)', () => {
   // Note: Sub-card deregistration is documented in the spec (registry_contract.md §4.4)
   // but the current press implementation has known issues:
   // - Signer path (c): sub-card's own key — not yet implemented (Phase 4 work)
-  // - Signer path (a): master holder key — implementation present but failing on
+  // - Signer path (a): primary holder key — implementation present but failing on
   //   on-chain contract write (InvalidInputRpcError: Missing or invalid parameters).
   // See press/src/handlers/sub-card.ts lines 201-218 and error logs.
-  it.todo('Mechanism 3 deregistration: Via holder key (master card holder signature) — endpoint not functional');
+  it.todo('Mechanism 3 deregistration: Via holder key (primary card holder signature) — endpoint not functional');
 });
