@@ -7,4 +7,4 @@ description = "Re-encodes a freshly linked template module canonically (no padde
 
 [dependencies]
 wasmparser = { version = "=0.228.0", default-features = false, features = ["std", "validate", "features"] }
-wasm-encoder = { version = "=0.228.0", default-features = false, features = ["std", "wasmparser"] }
+wasm-encoder = { version = "=0.264.0", default-features = false, features = ["std", "wasmparser"] }
