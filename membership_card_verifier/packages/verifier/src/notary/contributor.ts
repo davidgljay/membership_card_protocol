@@ -84,7 +84,7 @@ export async function checkContributor(o: {
   } catch { return fail("INPUT_SIGNER_INVALID", "contributor_signature.public_key"); }
 
   // B5: a valid sub-card (Stage 2), with the notary_input capability, in date, at T2, whose key signed the input.
-  const s2 = await verifyStage2(signerPk, rpc, ipfs, { appCertificationRoot: config.appCertificationRoot, loginServiceCertificationRoot: config.loginServiceCertificationRoot, maxChainDepth: config.maxChainDepth ?? 64 });
+  const s2 = await verifyStage2(signerPk, rpc, ipfs, { appCertificationRoot: config.appCertificationRoot, loginServiceCertificationRoot: config.loginServiceCertificationRoot, maxChainDepth: config.maxChainDepth ?? 64, checkCardSignatures: false });
   if (s2.scope_clean !== true || !s2.sub_card_doc || !s2.primary_card_doc || !s2.primary_card_pubkey) {
     return fail("INPUT_SIGNER_INVALID", s2.errors[0]?.code ?? "stage 2");
   }

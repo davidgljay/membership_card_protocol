@@ -1,4 +1,5 @@
-import { decryptCardHead } from "../head.js";
+import { decryptCardHead, readCardHead, mergeCardHead } from "../head.js";
+import { checkCardSignatures, INVALID_CARD_SIGNATURE } from "../cardSignatures.js";
 import { keccak256, hkdfSha3256, aes256gcmDecrypt, mlDsa44Verify, base64UrlToBytes } from "../crypto.js";
 import { CardProtocolError } from "../errors.js";
 import { canonicalize } from "../canonicalize.js";
@@ -28,7 +29,10 @@ export async function verifyStage2(
   publicKeyBytes: Uint8Array,
   rpc: RpcProvider,
   ipfs: IpfsProvider,
-  config: Pick<VerifierConfig, "appCertificationRoot" | "loginServiceCertificationRoot" | "maxChainDepth">
+  config: Pick<VerifierConfig, "appCertificationRoot" | "loginServiceCertificationRoot" | "maxChainDepth"> & {
+    /** Internal: the notary adapters' unsigned card worlds turn the D24 checks off (G12). Default on. */
+    checkCardSignatures?: boolean;
+  }
 ): Promise<Stage2Result> {
   const errors: VerificationError[] = [];
   const signerCard = keccak256(publicKeyBytes);
@@ -224,9 +228,25 @@ export async function verifyStage2(
     return { scope_clean: false, signer_card: signerCard, app_card_chain_valid: false, errors };
   }
 
+  // D24 (card_verifier.md §7.3 step 3d, applied to this walk too, G15): every card on the
+  // certification chain, the root included when it is registered, must carry valid issuer,
+  // holder and press signatures. A failure means the chain is not trusted.
+  const signatureFailure = async (address: string, entry: NonNullable<typeof appCardEntry>, parts: Awaited<ReturnType<typeof readCardHead>>) => {
+    if (config.checkCardSignatures === false) return false;
+    const sigError = await checkCardSignatures(address, parts, entry, rpc);
+    if (!sigError) return false;
+    errors.push({ stage: 2, code: INVALID_CARD_SIGNATURE, message: sigError.message });
+    errors.push({ stage: 2, code: "APP_CARD_CHAIN_NOT_TRUSTED", message: `app_card chain for ${appCardAddress}: ${sigError.message}` });
+    return true;
+  };
+
   let appCardDoc: CardDocument;
   try {
-    appCardDoc = await decryptCardHead(appCardEntry.log_head_cid, appCardContentKey, ipfs);
+    const parts = await readCardHead(appCardEntry.log_head_cid, appCardContentKey, ipfs);
+    if (await signatureFailure(appCardAddress, appCardEntry, parts)) {
+      return { scope_clean: false, signer_card: signerCard, app_card_chain_valid: false, errors };
+    }
+    appCardDoc = mergeCardHead(parts);
   } catch (e) {
     const code = e instanceof CardProtocolError ? e.code : "DECRYPTION_FAILED";
     errors.push({ stage: 2, code, message: String(e) });
@@ -250,6 +270,20 @@ export async function verifyStage2(
     const nextAddress = keccak256(nextPubkeyBytes);
 
     if (nextAddress === appCertRoot) {
+      // The root needn't be registered (a configured anchor), but when it is, its signatures count too.
+      const rootEntry = await rpc.getCardEntry(nextAddress);
+      if (rootEntry && rootEntry.exists && config.checkCardSignatures !== false) {
+        try {
+          const rootParts = await readCardHead(rootEntry.log_head_cid, hkdfSha3256(nextPubkeyBytes, "card-content-v1"), ipfs);
+          if (await signatureFailure(nextAddress, rootEntry, rootParts)) {
+            return { scope_clean: false, signer_card: signerCard, app_card_chain_valid: false, errors };
+          }
+        } catch (e) {
+          const code = e instanceof CardProtocolError ? e.code : "DECRYPTION_FAILED";
+          errors.push({ stage: 2, code, message: String(e) });
+          return { scope_clean: false, signer_card: signerCard, app_card_chain_valid: false, errors };
+        }
+      }
       chainReached = true;
       break;
     }
@@ -267,7 +301,11 @@ export async function verifyStage2(
 
     const nextContentKey = hkdfSha3256(nextPubkeyBytes, "card-content-v1");
     try {
-      currentDoc = await decryptCardHead(nextEntry.log_head_cid, nextContentKey, ipfs);
+      const parts = await readCardHead(nextEntry.log_head_cid, nextContentKey, ipfs);
+      if (await signatureFailure(nextAddress, nextEntry, parts)) {
+        return { scope_clean: false, signer_card: signerCard, app_card_chain_valid: false, errors };
+      }
+      currentDoc = mergeCardHead(parts);
       currentAddress = nextAddress;
     } catch (e) {
       const code = e instanceof CardProtocolError ? e.code : "DECRYPTION_FAILED";

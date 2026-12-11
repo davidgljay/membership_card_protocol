@@ -7,7 +7,7 @@ import { describe, it, expect, vi } from "vitest";
 import { ml_dsa44 } from "@noble/post-quantum/ml-dsa.js";
 import { CardVerifier } from "../../src/CardVerifier.js";
 import { canonicalize } from "../../src/canonicalize.js";
-import { generateKeypair, encryptForCard, makeCardDoc, makeSubCardDoc , resignCardDoc } from "../fixtures.js";
+import { generateKeypair, encryptForCard, makeCardDoc, makeSubCardDoc, resignCardDoc, TEST_PRESS_AUTH } from "../fixtures.js";
 import type { RpcProvider, IpfsProvider, SignedMessageEnvelope, VerifierConfig } from "../../src/types.js";
 
 const b64 = (k: Uint8Array) => Buffer.from(k).toString("base64url");
@@ -27,7 +27,7 @@ function world(primaryExtra: Record<string, unknown>, notary?: VerifierConfig["n
   const rpc: RpcProvider = {
     getCardEntry: vi.fn().mockImplementation(async (a: string) => (a === sub.address ? entry(SUB) : a === holder.address ? entry(PRIMARY) : a === app.address ? entry(APP) : null)),
     isPolicyAuthorizer: vi.fn().mockImplementation(async (a: string) => a === root.address),
-    getPressAuthorization: vi.fn().mockResolvedValue({ press_public_key: Buffer.from(press.publicKey).toString("hex"), mldsa44_key_hash: "0x", active: true, authorized_at: "2026-01-01T00:00:00Z", revoked_at: null }),
+    getPressAuthorization: vi.fn().mockResolvedValue({ press_public_key: Buffer.from(press.publicKey).toString("hex"), mldsa44_key_hash: TEST_PRESS_AUTH.mldsa44_key_hash, active: true, authorized_at: "2026-01-01T00:00:00Z", revoked_at: null }),
     getSubCardEntry: vi.fn().mockImplementation(async (a: string) => (a === sub.address ? { primary_card_address: holder.address, registration_log_head: "0x", sub_card_doc_cid: SUB, active: true, registered_at: "2026-01-01T00:00:00Z", deregistered_at: null } : null)),
     getCardEventLog: vi.fn().mockResolvedValue([]),
     getEasAnnotations: vi.fn().mockResolvedValue([]),

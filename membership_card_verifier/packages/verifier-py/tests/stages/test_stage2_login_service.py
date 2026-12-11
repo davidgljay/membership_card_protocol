@@ -7,10 +7,10 @@ from typing import Optional
 
 from membership_card_verifier.stages.stage2 import verify_stage2
 from membership_card_verifier.types import CardEntry, SubCardEntry
-from tests.fixtures import _b64url_encode, encrypt_for_card, generate_keypair, make_card_doc, make_sub_card_doc
+from tests.fixtures import TEST_PRESS_AUTH, _b64url_encode, encrypt_for_card, generate_keypair, make_card_doc, make_sub_card_doc, resign_card_doc
 
 
-def scenario(self_scoped: bool, attestation: str = "T2"):
+def scenario(self_scoped: bool, attestation: str = "T2", tamper: Optional[str] = None):
     """root ← branch ← app card; a primary card; a sub-card of the primary
     certified by the app card. When self_scoped, the app card IS the primary."""
     root, branch, app, sub, press = (generate_keypair() for _ in range(5))
@@ -22,11 +22,21 @@ def scenario(self_scoped: bool, attestation: str = "T2"):
     branch_doc = make_card_doc(branch.public_key, root.secret_key, branch.secret_key, press.secret_key, [b64(root)])
     primary_doc = app_doc if self_scoped else make_card_doc(holder.public_key, root.secret_key, holder.secret_key, press.secret_key)
     primary_doc["active_subcards"] = [b64(sub)]
+    resign_card_doc(primary_doc)
+    # An edit after signing: the document no longer matches its issuer's signature (G15).
+    if tamper:
+        (app_doc if tamper == "app" else branch_doc)["display_name"] = "forged"
     docs = {sub.address: (sub, sub_doc), holder.address: (holder, primary_doc), app.address: (app, app_doc), branch.address: (branch, branch_doc)}
 
     class Rpc:
         async def get_card_entry(self, addr: str) -> Optional[CardEntry]:
             return CardEntry(log_head_cid=f"Qm{addr}", policy_address="0x", last_press_address="0x", exists=True) if addr in docs else None
+
+        async def get_press_authorization(self, policy: str, press: str) -> object:
+            return TEST_PRESS_AUTH
+
+        async def get_card_event_log(self, addr: str) -> list[object]:
+            return []
 
         async def get_sub_card_entry(self, addr: str) -> SubCardEntry:
             return SubCardEntry(primary_card_address=holder.address, registration_log_head="0x", sub_card_doc_cid="QmSub", active=True, registered_at="2026-01-01T00:00:00Z")
@@ -75,3 +85,11 @@ async def test_missing_login_root_is_a_hard_failure():
     r = await verify_stage2(s.sub.public_key, s.rpc, s.ipfs, cfg(s.root.address, None))
     assert r.scope_clean is False
     assert "LOGIN_SERVICE_CERTIFICATION_ROOT_NOT_CONFIGURED" in [e.code for e in r.errors]
+
+
+async def test_g15_altered_certification_chain_card_is_not_trusted():
+    for tamper in ("app", "branch"):
+        s = scenario(self_scoped=False, tamper=tamper)
+        r = await verify_stage2(s.sub.public_key, s.rpc, s.ipfs, cfg(s.root.address, "5e" * 32))
+        assert (r.scope_clean, r.app_card_chain_valid) == (False, False)
+        assert [e.code for e in r.errors] == ["INVALID_CARD_SIGNATURE", "APP_CARD_CHAIN_NOT_TRUSTED"]

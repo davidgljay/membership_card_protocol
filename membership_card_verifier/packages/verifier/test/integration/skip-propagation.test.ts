@@ -112,6 +112,7 @@ describe("hard rejection skip propagation", () => {
         if (addr === sub.address) return Promise.resolve({ exists: true, log_head_cid: "QmSub", policy_address: "0x", last_press_address: "0x", forward_to: null });
         if (addr === holder.address) return Promise.resolve({ exists: true, log_head_cid: "QmPrimary", policy_address: "0x", last_press_address: "0x", forward_to: null });
         if (addr === app.address) return Promise.resolve({ exists: true, log_head_cid: "QmApp", policy_address: "0x", last_press_address: "0x", forward_to: null });
+        if (addr === appCertRoot.address) return Promise.resolve(null); // a configured anchor with no CardEntry
         return Promise.resolve({ exists: true, log_head_cid: "QmAncestor", policy_address: "0x", last_press_address: "0x", forward_to: null });
       }),
       getSubCardEntry: vi.fn().mockResolvedValue(subEntry),

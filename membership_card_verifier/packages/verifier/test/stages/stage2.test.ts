@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from "vitest";
 import { verifyStage2 } from "../../src/stages/stage2.js";
 import { CardVerifier } from "../../src/CardVerifier.js";
 import { CardProtocolError } from "../../src/errors.js";
-import { generateKeypair, encryptForCard, makeCardDoc, makeSubCardDoc } from "../fixtures.js";
+import { generateKeypair, encryptForCard, makeCardDoc, makeSubCardDoc, TEST_PRESS_AUTH } from "../fixtures.js";
 import type { RpcProvider, IpfsProvider, SubCardEntry } from "../../src/types.js";
 
 const DUMMY_CERT_ROOT = "0x" + "f".repeat(64);
@@ -11,7 +11,7 @@ function mockRpc(overrides: Partial<RpcProvider> = {}): RpcProvider {
   return {
     getCardEntry: vi.fn().mockResolvedValue(null),
     isPolicyAuthorizer: vi.fn().mockResolvedValue(false),
-    getPressAuthorization: vi.fn().mockResolvedValue(null),
+    getPressAuthorization: vi.fn().mockResolvedValue(TEST_PRESS_AUTH),
     getSubCardEntry: vi.fn().mockResolvedValue(null),
     getCardEventLog: vi.fn().mockResolvedValue([]),
     getEasAnnotations: vi.fn().mockResolvedValue([]),

@@ -7,6 +7,7 @@ import pytest
 from membership_card_verifier.stages.stage2 import verify_stage2
 from membership_card_verifier.types import CardEntry, SubCardEntry
 from tests.fixtures import (
+    TEST_PRESS_AUTH,
     encrypt_for_card,
     generate_keypair,
     make_card_doc,
@@ -21,7 +22,7 @@ def mock_rpc(**overrides) -> AsyncMock:
     rpc = AsyncMock()
     rpc.get_card_entry.return_value = None
     rpc.is_policy_authorizer.return_value = False
-    rpc.get_press_authorization.return_value = None
+    rpc.get_press_authorization.return_value = TEST_PRESS_AUTH
     rpc.get_sub_card_entry.return_value = None
     rpc.get_card_event_log.return_value = []
     rpc.get_eas_annotations.return_value = []

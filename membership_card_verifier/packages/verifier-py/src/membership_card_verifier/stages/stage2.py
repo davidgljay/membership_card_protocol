@@ -11,7 +11,8 @@ from membership_card_verifier.crypto import (
     ml_dsa44_verify,
 )
 from membership_card_verifier.errors import CardProtocolError
-from membership_card_verifier.head import decrypt_card_head
+from membership_card_verifier.card_signatures import INVALID_CARD_SIGNATURE, check_card_signatures
+from membership_card_verifier.head import CardHeadParts, decrypt_card_head, merge_card_head, read_card_head
 from membership_card_verifier.types import IpfsProvider, RpcProvider, VerificationError
 
 
@@ -363,9 +364,29 @@ async def verify_stage2(
             errors=errors,
         )
 
-    app_card_doc: dict[str, Any]
+    # D24 (card_verifier.md §7.3 step 3d, applied to this walk too, G15): every card on the
+    # certification chain, the root included when it is registered, must carry valid issuer,
+    # holder and press signatures. A failure means the chain is not trusted.
+    def chain_untrusted() -> Stage2Result:
+        return Stage2Result(scope_clean=False, signer_card=signer_card, app_card_chain_valid=False, errors=errors)
+
+    async def signature_failure(address: str, entry: Any, parts: CardHeadParts) -> bool:
+        sig_error = await check_card_signatures(address, parts, entry, rpc)
+        if sig_error is None:
+            return False
+        errors.append(VerificationError(stage=2, code=INVALID_CARD_SIGNATURE, message=sig_error.message))
+        errors.append(
+            VerificationError(
+                stage=2,
+                code="APP_CARD_CHAIN_NOT_TRUSTED",
+                message=f"app_card chain for {app_card_address}: {sig_error.message}",
+            )
+        )
+        return True
+
+    app_parts: CardHeadParts
     try:
-        app_card_doc = await decrypt_card_head(app_card_entry.log_head_cid, app_card_content_key, ipfs)
+        app_parts = await read_card_head(app_card_entry.log_head_cid, app_card_content_key, ipfs)
     except CardProtocolError as e:
         errors.append(
             VerificationError(stage=2, code=e.code, message=str(e))
@@ -389,6 +410,9 @@ async def verify_stage2(
             errors=errors,
         )
 
+    if await signature_failure(app_card_address, app_card_entry, app_parts):
+        return chain_untrusted()
+    app_card_doc = merge_card_head(app_parts)
     current_doc = app_card_doc
     current_address = app_card_address
     # Every address on the app card's chain below the root, for step 16f.
@@ -411,6 +435,21 @@ async def verify_stage2(
         next_address = keccak256(next_pubkey_bytes)
 
         if next_address == app_cert_root:
+            # The root needn't be registered (a configured anchor), but when it is, its signatures count too.
+            root_entry = await rpc.get_card_entry(next_address)
+            if root_entry and root_entry.exists:
+                try:
+                    root_parts = await read_card_head(
+                        root_entry.log_head_cid, hkdf_sha3_256(next_pubkey_bytes, "card-content-v1"), ipfs
+                    )
+                except CardProtocolError as e:
+                    errors.append(VerificationError(stage=2, code=e.code, message=str(e)))
+                    return chain_untrusted()
+                except Exception as e:
+                    errors.append(VerificationError(stage=2, code="DECRYPTION_FAILED", message=str(e)))
+                    return chain_untrusted()
+                if await signature_failure(next_address, root_entry, root_parts):
+                    return chain_untrusted()
             chain_reached = True
             break
         visited.append(next_address)
@@ -433,8 +472,7 @@ async def verify_stage2(
 
         next_content_key = hkdf_sha3_256(next_pubkey_bytes, "card-content-v1")
         try:
-            current_doc = await decrypt_card_head(next_entry.log_head_cid, next_content_key, ipfs)
-            current_address = next_address
+            next_parts = await read_card_head(next_entry.log_head_cid, next_content_key, ipfs)
         except CardProtocolError as e:
             errors.append(
                 VerificationError(stage=2, code=e.code, message=str(e))
@@ -457,6 +495,10 @@ async def verify_stage2(
                 app_card_chain_valid=False,
                 errors=errors,
             )
+        if await signature_failure(next_address, next_entry, next_parts):
+            return chain_untrusted()
+        current_doc = merge_card_head(next_parts)
+        current_address = next_address
 
     if not chain_reached:
         errors.append(

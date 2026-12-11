@@ -106,6 +106,8 @@ export interface LiveIdentity {
   publicKey: Uint8Array;
   secretKey: Uint8Array;
   cardCid: string;
+  /** The key label: `holder:${label}` signs as this card's holder (and as issuer, via mintChildCard). */
+  label: string;
 }
 
 /**
@@ -129,5 +131,6 @@ export async function mintLiveCard(labelPrefix: string, fieldValues?: Record<str
     publicKey: keypair.publicKey,
     secretKey: keypair.secretKey,
     cardCid: minted.cardCid,
+    label,
   };
 }

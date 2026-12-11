@@ -111,6 +111,8 @@ async def test_stage3_depth_exceeded_skips_stages_4_5():
     )
 
     async def get_card_entry(addr: str):
+        if addr == app_cert_root.address:
+            return None  # a configured anchor with no CardEntry
         if addr == sub.address:
             return CardEntry(
                 log_head_cid="QmSub",

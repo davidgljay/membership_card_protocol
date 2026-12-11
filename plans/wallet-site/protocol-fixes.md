@@ -36,6 +36,7 @@ Spec changes wait for David's approval of a change summary (Checkpoint B). Contr
 
 ### G1: the verifier chain walk (the "ancestry-chain gap"): PARTIAL
 - **Update 2026-12-11:** the root's revocation and the ancestry-array comparison are FIXED in both ports (`ANCESTRY_MISMATCH`; a truncated start array is allowed). Per-hop signatures are G-SIG. Step 3e (attenuation) and the shared vectors are still open.
+- **Update 2026-12-11 (later):** `card_validation.spec.ts`'s Stage 3 `todo` is now two live tests: a member → branch → trusted root chain of real cards reaches the root, and a chain under an untrusted card doesn't. **Step 3e can't be built as written:** no spec defines a card's or sub-card's "scope", so "the sub-card's registered scope does not exceed the primary card's scope" has nothing to compare. It also sits in the card chain walk, where there's no sub-card. Needs a spec decision (see the open question in the thread).
 - **Code:**
   - TS: `membership_card_verifier/packages/verifier/src/stages/stage3.ts:61-118`.
   - Python: `verifier-py/src/membership_card_verifier/stages/stage3.py:61-118`.
@@ -165,7 +166,8 @@ Spec changes wait for David's approval of a change summary (Checkpoint B). Contr
 - **Detail:** in the press's targeted finalize path, the holder signs before `past_keys` is set, so a rotated card's `holder_signature` may not cover it, or may fail once it's added. Not reproduced yet.
 - **Fix:** check against protocol-objects.md §1.0a; either sign after `past_keys` is set or list it as excluded.
 
-### G15: Stage 2's app-certification chain isn't signature-checked: OPEN
+### G15: Stage 2's app-certification chain isn't signature-checked: FIXED 2026-12-11
+- Both ports now run the D24 checks on the app card, each ancestor and a registered root during the Stage 2 walk. A failure reports `INVALID_CARD_SIGNATURE` and `APP_CARD_CHAIN_NOT_TRUSTED` (so login maps it to `LOGIN_SERVICE_NOT_CERTIFIED`). The TS notary contributor adapter opts out, as with Stage 3 (G12).
 - **Detail:** D24's checks run in Stage 3. The app card and login-service chains that Stage 2 walks only check sub-card and app signatures, not the card documents of the certification chain.
 - **Fix:** run `checkCardSignatures` on each card Stage 2 resolves.
 
