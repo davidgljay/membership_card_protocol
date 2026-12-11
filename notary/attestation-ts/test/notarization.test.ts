@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { sha256 } from "@noble/hashes/sha256";
+import { sha256 } from "@noble/hashes/sha2.js";
 import { ml_dsa44 } from "@noble/post-quantum/ml-dsa.js";
 import { b64uDecode, b64uEncode, canonicalNotary, cardPointer, cidOfBytes, H, inputCommitment, publicOutputValid, verifyNotarization, withoutFields } from "@membership-card-protocol/verifier/notary";
 import type { NotarizationReads, NotarizationConfig, NotarySection, AcceptedRuntime } from "@membership-card-protocol/verifier/notary";

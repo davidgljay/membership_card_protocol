@@ -5,8 +5,8 @@
  * every object it gets (notary_host.md §2).
  */
 import { createDecipheriv } from "node:crypto";
-import { hkdf } from "@noble/hashes/hkdf";
-import { sha3_256 } from "@noble/hashes/sha3";
+import { hkdf } from "@noble/hashes/hkdf.js";
+import { sha3_256 } from "@noble/hashes/sha3.js";
 import { b64uDecode, canonicalNotary } from "@membership-card-protocol/wallet-sdk/notary-types";
 import type { NotarySection } from "@membership-card-protocol/verifier/notary";
 import { policyReader } from "../chain/policies.js";

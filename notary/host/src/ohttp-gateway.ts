@@ -5,7 +5,7 @@
  * key, which the host cannot open. Copied from press/src/ohttp-gateway.ts (code-plan principle 4).
  */
 import { AeadId, CipherSuite, KdfId, KemId } from "hpke-js";
-import { x25519 } from "@noble/curves/ed25519";
+import { x25519 } from "@noble/curves/ed25519.js";
 import { gcm } from "@noble/ciphers/aes.js";
 
 const SUITE = new CipherSuite({ kem: KemId.DhkemX25519HkdfSha256, kdf: KdfId.HkdfSha256, aead: AeadId.Aes256Gcm });

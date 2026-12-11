@@ -14,7 +14,7 @@
  * allow keyCertSign if keyUsage is present; the leaf is not a CA; unknown critical extensions are rejected;
  * ECDSA P-384 with SHA-384 only. No WebCrypto is used (the wallet runs on React Native).
  */
-import { p384 } from "@noble/curves/p384";
+import { p384 } from "@noble/curves/nist.js";
 import { AsnConvert } from "@peculiar/asn1-schema";
 import { BasicConstraints, Certificate, KeyUsage, KeyUsageFlags } from "@peculiar/asn1-x509";
 import type { AttestationVerifier, EnvelopeFailureCode } from "@membership-card-protocol/verifier/notary";

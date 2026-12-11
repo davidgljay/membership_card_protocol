@@ -1,8 +1,8 @@
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
-import { hmac } from "@noble/hashes/hmac";
-import { hkdf } from "@noble/hashes/hkdf";
-import { sha256 } from "@noble/hashes/sha256";
+import { hmac } from "@noble/hashes/hmac.js";
+import { hkdf } from "@noble/hashes/hkdf.js";
+import { sha256 } from "@noble/hashes/sha2.js";
 import { b64uDecode, b64uEncode } from "@membership-card-protocol/verifier/notary";
 
 const v = JSON.parse(readFileSync(new URL("../../vectors/dup_tag/cases.json", import.meta.url), "utf8"));

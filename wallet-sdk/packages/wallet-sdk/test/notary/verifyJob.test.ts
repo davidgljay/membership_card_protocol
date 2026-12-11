@@ -3,7 +3,7 @@ import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { sha256 } from "@noble/hashes/sha256";
+import { sha256 } from "@noble/hashes/sha2.js";
 import { ml_dsa44 } from "@noble/post-quantum/ml-dsa.js";
 import { simulator, awsNitroEnclaves, awsNitroRootG1Der } from "@membership-card-protocol/notary-attestation";
 import { b64uDecode, b64uEncode, canonicalNotary, cardPointer, cidOfBytes, withoutFields } from "@membership-card-protocol/verifier/notary";

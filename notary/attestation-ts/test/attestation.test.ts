@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { sha256 } from "@noble/hashes/sha256";
+import { sha256 } from "@noble/hashes/sha2.js";
 import { verifyAttestation, b64uDecode, b64uEncode } from "@membership-card-protocol/verifier/notary";
 import type { AcceptedRuntime } from "@membership-card-protocol/verifier/notary";
 import { awsNitroEnclaves, simulator, awsNitroRootG1Der } from "../src/index.ts";
