@@ -1,6 +1,6 @@
 # Design Brief 01 — User Profiles and Stories
 
-**Status:** Draft, still needs interviews to confirm
+**Status:** Reviewed by David 2026-11-25 (see Changelog at the end). Remaining *(assumption)* tags are accepted as working assumptions until real-user tests.
 **Date:** 2026-10-23
 **Source:** `raw_notes/User Profiles and Stories.md`, expanded against `specs/card_protocol_spec.md` (v0.4), the process specs, `specs/messaging_protocol.md`, `specs/subcards.md`, `specs/key_rotation.md`, and the mutual-aid PRD (`specs/mutual_aid_mvp.md`)
 **Next briefs:** 02 Journeys & priority flows · 03 Vocabulary & information architecture · 04 Visual direction
@@ -23,6 +23,8 @@
 | P4 | Mutual Aid Participant | Primary | Holder, messenger, authenticator; security-conscious |
 | P5 | Steward / Co-organizer | Secondary *(new)* | Delegated issuer, limited revoker |
 | P6 | Resource Owner / Integrator | Secondary *(new)* | Owns a website, room, or service that accepts cards |
+| P7 | Professional Network Organizer | Primary *(added 2026-11-28)* | Policy administrator, credential-checking issuer, revoker, room creator |
+| P8 | Physician Member | Primary *(added 2026-11-28)* | Holder of a professional credential card, authenticator, discussion participant |
 
 **Out of scope for the frontend for now:** press operators, the Root Policy / DNS / Press Registry governance bodies, and app certifiers. These are infrastructure roles. They will still need admin tooling later, but they aren't the audience for the community-facing frontend.
 
@@ -53,12 +55,12 @@
 - A *policy card* is issued to him by an *authorizer* and operated by an *approved press* (§1). For a new trust anchor it also needs a Root Policy Governance Body bootstrap (`policy_creation.md` Phase 0). Marco will not do any of this himself, so a hosted service has to play those roles behind the scenes. See tension T1.
 
 **Design implications**
-- Every protocol concept needs a plain-language name, for example: policy → "card type", open offer → "invite link", press → invisible, revocation → "remove from club".
+- Every protocol concept needs a plain-language name, for example: policy → "card type", open offer → "invite link", press → invisible, revocation → "Revoke card" (approved vocabulary is in Brief 03 §Vocabulary).
 - Start from templates, not blank forms. A "Club membership" template with sensible defaults gets him to a live invite link fastest.
 - Actions that can't be undone (revocation, an invite link with no limits) need a confirmation that spells out the consequences in plain terms.
 - The most important output is a link shared into WhatsApp, so the share sheet and link preview text matter a lot.
 
-**Success looks like:** about 30 minutes from start to a live invite link posted in WhatsApp, with the first claims coming in (the target in the mutual-aid PRD).
+**Success looks like:** about 10 minutes from start to a live invite link posted in WhatsApp, with the first claims coming in (the target in the mutual-aid PRD).
 
 ---
 
@@ -73,6 +75,7 @@
 **Attention model**
 - She is only guaranteed one session. Whatever value the card has must show up on the post-claim screen.
 - After that, she comes back only because of notifications, so the notification-permission moment and the first message carry real weight.
+- She may also come back to access club resources, if they are compelling. Realistically, a link posted to the WhatsApp group that uses the membership card for login is the most likely way she'll re-engage with the ecosystem.
 
 **Goals**
 - Get the perk or access quickly.
@@ -92,7 +95,7 @@
 - Ask for notification permission only after she has seen that value.
 - Recovery defaults to a synced passkey, with a light one-line explanation.
 
-**Success looks like:** the card is claimed in under 5 minutes (PRD target), and she sees at least one concrete thing she can do with it.
+**Success looks like:** the card is claimed in under 2 minutes, and she sees at least one concrete thing she can do with it.
 
 ---
 
@@ -117,6 +120,7 @@
 - Metadata exposure: what the wallet service, relay, press, Matrix operator, and chain can each see.
 - Who can see the member list.
 - Losing keys.
+- Having keys captured by police.
 - The reputational weight of a "loud" (9xx) revocation, which can follow a person into other communities.
 
 **Roles in the protocol**
@@ -130,7 +134,7 @@
 
 **Design implications**
 - A "who can see this" explainer at each sensitive action, a kind of privacy ledger. The specs already document most of what each party can see (wallet service, relay, Matrix operator, chain), so the content exists.
-- Steer toward targeted offers. The spec itself says an open link is only as secure as the channel it travels through (§2, open offer flow step 3). The UI should say this plainly.
+- An open link is only as secure as the channel it travels through (§2, open offer flow step 3). Every new person's first card still comes by link (T9), so the UI should coach granters: single-use links, sent privately. Targeted offers apply once someone already holds a card.
 - Advanced controls should be reachable but not on by default: auditors, `revocation_permissions`, notification suppression, backdated effective dates, M-of-N approval.
 - A delegation tree showing who can issue what, and who issued whom.
 - Encourage YubiKey backup, and set up recovery notification channels clearly.
@@ -144,7 +148,7 @@
 **Snapshot.** A participant in the network. Cares about security and wants something that just works. Distrusts mainstream tech products but finds them familiar and is uncomfortable switching.
 
 **Context**
-- Possibly an older or shared phone, limited data, and inconsistent connectivity *(assumption)*.
+- Older phone, limited data, and inconsistent connectivity *(assumption)*.
 - Keeps using WhatsApp and Gmail despite misgivings.
 
 **Goals**
@@ -188,6 +192,60 @@
 - Either no-code integration surfaces (an embeddable "Sign in with your card" button, a Squarespace-friendly snippet, a "create a gated room" wizard), or the integrator persona stays developer-only.
 - This is a scope decision. See tension T5.
 
+### P7 — Professional Network Organizer ("Dr. Okafor") *(added 2026-11-28)*
+
+**Snapshot.** Organizes a network of physicians who want resources and discussions that only physicians can reach. Membership means "this person is a practicing physician", so the card stands for a professional credential, not just belonging.
+
+**Context**
+- The network might be a specialty society, a regional group, or an informal peer community *(assumption)*.
+- Today, verifying that someone is a physician is manual: checking a license lookup or a hospital email, or vouching *(assumption)*.
+- Discussions may involve clinical cases, workplace issues, or burnout, so who can read them matters a lot *(assumption)*.
+- Has little time; admin is squeezed between clinical work *(assumption)*.
+
+**Goals**
+- Admit only verified physicians, with a check done once rather than over and over by every resource.
+- Gate physician-only resources: discussion rooms, a resource library, partner sites that offer physician-only content or pricing.
+- Optionally carry details on the card (specialty, region, career stage) so some rooms can be limited further *(assumption)*.
+- Remove access when someone is no longer eligible, such as a lapsed license, without implying wrongdoing.
+
+**Frustrations and fears**
+- Non-physicians getting in, which would make members stop speaking freely.
+- A screenshot or leak from a discussion damaging a member's career.
+- Becoming the bottleneck for every verification.
+
+**Design implications**
+- A physician's first card comes by link (T9), so after a credential check the organizer sends a single-use link (`max_acceptances: 1`) privately, never posts one.
+- The card's fields (`field_definitions`) carry the professional details, and room predicates can match on them (F6).
+- Expiry (`valid_until`) can follow the license renewal cycle, with a reminder before it lapses.
+- Removal for lapsed eligibility should default to quiet (8xx), worded as "no longer eligible", never as misconduct.
+- Consider stewards (P5) as verifiers, such as one trusted physician per hospital or region.
+
+**Success looks like:** a verified physician gets their card in one sitting, and members trust that everyone in the room is a physician.
+
+### P8 — Physician Member ("Dr. Reyes") *(added 2026-11-28)*
+
+**Snapshot.** A practicing physician who wants to reach physician-only discussions and resources without making yet another account. Short on time and wary of anything that might expose professional or patient information.
+
+**Context**
+- Uses hospital systems all day and is used to single sign-on and identity checks *(assumption)*.
+- Phone-first between shifts *(assumption)*.
+
+**Goals**
+- Prove "I'm a physician" once and have it work everywhere the network points to.
+- Speak candidly in discussions, knowing only verified peers are there.
+- Keep work identity and personal life separate.
+
+**Fears**
+- Having personal details or license information shown to more people than necessary.
+- Discussions being leaked or read by employers, insurers, or the public.
+- Losing access in the middle of a busy week because of a technical problem.
+
+**Design implications**
+- Show plainly what the card reveals to each site: "physician, verified by [network]" rather than license numbers.
+- The verified mark on messages and on room members is the core value.
+- Expiry and renewal need early, clear warnings.
+- One card across many sites can be correlated (T12); this persona is likely to care.
+
 ---
 
 ## 2. User stories
@@ -208,7 +266,7 @@
 - Verification runs before the offer is shown. An offer that fails verification is rejected and never displayed (§4), so design a clear rejection screen ("We couldn't verify who sent this").
 - Answer the questions she will have:
   - Will they get my phone number? No. Messages reach the card, not a phone number.
-  - Is this crypto? The answer depends on whether tokens ever show up in the UI (see `specs/Send Tokens.md`). Decide this before writing the copy.
+  - Is this crypto? No. Tokens won't appear in the app (decided 2026-11-25).
 
 **A3 [R]** As a first-time recipient, I want setting up my wallet and accepting my first card to feel like one step, so that getting a card isn't a separate project.
 - Covered by `open_offer_acceptance_new_wallet.md`.
@@ -223,7 +281,7 @@
 
 **A6 [N]** As a recipient, I want to decline an offer, so that I'm not left with a pending item.
 - `card_offer_declined` exists in the messaging protocol as an audit record of the refusal.
-- §4 still lists "should a decline notify?" as an open design question. Tell the user whether the offerer will find out.
+- A decline does not notify the offerer (decided 2026-11-28); tell the user so.
 
 **A7 [N]** As a recipient whose link has expired or filled up, I want a clear reason and a next step, so that I'm not stuck staring at a spinner.
 - E-12 (expired) and E-13 (at capacity) are the relevant errors.
@@ -281,7 +339,7 @@
 - The "Card Auth" raw note also suggests a sticky "always use this card here" preference.
 
 **C5 [N]** As a member who doesn't hold a qualifying card, I want a clear explanation and, if possible, a way to get one.
-- §8 open design question: hide such requests, or show them with an explanation.
+- Decided 2026-11-28: don't show the request; say "You don't have the card required."
 
 **C6 [N]** As a member, I want to sign a statement with my card, alone or alongside others, so that it carries the weight of my membership.
 - §6 covers signing and parallel co-signing, for example a community letter that many members sign.
@@ -451,6 +509,55 @@
 **G10 [N]** As a holder, I want to choose which organizations I trust as roots, so that "verified" means something to me.
 - The spec calls trusted-root configuration UX "a dependency" that design work should start on early (Timeline section; §7 open questions).
 
+### H. Navigating to recommended services
+
+*Added in David's review, 2026-11-25. Immediately after getting a card, one or more recommended services that use that card should be visible, so cardholders can try them right away.*
+
+**H1 [N]** As a new cardholder, I want to see the services my card's issuer recommends right after I claim the card, so that I can try one right away.
+- Source: the policy's `preferred_services` list (`card_protocol_spec.md §1`, `protocol-objects.md §2`), usually 1–5 services.
+- The wallet shows a service only if the service's signed `/.well-known/membership-login` confirms it accepts the card (`protocol-objects.md §18`).
+- This is the "what your card unlocks" screen from P2. Each service is one tap into card login.
+- Design an empty state for a card type with no services listed.
+
+**H2 [N]** As a cardholder, I want to open any of my card's recommended services later, in one tap from the card, so that the card stays useful after the first day.
+- Wallet-initiated login, using the start URL in the service's metadata.
+
+**H3 [N]** As a cardholder who arrives at a service from a link someone posted in WhatsApp, I want logging in with my card to be quick and to bring me back to the page I opened, so that coming back feels effortless.
+- §8 and the login router (`process_specs/card_login.md`). This is the main re-engagement path for P2.
+
+**H4 [N] *(later)*** As a cardholder, I want to suggest a new resource for my community, so that the card can unlock things members build.
+- Asks for a URL to send to the card's issuer, and points to tools for vibe-coding a site that accepts card logins.
+
+### I. Managing recommended services
+
+*Added in David's review, 2026-11-25. For now, recommended services are managed by whoever manages the card policy.*
+
+**I1 [N]** As the person who manages a card type, I want to add, reorder, or remove the services recommended to its holders, so that the card points to what the community actually uses.
+- `preferred_services` is updated through a normal policy update (code 302) and read from the live policy head, so changes reach existing holders.
+- Show whether each service passes its `.well-known` check, so the manager knows whether holders will see it.
+
+**I2 [N]** As the manager of a parent card type, I want to know which child card types inherit my recommended services and which have their own list, so that services don't disappear unexpectedly.
+- Inheritance with replacement: a child policy with no list inherits the nearest ancestor's; a list that is present, including an empty one, replaces it.
+
+**I3 [N] *(later)*** As the manager of a card type, I want to review resources suggested by holders (H4), so that good ideas from members can become recommended services.
+
+### J. Professional credentials *(added 2026-11-28)*
+
+**J1 [N]** As a professional network organizer, I want to issue a card only after checking that someone is a licensed physician, so that the card means "verified physician".
+- A single-use link sent privately after an off-protocol credential check (a first card can't be a targeted offer, T9); targeted offers (§2, §4) for later cards. The protocol records who issued the card, not how they checked; decide whether the card carries a note of the verification method *(assumption)*.
+
+**J2 [N]** As a physician, I want to log in to a physician-only site or discussion with my card and see exactly what it reveals about me, so that I share no more than "verified physician".
+- §8 card login; what is revealed depends on the fields the request asks for.
+
+**J3 [N]** As a professional network organizer, I want to limit a room to physicians with a certain specialty or region, so that focused discussions stay focused.
+- Room predicates can match on fields (F6, `POST /matrix/rooms`).
+
+**J4 [N]** As a physician, I want to be warned before my card expires and to renew it easily, so that I don't lose access in a busy week.
+- `valid_until` tied to the license cycle; renewal as a field update or successor card.
+
+**J5 [N]** As a professional network organizer, I want to remove access quietly when someone is no longer eligible, so that a lapsed license isn't treated like misconduct.
+- 8xx quiet revocation with a "no longer eligible" reason; 9xx reserved for real harm (T10).
+
 ---
 
 ## 3. Spec coverage matrix
@@ -461,7 +568,7 @@
 | Policy creation constraints for sub-orgs | §1 `policy_creation` | No | F4 |
 | Approve or register presses | §1, §2 | No | Hidden behind the hosted service (T1) |
 | Auditors and issuance records | §2, `log_auditing.md` | No | F5 |
-| Targeted issuance | §2, §4, `card_offering_and_acceptance.md` | Yes (via message, #13) | A5, E2 |
+| Targeted issuance | §2, §4, `card_offering_and_acceptance.md` | Yes (via message, #13) | A5, E2, J1 |
 | Open offer creation | §2, `open_offer_creation.md` | Yes (#1) | E1, E4 |
 | Open offer acceptance (new wallet) | §4, `open_offer_acceptance_new_wallet.md` | Yes (#2, #12, #14) | A1–A3, A7, A8 |
 | Open offer acceptance (existing wallet) | `open_offer_acceptance_existing_wallet.md` | Implicit | A4 |
@@ -482,14 +589,15 @@
 | Edit, retract, forward, reply, react | §6, messaging protocol | No | D4 |
 | Verifying messages / trust indicator | §7 | Implicit | D2, D7 |
 | Trusted-root configuration | §7 open question, Timeline | No | G10 |
-| Card login (auth) | §8 | Yes (#9) | C1, C3–C5 |
+| Card login (auth) | §8 | Yes (#9) | C1, C3–C5, H3 |
+| Recommended services (`preferred_services`) | §1, `protocol-objects.md §2, §18`, `process_specs/card_login.md` | No (added in review) | H1–H4, I1–I3 |
 | Wallet chooser | §8 P1 | No | C4 |
 | Announcements | `messaging_protocol.md` #18 | Yes (#4), as messaging | D1, E3a |
 | Issuer and policy-holder card lists | `protocol-objects.md §11`, §2 Issuance Records | Partly (#10) | E3, E3a |
 | Introductions | `messaging_protocol.md` #17 | No | D3 |
 | Flagging / reporting | `messaging_protocol.md` #21 | No | D5 |
 | Read receipts, delete | `messaging_protocol.md` #19, #20 | No | D6 |
-| Card-gated Matrix rooms (create, join) | `matrix_room.md`, membership specs | Partly (#8, "access a resource") | C2, F6 |
+| Card-gated Matrix rooms (create, join) | `matrix_room.md`, membership specs | Partly (#8, "access a resource") | C2, F6, J3 |
 | Room discovery by card | `room_discovery.md` | Partly (#3) | B2 |
 | Notification delivery (push, SSE, WS) | `notification_relay.md` | Implicit (#6) | D2, B4 |
 | API / MCP card messaging | `messaging_protocol.md` #11–12 | No | Not covered here; agent and developer persona, later |
@@ -499,40 +607,55 @@
 
 ## 4. Tensions and gaps to resolve before UX work
 
+*All resolved by David on 2026-11-28 (T6 on 2026-10-23); resolutions follow each item.*
+
 **T1 — Who plays authorizer, press, and root for a salsa club?** The protocol assumes an authorizer issues the policy card, a press validates and registers it, and, for new trust anchors, a governance bootstrap. Marco can't do any of this. Decide whether there is a hosted "community starter" service that acts as authorizer and press, and how that relationship appears in the UI, especially as the "verified by …" line on every card.
+- **Resolved (David, 2026-11-28):** Marco uses the membership card protocol's default press at first; it needs no special trust as long as it's certified. He gets his card through a personal relationship with the protocol team, who set him up; later he could generate one automatically with a DNS TXT record. His card creates a policy, which then issues his members' cards. For now, policy creation is handled by his contact on the protocol team and is out of scope for the wallet.
 
 **T2 — A policy builder is a spec non-goal (P2), but it's core to the leader stories.** The frontend needs at least a guided, template-based builder that outputs policy JSON. Either reclassify it as P1, or scope v1 to templates with a few parameters.
+- **Resolved (David, 2026-11-28):** No policy builder in v1. The app offers hands-on help to people who want to set up a policy; policy editing UX is later. In the first test, everyone using the protocol is personally onboarded by David, who creates policies manually.
+- **Recommended direction (David, 2026-11-28, UC49, P1):** a "+" in a card's Invite others section lets a holder whose card allows it fill out a default card-type template, within the policy's creation limits. Manual setup by the protocol team covers the gap until it exists.
 
 **T3 — The wallet surface.** The PRD favors the browser. Sub-cards want secure-enclave storage. Card login uses a CHAPI popup with QR / deep link as fallback. Decide what v1 is: web app, PWA, or native, and whether the answer differs for leaders and members.
+- **Resolved (David, 2026-11-28):** v1 is the web app, with a plan to port to React Native soon, as long as the security is adequate.
 
 **T4 — Language.** Spec terms (card, policy, press, sub-card, offer, revocation) need a user-facing vocabulary, which is the subject of Brief 03. "Card" itself works well for users.
+- **Resolved (David, 2026-11-28):** "Card" works. Policy is "card type" (cleaner than "card template"). Sub-cards stay invisible for now; they matter only when registering with third-party apps, and even then can stay mostly invisible or be called "app cards". Revocation can be called revocation. An offer is an offer; open versus targeted offers are not separate terms, just "share a card by link" (less secure) or "offer to an existing cardholder" (more secure). Final approval in D7.
 
 **T5 — Resource discovery.** Only Matrix rooms and the post-claim redirect are discoverable from a card. Anything else, such as a Squarespace page, a server, or a partner site, has no registry. The "what does my card unlock" story (B2), the most important hook for members, depends on this.
+- **Resolved (David, 2026-11-28):** An editable list on the policy card of what people holding the card see: links with associated images, with images stored on IPFS so they can't be swapped. Update the card policy spec to account for this; it shouldn't need a code change. *(Claude, 2026-11-28: `preferred_services` already covers most of this; see `design_briefs/spec_gaps.md` SG-1 for the remaining gap.)*
 
 **T6 — The issuer's view of their members. *Decided 2026-10-23; spec updated.*** Anyone who grants a card, and the holder of the policy it was granted under, builds up a list of the cards created. Both can message those cards one at a time or all together.
 - **Mechanism.** The press now sends the `PressIssuanceRecord`, which carries the new card's public key, to three groups: the policy's auditors, the issuing card, and the policy card's holder (`protocol-objects.md §11`, `card_protocol_spec.md §2 Issuance Records`).
 - **Who sees what.** The issuer's list covers only the cards it granted. The policy holder's list covers every card issued under the policy, including cards stewards issued. For open offers, the record also says which invite link was used.
 - **Visibility.** A list is visible only to the parties that receive these issuance records, the same way the auditor record works. It is never posted to IPFS or on-chain.
 - **Revoked cards** stay in the list and are shown greyed out.
-- **Still open:** does a list carry over when a policy card changes hands, for example through key rotation or a successor card?
+- **Resolved (David, 2026-11-28):** yes, the list carries over. Ideally policy cards shouldn't "change hands" through key rotation at all; a policy card should have a list of people authorized to update it, and that list is what gets updated. *(Spec change; see `spec_gaps.md` SG-3.)*
 
 **T7 — Member-to-member messaging.** You need a card's public key to address it. There is no member directory, which is defensible for privacy. Choose a discovery model: introductions, QR exchange in person, opt-in directories, or rooms only.
+- **Resolved (David, 2026-11-28):** Nothing by default. An opt-in member directory linked to a card could come later but is out of scope. For now, support QR exchange, sending a link through another channel, and sharing a known contact with an existing contact. Card-to-card messaging is expected to be lightly used at first, so it's lower priority but still good to have.
 
 **T8 — Killing a leaked invite link.** There is no mechanism to cancel an open offer before it expires; only `max_acceptances` and `expires_at` exist. Leaders will expect a "disable link" button.
+- **Resolved (David, 2026-11-28):** If open offers are registered somewhere that can be revoked, revoke that. If not, add an update to the policy card such as "offer revoked: [hash of open offer]" that presses check before accepting a claim. *(Claude, 2026-11-28: open offers are not pre-registered on chain; see `spec_gaps.md` SG-2.)*
 
 **T9 — Open links versus security posture.** Open offers make P1 and P2 easy but undercut P3's threat model. Consider per-policy defaults (mutual aid: targeted only) and the P2 offer-provenance metadata.
+- **Resolved (David, 2026-11-28):** Every new user's first card has to come through an open offer (a targeted offer needs an existing card), so this is about training card granters well, not a policy-level setting.
 
 **T10 — Revocation ethics.** A 9xx revocation follows a person across communities, and a backdated effective date invalidates their past signatures. A non-technical leader choosing "loud" in a heated moment is a real harm vector. Consider a default of quiet, a cooling-off period or second approver for 9xx, and plain explanations of what each choice does.
+- **Resolved (David, 2026-11-28):** The explanation of each choice is the key. Removal is a short dialogue: "Is this member leaving in good standing?" If yes, optionally say why (8xx). If not: "Does this member pose an immediate risk to other communities, who should be notified?" If yes (9xx): "Please provide clear context. This will be transmitted everywhere this individual has used your community's card." If no: "Please provide context. This will be visible to anyone who notices this card has been revoked and clicks to understand why."
 
 **T11 — Total loss.** If someone loses both their passkey and their YubiKey, v1 has no recovery (§3 open question). The UX must at least say so honestly during setup.
+- **Resolved (David, 2026-11-28):** Not a concern for now. Later (P2): prompt holders to add another backup method, such as a paper passkey.
+- **Updated (David, 2026-11-28):** prompting holders to add another backup method, such as a paper passkey, is now P0 for v1 (UC67).
 
 **T12 — Linkability across services.** The same card used to log in to many services is correlatable. The Card Auth notes suggest getting separate cards per service. Decide whether the UI ever exposes this.
+- **Resolved (David, 2026-11-28):** May be handled later with notaries. No UI language about it for now.
 
 **Spec open questions that are design calls:**
-- whether a decline notifies the offerer (§4);
-- whether to hide or show auth requests the user can't satisfy (§8);
-- how the trust indicator shows a known versus an unknown root (§7);
-- read-receipt privacy for sensitive notices (MSG-OQ-16).
+- whether a decline notifies the offerer (§4); **Resolved:** no.
+- whether to hide or show auth requests the user can't satisfy (§8); **Resolved:** don't show the request, just "You don't have the card required." May change later.
+- how the trust indicator shows a known versus an unknown root (§7); **Resolved:** reject unknown roots for now and stick to known ones.
+- read-receipt privacy for sensitive notices (MSG-OQ-16). **Resolved:** read receipts on for now; may change or become a toggle later.
 
 ---
 
@@ -565,3 +688,15 @@
 
 **Everyone**
 - Do you think of your cards as "in a wallet", "in an inbox", or "under each community"? This answers the B1 question.
+    - *David, 2026-11-25:* For now, cards live "in a wallet." This creates possible confusion with crypto, but it seems to be the intuitive place where a set of cards would live.
+
+---
+
+## Changelog
+
+| Date | Change |
+|---|---|
+| 2026-11-25 | David's review (task D1). P1 success target cut from 30 to 10 minutes. P2 success target cut from 5 to 2 minutes, and her attention model now names card login from a WhatsApp link as the likely way she comes back. P3 concerns add police capturing keys. P4 context drops "shared phone". New story sections H (navigating to recommended services) and I (managing recommended services), drafted by Claude from David's notes, plus a matching coverage-matrix row. Interview question on B1 answered: cards live "in a wallet" for now. All other content, including unmarked *(assumption)* tags, accepted as is. |
+| 2026-11-28 | David added a professional network demographic: physicians who want physician-only resources and discussions. New personas P7 (organizer) and P8 (physician member), story section J (professional credentials), and matching coverage-matrix entries. Drafted by Claude; assumptions marked for review. |
+| 2026-11-28 | David resolved T1–T12 (T6's open question included) and the four spec design calls; resolutions recorded under each item in §4. Claude aligned P3, P7, J1 with T9 (first cards always come by link), and updated A2, A6, C5 to match decisions. Three items need spec changes and are logged in `spec_gaps.md`. |
+| 2026-11-28 | During prioritization (D5): T2 gains a recommended direction, an in-app card-type template within policy limits (UC49, P1); T11's extra-backup prompt moves to P0 (UC67). |

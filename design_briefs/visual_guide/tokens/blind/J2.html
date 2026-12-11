@@ -1,0 +1,33 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Overpass:wght@400;700&family=Overpass+Mono:wght@400&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../tokens.css">
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:var(--c-bg);color:var(--c-ink);font-family:var(--font-body);font-size:var(--type-body-size);line-height:var(--type-body-line)}
+.screen{width:360px;max-width:100%;margin:0 auto;min-height:100vh;padding:var(--space-5);display:flex;flex-direction:column;gap:var(--space-6)}
+.top{display:flex;justify-content:flex-end}
+.toggle{min-height:var(--target);padding:0 var(--space-5);background:transparent;color:var(--c-ink);border:var(--hairline);border-radius:var(--radius-control);font:var(--weight-bold) var(--type-small-size)/1 var(--font-body);cursor:pointer}
+h1{font-family:var(--font-display);font-weight:var(--weight-display);font-size:var(--type-h1-size);line-height:var(--type-h1-line);margin:0;letter-spacing:0}
+h2{font-family:var(--font-display);font-weight:var(--weight-bold);font-size:var(--type-h3-size);line-height:var(--type-h3-line);margin:0 0 var(--space-4)}
+p{margin:0}
+.meta{font-size:var(--type-meta-size);line-height:var(--type-meta-line);color:var(--c-muted)}
+.verified{display:flex;align-items:center;gap:var(--space-2);margin-top:var(--space-4);font-size:var(--type-small-size);line-height:var(--type-small-line)}
+.verified b{color:var(--c-verified);font-weight:var(--weight-bold)}
+.verified svg{width:var(--icon-sm);height:var(--icon-sm);color:var(--c-verified);flex:none}
+a{color:var(--c-link);text-decoration:underline}
+.btn{display:flex;align-items:center;justify-content:center;min-height:var(--target);width:100%;border-radius:var(--radius-control);font:var(--weight-bold) var(--type-body-size)/1 var(--font-body);border:0;cursor:pointer;text-decoration:none}
+.primary{background:var(--c-primary);color:var(--c-on-primary)}
+.secondary{background:transparent;color:var(--c-ink);border:var(--hairline)}
+.linkbtn{display:flex;align-items:center;justify-content:center;min-height:var(--target)}
+:focus-visible{outline:3px solid var(--c-focus);outline-offset:2px}
+ul{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:var(--space-4)}
+.panel{background:var(--c-surface);border:var(--hairline);border-radius:var(--radius-panel);padding:var(--space-5)}
+</style></head><body>
+<main class="screen"><div class="top"><button class="toggle" type="button" id="t">Light / dark</button></div>
+<script>document.getElementById("t").onclick=function(){var r=document.documentElement,d=r.getAttribute("data-mode")==="dark"||(!r.getAttribute("data-mode")&&matchMedia("(prefers-color-scheme: dark)").matches);r.setAttribute("data-mode",d?"light":"dark")}</script>
+<h1>We couldn't verify this invite</h1>
+<section class="panel" style="color:var(--c-revoked)" role="status"><p>We couldn't check who sent this invite, so we haven't shown it. This can happen if the link was changed or copied wrong.</p></section>
+<p>Ask the person who invited you for a new link.</p>
+<div style="margin-top:auto"><a class="btn secondary" href="#" style="text-decoration:none">Go to My Cards</a></div>
+</main></body></html>
