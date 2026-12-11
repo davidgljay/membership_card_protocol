@@ -21,14 +21,14 @@
     "@noble/ciphers": "^1.0.0",
     "@noble/curves": "^1.9.0",
     "@noble/hashes": "^1.7.2",
-    "@noble/post-quantum": "^0.5.4",
+    "@noble/post-quantum": "^0.7.1",
     "hpke-js": "^1.8.0",
     "unstorage": "1.17.6",
-    "viem": "^2.30.0"
+    "viem": "^2.58.10"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
-    "nitropack": "^2.11.0",
+    "nitropack": "^2.14.0",
     "typescript": "^5.8.3",
     "vitest": "^3.2.4"
   },
