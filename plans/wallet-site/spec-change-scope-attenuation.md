@@ -21,7 +21,7 @@ No spec defines a card's or a sub-card's "scope", so there is nothing to compare
 
 3. **The check.** The primary card's scope is its policy's `subcard_capabilities`, read from the policy snapshot at the primary card's `policy_id`. That snapshot is immutable and is the one that governed the card when the sub-card was registered. Every entry in the sub-card's `capabilities` must be in it. On failure, the verifier hard-rejects with the new code **`SUBCARD_SCOPE_EXCEEDED`** and records `scope_clean: false`.
 4. **Where it runs.** The step moves from Stage 3 to Stage 2, as **step 13a** (after the on-chain active check), because it's about the sub-card and Stage 2 already has both documents. Step 3e is removed from Stage 3, `card_validation.md` step 15e becomes a pointer to Stage 2, and `card_protocol_spec.md`'s step e does the same.
-5. **Early gates.** The wallet refuses to countersign a `SubCardDocument` whose `capabilities` exceed the primary card's policy (`subcards.md` Step 3, `wallet_sdk.md`). The press refuses to register one (`press.md` §5.4, new check `P-27`). The runtime verifier check stays the authority, as with the app-certification walk.
+5. **Early gates.** The wallet refuses to countersign a `SubCardDocument` whose `capabilities` exceed the primary card's policy (`subcards.md` Step 3, `wallet_sdk.md`). The press refuses to register one (`press.md` §5.4, new check `P-32`). The runtime verifier check stays the authority, as with the app-certification walk.
 6. **`registration_log_head`'s role.** It stays on chain as the audit snapshot. The check doesn't need to read it, because a card's `policy_id` can't change after issuance.
 
 ## What it costs
@@ -41,4 +41,4 @@ No spec defines a card's or a sub-card's "scope", so there is nothing to compare
 - `protocol-objects.md` §2 (the field) and §16 (verifier chain walk list: new step after (10)).
 - `card_verifier.md` §7.2 (step 13a), §7.3 (remove 3e), §9 (`SUBCARD_SCOPE_EXCEEDED`).
 - `card_validation.md` step 15e, `card_protocol_spec.md` step e.
-- `subcards.md` (Step 3 wallet check, Step 5 press check, acceptance criteria), `press.md` §5.4 (`P-27`), `wallet_sdk.md` (countersign check).
+- `subcards.md` (Step 3 wallet check, Step 5 press check, acceptance criteria), `press.md` §5.4 (`P-32`), `wallet_sdk.md` (countersign check).
