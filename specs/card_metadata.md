@@ -52,7 +52,7 @@ The protocol needs a standard, privacy-preserving way for holders to share ident
 
 - Keep cards PII-free by default; nothing in this feature adds PII to a `CardDocument`, the registry, IPFS, or any press or auditor record.
 - Let holders attach a name, photo, and other details to a card at setup and reuse them as defaults.
-- Let admins (issuers and policy holders) request specific details at setup, with a stated purpose, without being able to force disclosure.
+- Let admins (the policy's holder) request specific details at setup, with a stated purpose, without being able to force disclosure.
 - Let holders review and uncheck any field at every point of use: each message and each login.
 - Let holders limit a field to a specific audience ("share my unit number only with my building").
 - Make an attachment tamper-evident and bound to the use it was made for, so it can be stripped but not altered or replayed onto another message.
@@ -150,12 +150,9 @@ An admin can ask holders for metadata at card setup. A request names the field a
 - `recipients` says who the admin expects to receive the value: only the issuer, other members when they message each other, or both. It is shown to the holder and used to seed the profile's `share_default`; it does not override the holder's choices.
 - `audience` lets the admin suggest a scope (e.g. "only cards issued under this building's policy"). The holder can widen or narrow it.
 
-**Where requests are declared.** A request list can appear in two places:
+**Where requests are declared.** Requests live **only on the policy card**, as a new optional field `metadata_requests` (an array of request objects), applying to every card issued under the policy. Default update policy: `{ "is_holder": true }` (the policy's administrator). Individual offers (targeted `CardDocument` offers and `OpenCardOffer`s) cannot add or change requests (decided in **[OQ-5]**). The wallet reads the list from the policy snapshot at the offer's `policy_id`.
 
-- On the **policy card**, as a new optional field `metadata_requests` (an array of request objects), applying to every card issued under the policy. Default update policy: `{ "is_holder": true }` (the policy's administrator).
-- On an **individual offer** (targeted `CardDocument` offer or `OpenCardOffer`), as `metadata_requests`, adding to the policy's list for that offer. If both name the same field, the offer's entry wins.
-
-Requests contain field *names* and purposes, never values, so they are safe to publish in a policy card. Whether offer-level requests belong inside the signed offer (and therefore inside the issued card) or in the delivery wrapper is **[OQ-5]**.
+Requests contain field *names* and purposes, never values, so they are safe to publish in a policy card. Because they are public, members and auditors can see exactly what a policy asks for. Because they never appear on an offer, they never land on an issued card.
 
 **At acceptance (`card_protocol_spec.md` §4).** The offer review screen (step 6 of the invitation flow, step 2 of the open offer flow) MUST list the requested fields with their purpose and intended recipients, and let the holder fill each in or skip it. The holder MAY also add fields nobody requested. Values go into the new card's metadata profile on the device.
 
@@ -319,12 +316,12 @@ A `ForwardPackage` (`protocol-objects.md §5.1`) MUST NOT carry the `metadata` a
 - **[OQ-2] Integrity model. — Resolved 2026-12-11:** detached signed attachment (§5). Alternatives considered and rejected: unsigned sibling data (a forwarder or relay could alter it); metadata inside the payload (can't be stripped after signing, and rides along with every forward); a hash commitment in the payload with detached values (shows recipients that something was withheld).
 - **[OQ-3] Mixed-audience groups.** One attachment per envelope means a group message drops an audience-scoped field for everyone if any recipient is out of scope. Should the sender instead produce per-recipient attachments inside each recipient's encryption layer (ADR-007 already encrypts per sub-card)? That's more precise and more complex.
 - **[OQ-4] Admin-required vs optional. — Resolved 2026-12-11:** there is no "required". Every metadata request, from an admin or a login site, is optional with a stated purpose, and nothing gates issuance or login on metadata. Rejected: never gating while keeping a "required" label, and letting targeted-offer issuers hold the card back until required fields arrive.
-- **[OQ-5] Where offer-level requests live.** Inside the signed offer, a `metadata_requests` field becomes part of the issued card (an undeclared field, effectively permanent and visible to anyone with the card's key). In the delivery wrapper (`card_offer` content or the invite link), it stays off the card but isn't covered by the issuer's offer signature. Policy-level requests don't have this problem.
+- **[OQ-5] Where offer-level requests live. — Resolved 2026-12-11:** nowhere. Requests are declared only on the policy card. Rejected: requests inside the signed offer, which would become a permanent field on the issued card, and requests in the delivery wrapper, which the issuer's signature wouldn't cover. Per-offer requests can be revisited if a real need appears.
 - **[OQ-6] When to attach.** Should the protocol specify when attachments are sent (first contact, login, on change), or leave it to wallets and just define the object and the rules for stripping and forwarding?
 - **[OQ-7] Photo format and size.** Inline base64url in an E2E envelope keeps photos off IPFS, but it makes envelopes larger. Proposal: JPEG or WebP, at most 256×256, at most 48 KB before encoding. Alternative: an encrypted blob on the wallet service, with a one-time key in the attachment.
 - **[OQ-8] Backup and multi-device.** David's description has metadata stored on the phone. Should it be included, encrypted under the keyring, in wallet backup and recovery (`process_specs/wallet_backup_and_recovery.md`), so it survives a lost phone and appears on a holder's other devices? Or stay strictly on one device, so a recovered wallet starts with empty profiles?
 - **[OQ-9] Audience predicate vocabulary.** The existing leaf predicates (`issued_under_template`, `chain_includes`) can express "only my building", as in the §4 example. But `issued_under_template` matches a `policy_id` snapshot CID, so a building that amends its policy would silently drop new members out of the audience. Is `chain_includes` on the building's policy pointer the right default, or does this need a pointer-based `issued_under_policy` leaf?
-- **[OQ-10] Who counts as "admin".** This draft lets both the policy's holder (via the policy card) and the issuer of an individual offer make requests. Should requests from an issuer be limited to fields the policy already requests?
+- **[OQ-10] Who counts as "admin". — Resolved 2026-12-11 by OQ-5:** only the policy's holder, through `metadata_requests` on the policy card. Issuers of individual offers can't make requests. Requested values still go to the card's issuer when the request's `recipients` include `issuer`.
 
 ---
 
@@ -338,7 +335,7 @@ Once the open questions above are settled, these documents need matching changes
 | `card_protocol_spec.md` §4 | Offer review screen lists requested metadata; post-registration `card_metadata` delivery step |
 | `card_protocol_spec.md` §6, §7 | Optional `metadata` attachment on envelopes; verification of attachments and the `metadata` result entry |
 | `card_protocol_spec.md` §8 | `metadata_requests` on the request; `metadata` on the response; share sheet in the signing step |
-| `protocol-objects.md` §2, §5, §5.1, §6, §8, §9 | New fields and their signed-field lists; new object section for `CardMetadataAttachment` |
+| `protocol-objects.md` §2, §5, §5.1, §8, §9 | New fields and their signed-field lists; new object section for `CardMetadataAttachment` |
 | `messaging_protocol.md` | Common envelope `metadata` sibling; new `card_metadata` type; summary table |
 | `process_specs/card_offering_and_acceptance.md`, `open_offer_*` | Metadata request display and post-issuance delivery |
 | `process_specs/card_signing.md`, `card_validation.md` | Attachment signing and verification steps |
