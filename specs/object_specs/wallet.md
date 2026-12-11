@@ -5,6 +5,14 @@
 **Status:** Draft — describes the wallet service as implemented (`wallet-service/`, all six build phases complete). Production deployment remains blocked on an independent security review (`wallet-service/docs/security-review-cp3.md`); this spec describes current code behavior regardless of that gate.
 **Source of truth:** Every claim in this document traces to `wallet-service/server/` or `wallet-service/src/` as of the review underlying `plans/wallet-service/spec-phase1-*.md`, cross-checked against the process specs it implements (`plans/wallet-service/spec-discrepancies.md`). Where the build plans (`plans/wallet-service/strategic-plan.md`, `implementation-plan.md`) described an earlier design the code has since moved past, this spec describes the current behavior only.
 
+**Changelog (2026-12-07, wallet v1 D22):** `master` identifiers renamed to `primary` (for example `master_card_address` → `primary_card_address`). See `plans/wallet-site/spec-change-primary-rename.md`.
+
+**Changelog (2026-12-06, wallet v1 D20):** Paper backup: `backup_registrations.type` gains `paper` and the table gains `initiation_proof_hash`; §7.4 gains `POST /recovery/paper`; `POST /accounts/{card_hash}/recovery` refuses paper backups. **Specified ahead of the code.**
+
+**Changelog (2026-12-06, wallet v1 D19):** Passkey recovery is found and started by the synced passkey's account locator (`wallet_backup_and_recovery.md §Account Locator`). §7.4 gains `POST /recovery/passkey/challenge` and `POST /recovery/passkey`; `synced_passkey` backups can no longer be recovered through `POST /accounts/{card_hash}/recovery`. `backup_registrations` gains `account_tag` and the passkey credential; `auth_challenges` gains purpose `passkey_recovery`. **Specified ahead of the code:** these are not yet implemented in `wallet-service/`.
+
+**Changelog (2026-12-06, wallet v1 D18):** OQ-WALLET-6 closed: the press hosts open offers and claim links go through the login router. §1's open scope note replaced.
+
 **Changelog (2026-11-11, notaries):** OQ-WALLET-6 notes that notary job announcements are hosted by the notary host (`object_specs/notary_host.md`), not the wallet service. Open-offer hosting remains open.
 
 **Changelog (spec-consistency Phase 1):** Fixes #11–#13, #15, #29 — added §7.10 Matrix endpoints, `matrix_credentials` data model row, OQ-WALLET-6/7, and corrected the retired `client-sdk` reference to `app-sdk`. See `plans/spec-consistency/inconsistencies/phase-1-consolidated-fixes.md`.
@@ -16,6 +24,9 @@
 **Changelog (spec-consistency Phase 3, 2026-07-16):** Corrected Fix #52 — David confirmed migration is a primary-card-key-only operation; the code (`wallet-service/src/federation/binding.ts`) never implemented the sub-card-chain path described in old §6.5.1, and that allowance should not have been added to the spec. Folded §6.5.1 back into §6.5 (now "Peer wallet-service and cardholder signatures") describing only the direct primary-card-key check for the `cardholder` signer, and updated §7.5's cross-reference accordingly. See `plans/spec-consistency/inconsistencies/phase-3-consolidated-fixes.md` Tier 3 item (j).
 
 **Changelog (spec-consistency Phase 3, Tier 1 items 9–10):** §7.10 gains documentation for two already-implemented, previously-undocumented Matrix endpoints (`POST /matrix/token`, `PUT /matrix/transactions/{txnId}`); §5's migration count corrected from "8" to "10" (two Matrix migrations were added in Phase 1 but the count was never updated). See `plans/spec-consistency/inconsistencies/phase-3-consolidated-fixes.md`.
+
+
+**Amended 2026-12-11 (holder details, specified — not yet implemented):** §5 gains `details_blobs` and `photo_blobs`; §7.11 adds details-profile backup and photo-blob endpoints; §4 notes what they reveal. See `specs/holder_details.md`. Unlike the rest of this document, these sections describe intended behavior, not current code.
 
 ---
 
@@ -38,6 +49,7 @@
    - 7.8 [Admin](#78-admin)
    - 7.9 [Oblivious Transport (OHTTP)](#79-oblivious-transport-ohttp)
    - 7.10 [Matrix](#710-matrix)
+   - 7.11 [Holder Details](#711-holder-details)
 8. [Error Codes](#8-error-codes)
 9. [Open Questions](#9-open-questions)
 
@@ -58,7 +70,7 @@ The wallet service also runs an OHTTP gateway (`specs/process_specs/oblivious_tr
 
 **Deployment model:** built on the [Nitro](https://nitro.unjs.io) server framework, one codebase targeting `cloudflare-module` (default), `node-server`, and `aws-lambda` presets. It is a stateless HTTP API plus one scheduled sweep task family (notification retries, nonce/UUID pruning) — see `wallet-service/docs/operations.md` for the operator-facing deployment reference this spec does not duplicate.
 
-**Open scope question — open-offer hosting/claim-link serving is not implemented here.** `open_offer_creation.md` and `open_offer_acceptance_new_wallet.md` both describe the wallet service as hosting the signed open-offer document and serving a claim link (e.g. `https://<wallet-service>/claim/<offer-id>`); no such route exists in `wallet-service/server/routes/` as of this review (confirmed by search — no `offer`/`claim` route files). It is not yet determined whether this is a planned-but-unbuilt wallet-service feature or was intended to live on a different component (e.g. the press). Inbound targeted-offer delivery and the SCIP/audit-record delivery `card_offering_and_acceptance.md` steps 23–24 describe ("HTTPS to their wallet service endpoint") are not a separate gap — they are ordinary encrypted messages and are already covered by the generic `POST /messages` routing path (§7.6). See **OQ-WALLET-6**.
+**Open-offer hosting is not a wallet-service function.** The press hosts open offers and the login router routes claim links (OQ-WALLET-6, closed 2026-12-06). Inbound targeted-offer delivery and the SCIP/audit-record delivery `card_offering_and_acceptance.md` steps 23–24 describe are ordinary encrypted messages over the generic `POST /messages` routing path (§7.6).
 
 ---
 
@@ -112,7 +124,8 @@ Concretely:
 - Device-facing I/O (inbound messages, UUID registration/deregistration) is not logged at the request/response level — only outcome events, stripped of network identifiers.
 - `subcard_hash` is visible in the routing header (`message_routing.md v0.4 §What Wallet Services Observe` — a deliberate trade from removing UMBRAL re-encryption) but remains opaque and is never correlated to a device, IP, or session.
 - `test/audit-log-schema.test.ts` statically enforces the no-IP/no-raw-body/no-subcard-hash-interpolation rules against files under `server/routes/messages/` and `server/routes/cards/`. **Known gap:** as of this review, the actual `console.info` calls for message receipt and sub-card UUID registration/deregistration live in `src/routes/messages-create.ts`, `src/routes/subcard-uuid-registration.ts`, and `src/routes/subcard-deregistration.ts` — outside the test's scanned directories. Manual review of all three confirms they log only `card_hash` and aggregate counts, never `subcard_hash`, IP, or session data — so the invariant currently holds, but the automated enforcement no longer covers where the logging code actually lives. Recommend extending the test's scan roots to include `src/routes/`.
-- Federation and admin surfaces (`/federation/keyrings*`, `/admin/*`) are excluded from the device-correlation invariant by construction — they carry peer-wallet-service or operator identity, not device identity, and admin responses are keyed by `card_hash`/`subcard_hash` only, never joined against anything device-identifying.
+- **Holder details (specified, not yet implemented — §7.11).** The service stores the holder's details profiles only as ciphertext under the keyring's `decryption_key`, and photo blobs only as ciphertext whose keys it never receives. Photo blob IDs are random and MUST NOT encode or be derivable from any `card_hash`, so a photo URL seen by a recipient can't be linked to the holder's other cards. Photo fetches are not logged against a requester. They still reveal to the service roughly when a photo is viewed, which is why clients fetch through OHTTP (§7.9) where available.
+- Federation and admin surfaces (`/federation/keyrings*`, `/federation/details*`, `/admin/*`) are excluded from the device-correlation invariant by construction — they carry peer-wallet-service or operator identity, not device identity, and admin responses are keyed by `card_hash`/`subcard_hash` only, never joined against anything device-identifying.
 
 ---
 
@@ -126,7 +139,7 @@ PostgreSQL, schema managed via `node-pg-migrate` (`server/db/migrations/`, 10 mi
 |---|---|---|
 | `id` | uuid PK | |
 | `card_hash` | text, unique, not null | `keccak256(card_pubkey)` |
-| `master_pubkey` | text, not null | ML-DSA-44 pubkey, base64url |
+| `primary_pubkey` | text, not null | ML-DSA-44 pubkey, base64url |
 | `keyring_id` | text, not null | Lookup key into `keyring_blobs` (no hard FK) |
 | `service_secret_enc` | text, not null | AES-256-GCM ciphertext |
 | `service_secret_dek_enc` | text, not null | Envelope-encrypted DEK (§6.4) |
@@ -139,9 +152,17 @@ PostgreSQL, schema managed via `node-pg-migrate` (`server/db/migrations/`, 10 mi
 
 `keyring_id` (PK, text = `keccak256(encrypted_blob)`), `card_hash` (indexed), `encrypted_blob` (opaque ciphertext), `received_at`. A row may belong to a holder served by this instance or any peer in the federation — full replication, no distinction made on read. Insert is `ON CONFLICT (keyring_id) DO NOTHING` (idempotent); delete of an absent `keyring_id` is a no-op (idempotent).
 
+### `details_blobs` (specified, not yet implemented)
+
+`details_blob_id` (PK, text = `keccak256(encrypted_blob)`), `card_hash` (indexed, the account's primary card), `encrypted_blob` (opaque ciphertext: the holder's per-card details profiles, encrypted under the keyring's `decryption_key`), `received_at`. Replicated across the federation exactly like `keyring_blobs`. Unlike the keyring it is mutable: each update supersedes the previous blob, whose replicas are deleted. At most one current blob per `card_hash`.
+
+### `photo_blobs` (specified, not yet implemented)
+
+`blob_id` (PK, 256-bit random, base64url — never derived from `card_hash`), `card_hash` (indexed, owning account, used only for quota and deletion and never exposed by any fetch route), `encrypted_blob` (AES-256-GCM ciphertext; at most 256 KB), `created_at`. Not federated: the holder's client keeps the plaintext image in its details profile and re-uploads after recovery if the hosting service is gone.
+
 ### `backup_registrations`
 
-`id` (PK), `holder_id` (FK → `holder_accounts`, `ON DELETE CASCADE`), `type` (`synced_passkey` | `yubikey`), `wrapped_blob` (opaque ciphertext — never decrypted by this service), `notification_channels` (jsonb: `email`, `sms`, `webhook`, `secondary_contact`), `cancellation_pubkey` (ML-DSA-44 pubkey — the holder's primary card key), `keyring_id` (text — the `keyring_id` this registration can unwrap to, independent of the account's *current* `keyring_id`, since recovery may be initiated against an older registration), `created_at`.
+`id` (PK), `holder_id` (FK → `holder_accounts`, `ON DELETE CASCADE`), `type` (`synced_passkey` | `yubikey` | `paper`), `wrapped_blob` (opaque ciphertext — never decrypted by this service), `notification_channels` (jsonb: `email`, `sms`, `webhook`, `secondary_contact`), `cancellation_pubkey` (ML-DSA-44 pubkey — the holder's primary card key), `keyring_id` (text — the `keyring_id` this registration can unwrap to, independent of the account's *current* `keyring_id`, since recovery may be initiated against an older registration), `account_tag` (16 bytes, unique; `synced_passkey` — the random half of the account locator; `paper` — derived from the recovery code), `initiation_proof_hash` (32 bytes; `paper` only — `SHA3-256(initiation_proof)`), `passkey_credential_id`, `passkey_public_key` (COSE), `passkey_rp_id`, `passkey_sign_count` (`synced_passkey` only), `created_at`. *(The `account_tag` and `passkey_*` columns were added 2026-12-06, D19; `paper` and `initiation_proof_hash` were added the same day, D20.)*
 
 ### `recovery_windows`
 
@@ -180,7 +201,7 @@ Indexes: `(card_hash, cleared)`, `(card_hash, subcard_hash, cleared)`, `delivery
 
 ### `auth_challenges`
 
-`id` (PK), `purpose` (`account_creation` | `passkey_login` | `keyring_rotation`), `card_hash` (nullable — null for `account_creation`, issued before the account exists), `challenge`, `expires_at`, `consumed`, `created_at`. Index: `(card_hash, purpose)`. Shared single-use challenge store for all three challenge/response auth flows (§6.1).
+`id` (PK), `purpose` (`account_creation` | `passkey_login` | `keyring_rotation` | `passkey_recovery`), `card_hash` (nullable — null for `account_creation` and `passkey_recovery`, issued before the account is known), `challenge`, `expires_at`, `consumed`, `created_at`. Index: `(card_hash, purpose)`. Shared single-use challenge store for all three challenge/response auth flows (§6.1).
 
 ### `notification_jobs`
 
@@ -214,7 +235,7 @@ Created in the initial schema to hold per-sub-card UMBRAL proxy re-encryption ke
 
 ### 6.1 Primary card key signature
 
-Holder signs a server-issued challenge (or, for cancellation, the `recovery_id`'s own bytes) with their ML-DSA-44 primary card key. Verified against `master_pubkey` (account creation, keyring rotation) or `cancellation_pubkey` (recovery cancellation — currently always the primary card key; no other cancellation credential type is implemented).
+Holder signs a server-issued challenge (or, for cancellation, the `recovery_id`'s own bytes) with their ML-DSA-44 primary card key. Verified against `primary_pubkey` (account creation, keyring rotation) or `cancellation_pubkey` (recovery cancellation — currently always the primary card key; no other cancellation credential type is implemented).
 
 Used by: `POST /accounts`, `PUT /accounts/{card_hash}/keyring`, `POST /recovery/{recovery_id}/cancel`.
 
@@ -268,7 +289,7 @@ Unless noted, request/response bodies are JSON.
 
 **`POST /accounts`** — Authenticated by the freshly generated primary card key signing the challenge from the call above (proves control of the key being registered — there is no separate registration token; the wallet service is the sole driver of the new-wallet acceptance flow, per `open_offer_acceptance_new_wallet.md`). Shares the same rate limit bucket as the challenge call.
 
-Request: `{ challenge, signature, card_hash, master_pubkey, webauthn_credential_id, webauthn_public_key, encrypted_keyring_blob }`. Registers the WebAuthn credential in the same call (no separate registration endpoint). Generates a 256-bit `service_secret`, envelope-encrypts it, computes `keyring_id = keccak256(encrypted_keyring_blob)`, stores the blob, and broadcasts it to the federation.
+Request: `{ challenge, signature, card_hash, primary_pubkey, webauthn_credential_id, webauthn_public_key, encrypted_keyring_blob }`. Registers the WebAuthn credential in the same call (no separate registration endpoint). Generates a 256-bit `service_secret`, envelope-encrypts it, computes `keyring_id = keccak256(encrypted_keyring_blob)`, stores the blob, and broadcasts it to the federation.
 
 Response: `{ service_secret, account_id, keyring_id, session_token, expires_at }`. `409` if an account or credential already exists for this `card_hash`.
 
@@ -293,11 +314,23 @@ Response: `{ service_secret, keyring_id }`.
 
 ### 7.4 Backup Registration and Recovery
 
-**`POST /accounts/{card_hash}/backups`** — Session token, matching `card_hash`. Request: `{ type: "synced_passkey" | "yubikey", wrapped_blob, keyring_id, notification_channels, cancellation_pubkey }`. At least one notification channel required. The wallet service never attempts to decrypt `wrapped_blob`. Response: `{ backup_id }`.
+**`POST /accounts/{card_hash}/backups`** — Session token, matching `card_hash`. Request: `{ type: "synced_passkey" | "yubikey" | "paper", wrapped_blob, keyring_id, notification_channels, cancellation_pubkey }`, plus, for `synced_passkey`, `{ account_tag, passkey_credential_id, passkey_public_key, passkey_rp_id }` (`wallet_backup_and_recovery.md` Process 1 step 13), and for `paper`, `{ account_tag, initiation_proof_hash }` (step 14b). A duplicate `account_tag` is rejected with `409`. At least one notification channel required. The wallet service never attempts to decrypt `wrapped_blob`. Response: `{ backup_id }`.
 
 **`GET /accounts/{card_hash}/backups/{backup_id}`** — Session token, matching `card_hash`. Returns every field except `wrapped_blob` (only ever released to the holder at registration time, and to the recovering device at key release).
 
-**`POST /accounts/{card_hash}/recovery`** — No auth (the point of recovery is that the holder may not have their device). Rate limit: 3 per `card_hash` per 24 hours. Request: `{ backup_id }`. Creates a 72-hour `recovery_window` and immediately fans out notifications to every configured channel. A second call while a window is already active returns `409` with the existing `recovery_id`/`expires_at` rather than creating a new one.
+**`POST /accounts/{card_hash}/recovery`** — No auth (the point of recovery is that the holder may not have their device). Rate limit: 3 per `card_hash` per 24 hours. Request: `{ backup_id }`. Used for YubiKey recovery; a `backup_id` of type `synced_passkey` or `paper` is rejected with `404` here and must use `POST /recovery/passkey` or `POST /recovery/paper`. Creates a 72-hour `recovery_window` and immediately fans out notifications to every configured channel. A second call while a window is already active returns `409` with the existing `recovery_id`/`expires_at` rather than creating a new one.
+
+**`POST /recovery/passkey/challenge`** — No auth. Rate limit per client IP. No request body. Issues an `auth_challenges` row with purpose `passkey_recovery` and no `card_hash`. Response: `{ challenge, expires_at }`.
+
+**`POST /recovery/passkey`** — No auth beyond the assertion itself. Rate limit per client IP and per `account_tag`. Request: `{ challenge, assertion }` (a WebAuthn `AuthenticationResponseJSON` whose `response.userHandle` is the account locator, `wallet_backup_and_recovery.md §Account Locator`). The service:
+1. parses the locator, checks the version byte, and checks that `service_tag` matches this service's own origin;
+2. finds the `synced_passkey` backup registration by `account_tag`;
+3. consumes the challenge;
+4. verifies the assertion against `passkey_public_key`, with `passkey_rp_id` as the RP ID, and updates `passkey_sign_count`.
+
+An unknown locator, a wrong `service_tag` and a failed verification all return the same `404`, so the route can't be used to test whether an account exists. On success it creates the recovery window exactly as `POST /accounts/{card_hash}/recovery` does (including `409` with the existing window). Response: `{ recovery_id, expires_at, card_hash, backup_id }`.
+
+**`POST /recovery/paper`** — No auth beyond the proof. Rate limit per client IP and per `account_tag`. Request: `{ account_tag, initiation_proof }` (`wallet_backup_and_recovery.md §Recovery Code`, Process 2c). The service finds the `paper` backup registration by `account_tag` and compares `SHA3-256(initiation_proof)` with `initiation_proof_hash` in constant time. An unknown tag and a wrong proof both return the same `404`. On success it creates the recovery window exactly as `POST /accounts/{card_hash}/recovery` does (including `409` with the existing window). Response: `{ recovery_id, expires_at, card_hash, backup_id }`.
 
 **`POST /recovery/{recovery_id}/cancel`** — Request: `{ challenge, signature }`, where `challenge` is the `recovery_id`'s own bytes and `signature` is an ML-DSA-44 signature over them, verified against the backup registration's `cancellation_pubkey`. Idempotent (a second cancellation of an already-cancelled window returns `200`). `410` if the window is no longer cancellable (already released, or past the window).
 
@@ -361,6 +394,22 @@ Endpoints supporting the Matrix room subsystem (`specs/object_specs/matrix_room.
 
 **`PUT /matrix/transactions/{txnId}`** — Added 2026-07-16 (Phase 3 Tier 1 item 9) — already-implemented, previously undocumented. This is the wallet service's Matrix Application Service transaction-push endpoint: the `url` the AS registration file points Synapse at, so Synapse `PUT`s every event relevant to this AS's namespaces here. Bearer-`hs_token`-authenticated per the Matrix AS spec (Synapse authenticates itself with a bearer token equal to this AS's own `hs_token`, as either an `Authorization: Bearer <token>` header or an `access_token` query param); rejects with `401` on mismatch. Full event-driven bridge logic (parsing/acting on the pushed transaction body) is explicitly out of scope for the current implementation — clients talk to Synapse directly for `sync`/`send` once they hold a token from `POST /matrix/token` above. This handler only acknowledges receipt (`{}`, `200`) so Synapse doesn't retry the same transaction.
 
+### 7.11 Holder Details
+
+*Specified 2026-12-11, not yet implemented.* Supports `specs/holder_details.md` §1 (photos) and §2 (backup and sync).
+
+**`PUT /accounts/{card_hash}/details`** — Session token, matching `card_hash`. Request: `{ encrypted_details_blob }`, encrypted client-side under the keyring's `decryption_key`. Replaces the current `details_blobs` row under a new `details_blob_id`, broadcasts it to the federation, and instructs peers to delete the superseded one. Response: `{ details_blob_id }`.
+
+**`GET /details/{card_hash}`** — No auth, mirroring `GET /keyrings/{keyring_id}`. Returns `{ details_blob_id, encrypted_blob }` for the current blob held locally for that account, or `404`. Called by the holder's other devices to sync, and during recovery after the keyring is decrypted. Served by any federation member holding a replica. Also dispatchable through the OHTTP gateway (§7.9).
+
+**`POST /federation/details`** / **`POST /federation/details/delete`** — Peer wallet-service signature (§6.5). Same shapes and idempotency as `/federation/keyrings` and `/federation/keyrings/delete`, with `details_blob_id` in place of `keyring_id`.
+
+**`POST /accounts/{card_hash}/photos`** — Session token, matching `card_hash`. Request: `{ encrypted_blob }` (≤ 256 KB). Stores a `photo_blobs` row under a fresh random `blob_id`. Response: `{ blob_id, url }`, where `url` is `https://<this service>/photos/{blob_id}`. The service never receives the photo key.
+
+**`GET /photos/{blob_id}`** — No auth. Returns the ciphertext with `Cache-Control: private` and no logging of the requester. Also dispatchable through the OHTTP gateway (§7.9), which is how conforming clients fetch it. `404` if deleted.
+
+**`DELETE /accounts/{card_hash}/photos/{blob_id}`** — Session token, matching `card_hash` and the blob's owner. Deletes the blob. The holder's wallet calls this when a photo is replaced or removed. Photos are also deleted with the account. Recipients that already decrypted a photo keep their copy.
+
 ---
 
 ## 8. Error Codes
@@ -376,7 +425,7 @@ The wallet service does not use a single uniform `{ error: CODE }` shape the way
 | 401 | Invalid or expired challenge/signature/assertion/credential; missing or wrong admin key | Any signed-envelope or session-authenticated endpoint |
 | 403 | Session token or envelope payload doesn't authorize the requested `card_hash`/`subcard_hash` | `GET /accounts/{card_hash}/service-secret`, sub-card lifecycle endpoints |
 | 404 | Unknown `card_hash`, `backup_id`, `recovery_id`, `keyring_id`, or UUID; sub-card never registered | Most lookup endpoints |
-| 409 | Account/credential already exists; recovery window already active | `POST /accounts`, `POST /accounts/{card_hash}/recovery` |
+| 409 | Account/credential already exists; duplicate `account_tag`; recovery window already active | `POST /accounts`, `POST /accounts/{card_hash}/backups`, `POST /accounts/{card_hash}/recovery`, `POST /recovery/passkey`, `POST /recovery/paper` |
 | 410 | Card migrated (with redirect hint); recovery window cancelled or no longer cancellable; UUID already consumed | `POST /messages`, `POST /recovery/{recovery_id}/cancel`, delivery-path UUID handling |
 | 425 | Recovery window's 72 hours has not yet elapsed (`Retry-After` header present) | `GET /recovery/{recovery_id}/release` |
 | 429 | Rate limit exceeded (`Retry-After` header present) | `POST /accounts/challenge`, `POST /accounts`, `POST /accounts/{card_hash}/recovery`, `GET /accounts/{card_hash}/service-secret`, `POST /bindings/announce` |
@@ -396,6 +445,6 @@ The wallet service does not use a single uniform `{ error: CODE }` shape the way
 
 **OQ-WALLET-5: `SECRETS_BACKEND=kms` deployments depend on an out-of-repo AWS KMS key policy.** The application-level access pattern is reviewed (`docs/security-review-cp3.md`); the actual IAM restriction to only this service's identity is an operator responsibility this spec cannot verify.
 
-**OQ-WALLET-6: Open-offer hosting and claim-link serving have no implementing endpoint.** *(2026-11-11: notary job announcements, which have the same "signed, hosted, shared as a link" shape, are hosted by the notary host at `GET /jobs/{job_hash}/announcement` (`object_specs/notary_host.md §5`), not by the wallet service. That doesn't resolve open-offer hosting.)* `open_offer_creation.md` and `open_offer_acceptance_new_wallet.md` both describe the wallet service as storing the signed open-offer document and serving a claim link (e.g. `https://<wallet-service>/claim/<offer-id>`); no `offer`/`claim` route exists under `wallet-service/server/routes/` as of this review. Not yet determined whether this is a planned-but-unbuilt wallet-service feature or was intended to live on a different component (e.g. the press). (Inbound targeted-offer delivery and the SCIP/audit-record delivery `card_offering_and_acceptance.md` steps 23–24 describe are not part of this gap — both are ordinary encrypted messages already covered by the generic `POST /messages` routing path, §7.6.)
+**OQ-WALLET-6: Open-offer hosting and claim-link serving.** *Closed 2026-12-06 (wallet v1 D18):* the press named in an offer hosts it (`press.md §5.2`, `POST /open-offer` and `GET /open-offer/:offer_id`), and hosted claim links go through the login router's `/offer` route to the recipient's wallet (`login_router.md §3a`). The wallet service hosts nothing for open offers; a link's optional `w` parameter names the wallet service a new wallet is set up with. Inbound targeted-offer delivery and SCIP/audit-record delivery remain ordinary encrypted messages over `POST /messages` (§7.6).
 
 **OQ-WALLET-7: `card_migration.md` §6's "old wallet service" behavior is not confirmed as implemented.** That section requires the old wallet service, on receiving a valid migration announcement, to (a) forward any queued, undelivered messages for the migrated card to the new wallet service by re-posting each routing envelope, and (b) remove the card from its local store. `POST /bindings/announce`'s implementation (§7.5) updates the routing table on acceptance but contains no message-forwarding step, and this service has no per-card "local store" concept distinct from `message_queue`/`uuid_pools` rows keyed by `card_hash` to remove. Worth confirming whether this is a genuine gap against `card_migration.md` §6 or whether the old-wallet-service side of migration was deliberately deferred.
