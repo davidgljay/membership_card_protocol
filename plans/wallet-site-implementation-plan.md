@@ -2,6 +2,8 @@
 
 Strategic plan: [wallet-site-strategic-plan.md](wallet-site-strategic-plan.md) (v3, 2026-12-05). Read it first; decisions D1–D11 are referenced by number below.
 
+**2026-12-11 change (D23):** holder details and multi-device wallets are fully in v1. New steps 1.10, 1.11, 3.6 and 3.7; steps 1.5, 2.4 and 3.3 are widened. Phases 3 to 5 move about three weeks later; see Rough calendar.
+
 **v3 change:** one shared codebase now builds the site, the iOS app and the Android app from the first commit (D11). Each step also names the model to use.
 
 ## Where outputs live
@@ -87,10 +89,14 @@ These are estimates.
 | 0 | Dec 7–12 | |
 | 1 | Dec 8 – Jan 9 | |
 | 2 | Dec 10 – Jan 9 | Runs alongside 1 |
-| 3 | Jan 5 – Feb 6 | |
-| 4 | Jan 5 – Feb 6 | |
-| 5 | Feb 9–27 | |
-| 6 | Mar | |
+| 3 | Jan 12 – Feb 27 | Widened by D23 (devices, holder details) and blocked on final designs |
+| 4 | Jan 12 – Feb 27 | |
+| 5 | Mar 2–20 | |
+| 6 | Apr | |
+
+**Status 2026-12-11:** Phase 0: 0.2 and 0.3 done; 0.1 not started; 0.4 and 0.5 open. Phase 1: decisions D16–D22 applied to the specs; no code fixes started (1.1a's rename still touches about 79 files). Phase 2: 2.1–2.3 built (2.1 on `mcard_wallet` main; 2.2 and 2.3 on unmerged branches), 2.4 non-custody half on `wallet-core`; native checks wait on EAS.
+
+**Design dependency.** Final mockups are being produced from the `mcard_ux` walkthrough. Steps marked **⟂ design** below can't finish until the mockups for their screens are approved: 2.3 (kit changes), 2.4 (interface additions for new screens), 3.1–3.4, 3.6, 3.7, 5.2. Phase 0, Phase 1, 2.1, 2.5 and Phase 4 don't depend on design.
 
 Apple's organization enrollment (0.5) has the longest lead time. If it slips, iOS work proceeds on the simulator and device checks catch up later.
 
@@ -194,7 +200,7 @@ Apple's organization enrollment (0.5) has the longest lead time. If it slips, iO
 - *Done when:* the negative tests pass and `message_routing` stays green.
 
 **1.5 wallet-sdk: setup ordering, plus SDK additions** — *Model:* O★ for the ordering fix; S→O for the read functions · *Who:* Claude
-- *What:* Make `setupWallet` register the device sub-card before backups, and add the read functions from 0.3.
+- *What:* Make `setupWallet` register the device sub-card before backups, and add the read functions from 0.3. **D23:** setup creates the v0.5 keyring (random `decryption_key` wrapped per device), so v1 never ships the v0.4 format and needs no migration.
 - *Context needed:* `code-wallet-sdk.md` Finding 1; `specs/object_specs/wallet_sdk.md`; `screen-core-map.md` §missing
 - *Done when:* the ordering test and the new unit tests pass, and the custody-invariant tests are unchanged and green.
 
@@ -226,6 +232,20 @@ Apple's organization enrollment (0.5) has the longest lead time. If it slips, iO
   F10 stays in v1.1.
 - *Context needed:* `plans/card-login-code-plan.md`; `login-router/src/core.ts`; `specs/object_specs/login_router.md`; `governance/AppCertificationBody/login_service_certification.md`
 - *Done when:* router tests cover the fallback and the native hand-off, the login runs in three engines, and `dev-tests/card_login` passes on Sepolia.
+
+**1.10 Multi-device wallets (D23)** — *Model:* O★ for the keyring, transfer and cancel-credential paths; S→O for routes and SDK wrappers; a separate Sonnet agent writes adversarial tests from the spec · *Who:* Claude
+- *What:*
+  - wallet-service: the devices table, transfer mailbox, transfer windows, delayed security actions and cancel credentials (`wallet.md` §7.12), including the 72-hour delay on alert-channel changes and backup removal.
+  - wallet-sdk (`wallet_sdk.md` §5.8): per-device wrapping, Process 4 (add a device: QR or 12-word code, 6-digit confirmation, ML-KEM-768 hand-off), the 15-minute transfer window opened by the card-use check, Process 2d early approval, Process 5 (remove; 811 or 810 revocation), and backup-factor cancel and reverse.
+  - Desktop targets: device passkey via Windows Hello, Touch ID or a security key; PRF feature detection.
+- *Context needed:* `specs/process_specs/wallet_backup_and_recovery.md` v0.5 Processes 4, 5 and 2d; `specs/object_specs/wallet.md` §7.12; `specs/object_specs/wallet_sdk.md` §5.8; `card_login.md` step 19
+- *Done when:* an add with the delay, an add in the transfer window, a cancel and a 7-day reverse by a backup factor, and a remove each pass against dev; phone → desktop transfer passes on real devices; custody-invariant tests are green.
+- *Depends on:* PR 6 merged; the open OQ-DEVICE-2 to OQ-DEVICE-5 answered or explicitly deferred.
+
+**1.11 Holder details (D23)** — *Model:* O+S (the signed attachment and its verification are security-relevant); S→O for storage routes · *Who:* Claude
+- *What:* wallet-service `details_blobs` and `photo_blobs` (`wallet.md` §7.11); wallet-sdk encrypted per-card defaults under `decryption_key`, backup and sync, and restore on recovery and device add; `HolderDetailsAttachment` signing bound to `message_id` (`protocol-objects.md` §36); the post-issuance `holder_details` message (`messaging_protocol.md` §25); receive-side verification in app-sdk and both verifier ports where they read attachments; `details_requests` read from the policy card.
+- *Context needed:* `specs/holder_details.md`; `protocol-objects.md` §36; `messaging_protocol.md` §25; `card_login.md` (share sheet)
+- *Done when:* a replayed or altered attachment is rejected, a stripped one still verifies the message, details survive recovery and device add, and automated message types never carry them.
 
 **1.9 Publish and confirm** — *Model:* S, with an Opus spot check · *Who:* Claude
 - *What:* Publish the changed SDKs and providers (`dev` tag), run `integration_tests` and `dev-tests`, and refresh `capability-status.md`.
@@ -283,6 +303,7 @@ Apple's organization enrollment (0.5) has the longest lead time. If it slips, iO
   - App state and sync, and environment config (dev / prod).
   - Keys stay out of state by construction.
   - The core takes its providers from `adapters` by injection and never chooses them itself.
+  - **D23:** `WalletCore` gains device methods (list, open transfer window, add, cancel, remove) and holder-details methods (get and set per card, build the share sheet). Their exact shape follows the approved mockups (**⟂ design**).
 - *Context needed:* `screen-core-map.md`; `app-sdk/README.md` §Initialize; `wallet-sdk/README.md` §Custody Invariants; `specs/object_specs/wallet_sdk.md` §10
 - *Done when:*
   - both implementations pass one interface suite, which runs in Node with `MockCore` and against dev with `SdkCore`;
@@ -317,12 +338,12 @@ Apple's organization enrollment (0.5) has the longest lead time. If it slips, iO
 
 Each flow is built once in `packages/ui` on `MockCore`, then switched to `SdkCore`. **A flow is done only when it passes on web, iOS and Android.**
 
-**3.1 Join flow: J1–J6** (J5N out of the join, D13) — *Model:* S→O · *Who:* Claude
+**3.1 Join flow: J1–J6** (J5N out of the join, D13) — *Model:* S→O · *Who:* Claude · **⟂ design**
 - *What:* The invite review (with C11 from "Offered by"), save to your phone with named progress, You're in, the leaving-site preview, and the notification ask. Build the existing-wallet path, and every non-happy state.
 - *Context needed:* `04_hero_flow.md` with review notes; `specs/process_specs/open_offer_acceptance_*.md`; `screen-core-map.md` §J
 - *Done when:* a single-use dev invite is claimed end to end on all three targets. On native, the link opens the installed app. The new-wallet path takes ≤ 4 taps (**Checkpoint I**).
 
-**3.2 My Cards: C0, C1, C2, C3, C3N, C11** — *Model:* S→O · *Who:* Claude
+**3.2 My Cards: C0, C1, C2, C3, C3N, C11** — *Model:* S→O · *Who:* Claude · **⟂ design**
 - *What:*
   - the empty wallet;
   - the stack;
@@ -333,12 +354,12 @@ Each flow is built once in `packages/ui` on `MockCore`, then switched to `SdkCor
 - *Context needed:* `03_roles_vocabulary_and_ia.md` §Screens; `guide.md` §4; `screen-core-map.md` §C
 - *Done when:* C3 shows the verifier's real result on all three targets, and a revoked or expired test card shows the revoked or stale treatment.
 
-**3.3 Card login: L1–L4** — *Model:* S→O, with Opus reviewing the request-validation path line by line · *Who:* Claude
-- *What:* Who's asking, what's shared, choose a card, "don't have the card", and the return to the site. Register silently with the router on first acceptance; on native, also register the app as a handler.
+**3.3 Card login: L1–L4** — *Model:* S→O, with Opus reviewing the request-validation path line by line · *Who:* Claude · **⟂ design**
+- *What:* Who's asking, what's shared (with the holder details share sheet, D23), choose a card, "don't have the card", and the return to the site. Every prompted approval runs the fresh card-use check (`card_login.md` step 19); wallet-initiated logins skip the prompt. Register silently with the router on first acceptance; on native, also register the app as a handler.
 - *Context needed:* `specs/process_specs/card_login.md`; `plans/card-login-strategic-plan.md` §Design Decisions; `integration_tests/harnesses/web/test/login/referenceSite.ts`
 - *Done when:* the reference site logs in through the router to the web wallet (in three browser engines) and to the native apps. The wrong-origin test is rejected before display on every target.
 
-**3.4 Settings and safety: S1, S2, S2A, S2X, S4** — *Model:* S→O★ (the recovery flows get a fresh-context Opus review) · *Who:* Claude
+**3.4 Settings and safety: S1, S2, S2A, S2X, S4** — *Model:* S→O★ (the recovery flows get a fresh-context Opus review) · *Who:* Claude · **⟂ design**
 - *What:* Names, backup status and the extra-backup prompt, the recovery-in-progress alert, get your cards back (passkey, security key or paper, 72-hour path), and bug reports.
 - *Context needed:* `raw_notes/Recovery Flow.md`; `wallet-sdk/README.md` §Setup and Recovery; `03_roles_vocabulary_and_ia.md` S rows; `runtime-matrix.md`
 - *Done when:* recovery restores every card in each of these cases:
@@ -347,6 +368,15 @@ Each flow is built once in `packages/ui` on `MockCore`, then switched to `SdkCor
   - moving from web to native, and from native to web.
 
   A 72-hour recovery can be started and cancelled from S2A.
+
+**3.6 Devices: Settings → Devices and transfer (D23)** — *Model:* S→O★ (fresh-context review of the transfer flow) · *Who:* Claude; David runs the device pairs · **⟂ design**
+- *What:* The device list with last unlock, Transfer to a new device (window, QR or 12-word code, 6-digit confirmation), the new-device side, pending-add and removal alerts with cancel or reverse, and remove a device.
+- *Context needed:* the 1.10 SDK functions; the approved mockups; `wallet_backup_and_recovery.md` Processes 4 and 5
+- *Done when:* transfers pass phone → phone, phone → desktop and web → native, a delayed add can be cancelled from another device and from a backup factor, and every channel is notified.
+
+**3.7 Holder details screens (D23)** — *Model:* S→O · *Who:* Claude · **⟂ design**
+- *What:* Edit details and photo per card, the `details_requests` prompt at invite review (J1) and after acceptance, and the share sheet (built for L1, reusable for messages in v1.1). Self-asserted details are shown apart from issuer fields.
+- *Done when:* details set at join reach the issuer's `holder_details` message, unchecking a field strips it from a login, and the vocabulary scan passes.
 
 **3.5 Test pass** — *Model:* S, with an Opus spot check · *Who:* Claude automates; David runs the device pass
 - *What:*

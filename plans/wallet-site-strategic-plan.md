@@ -47,6 +47,7 @@
 | D20 | **Paper backup is in v1.** A printed recovery sheet: a 128-bit code shown as 12 words and a QR code, which unwraps the wallet key after the usual 72-hour window. Spec change summary: `plans/wallet-site/spec-change-paper-backup.md`. | 12-06 |
 | D21 | **Router registration with no return address ends on the wallet's own page.** The router's onboarding screen keeps its one button (a Safari storage mitigation), which now continues to the wallet's `handler_url`. Applied to `login_router.md`, `card_login.md` and the wallet certification obligations. | 12-06 |
 | D22 | **Rename `master` to `primary` in the contract, payloads and code before the fresh mainnet deploy.** Rides the write-integrity fix (Checkpoint C). Summary: `plans/wallet-site/spec-change-primary-rename.md`. | 12-07 |
+| D23 | **Holder details and multi-device wallets are both fully in v1.** v1 builds the per-device keyring (`wallet_backup_and_recovery.md` v0.5, PR 6), Process 4 (add a device, with the 72-hour default delay and the 15-minute "Transfer to a new device" window), Process 5 (remove a device), backup-factor cancel credentials, Settings → Devices, and transfers phone → phone and phone → desktop. It also builds holder details (`specs/holder_details.md`, PR 5): encrypted per-card defaults, photos, the `details_requests` prompt at invite review, the post-issuance `holder_details` message, and the share sheet on login approval and messages. Every prompted login approval requires the fresh card-use check (`card_login.md` step 19). Accepted cost: the launch likely moves into March. | 12-11 |
 
 ## Goals
 
@@ -166,9 +167,11 @@ QR scanning and push notifications are v1.1.
   - join flow: J1–J6 (J5N moves out of the join flow, D13)
   - card login: L1–L4
   - settings, backup and recovery: S1, S2, S2A, S2X, S4
+  - devices (D23): Settings → Devices, add a device (QR or 12-word code, 6-digit confirmation), Transfer to a new device, pending-add and removal alerts with cancel or reverse, remove a device
+  - holder details (D23): per-card details and photo, the `details_requests` prompt, the share sheet on login and messages
   - the RLab invite tool
   - all of the above on web, iOS and Android, with the apps on internal test tracks
-- **Next (v1.1):** messages (M1–M3), inviter tools (C4–C6, C8, C9), S3, S5, push notifications, QR scanning, and a public App Store and Play Store release if decided.
+- **Next (v1.1):** messages (M1–M3; the holder details share sheet is built in v1 for login and reused here), inviter tools (C4–C6, C8, C9), S3, S5, push notifications, QR scanning, and a public App Store and Play Store release if decided.
 - **Later:**
   - C10, C12, M5, M6, S2C
   - an iOS App Clip
