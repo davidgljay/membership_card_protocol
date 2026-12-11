@@ -5,6 +5,8 @@
 **Status:** In Review  
 **Amended 2026-11-12 (notaries):** §34 `list_approval` gains `single_operator_quorums` (program allowlist only), and rule E keeps it unchanged in emergency updates. Source: `plans/notary-spec-wording-e31.md`, approved by David 2026-11-12.
 
+**Changelog (2026-12-07, wallet v1 D22):** `master` identifiers renamed to `primary` (for example `master_card_address` → `primary_card_address`). See `plans/wallet-site/spec-change-primary-rename.md`.
+
 **Amended 2026-11-19 (notaries, 6.5), for David's review** (`plans/notary-questions-6.5.md` E6, E9): §30 Heartbeat gains optional `identity_states: [{ notary_card, version, header_cid?, serving, holders }]`; the identity-scope handoff payload gains `state_header_cid` and `holders`.
 
 **Amended 2026-11-21 (notary step 6.5a), approved by David** (`plans/notary-spec-6.5a.md`, Q1–Q6): §2.2 `projected_fields` may be empty (a bare membership claim) and every named field must be `derivable` at the source policy's current head.
@@ -27,6 +29,7 @@
 See `process_specs/notary_lifecycle.md`.  
 **Amended 2026-11-08 (card login):** §8–9 rewritten as v2 (server-card-signed request, DCQL `mcard` query, `form_post`/`mcard_message` response modes); new §17 `DomainBindingAttestation`, §18 `LoginServiceMetadata`, §19 `WalletRegistrationToken`; §1.1 gains `domain_binding`; §2 gains `preferred_services`; §16 gains attestation level `S1` and the login service scope rule. See `process_specs/card_login.md`.  
 **Amended 2026-10-23:** §11 `PressIssuanceRecord` gains `issuer_card`, `policy_id`, and `offer_id`, and is delivered to the issuer and the policy card's holder as well as to auditors; §10 SCIP no longer has an administrator courtesy copy.  
+**Amended 2026-12-11:** holder details (`holder_details.md`). §2 gains `details_requests`; §5 gains an optional `holder_details` sibling outside the signed payload and §5.1 forbids forwarding it; §8 (v2) gains `details_requests` (covered by `request_signature`); §9 (v2) gains an optional `holder_details`, sent as a `form_post` field or as the envelope attachment for `mcard_message`; new §36 `HolderDetailsAttachment`.  
 **Amends:** v0.1 — §14 write authorization updated from ML-DSA-44/Stylus to secp256r1/RIP-7212 per ADR-012. Press dual-key model note added.
 
 This document is the canonical reference for every structured object in the Card Protocol. Each object is shown as an annotated JSON template (the developer-facing input surface). Objects that are signed or hashed use **canonical RFC 8785 JSON** (JSON Canonicalization Scheme — deterministic Unicode code-point ordered JSON, no whitespace) as the byte sequence over which signatures are computed — see Appendix A of `card_protocol_spec.md` for the full serialization rules.
@@ -69,6 +72,8 @@ This document is the canonical reference for every structured object in the Card
 32. [PropagationBatch](#32-propagationbatch)
 33. [Enclave Attestation Binding](#33-enclave-attestation-binding)
 34. [Notary Governance Lists](#34-notary-governance-lists)
+35. [PeerEnvelope](#35-peerenvelope)
+36. [HolderDetailsAttachment](#36-holderdetailsattachment)
 
 ---
 
@@ -253,7 +258,16 @@ A policy card is a CardDocument whose content defines the rules for a class of c
         "regex":      "<optional — for text fields>"
       }
     ]
-  }
+  },
+  "details_requests":    [
+    {
+      "field":      "<holder details field name — standard (display_name, photo, pronouns, unit, phone, email, note) or x- prefixed>",
+      "type":       "<Field Type System type — required for x- fields, ignored for standard fields>",
+      "purpose":    "<human-readable reason shown to the holder>",
+      "recipients": "issuer | members | issuer_and_members",
+      "audience":   { "<optional suggested card predicate>" }
+    }
+  ]
 }
 ```
 
@@ -272,6 +286,7 @@ A policy card is a CardDocument whose content defines the rules for a class of c
 | `approved_notaries` | `card-pointer-array` | No | *Added 2026-11-11.* Notary cards (§20) that may serve jobs under this policy. Read from the policy's **current** head; removing an entry stops new jobs and new inputs at once. For derived-card template policies (§2.2), the on-chain `PressAuthorizations` entry is authoritative for writes, as for presses (ADR-011). Default update policy `{ "is_holder": true }`. |
 | `notary` | object | No | *Added 2026-11-11.* Present on a **notary policy**. Defines the program, its inputs and outputs, who may take part, and the privacy bounds. See §2.1. Default update policy `{ "is_issuer": true }` for the whole section. |
 | `preferred_services` | `service-array` | No | Services card holders can log in to (card login). **Absent** = inherit the nearest ancestor policy's list along the issuance chain (§8.1); **present, including `[]`** = this list replaces the inherited one. Entries: `origin` (`https:` origin, unique), `name`, optional `icon` (CID), optional `description`. Read from the live policy head. Updated with code 302. See `card_protocol_spec.md §1`. Added 2026-11-08. |
+| `details_requests` | array | No | Holder details the policy's administrator asks members to share at acceptance. Field names and purposes only, never values. Every request is optional and never gates issuance. Declared only here, never on offers. Default update policy `{ "is_holder": true }`. See `holder_details.md §3` |
 
 
 ### 2.1 Notary Section
@@ -584,7 +599,8 @@ The primary object for card-authenticated communication and for authentication r
       "public_key":   "<base64url — ML-DSA-44 public key>",
       "signature":    "<base64url — sig over canonical RFC 8785 JSON of the payload object>"
     }
-  ]
+  ],
+  "holder_details": { "<optional HolderDetailsAttachment — §36; outside the signed payload>" }
 }
 ```
 
@@ -600,6 +616,7 @@ The primary object for card-authenticated communication and for authentication r
 | `payload.retracts` | `base64url` | No | Hash of the payload being retracted; mutually exclusive with `edit_of` and `forwards` |
 | `payload.forwards` | `base64url` | No | Hash of the original payload being forwarded; mutually exclusive with `edit_of` and `retracts`. Set only on the `forward_envelope` of a `ForwardPackage` (§5.1) |
 | `signatures` | array of SignatureEntry | Yes | One entry per signer; each covers the same canonical payload bytes |
+| `holder_details` | HolderDetailsAttachment | No | Holder-supplied details shared with this message's recipients (§36). Outside `payload`, so it is not part of the message ID and can be stripped without invalidating any signature. MUST NOT appear on automated message types (see `holder_details.md §5`) |
 
 The **message ID** is the hash of the canonical RFC 8785 JSON of `payload`. There is no separate ID field.
 
@@ -621,6 +638,8 @@ Forwarding a message to a party not in the original `recipients` array MUST use 
 |---|---|---|---|
 | `original_envelope` | SignedMessageEnvelope | Yes | The original message, unmodified; all its signatures remain independently verifiable |
 | `forward_envelope` | SignedMessageEnvelope | Yes | Signed by the forwarder; its `payload.forwards` MUST equal the message ID (canonical-payload hash) of `original_envelope.payload`, and its `payload.recipients` lists the new recipients |
+
+`original_envelope` MUST NOT carry a `holder_details` attachment: the forwarder's client removes it before packaging, and a recipient discards one if present. The original sender's details were shared only with the original recipients. The forwarder may attach their own details to `forward_envelope`.
 
 The forwarder's signature commits only to the fact of forwarding and the new recipient set — not to the original content. The forwarder is not a co-signer of the original payload. From the pair, verifiers establish: **forwarded from** (addresses derived from `original_envelope.signatures[].public_key`), **forwarded by** (addresses derived from `forward_envelope.signatures[].public_key`), and **forwarded to** (`forward_envelope.payload.recipients`).
 
@@ -743,6 +762,7 @@ The object a site creates when it wants a user to log in with a card. The site h
       }
     ]
   },
+  "details_requests":  [ { "<optional holder details request — same shape as PolicyCardDocument.details_requests (§2), recipients always the requester>" } ],
   "expires_at":        "<ISO 8601 — at most 10 minutes after creation>",
   "nonce":             "<base64url — 32 random bytes>",
   "purpose":           "<text — shown to the user in the wallet>",
@@ -762,6 +782,7 @@ The object a site creates when it wants a user to log in with a card. The site h
 |---|---|---|---|
 | `context` | object | No | Display-only key/value text shown with the statement. Not echoed into the response; covered by `request_hash`. |
 | `dcql_query` | object | Yes | Exactly one entry in `credentials` in v2 (multi-card requests are P2). `format` MUST be `"mcard"`. Matching rules: §8.1. |
+| `details_requests` | array | No | *Added 2026-12-11.* Holder details the site asks for, each with a `purpose` (`holder_details.md §8`). All are optional, and a login with no details is complete. Covered by `request_signature` and `request_hash`. The wallet shows them on its approval screen with the share sheet. |
 | `expires_at` | `timestamp` | Yes | Wallet rejects the request after this time. MUST be no more than 10 minutes after the site created the request. |
 | `nonce` | `base64url` | Yes | 32 random bytes; echoed in the signed response. |
 | `purpose` | `text` | Yes | Why the site is asking, shown in the wallet. |
@@ -825,7 +846,8 @@ The site re-runs the same three checks on the presented card when verifying the 
     "signatures": [
       { "public_key": "<base64url>", "signature": "<base64url>" }
     ]
-  }
+  },
+  "holder_details": { "<optional HolderDetailsAttachment — §36; message_id = message ID of signed_statement.payload>" }
 }
 ```
 
@@ -840,11 +862,12 @@ The site re-runs the same three checks on the presented card when verifying the 
 | `content.statement` | `text` | Yes | Must equal the issued `statement`. |
 | `payload.senders` | `card-pointer-array` | Yes | Exactly one entry: the **presented card** — the card that satisfies `dcql_query`. This is the identifier the site binds the account to. |
 | `payload.recipients` | `card-pointer-array` | Yes | Exactly one entry: the login service card (primary card of `requester_card`). Messages route only to primary cards (`process_specs/message_routing.md`), so this is also the `mcard_message` delivery address. |
+| `holder_details` | HolderDetailsAttachment | No | *Added 2026-12-11.* Details the user chose to share with the site (§36), signed by the same sub-card key as `signed_statement` and bound to its message ID. Verified after `signed_statement` (`card_protocol_spec.md §7` step 9); a failed attachment is discarded without failing the login. |
 | `payload.timestamp` | `timestamp` | Yes | Must fall between the request's creation and `expires_at`, and within the site's freshness window (default 5 minutes). |
 
 **On the wire.**
-- `form_post`: the browser POSTs `application/x-www-form-urlencoded` to `response_uri` with fields `state` and `auth_response`, where `auth_response` is base64url(canonical RFC 8785 JSON of `signed_statement`). A declined request posts `state` and `error=access_denied` instead.
-- `mcard_message`: the wallet sends `signed_statement` as an ordinary routed message to the login service card (`messaging_protocol.md §14`). The `state` wrapper field is not sent; the site reads `content.state`. A declined request sends an `error` message (`messaging_protocol.md §22`) to the login service card with `content.code: "access_denied"` and `content.state` set; `content.in_reply_to` is omitted because the request was fetched, not received as a message.
+- `form_post`: the browser POSTs `application/x-www-form-urlencoded` to `response_uri` with fields `state` and `auth_response`, where `auth_response` is base64url(canonical RFC 8785 JSON of `signed_statement`). If the user shared holder details, a third field `holder_details` carries base64url(canonical RFC 8785 JSON of the attachment). A declined request posts `state` and `error=access_denied` instead.
+- `mcard_message`: the wallet sends `signed_statement` as an ordinary routed message to the login service card (`messaging_protocol.md §14`), with any holder details as the envelope's `holder_details` attachment (§5). The `state` wrapper field is not sent; the site reads `content.state`. A declined request sends an `error` message (`messaging_protocol.md §22`) to the login service card with `content.code: "access_denied"` and `content.state` set; `content.in_reply_to` is omitted because the request was fetched, not received as a message.
 
 **Verification (site).** `card_verifier.md §6.3` `verifyLoginResponse`: envelope signature and sub-card link, presented card chain and revocation, `type`, `state`, `nonce`, `request_hash`, `audience`, `recipients`, `timestamp` freshness, then the §8.1 DCQL match. Only after every check passes does the site establish a session (`form_post`) or issue a one-time code (`mcard_message`).
 
@@ -1005,11 +1028,11 @@ Maps a sub-card's registry address to the holder's primary card address, a CID p
 
 **App-chain verification is press-side, not on-chain.** Before submitting `RegisterSubCard`, the press fetches the `SubCardDocument` from IPFS, verifies `app_signature`, and walks the `app_card` chain to confirm it reaches the governance authority's app-certification policy root. The contract stores only the `sub_card_doc_cid` pointer to that document; no app-chain check runs on-chain. Runtime verifiers rely on the press having completed this check at registration time and do not re-walk the app-certification chain independently (see §16 Verifier chain walk for runtime verifier responsibilities).
 
-**Note on parent public keys:** The on-chain entry stores only the *address* (`master_card_address`) of the holder's primary card — not its public key. The ML-DSA-44 public keys needed to decrypt the primary card and app cards and walk their chains are carried in the IPFS `SubCardDocument` (§16) as `holder_primary_card_pubkey` and `app_card_pubkey`. Verifiers read those fields from the decrypted sub-card document and apply the keccak256 binding check before using them.
+**Note on parent public keys:** The on-chain entry stores only the *address* (`primary_card_address`) of the holder's primary card — not its public key. The ML-DSA-44 public keys needed to decrypt the primary card and app cards and walk their chains are carried in the IPFS `SubCardDocument` (§16) as `holder_primary_card_pubkey` and `app_card_pubkey`. Verifiers read those fields from the decrypted sub-card document and apply the keccak256 binding check before using them.
 
 ```
 SubCardEntry (on-chain) {
-  master_card_address    — Registry address of the holder's primary card.
+  primary_card_address    — Registry address of the holder's primary card.
   registration_log_head  — Log head CID of the primary card at registration time;
                            used for scope-attenuation verification.
   sub_card_doc_cid       — CID of the SubCardDocument stored on IPFS; points to the
@@ -1024,7 +1047,7 @@ SubCardEntry (on-chain) {
 
 | Field | Type | Notes |
 |---|---|---|
-| `master_card_address` | `bytes32` | Registry address of the holder's primary card; establishes the delegation chain |
+| `primary_card_address` | `bytes32` | Registry address of the holder's primary card; establishes the delegation chain |
 | `registration_log_head` | `bytes` | CID snapshot of primary card log state at registration; used for scope-attenuation verification |
 | `sub_card_doc_cid` | `bytes` | CID of the `SubCardDocument` on IPFS; contains `app_card`, `app_card_pubkey`, `app_signature`, `holder_signature`, and all other sub-card metadata. The app card address is **not** on-chain — it is in this document. |
 | `active` | `bool` | True until `DeregisterSubCard` is called |
@@ -1076,11 +1099,11 @@ The genesis document for a sub-card — a device-bound, app-specific credential 
 | `app_card_pubkey` | `base64url` | Yes | ML-DSA-44 public key (1312 bytes raw) of the card referenced by `app_card`. **Untrusted hint**: the verifier MUST confirm `keccak256(app_card_pubkey)` equals the `app_card` pointer address before using it to derive a content key or verify a signature. A mismatch, or an AES-GCM authentication failure when decrypting the referenced card, is a hard rejection. Set at sub-card issuance; covered by both `app_signature` and `holder_signature`. |
 | `capabilities` | `array of text` | Yes | Whitelist of message type strings this sub-card may sign (e.g. `["auth_response", "exchange_offer"]`). An empty array is valid but non-functional. |
 | `limitations` | `array of objects` | No | Additional constraints on statements this sub-card may sign, beyond the `capabilities` whitelist, expressed using the protocol's existing predicate/`field_requirements` grammar (`card_protocol_spec.md` §The Field Type System, §The Predicate System) rather than a new vocabulary. Absent means no additional limitations. Each entry has an optional `applies_to` (array of message type strings this entry constrains; absent means it applies to all message types in `capabilities`) and `field_requirements` (array of `{ "field": "<dot-path into the signed message payload>", "regex": "<pattern>" }` pairs — the same shape used elsewhere for `card-pointer`/`cid` field validation, here evaluated against the payload of the statement being signed rather than a referenced card's fields). Combinators (`any_of`/`all_of`/`none_of`) may wrap multiple `limitations` entries the same way they wrap predicate leaves elsewhere. Covered by both `app_signature` and `holder_signature`, like `capabilities`. See `subcards.md §Limitations` for worked examples and the stateless-evaluation caveat (count-based rate limits are out of scope for this mechanism — see that section). |
-| `recipient_pubkey` | `base64url` | Yes | ML-DSA-44 public key generated in device hardware-backed secure storage; 1312 bytes raw |
+| `recipient_pubkey` | `base64url` | Yes | ML-DSA-44 public key; the private key is stored device-bound (`subcards.md §Non-Exportability`); 1312 bytes raw |
 | `kem_pubkey` | `base64url` | No | ML-KEM-768 public key (1184 bytes raw) for end-to-end messages to this sub-card. **Required for a sub-card that receives messages**, including `notary_output` (`messaging_protocol.md §24`). The matching decapsulation key lives in the same device secure storage as the `recipient_pubkey` key. A sender, including a notary enclave, encrypts to this key and reads it only from a verified SubCardDocument, so a relaying host can't substitute one: both signatures cover the field. A sub-card with no `kem_pubkey` can't receive encrypted messages. |
 | `issued_at` | `timestamp` | Yes | Set by the app at document assembly time |
 | `valid_until` | `timestamp` | No | Optional expiry; verifiers must reject signatures from expired sub-cards |
-| `attestation_level` | `text` | Yes | `"T2"` (full app attestation; default and required), `"T1"` (hardware-backed key storage only; permitted only if the governing policy explicitly accepts it), or `"S1"` (server key; permitted **only** for server cards — login-service-branch `app_card` equal to `holder_primary_card`). See `subcards.md §Attestation Tiers`. |
+| `attestation_level` | `text` | Yes | `"T2"` (full app attestation; default and required), `"T1"` (device-bound key; app binary not checked; permitted only if the governing policy explicitly accepts it), or `"S1"` (server key; permitted **only** for server cards — login-service-branch `app_card` equal to `holder_primary_card`). See `subcards.md §Attestation Tiers`. |
 | `attestation_proof` | `base64url` | Conditional | Present when `attestation_level` is `"T2"`: the platform attestation assertion (iOS App Attest certificate / Android Play Integrity token) scoped to the hash of `recipient_pubkey`. Omitted when `attestation_level` is `"T1"` or `"S1"`. |
 | `app_signature` | `base64url` | Yes | App's card key signature over canonical RFC 8785 JSON of the document without `app_signature` or `holder_signature`. Covers `holder_primary_card_pubkey` and `app_card_pubkey`. |
 | `holder_signature` | `base64url` | Yes | Holder's primary card key signature over canonical RFC 8785 JSON of the document including `app_signature`, without `holder_signature`. Covers `holder_primary_card_pubkey` and `app_card_pubkey`. |
@@ -1089,7 +1112,7 @@ The genesis document for a sub-card — a device-bound, app-specific credential 
 
 **Signing sequence:**
 
-1. App generates a fresh ML-DSA-44 keypair in device hardware-backed secure storage → `recipient_pubkey`. The private key is scoped to the app's signing identity; it cannot be exported.
+1. App generates a fresh ML-DSA-44 keypair and stores the private key device-bound (`subcards.md §Non-Exportability`) → `recipient_pubkey`. The private key is scoped to the app's signing identity and never leaves the device in usable form.
 2. App requests an attestation assertion scoped to `hash(recipient_pubkey)` from the platform (iOS App Attest / Android Play Integrity for T2; or skips for T1) → `attestation_proof`.
 3. App assembles the document with all fields — including `holder_primary_card_pubkey` (the ML-DSA-44 public key of the holder's primary card) and `app_card_pubkey` (the ML-DSA-44 public key of the app's card) — except the two signature fields.
 4. App signs canonical RFC 8785 JSON of that document → `app_signature`. Both `holder_primary_card_pubkey` and `app_card_pubkey` are present and covered by this signature.
@@ -1912,6 +1935,51 @@ A message's sender is authenticated by its signature. Handoff kinds come with at
 
 ---
 
+## 36. HolderDetailsAttachment
+
+**Transmitted via:** Inside an E2E-encrypted `SignedMessageEnvelope` (as `holder_details`) or `AuthenticationResponse` (as `holder_details`)
+**Stored on:** Never stored by the protocol. Recipients may cache it locally. The holder's source profile lives on device, with an encrypted backup alongside the keyring (`card_protocol_spec.md §3`)
+**Signed by:** The same sub-card key that signed the envelope it accompanies
+**Serialized for signing:** Canonical RFC 8785 JSON of all fields except `signature` (i.e. `fields`, `message_id`, `public_key`, `shared_at`)
+
+Holder-supplied, self-asserted details (name, photo, unit number, etc.) shared with one message's recipients. The attachment is outside the envelope's signed payload, so it can be stripped without affecting the message. It is bound to the message by `message_id` and by its own signature. See `holder_details.md`.
+
+```json
+{
+  "message_id": "<base64url — message ID (hash of canonical payload) of the envelope this accompanies>",
+  "fields": {
+    "display_name": "<text>",
+    "photo": {
+      "url":    "<HTTPS URL of the encrypted image blob on the holder's wallet service>",
+      "key":    "<base64url — AES-256-GCM key for this photo version>",
+      "sha256": "<base64url — SHA-256 of the plaintext image>",
+      "type":   "image/jpeg | image/webp"
+    },
+    "pronouns": "<text>",
+    "unit":     "<text>",
+    "phone":    "<text — E.164>",
+    "email":    "<text>",
+    "note":     "<text>",
+    "x-<custom>": "<value per the requesting policy's declared type>"
+  },
+  "shared_at":  "<ISO 8601 timestamp>",
+  "public_key": "<base64url — ML-DSA-44 public key; MUST equal a public_key in the envelope's signatures>",
+  "signature":  "<base64url — ML-DSA-44 sig over canonical RFC 8785 JSON of all fields except signature>"
+}
+```
+
+| Field | Type | Required | Notes |
+|---|---|---|---|
+| `message_id` | `base64url` | Yes | Binds the attachment to one envelope; a mismatch means the attachment is discarded |
+| `fields` | object | Yes | Only the fields the holder left checked for this use; never empty (an attachment with no fields is omitted) |
+| `shared_at` | `timestamp` | Yes | When the holder shared these details |
+| `public_key` | `base64url` | Yes | Must match a signer of the accompanying envelope |
+| `signature` | `base64url` | Yes | Covers all fields except itself |
+
+**Verifier usage:** after the envelope verifies, confirm `message_id`, confirm `public_key` is among the envelope's signers, verify `signature`, and validate standard fields against their types. On any failure, discard the attachment; the message remains valid. For `photo`, fetch the blob, decrypt with `key`, and check `sha256` before display. Clients label all fields as holder-provided, never as issuer-attested.
+
+---
+
 ## Object Relationship Summary
 
 ```
@@ -1930,13 +1998,17 @@ CardDocument (IPFS)
   └── sub-cards → SubCardRegistration (Arbitrum One) → SubCardDocument (IPFS)
        └── sub-card keys → SignatureEntry (in SignedMessageEnvelope / AuthRequest / LogEntry)
 
+SignedMessageEnvelope / AuthenticationResponse (in-transit, E2E encrypted)
+  └── holder_details → HolderDetailsAttachment (optional, detachable; message_id → envelope payload)
+       └── fields.photo.url → encrypted photo blob (holder's wallet service)
+
 SubCardDocument (IPFS)
   └── holder_primary_card → CardDocument (holder's primary card) (IPFS + Arbitrum One)
   └── app_card → CardDocument (app's card) (IPFS + Arbitrum One)
        └── policy_id → app-certification PolicyCardDocument (governance root) (IPFS)
        └── app-certification chain walk: performed by the PRESS at registration and again by every runtime verifier (card_verifier.md §7.2 step 16)
   └── on-chain registration → SubCardEntry (Arbitrum One)
-       └── master_card_address → holder's primary card (Arbitrum One)
+       └── primary_card_address → holder's primary card (Arbitrum One)
        └── sub_card_doc_cid → SubCardDocument (IPFS) [this document — the CID pointer back to here]
 
 OpenCardOffer (HTTPS / IPFS)          — issuer-side
@@ -1979,7 +2051,8 @@ Objects marked **RFC 8785-signed** use canonical RFC 8785 JSON per Appendix A of
 | PolicyCardDocument | IPFS | RFC 8785-signed (same as CardDocument); `ancestry_pubkeys` is required and in the signed payload |
 | LogEntry | IPFS | RFC 8785-signed (`intent_signature` over UpdateIntentPayload; `press_signature` over complete LogEntry) |
 | UpdateIntentPayload | In-transit | RFC 8785-signed |
-| SignedMessageEnvelope | In-transit | RFC 8785-signed (payload only) |
+| SignedMessageEnvelope | In-transit | RFC 8785-signed (payload only); optional `holder_details` sibling is signed separately |
+| HolderDetailsAttachment | In-transit (inside envelope) | RFC 8785-signed (all except `signature`), by the envelope's signing sub-card key |
 | OpenCardOffer | HTTPS / IPFS | RFC 8785-signed (all except `issuer_signature`) |
 | OpenOfferClaimSubmission | In-transit (HTTPS POST to press) | `recipient_signature` covers canonical RFC 8785 JSON of `claim_payload`; `claim_payload.offer.issuer_signature` separately verified by press |
 | AuthenticationRequest | HTTPS (`request_uri`) | RFC 8785-signed by the server card (all except `request_signature`) |
@@ -1987,7 +2060,7 @@ Objects marked **RFC 8785-signed** use canonical RFC 8785 JSON per Appendix A of
 | SCIP | In-transit / IPFS | RFC 8785-signed (all except `press_signature`) |
 | PressIssuanceRecord | Delivered by message to auditor card addresses | Not signed separately; delivered E2E encrypted via normal message routing layer |
 | CardEntry | Arbitrum One | On-chain; write authorized by secp256r1 sig verified via RIP-7212 precompile against `PressAuthorizations` table |
-| SubCardRegistration | Arbitrum One | On-chain; stores `master_card_address`, `registration_log_head`, `sub_card_doc_cid` (CID of IPFS SubCardDocument). Write authorized by press secp256r1 sig (§6.1 write gate); primary card holder ML-DSA-44 sig verified off-chain by press; app-certification chain walk also performed off-chain by press before submission. |
+| SubCardRegistration | Arbitrum One | On-chain; stores `primary_card_address`, `registration_log_head`, `sub_card_doc_cid` (CID of IPFS SubCardDocument). Write authorized by press secp256r1 sig (§6.1 write gate); primary card holder ML-DSA-44 sig verified off-chain by press; app-certification chain walk also performed off-chain by press before submission. |
 | SubCardDocument | IPFS | RFC 8785-signed (`app_signature` over all fields except both signature fields; `holder_signature` over all fields including `app_signature`); `holder_primary_card_pubkey` and `app_card_pubkey` are present and covered by both signatures |
 | DomainBindingAttestation | IPFS (in login service card's `domain_binding`) | RFC 8785-signed by the full-domain DNS admin card (all except `admin_signature`) |
 | LoginServiceMetadata | HTTPS (`/.well-known/membership-login`) | RFC 8785-signed by the server card (`metadata` only) |

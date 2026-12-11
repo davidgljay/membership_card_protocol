@@ -4,6 +4,8 @@
 **Date:** 2026-06-20  
 **Status:** Draft
 
+**Changelog (2026-12-07, wallet v1 D22):** `master` identifiers renamed to `primary` (for example `master_card_address` → `primary_card_address`). See `plans/wallet-site/spec-change-primary-rename.md`.
+
 **Changelog (spec-consistency Phase 1):** Fixes #4, #18–#25, and Decision A (runtime app-certification chain re-walk: new `VerifierConfig.appCertificationRoot`, `APP_CARD_CHAIN_NOT_TRUSTED` error code, Stage 2 pipeline addition). See `plans/spec-consistency/inconsistencies/phase-1-consolidated-fixes.md`.
 
 **Changelog (spec-consistency Phase 2):** Fixes #29, #30, and Decision (a) (Stage 2 additions for `capabilities`/`valid_until`/`attestation_level` checks — new `VerifierConfig.acceptedAttestationLevels`, error codes `CAPABILITY_NOT_GRANTED`, `SUBCARD_EXPIRED`, `ATTESTATION_LEVEL_INSUFFICIENT`; Stage 2 step reordering so `scope_clean: true` is recorded only after the app-certification chain walk completes, see §13 Decision 7; Stage 3 cached-chain-array note). See `plans/spec-consistency/inconsistencies/phase-2-consolidated-fixes.md`.
@@ -228,7 +230,7 @@ interface PressAuthEntry {
 }
 
 interface SubCardEntry {
-  master_card_address: string;
+  primary_card_address: string;
   registration_log_head: string;
   sub_card_doc_cid: string;
   active: boolean;
@@ -342,7 +344,10 @@ interface VerifierConfig {
    * whose governing policy accepts T1 sub-cards should include "T1" here;
    * callers governing multiple policies with different acceptance rules
    * should construct separate CardVerifier instances per policy, or a
-   * per-call override, rather than relaxing this globally.
+   * per-call override, rather than relaxing this globally. Verifiers that
+   * accept wallet-signed login or offer messages should list ["T1", "T2"]:
+   * wallet device sub-cards are T1 (device-bound key, no app attestation;
+   * subcards.md §Attestation Tiers).
    * Default: ["T2"].
    */
   acceptedAttestationLevels?: ("T1" | "T2")[];

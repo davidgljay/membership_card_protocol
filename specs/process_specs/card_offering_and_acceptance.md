@@ -93,6 +93,7 @@ Card offering and acceptance is the process by which a press issues a targeted c
     - Full field values from the offer.
     - The governing policy's mutable pointer and `valid_until` (if set).
     - What countersigning commits the recipient to.
+    - **Requested details (if any):** each entry of `details_requests` from the policy snapshot at `policy_id`, with its purpose and intended recipients. The recipient may fill in or skip each one, and may add details nobody requested. All are optional. Values are saved only to the new card's on-device details profile and never go to the press (`holder_details.md §3`).
 
 14. If the policy card or any ancestor is revoked with `effective_date` ≤ now, the offer is rejected with a reason shown to the recipient.
 
@@ -141,12 +142,19 @@ Card offering and acceptance is the process by which a press issues a targeted c
 
 ---
 
+### Phase 7: Delivering Requested Details (Optional)
+
+After the recipient's wallet receives the SCIP, if the recipient chose to share any requested details with the issuer, the wallet sends a `holder_details` message (`messaging_protocol.md §25`, `reason: "requested_at_setup"`) from the new card to `issuer_card`. The message carries only those details, in its `holder_details` attachment. It is never sent to the press, and the press's flow above never handles a details value.
+
+---
+
 ## Postconditions
 
 - The completed card is pinned on IPFS with a stable CID.
 - The card's Arbitrum One registry entry points to the genesis card document.
 - The recipient holds the private key for `recipient_pubkey` in their keyring.
 - The recipient holds the SCIP as proof of issuance.
+- No details value appears in the card, the SCIP, the `PressIssuanceRecord`, IPFS, or on-chain. Any requested details the recipient chose to share are in the new card's on-device details profile, and have reached the issuer only by `holder_details` message.
 - Every card address in `policy.auditors` (if any) has received a `PressIssuanceRecord` for this issuance via E2E-encrypted message and has (or, for a timed-out auditor, has not yet) confirmed receipt; confirmations are tracked in the press's local state.
 - The completed card carries all three signatures: `issuer_signature` (offerer), `holder_signature` (recipient), and `press_signature` (press).
 - Any verifier can confirm: all three signatures verify, card content conforms to the policy schema, the press that signed it is registered in `PressAuthorizations` for the policy, and the recipient's chain satisfied `recipient_predicate` — all from publicly available data.
