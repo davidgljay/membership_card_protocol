@@ -1,3 +1,5 @@
+> **Superseded 2026-12-02** by the visual guide (`design_briefs/visual_guide/guide.md` §3) and `visual_guide/tokens/tokens.json`, which define the Park ranger palette. Retained for reference.
+
 # Color Palette
 
 ## Primary Direction: Green + Coral
