@@ -133,7 +133,7 @@ For each card it holds, the wallet keeps a **metadata profile** on the holder's 
 
 #### 3. Admin metadata requests
 
-An admin can ask holders for metadata at card setup. A request names the fields, says why, and says whether the field is needed.
+An admin can ask holders for metadata at card setup. A request names the field and says why it is wanted. Every request is optional: the protocol has no notion of a required metadata field (decided in **[OQ-4]**).
 
 **Metadata request object:**
 
@@ -142,7 +142,6 @@ An admin can ask holders for metadata at card setup. A request names the fields,
   "field":       "<field name — standard or x- prefixed>",
   "type":        "<type from the Field Type System — required for x- fields, ignored for standard fields>",
   "purpose":     "<human-readable reason shown to the holder>",
-  "need":        "required" | "optional",
   "recipients":  "issuer" | "members" | "issuer_and_members",
   "audience":    <optional suggested card predicate — see §4>
 }
@@ -158,11 +157,11 @@ An admin can ask holders for metadata at card setup. A request names the fields,
 
 Requests contain field *names* and purposes, never values, so they are safe to publish in a policy card. Whether offer-level requests belong inside the signed offer (and therefore inside the issued card) or in the delivery wrapper is **[OQ-5]**.
 
-**At acceptance (`card_protocol_spec.md` §4).** The offer review screen (step 6 of the invitation flow, step 2 of the open offer flow) MUST list the requested fields with their purpose, need, and intended recipients, and let the holder fill each in or skip it. The holder MAY also add fields nobody requested. Values go into the new card's metadata profile on the device.
+**At acceptance (`card_protocol_spec.md` §4).** The offer review screen (step 6 of the invitation flow, step 2 of the open offer flow) MUST list the requested fields with their purpose and intended recipients, and let the holder fill each in or skip it. The holder MAY also add fields nobody requested. Values go into the new card's metadata profile on the device.
 
 **Delivering requested values to the admin.** The values MUST NOT travel in the `card_offer_accepted` message, the countersigned offer, or the `OpenOfferClaimSubmission`, because those reach the press. Instead, after the card is registered and the SCIP is received, the wallet sends a `card_metadata` message (§6) from the new card to the issuer card, carrying only the fields whose `recipients` include the issuer and that the holder chose to share.
 
-**"Required" is a request, not an enforcement.** Because metadata is never seen by the press and never signed by the issuer, the protocol cannot make issuance depend on it. `need: "required"` means the admin may refuse service or follow up if the field is missing. The wallet MUST show the holder that declining a required field may affect their membership, and MUST still let them decline. Whether an issuer of a *targeted* offer may hold back the countersigned card from the press until required metadata arrives is **[OQ-4]**.
+**Requests never gate issuance.** Metadata is never seen by the press and never signed by the issuer, so issuance cannot depend on it, and the request object carries no "required" flag. An admin who needs a detail should say why in `purpose`; what they do if a member declines is outside the protocol. The wallet MUST let the holder skip any requested field.
 
 #### 4. Audience scoping
 
@@ -232,7 +231,7 @@ Whenever a wallet is about to attach metadata — sending a message, answering a
 
 - Each field appears with a checkbox, pre-set from `share_default` and `audience` (§4).
 - `share_default: "ask"` fields start unchecked and are highlighted.
-- For a login, fields the site requested appear first, labelled with the site's stated purpose and whether the site marked them required.
+- For a login, fields the site requested appear first, labelled with the site's stated purpose.
 - The holder can uncheck any field for this use without changing the default, or choose "remember for this recipient".
 - Unchecking every field sends the message or login with no attachment. The card itself is still presented and verifies normally.
 
@@ -243,7 +242,7 @@ A wallet MAY skip the share sheet for a conversation the holder has already revi
 A requesting site may ask for metadata in its `AuthenticationRequest` (`card_protocol_spec.md` §8, `protocol-objects.md §8`) with an optional `metadata_requests` array of request objects (§3), where `recipients` is always the requester. Because the field is covered by `request_signature`, the wallet knows the request really came from the verified requester.
 
 - The wallet shows the requested fields and purposes on the signing screen (§8 step 6), alongside the requester's verified chain.
-- A site MUST NOT reject a login solely because an optional field was withheld. A site MAY reject a login that omits a field it marked `required`; the wallet MUST tell the holder before they approve.
+- All requested fields are optional, as for admin requests (**[OQ-4]**). The request object has no way to mark a field required, and a login with a valid card and no metadata is a complete, valid login.
 - The card login redesign (`plans/card-login-strategic-plan.md`) moves requests to OpenID4VP DCQL. When that lands, metadata requests map to a DCQL claims query on the `mcard` credential format; this spec's request object defines the semantics either way.
 
 #### 9. Verifying and displaying metadata
@@ -278,8 +277,8 @@ A `ForwardPackage` (`protocol-objects.md §5.1`) MUST NOT carry the `metadata` a
 
 - [ ] No `CardDocument`, `PolicyCardDocument` value field, `PressIssuanceRecord`, SCIP, IPFS object, or on-chain entry produced by any flow in this spec contains a metadata value.
 - [ ] The press never receives a metadata value during targeted or open-offer issuance.
-- [ ] A holder can complete card setup while declining every requested field, including required ones, and the card issues normally.
-- [ ] Requested fields, their purposes, and their need levels appear on the offer review screen before countersigning.
+- [ ] A holder can complete card setup while declining every requested field, and the card issues normally.
+- [ ] Requested fields and their purposes appear on the offer review screen before countersigning.
 - [ ] Before any message or login carries metadata, the holder sees the fields and can uncheck each one for that use.
 - [ ] A field whose `audience` predicate is not satisfied by every recipient's verified chain is unchecked by default.
 - [ ] Removing the `metadata` attachment from an envelope leaves the message ID and every signature valid.
@@ -319,7 +318,7 @@ A `ForwardPackage` (`protocol-objects.md §5.1`) MUST NOT carry the `metadata` a
 - **[OQ-1] Naming.** "Card metadata" collides with older loose use of the phrase for the card document. Alternatives: "holder details", "card profile", "attached details". The object names (`CardMetadataAttachment`, `metadata_requests`) follow whichever term is chosen.
 - **[OQ-2] Integrity model. — Resolved 2026-12-11:** detached signed attachment (§5). Alternatives considered and rejected: unsigned sibling data (a forwarder or relay could alter it); metadata inside the payload (can't be stripped after signing, and rides along with every forward); a hash commitment in the payload with detached values (shows recipients that something was withheld).
 - **[OQ-3] Mixed-audience groups.** One attachment per envelope means a group message drops an audience-scoped field for everyone if any recipient is out of scope. Should the sender instead produce per-recipient attachments inside each recipient's encryption layer (ADR-007 already encrypts per sub-card)? That's more precise and more complex.
-- **[OQ-4] Admin-required vs optional.** Can required metadata ever gate issuance? For a targeted offer, the issuer validates `holder_signature` before forwarding to the press and could wait for required fields; for an open offer, nobody is online to wait. Options: never gate (this draft), allow issuer-side gating for targeted offers only, or drop `required` entirely and keep only `optional` plus a stated purpose.
+- **[OQ-4] Admin-required vs optional. — Resolved 2026-12-11:** there is no "required". Every metadata request, from an admin or a login site, is optional with a stated purpose, and nothing gates issuance or login on metadata. Rejected: never gating while keeping a "required" label, and letting targeted-offer issuers hold the card back until required fields arrive.
 - **[OQ-5] Where offer-level requests live.** Inside the signed offer, a `metadata_requests` field becomes part of the issued card (an undeclared field, effectively permanent and visible to anyone with the card's key). In the delivery wrapper (`card_offer` content or the invite link), it stays off the card but isn't covered by the issuer's offer signature. Policy-level requests don't have this problem.
 - **[OQ-6] When to attach.** Should the protocol specify when attachments are sent (first contact, login, on change), or leave it to wallets and just define the object and the rules for stripping and forwarding?
 - **[OQ-7] Photo format and size.** Inline base64url in an E2E envelope keeps photos off IPFS, but it makes envelopes larger. Proposal: JPEG or WebP, at most 256×256, at most 48 KB before encoding. Alternative: an encrypted blob on the wallet service, with a one-time key in the attachment.
