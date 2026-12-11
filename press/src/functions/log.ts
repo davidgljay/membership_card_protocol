@@ -67,7 +67,9 @@ export interface LogEntryResult {
   new_log_head_cid: string;
 }
 
-const SIGNATURE_FIELDS = ['issuer_signature', 'holder_signature', 'press_signature'];
+// Genesis-only signing material (protocol-objects.md §1, §3): never part of
+// `card_state`. `press_pubkey`, `open_offer` and `claim_signature` are D24.
+const SIGNATURE_FIELDS = ['issuer_signature', 'holder_signature', 'press_signature', 'press_pubkey', 'open_offer', 'claim_signature'];
 
 export interface CurrentHead {
   /** The card's complete current field state (protocol-objects.md §3 `card_state`). */

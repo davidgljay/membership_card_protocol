@@ -7,6 +7,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { ml_dsa44 } from '@noble/post-quantum/ml-dsa.js';
 import {
   assembleCardDocument,
+  assembleOpenOfferCardDocument,
   signCardDocument,
   publishCard,
   verifyIssuerSignature,
@@ -184,5 +185,69 @@ describe('verifyHolderSignature', () => {
   it('returns false when recipient_pubkey is missing from the document', () => {
     const holderSig = toBase64url(new Uint8Array(2420).fill(0xaa));
     expect(verifyHolderSignature({ some: 'doc' }, holderSig)).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// D24 (protocol-objects.md §1, §1.0a, §1.0b): press_pubkey and open-offer cards
+// ---------------------------------------------------------------------------
+
+describe('press_pubkey (D24)', () => {
+  it('assembleCardDocument adds the press ML-DSA-44 key, and press_signature verifies with it', () => {
+    const offer = makeOffer();
+    const doc = assembleCardDocument(CONFIG, offer, toBase64url(HOLDER_PK), 'sig', [toBase64url(ISSUER_PK)], '0.1');
+    expect(doc['press_pubkey']).toBe(toBase64url(PRESS_PK));
+    const signed = signCardDocument(CONFIG, doc);
+    const ok = ml_dsa44.verify(
+      fromBase64url(signed['press_signature'] as string),
+      canonicalizeExcluding(signed, ['press_signature']),
+      fromBase64url(signed['press_pubkey'] as string)
+    );
+    expect(ok).toBe(true);
+  });
+});
+
+describe('assembleOpenOfferCardDocument (D24)', () => {
+  function makeOpenOffer() {
+    const base = {
+      offer_type: 'open',
+      policy_id: 'bafybeipolicy',
+      press_card: 'bafybeipress',
+      issuer_card: ISSUER_CARD_ADDRESS,
+      issuer_pubkey: toBase64url(ISSUER_PK),
+      max_acceptances: 10,
+      proposed_fields: { tier: 'First 100', role: 'member' },
+    };
+    return { ...base, issuer_signature: toBase64url(ml_dsa44.sign(canonicalize(base), ISSUER_SK)) };
+  }
+
+  it('carries the verbatim offer and claim signature, flattens proposed_fields, and has no issuer/holder signature', () => {
+    const offer = makeOpenOffer();
+    const recipient = toBase64url(HOLDER_PK);
+    const claimSig = toBase64url(ml_dsa44.sign(canonicalize({ offer, recipient_pubkey: recipient }), HOLDER_SK));
+    const doc = assembleOpenOfferCardDocument(CONFIG, offer, recipient, claimSig, '0.1', '2026-12-11T00:00:00.000Z');
+    expect(doc).toMatchObject({
+      tier: 'First 100',
+      role: 'member',
+      policy_id: 'bafybeipolicy',
+      issuer_card: ISSUER_CARD_ADDRESS,
+      press_card: 'bafybeipress',
+      issued_at: '2026-12-11T00:00:00.000Z',
+      ancestry_pubkeys: [toBase64url(ISSUER_PK)],
+      recipient_pubkey: recipient,
+      protocol_version: '0.1',
+      press_pubkey: toBase64url(PRESS_PK),
+      open_offer: offer,
+      claim_signature: claimSig,
+    });
+    expect(doc).not.toHaveProperty('issuer_signature');
+    expect(doc).not.toHaveProperty('holder_signature');
+    expect(doc).not.toHaveProperty('proposed_fields');
+    // Both embedded signatures still verify against what was signed.
+    const { issuer_signature, ...unsigned } = doc['open_offer'] as Record<string, unknown>;
+    expect(ml_dsa44.verify(fromBase64url(issuer_signature as string), canonicalize(unsigned), ISSUER_PK)).toBe(true);
+    expect(
+      ml_dsa44.verify(fromBase64url(claimSig), canonicalize({ offer: doc['open_offer'], recipient_pubkey: recipient }), HOLDER_PK)
+    ).toBe(true);
   });
 });

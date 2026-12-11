@@ -143,6 +143,10 @@ export function assembleCardDocument(
     recipient_pubkey: recipientPubkey,
     holder_signature: holderSignature,
     ancestry_pubkeys: ancestryPubkeys,
+    // D24 (protocol-objects.md §1): the press's ML-DSA-44 key, covered by
+    // press_signature; verifiers check its keccak256 against
+    // PressAuthorizations' mldsa44_key_hash.
+    press_pubkey: toBase64url(mlDsa44PublicKeyFromPrivate(config.PRESS_MLDSA44_PRIVATE_KEY)),
   };
 
   if (pastKeys && pastKeys.length > 0) {
@@ -150,6 +154,41 @@ export function assembleCardDocument(
   }
 
   return doc;
+}
+
+// ---------------------------------------------------------------------------
+// assembleOpenOfferCardDocument (press.md §5.1 "Open-offer claims", D24)
+// ---------------------------------------------------------------------------
+
+/**
+ * Builds the CardDocument for an open-offer claim (protocol-objects.md §1.0b).
+ * The card carries the verbatim signed offer and the claim signature rather
+ * than an issuer_signature/holder_signature of its own, so a verifier can check
+ * both against what was actually signed. Policy field values come from
+ * `proposed_fields`, as top-level fields.
+ */
+export function assembleOpenOfferCardDocument(
+  config: PressConfig,
+  offer: Record<string, unknown>,
+  recipientPubkey: string,
+  claimSignature: string,
+  protocolVersion: string,
+  issuedAt: string = new Date().toISOString()
+): Record<string, unknown> {
+  const proposed = (offer['proposed_fields'] as Record<string, unknown> | undefined) ?? {};
+  return {
+    ...proposed,
+    policy_id: offer['policy_id'],
+    issuer_card: offer['issuer_card'],
+    press_card: config.PRESS_CARD_CID,
+    issued_at: issuedAt,
+    ancestry_pubkeys: [offer['issuer_pubkey']],
+    recipient_pubkey: recipientPubkey,
+    protocol_version: protocolVersion,
+    press_pubkey: toBase64url(mlDsa44PublicKeyFromPrivate(config.PRESS_MLDSA44_PRIVATE_KEY)),
+    open_offer: offer,
+    claim_signature: claimSignature,
+  };
 }
 
 // ---------------------------------------------------------------------------

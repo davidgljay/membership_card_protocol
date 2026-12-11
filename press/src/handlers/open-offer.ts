@@ -8,7 +8,7 @@ import { canonicalize, canonicalizeExcluding } from '../serialization.js';
 import { keccak256, toBase64url, fromBase64url } from '../functions/crypto.js';
 import { mlDsa44Verify } from '@membership-card-protocol/verifier';
 import {
-  assembleCardDocument,
+  assembleOpenOfferCardDocument,
   signCardDocument,
   publishCard,
   issueScip,
@@ -103,24 +103,17 @@ export async function handleOpenOfferClaim(
     throw Object.assign(new Error('P-08: Open offer is at capacity'), { pressCode: 'P-08' });
   }
 
-  // 8. Assemble, sign, publish card.
-  // protocol-objects.md §1: `ancestry_pubkeys` is a required field on every
-  // CardDocument, ordered from immediate parent toward the root; the
-  // immediate parent's entry is the issuer card's own public key.
-  // `OpenCardOffer` (unlike the targeted-offer `IssuerOffer`) has no
-  // multi-level `ancestry_pubkeys` field of its own to carry through — it
-  // only ever declares a single-level `issuer_pubkey`, already binding-
-  // checked against `issuer_card` above — so that single entry is the
-  // most this handler can populate. Was hardcoded to `[]` ("Phase 3
-  // placeholder"), the same gap `issue.ts`'s targeted-offer path had
-  // before being fixed to propagate `offer.ancestry_pubkeys`.
+  // 8. Assemble, sign, publish card. `ancestry_pubkeys` is `[issuer_pubkey]`:
+  // the offer carries no deeper ancestry, and verifiers walk on from the
+  // issuer card's own array.
   const protocolVersion = await ctx.registry.getProtocolVersion();
-  const assembled = assembleCardDocument(
+  // D24 (protocol-objects.md §1.0b): the card carries the signed offer and the
+  // claim signature, so verifiers can check both.
+  const assembled = assembleOpenOfferCardDocument(
     ctx.config,
-    offer as import('../types.js').IssuerOffer,
+    offer as Record<string, unknown>,
     recipient_pubkey,
     recipient_signature,
-    [offer.issuer_pubkey],
     protocolVersion
   );
   const signed = signCardDocument(ctx.config, assembled);
