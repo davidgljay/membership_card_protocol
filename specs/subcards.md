@@ -4,6 +4,8 @@
 **Date:** 2026-06-14
 **Status:** Draft
 
+**Changelog (2026-12-07, wallet v1 D22):** `master` identifiers renamed to `primary` (for example `master_card_address` → `primary_card_address`). See `plans/wallet-site/spec-change-primary-rename.md`.
+
 > **Scope note (spec-consistency Phase 2, Step C, Fix #32).** This file is where the actual sub-card creation/acceptance flow lives, and `process_specs/subcard_creation_policy.md` defers to it explicitly. It was not included in either Phase 1's object-spec review list or Phase 2's process-spec review list, so it has not received a formal Step A consistency-review pass. It should be added to the in-scope list for a follow-up review (Phase 3 or a supplemental pass). The targeted edits made alongside `subcard_creation_policy.md`'s Decision (d) rewrite and Fix #33 (see changelog at bottom) do not constitute that full pass.
 
 > **Terminology note.** This spec uses "sub-card" as the canonical term for device-bound, app-specific credentials. All sub-cards follow the same `SubCardDocument` schema (see `protocol-objects.md §16`). The wallet is itself an app that creates sub-cards for its own use.
@@ -67,7 +69,7 @@ Third-party annotators may post annotations on an app's card using the EAS annot
 
 ### Step 1: App Generates Keypair and Constructs SubCardDocument
 
-The app generates a fresh ML-DSA-44 keypair inside the device's hardware-backed secure storage (Secure Enclave on iOS, StrongBox / TEE-backed Keystore on Android). The private key is scoped to the app's signing identity and cannot be read, exported, or accessed by any other process.
+The app generates a fresh ML-DSA-44 keypair and stores the private key device-bound: encrypted under a non-extractable key held by the platform keystore (§Sub-Card Key Management). The private key is scoped to the app's signing identity and never leaves the device in usable form.
 
 The app assembles a `SubCardDocument` (see `protocol-objects.md §16`):
 
@@ -101,7 +103,7 @@ Before presenting the request to the user, the wallet:
 3. Walks the `app_card` chain using `app_card_pubkey` (deriving the content key as `HKDF-SHA3-256(app_card_pubkey, info="card-content-v1")` to decrypt the app card, then continuing via the app card's `ancestry_pubkeys`) to confirm it reaches the governance authority's app-certification policy root.
 4. Checks the app card's log for any revocation entries.
 5. Queries the EAS annotation layer for third-party annotations on the app's card.
-6. Verifies the attestation: if `attestation_level` is `"T2"`, verifies the `attestation_proof` assertion against the platform's attestation service and confirms the attested key hash matches `recipient_pubkey`. If `attestation_level` is `"T1"`, confirms the platform keystore reports the key as hardware-backed. If the policy does not accept T1 and the level is not T2, blocks the request.
+6. Verifies the attestation: if `attestation_level` is `"T2"`, verifies the `attestation_proof` assertion against the platform's attestation service and confirms the attested key hash matches `recipient_pubkey`. If `attestation_level` is `"T1"`, confirms the wrapping key is non-extractable, where the platform can report it (the keystore API on native; `CryptoKey.extractable === false` in a browser). If the policy does not accept T1 and the level is not T2, blocks the request.
 
 **Outcomes:**
 
@@ -141,9 +143,9 @@ The completed `SubCardDocument` is submitted to an approved press for the primar
 
 This press-side check is an **early gate**, not the only one: runtime verifiers also walk the `app_card` chain on every sub-card signature (`card_verifier.md §7.2` step 16, `protocol-objects.md §16`). *(Corrected 2026-11-08: this paragraph previously said runtime verifiers do not re-walk the chain, contradicting the verifier spec.)* The press also enforces the login service scope rule here (§Server Cards).
 
-The press then calls `RegisterSubCard` on the Arbitrum One registry contract, creating a `SubCardEntry` (see `protocol-objects.md §15`) that stores `master_card_address`, `registration_log_head`, and `sub_card_doc_cid` (the CID of the IPFS SubCardDocument). The app card address is **not** stored on-chain — it lives in the IPFS document at `sub_card_doc_cid`.
+The press then calls `RegisterSubCard` on the Arbitrum One registry contract, creating a `SubCardEntry` (see `protocol-objects.md §15`) that stores `primary_card_address`, `registration_log_head`, and `sub_card_doc_cid` (the CID of the IPFS SubCardDocument). The app card address is **not** stored on-chain — it lives in the IPFS document at `sub_card_doc_cid`.
 
-**DNS-admin-card co-authorization (Fix #33).** The narrative above covers the common case, where the primary card is an ordinary holder card. `registry_contract.md §4.3`'s current `RegisterSubCard` signature takes two additional parameters beyond the six described above: `admin_secp_payload` and `admin_secp_signature`. These are **required, non-empty** whenever the primary card is a DNS admin card (i.e. `DnsAdminCardKeys[master_card_address]` is non-zero on-chain) — in that case the domain admin card holder must separately produce an `AdminAuthorizeSubCardPayload` (encoding `sub_card_address` and `sub_card_doc_cid`) and sign it with their secp256r1 key, and the contract verifies that signature on-chain via the RIP-7212 precompile before registering the sub-card — independently of, and in addition to, the ML-DSA-44 holder/app signatures described in Steps 1–4 above. When the primary card is not a DNS admin card, the press passes explicit zero-value/empty arguments for these two parameters and this step is a no-op. See `registry_contract.md §4.3` for the full precondition list and error code `E-47`, and `press.md §5.4`'s `processSubCardRegistration` step 5a for how the press obtains, validates, and forwards this payload (it does not verify the secp256r1 signature itself — the contract does).
+**DNS-admin-card co-authorization (Fix #33).** The narrative above covers the common case, where the primary card is an ordinary holder card. `registry_contract.md §4.3`'s current `RegisterSubCard` signature takes two additional parameters beyond the six described above: `admin_secp_payload` and `admin_secp_signature`. These are **required, non-empty** whenever the primary card is a DNS admin card (i.e. `DnsAdminCardKeys[primary_card_address]` is non-zero on-chain) — in that case the domain admin card holder must separately produce an `AdminAuthorizeSubCardPayload` (encoding `sub_card_address` and `sub_card_doc_cid`) and sign it with their secp256r1 key, and the contract verifies that signature on-chain via the RIP-7212 precompile before registering the sub-card — independently of, and in addition to, the ML-DSA-44 holder/app signatures described in Steps 1–4 above. When the primary card is not a DNS admin card, the press passes explicit zero-value/empty arguments for these two parameters and this step is a no-op. See `registry_contract.md §4.3` for the full precondition list and error code `E-47`, and `press.md §5.4`'s `processSubCardRegistration` step 5a for how the press obtains, validates, and forwards this payload (it does not verify the secp256r1 signature itself — the contract does).
 
 **Gas** is paid from the app's pre-funded gas account with the press (see `registry_contract.md §4.12`). The press rejects the registration request if the app's gas balance is insufficient before submitting any transaction. The app is responsible for maintaining a funded balance; the issuing organization's press does not cover sub-card registration costs.
 
@@ -183,12 +185,15 @@ A **server card** is a sub-card that lets a website's server sign login requests
 
 ### Non-Exportability
 
-The sub-card private key is generated inside the hardware keystore and is scoped to the app's signing identity:
+No platform keystore can generate or hold an ML-DSA-44 key: the Secure Enclave supports only P-256, and the Android Keystore and StrongBox support RSA, EC and AES. The sub-card private key is therefore **device-bound**, not hardware-held. The app generates it and stores it only encrypted (wrapped) under a non-extractable key that the platform keystore holds, scoped to the app's signing identity:
 
-- **iOS:** Key is created in the Secure Enclave using `kSecAttrTokenIDSecureEnclave` with `.applicationTag` set to an app-specific identifier. The key cannot be read, exported, or accessed by any other app or process, including the OS.
-- **Android:** Key is generated with `KeyPairGenerator` using the `AndroidKeyStore` provider with `setIsStrongBoxBacked(true)` for the highest assurance tier. The key cannot be extracted.
+- **iOS:** The wrapping key is a Secure Enclave P-256 key (`kSecAttrTokenIDSecureEnclave`, ECIES wrap) or a Keychain item with `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`, tagged with an app-specific `.applicationTag`.
+- **Android:** The wrapping key is an AES-GCM key in the `AndroidKeyStore` provider, with `setIsStrongBoxBacked(true)` where the device supports it.
+- **Web:** The wrapping key is a WebCrypto AES-GCM key created with `extractable: false` and stored in IndexedDB for the app's origin.
 
-Signing operations are executed by the platform keystore API; private key bytes are never exposed to app code.
+To sign, the app unwraps the private key into its own memory, signs, and clears the plaintext immediately. The private key is never stored or transmitted unencrypted, and it can't be copied off the device in usable form.
+
+**Residual risk.** The plaintext key is in app memory during signing, so a compromised app process (or a compromised browser origin) can use or copy it. Device-bound storage protects against key copying at rest, not against a compromised runtime. App attestation (T2) does not change this; it proves the app binary is genuine.
 
 ### Attestation Tiers
 
@@ -196,8 +201,8 @@ App attestation verifies that the sub-card key was generated inside genuine, unm
 
 | Tier | Mechanism | Guarantees |
 |---|---|---|
-| **T1** | Hardware-backed key storage only (iOS Secure Enclave / Android StrongBox) | The private key was generated inside hardware; it cannot be extracted. Does not verify the app binary. |
-| **T2** | Full app attestation (iOS App Attest + DCAP / Android Play Integrity) | Both the private key is hardware-bound AND the app binary is the genuine published version running on a non-rooted, non-emulated device. |
+| **T1** | Device-bound key: stored only encrypted under a non-extractable platform key (Secure Enclave or Keychain on iOS, Android Keystore, non-extractable WebCrypto key in a browser); decrypted only in app memory while signing | The key lives on one device and isn't stored in usable form. Says nothing about whether the device or the app binary is genuine. |
+| **T2** | Device-bound key (as T1) plus full app attestation (iOS App Attest + DCAP / Android Play Integrity) bound to the key's hash | The key is device-bound AND the app binary is the genuine published version running on a non-rooted, non-emulated device. |
 
 A third level, **S1**, applies only to server cards (§Server Cards):
 
@@ -207,25 +212,25 @@ A third level, **S1**, applies only to server cards (§Server Cards):
 
 **T2 is the default and required for all device sub-cards.** The `SubCardDocument` MUST include an `attestation_level` field with value `"T2"` unless the governing policy explicitly accepts `"T1"`.
 
-**T1 is available as a policy exception.** Some devices — including older hardware and Android devices without Google Play Services (an estimated 25–30% of Android devices globally) — cannot generate a Play Integrity token or an App Attest certificate. Policy bodies that serve populations where this is significant may explicitly declare that they accept T1-attested sub-cards. This is a policy decision, not a protocol default; absent explicit acceptance, T2 is required.
+**T1 is available as a policy exception.** Some devices — including older hardware and Android devices without Google Play Services (an estimated 25–30% of Android devices globally) — cannot generate a Play Integrity token or an App Attest certificate. Policy bodies that serve populations where this is significant may explicitly declare that they accept T1-attested sub-cards. This is a policy decision, not a protocol default; absent explicit acceptance, T2 is required. Web apps cannot produce T2 at all, so any sub-card created in a browser is T1. **Wallet device sub-cards are T1 in v1** (wallet v1 decision D17), so verifiers that accept wallet-signed login or offer messages must accept T1.
 
 **How attestation is presented in a SubCardDocument.** When T2 attestation is used, the app requests an App Attest (iOS) or Play Integrity (Android) assertion scoped to the newly-generated sub-card public key hash. The assertion is attached to the `SubCardDocument` before it is sent to the wallet. The wallet verifies the assertion before countersigning. The `attestation_level` field records the tier used; the `attestation_proof` field carries the raw assertion or certificate (for independent audit).
 
-When T1 is used (permitted by policy), `attestation_level: "T1"` is recorded and `attestation_proof` is omitted. The wallet still verifies hardware-backed key provenance via the platform keystore API.
+When T1 is used (permitted by policy), `attestation_level: "T1"` is recorded and `attestation_proof` is omitted. The wallet still confirms the wrapping key is non-extractable where the platform can report it (Step 6).
 
 ### Approved Keystore Library
 
 All sub-card key operations MUST go through the **approved card keystore library** (`card-keystore-lib`), whose current version and SHA-256 hash are published in the protocol's trust-and-safety registry. The library:
 
-- Wraps the platform keystore API (Secure Enclave / Android Keystore)
-- Enforces the non-exportability invariant
+- Wraps the platform keystore API (Secure Enclave / Keychain, Android Keystore, WebCrypto)
+- Enforces that the sub-card private key exists outside the library only in encrypted form
 - Exposes only sign, verify, and generate operations — no key export path
 
 Apps are expected to declare this dependency with a pinned version hash in their build system. The absence of this library, or the presence of a keystore API call outside the library's code paths, is a finding in a trust-and-safety audit.
 
 ### Backup
 
-The sub-card private key is hardware-bound and cannot be backed up directly. This is intentional: sub-cards are per-device and per-installation.
+The sub-card private key is device-bound and cannot be backed up directly. This is intentional: sub-cards are per-device and per-installation.
 
 If the app is uninstalled, reinstalled, or moved to a new device, the sub-card key is permanently lost. The app must generate a new keypair and request a new sub-card. The wallet should revoke the old sub-card with code 811 (installation key lost or uninstalled) when issuing a replacement.
 
@@ -321,7 +326,7 @@ If the holder's primary card key is lost and later recovered:
 
 1. The holder should treat all previously authorized sub-cards as potentially compromised — the old primary key that authorized them may have been accessible to an attacker during the window of loss.
 2. After recovery, the holder should deregister all existing sub-cards (using the newly recovered primary key).
-3. Sub-card keys are hardware-bound and non-exportable — the sub-cards themselves were not compromised by the loss of the primary key. However, an attacker who held the old primary key could have deregistered and re-registered their own sub-cards, so all existing sub-card bindings should be considered suspect.
+3. Sub-card keys are device-bound and not stored in usable form off the device — the sub-cards themselves were not compromised by the loss of the primary key. However, an attacker who held the old primary key could have deregistered and re-registered their own sub-cards, so all existing sub-card bindings should be considered suspect.
 4. Each app should be prompted to re-request a new sub-card, which the holder approves with the recovered key.
 
 The press handles deregistration of multiple sub-cards in sequence; the holder signs each individually or the wallet produces a batch of signed deregistration requests.
@@ -366,8 +371,8 @@ The wallet is the enforcement point. It:
 - [ ] The wallet refuses to countersign a `SubCardDocument` whose `app_card` chain does not reach the governance authority's app-certification policy root.
 - [ ] The press re-verifies the `app_card` chain (using `app_card_pubkey` and `ancestry_pubkeys`) before submitting `RegisterSubCard`; the press rejects registration if the chain does not reach the governance app-certification root.
 - [ ] The wallet refuses to countersign for apps with a revocation-equivalent annotation on their card; the user is shown the reason.
-- [ ] The sub-card private key is generated inside hardware-backed keystore storage, scoped to the app's signing identity.
-- [ ] The sub-card private key is never exposed in plaintext outside the hardware keystore, even to the app that holds it.
+- [ ] The sub-card private key is stored only encrypted under a non-extractable platform keystore key, scoped to the app's signing identity.
+- [ ] The sub-card private key is in plaintext only in the holding app's memory, only during a signing operation, and is cleared afterwards.
 - [ ] Both `app_signature` (app card key) and `holder_signature` (holder primary card key) are present and independently verifiable in every completed `SubCardDocument`.
 - [ ] A runtime verifier can confirm a statement signed with a sub-card chains to the holder's primary card without contacting the wallet or the app, by reading `holder_primary_card_pubkey` from the decrypted sub-card document, applying the keccak256 binding check, decrypting the primary card, and then continuing the chain walk to a trusted root via the primary card's own `ancestry_pubkeys`. The runtime verifier also re-walks the `app_card` certification chain to `appCertificationRoot` (`card_verifier.md §7.2` step 16); the press's registration-time check is an early gate, not a substitute.
 - [ ] The on-chain `SubCardEntry` for every registered sub-card carries `sub_card_doc_cid` — the CID of the IPFS `SubCardDocument` containing the app card address, app card pubkey, app signature, and holder signature.
@@ -407,3 +412,5 @@ The wallet is the enforcement point. It:
 **Changelog (spec-consistency Phase 2, Step C):** Added scope note acknowledging this file's out-of-formal-scope status (Fix #32) and updated §Step 5 to describe the DNS-admin-card secp256r1 co-authorization path added to `registry_contract.md §4.3`/`press.md §5.4` in Phase 1 (Fix #33, partial — see `subcard_creation_policy.md`'s companion rewrite for Decision (d)). See `plans/spec-consistency/inconsistencies/phase-2-consolidated-fixes.md`.
 
 **Changelog (2026-11-08, card login):** Added the login service branch to the trust-chain diagram, the `S1` attestation level, and §Server Cards (creation flow and login service scope rule). Corrected Step 5 and an acceptance criterion that said runtime verifiers do not re-walk the `app_card` chain — they do (`card_verifier.md §7.2` step 16).
+
+**Changelog (2026-12-06, wallet v1 D17):** T1 redefined as a device-bound key (an ML-DSA-44 key wrapped by a non-extractable platform key), because no platform keystore can hold ML-DSA keys. §Non-Exportability rewritten around the wrap model, with its residual risk; T2 = T1 plus app attestation. Sub-card storage wording changed from hardware-bound to device-bound throughout. Wallet device sub-cards are T1. See `plans/wallet-site/spec-change-T1.md`.
