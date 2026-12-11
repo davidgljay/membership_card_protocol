@@ -15,6 +15,9 @@
 
 **Changelog (spec-consistency Phase 3, Tier 1 items 9–10):** §7.10 gains documentation for two already-implemented, previously-undocumented Matrix endpoints (`POST /matrix/token`, `PUT /matrix/transactions/{txnId}`); §5's migration count corrected from "8" to "10" (two Matrix migrations were added in Phase 1 but the count was never updated). See `plans/spec-consistency/inconsistencies/phase-3-consolidated-fixes.md`.
 
+
+**Amended 2026-12-11 (holder details, specified — not yet implemented):** §5 gains `details_blobs` and `photo_blobs`; §7.11 adds details-profile backup and photo-blob endpoints; §4 notes what they reveal. See `specs/holder_details.md`. Unlike the rest of this document, these sections describe intended behavior, not current code.
+
 ---
 
 ## Table of Contents
@@ -36,6 +39,7 @@
    - 7.8 [Admin](#78-admin)
    - 7.9 [Oblivious Transport (OHTTP)](#79-oblivious-transport-ohttp)
    - 7.10 [Matrix](#710-matrix)
+   - 7.11 [Holder Details](#711-holder-details)
 8. [Error Codes](#8-error-codes)
 9. [Open Questions](#9-open-questions)
 
@@ -110,7 +114,8 @@ Concretely:
 - Device-facing I/O (inbound messages, UUID registration/deregistration) is not logged at the request/response level — only outcome events, stripped of network identifiers.
 - `subcard_hash` is visible in the routing header (`message_routing.md v0.4 §What Wallet Services Observe` — a deliberate trade from removing UMBRAL re-encryption) but remains opaque and is never correlated to a device, IP, or session.
 - `test/audit-log-schema.test.ts` statically enforces the no-IP/no-raw-body/no-subcard-hash-interpolation rules against files under `server/routes/messages/` and `server/routes/cards/`. **Known gap:** as of this review, the actual `console.info` calls for message receipt and sub-card UUID registration/deregistration live in `src/routes/messages-create.ts`, `src/routes/subcard-uuid-registration.ts`, and `src/routes/subcard-deregistration.ts` — outside the test's scanned directories. Manual review of all three confirms they log only `card_hash` and aggregate counts, never `subcard_hash`, IP, or session data — so the invariant currently holds, but the automated enforcement no longer covers where the logging code actually lives. Recommend extending the test's scan roots to include `src/routes/`.
-- Federation and admin surfaces (`/federation/keyrings*`, `/admin/*`) are excluded from the device-correlation invariant by construction — they carry peer-wallet-service or operator identity, not device identity, and admin responses are keyed by `card_hash`/`subcard_hash` only, never joined against anything device-identifying.
+- **Holder details (specified, not yet implemented — §7.11).** The service stores the holder's details profiles only as ciphertext under the keyring's `decryption_key`, and photo blobs only as ciphertext whose keys it never receives. Photo blob IDs are random and MUST NOT encode or be derivable from any `card_hash`, so a photo URL seen by a recipient can't be linked to the holder's other cards. Photo fetches are not logged against a requester. They still reveal to the service roughly when a photo is viewed, which is why clients fetch through OHTTP (§7.9) where available.
+- Federation and admin surfaces (`/federation/keyrings*`, `/federation/details*`, `/admin/*`) are excluded from the device-correlation invariant by construction — they carry peer-wallet-service or operator identity, not device identity, and admin responses are keyed by `card_hash`/`subcard_hash` only, never joined against anything device-identifying.
 
 ---
 
@@ -136,6 +141,14 @@ PostgreSQL, schema managed via `node-pg-migrate` (`server/db/migrations/`, 10 mi
 ### `keyring_blobs`
 
 `keyring_id` (PK, text = `keccak256(encrypted_blob)`), `card_hash` (indexed), `encrypted_blob` (opaque ciphertext), `received_at`. A row may belong to a holder served by this instance or any peer in the federation — full replication, no distinction made on read. Insert is `ON CONFLICT (keyring_id) DO NOTHING` (idempotent); delete of an absent `keyring_id` is a no-op (idempotent).
+
+### `details_blobs` (specified, not yet implemented)
+
+`details_blob_id` (PK, text = `keccak256(encrypted_blob)`), `card_hash` (indexed, the account's master card), `encrypted_blob` (opaque ciphertext: the holder's per-card details profiles, encrypted under the keyring's `decryption_key`), `received_at`. Replicated across the federation exactly like `keyring_blobs`. Unlike the keyring it is mutable: each update supersedes the previous blob, whose replicas are deleted. At most one current blob per `card_hash`.
+
+### `photo_blobs` (specified, not yet implemented)
+
+`blob_id` (PK, 256-bit random, base64url — never derived from `card_hash`), `card_hash` (indexed, owning account, used only for quota and deletion and never exposed by any fetch route), `encrypted_blob` (AES-256-GCM ciphertext; at most 256 KB), `created_at`. Not federated: the holder's client keeps the plaintext image in its details profile and re-uploads after recovery if the hosting service is gone.
 
 ### `backup_registrations`
 
@@ -358,6 +371,22 @@ Endpoints supporting the Matrix room subsystem (`specs/object_specs/matrix_room.
 **`POST /matrix/token`** — Existing session-token auth (§6.2). Added 2026-07-16 (Phase 3 Tier 1 item 9) — already-implemented, previously undocumented. Request: none beyond the session token. Mints (or returns a still-cached, still-valid) Matrix access token scoped to the caller's own shadow Matrix account — always `deriveMatrixUserId(session.card_hash, ...)`, derived entirely from the caller's own verified session, never a request-body parameter, so a caller can never mint a token for any shadow account but their own. First provisions the shadow account if it doesn't already exist (`src/matrix/provisioning.ts`), then mints/caches the token (`src/matrix/token-minting.ts`). Never returns the Application Service token itself, only a token scoped to that one shadow account. Client SDKs use this to talk to Synapse directly (`sync`/`send`) once they hold a token. Response: `{ matrix_access_token, matrix_user_id }`.
 
 **`PUT /matrix/transactions/{txnId}`** — Added 2026-07-16 (Phase 3 Tier 1 item 9) — already-implemented, previously undocumented. This is the wallet service's Matrix Application Service transaction-push endpoint: the `url` the AS registration file points Synapse at, so Synapse `PUT`s every event relevant to this AS's namespaces here. Bearer-`hs_token`-authenticated per the Matrix AS spec (Synapse authenticates itself with a bearer token equal to this AS's own `hs_token`, as either an `Authorization: Bearer <token>` header or an `access_token` query param); rejects with `401` on mismatch. Full event-driven bridge logic (parsing/acting on the pushed transaction body) is explicitly out of scope for the current implementation — clients talk to Synapse directly for `sync`/`send` once they hold a token from `POST /matrix/token` above. This handler only acknowledges receipt (`{}`, `200`) so Synapse doesn't retry the same transaction.
+
+### 7.11 Holder Details
+
+*Specified 2026-12-11, not yet implemented.* Supports `specs/holder_details.md` §1 (photos) and §2 (backup and sync).
+
+**`PUT /accounts/{card_hash}/details`** — Session token, matching `card_hash`. Request: `{ encrypted_details_blob }`, encrypted client-side under the keyring's `decryption_key`. Replaces the current `details_blobs` row under a new `details_blob_id`, broadcasts it to the federation, and instructs peers to delete the superseded one. Response: `{ details_blob_id }`.
+
+**`GET /details/{card_hash}`** — No auth, mirroring `GET /keyrings/{keyring_id}`. Returns `{ details_blob_id, encrypted_blob }` for the current blob held locally for that account, or `404`. Called by the holder's other devices to sync, and during recovery after the keyring is decrypted. Served by any federation member holding a replica. Also dispatchable through the OHTTP gateway (§7.9).
+
+**`POST /federation/details`** / **`POST /federation/details/delete`** — Peer wallet-service signature (§6.5). Same shapes and idempotency as `/federation/keyrings` and `/federation/keyrings/delete`, with `details_blob_id` in place of `keyring_id`.
+
+**`POST /accounts/{card_hash}/photos`** — Session token, matching `card_hash`. Request: `{ encrypted_blob }` (≤ 256 KB). Stores a `photo_blobs` row under a fresh random `blob_id`. Response: `{ blob_id, url }`, where `url` is `https://<this service>/photos/{blob_id}`. The service never receives the photo key.
+
+**`GET /photos/{blob_id}`** — No auth. Returns the ciphertext with `Cache-Control: private` and no logging of the requester. Also dispatchable through the OHTTP gateway (§7.9), which is how conforming clients fetch it. `404` if deleted.
+
+**`DELETE /accounts/{card_hash}/photos/{blob_id}`** — Session token, matching `card_hash` and the blob's owner. Deletes the blob. The holder's wallet calls this when a photo is replaced or removed. Photos are also deleted with the account. Recipients that already decrypted a photo keep their copy.
 
 ---
 

@@ -57,6 +57,7 @@ For first-time recipients who need to create a wallet, see `open_offer_acceptanc
    - **Constraints:** Slots remaining (if `max_acceptances` is set), expiry countdown (if `expires_at` is set).
    - **Redirect destination:** The `redirect_url`, displayed before navigation.
    - **Display message:** The issuer's `display_message` (if set).
+   - **Requested details (if any):** each entry of `details_requests` from the policy snapshot at `policy_id`, with its purpose and intended recipients. The recipient may fill in or skip each one, and may add details nobody requested. All are optional. Values are saved only to the new card's on-device details profile and never go to the press (`holder_details.md §3`).
 
 4. The recipient reviews the offer. If they choose not to accept, the flow ends with no action.
 
@@ -124,7 +125,9 @@ For first-time recipients who need to create a wallet, see `open_offer_acceptanc
     - Card details (policy, field values, issuer).
     - Option to view the card.
 
-18. The wallet service displays the `redirect_url` to the recipient before navigating, warns against known phishing domains, and redirects.
+18. If the recipient chose to share any requested details with the issuer, the wallet sends a `holder_details` message from the new card to `issuer_card` (`card_offering_and_acceptance.md` Phase 7). The details are never part of the `OpenOfferClaimSubmission` and never reach the press.
+
+19. The wallet service displays the `redirect_url` to the recipient before navigating, warns against known phishing domains, and redirects.
 
 ---
 

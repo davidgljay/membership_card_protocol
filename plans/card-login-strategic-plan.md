@@ -31,6 +31,7 @@ So this initiative is mostly **revising §8 and wiring existing primitives toget
 - **Response modes:** `form_post` (same-device default) and **`mcard_message`** — the wallet sends the signed response as a card message to the server card (cross-device; replaces `direct_post`). One-time-code handoff binds the browser. Measure message delivery latency from day one; may consolidate to messaging-only later.
 - **Static sites:** out of scope. Every login site has a server holding a server card.
 - **Wallet-initiated login:** the wallet opens the site's start URL; the site creates the request and routes via the router with `wallet_hint`; the wallet signs without a prompt only if the request matches a short-lived, single-use pending login it started.
+- **Holder details (added 2026-12-11, `specs/holder_details.md`):** a site may ask for holder details (name, photo, unit, etc.), each with a stated purpose. When requests move to DCQL, these map to a claims query on the `mcard` credential, with each claim naming a holder-details field and carrying its `purpose`. Every claim is optional, so a login with a valid card and no details is complete. Shared details come back as a `HolderDetailsAttachment` beside the signed response, bound to its message ID. With `form_post` it is a sibling form field; with `mcard_message` it is the envelope's `holder_details`. The §8 revision must keep this mapping.
 - **Service discovery:** `preferred_services` is a field on the **card policy**, updated through normal policy updates. Inherited from ancestor policies; **a policy that sets its own list replaces** the inherited one. The wallet shows a service only if the service's `/.well-known/membership-login` confirms it accepts the card.
 
 ## Goals
@@ -75,6 +76,7 @@ So this initiative is mostly **revising §8 and wiring existing primitives toget
   - [ ] First-card acceptance registers the wallet with the router with no consent screen, and never replaces an existing default (tested).
 - [ ] **G5 (spec-first)**
   - [ ] `card_protocol_spec.md §8`, `protocol-objects.md §8–9`, and `messaging_protocol.md §13–14` are revised to the decisions above, and every other spec they touch is updated in the same pass.
+  - [ ] The §8 revision carries `details_requests` / `holder_details` (added 2026-12-11) into the DCQL request and both response modes.
   - [ ] A change summary is reviewed and approved by David before any code is written.
   - [ ] A `card_login` spec suite exists in `dev-tests/` and `integration_tests/`, with every test naming the spec section it verifies.
 

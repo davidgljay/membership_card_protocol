@@ -2,7 +2,7 @@
 
 **Version:** 0.1 (draft)
 **Date:** 2026-12-10
-**Status:** Draft. All open design questions (OQ-1 to OQ-10) were resolved on 2026-12-11; see [Design Decisions](#design-decisions-formerly-open-questions). The matching edits to other specs are listed under [Ripple Edits](#ripple-edits-pending-approval).
+**Status:** Draft. All open design questions (OQ-1 to OQ-10) were resolved on 2026-12-11; see [Design Decisions](#design-decisions-formerly-open-questions). The matching edits to other specs are listed under [Related Spec Changes](#related-spec-changes).
 
 > **Terminology note.** This concept was first drafted as "card metadata". It was renamed to **holder details** (decided in **[OQ-1]**) because older notes in `raw_notes/` and `plans/completed/` use "card metadata" loosely to mean the card document itself. In this spec, holder details means only the holder-supplied, strippable presentation data defined below. It is never part of a `CardDocument`.
 
@@ -197,7 +197,7 @@ Example — share the unit number only with cards issued under the building's po
 
 #### 5. The details attachment
 
-Details travels as a **`HolderDetailsAttachment`**, a holder-signed object that sits next to a signed envelope rather than inside its payload:
+Holder details travel as a **`HolderDetailsAttachment`** (formal schema: `protocol-objects.md §17`), a holder-signed object that sits next to a signed envelope rather than inside its payload:
 
 ```json
 {
@@ -342,21 +342,21 @@ A `ForwardPackage` (`protocol-objects.md §5.1`) MUST NOT carry the `holder_deta
 
 ---
 
-## Ripple Edits (pending approval)
+## Related Spec Changes
 
-With the decisions above settled, these documents need matching changes. Several touch signed objects and their canonical field lists, so they will land as a follow-up change.
+These changes were made alongside this spec (2026-12-11):
 
 | Document | Change |
 |---|---|
-| `card_protocol_spec.md` §1 | Add `details_requests` to the protocol-defined policy fields table |
-| `card_protocol_spec.md` §4 | Offer review screen lists requested details; post-registration `holder_details` delivery step |
-| `card_protocol_spec.md` §6, §7 | Optional `holder_details` attachment on envelopes; verification of attachments and the `holder_details` result entry |
-| `card_protocol_spec.md` §8 | `details_requests` on the request; `holder_details` on the response; share sheet in the signing step |
-| `protocol-objects.md` §2, §5, §5.1, §8, §9 | New fields and their signed-field lists; new object section for `HolderDetailsAttachment` |
-| `messaging_protocol.md` | Common envelope `holder_details` sibling; new `holder_details` type; summary table |
-| `process_specs/card_offering_and_acceptance.md`, `open_offer_*` | Details request display and post-issuance delivery |
-| `process_specs/card_signing.md`, `card_validation.md` | Attachment signing and verification steps |
-| `object_specs/wallet.md` | On-device details profile store |
-| wallet-service spec | Encrypted photo blob endpoint: upload, fetch (OHTTP-friendly), delete, size limit, retention |
-| `card_protocol_spec.md` §3, `process_specs/wallet_backup_and_recovery.md` | Details profiles included in the encrypted keyring backup and device sync |
-| `plans/card-login-strategic-plan.md` | Details as a DCQL claims query |
+| `card_protocol_spec.md` §1 | `details_requests` added to the protocol-defined policy fields |
+| `card_protocol_spec.md` §3 | Details profiles backed up alongside the keyring |
+| `card_protocol_spec.md` §4 | Requested details on the offer review screen; post-registration `holder_details` delivery |
+| `card_protocol_spec.md` §6, §7 | `holder_details` envelope attachment; verification step 9 and the `holder_details` result entry |
+| `card_protocol_spec.md` §8 | `details_requests` on the request; share sheet; `holder_details` on the response |
+| `protocol-objects.md` §2, §5, §5.1, §8, §9, §17 | New fields and signed-field lists; new `HolderDetailsAttachment` object |
+| `messaging_protocol.md` | Envelope `holder_details` sibling; `holder_details` message type (§23); summary table |
+| `process_specs/card_offering_and_acceptance.md`, `open_offer_acceptance_*.md` | Requested details at review; delivery to the issuer after issuance |
+| `process_specs/card_signing.md`, `card_validation.md` | Attachment signing (Phase 4a), forwarding rule, verification (Stage 9) |
+| `process_specs/wallet_backup_and_recovery.md` | Details blob backup, sync, and restore |
+| `object_specs/wallet.md` | `details_blobs`, `photo_blobs`, §7.11 endpoints (specified, not yet implemented) |
+| `plans/card-login-strategic-plan.md` | Details requests as an optional DCQL claims query |

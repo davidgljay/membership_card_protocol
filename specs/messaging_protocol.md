@@ -4,6 +4,8 @@
 **Date:** 2026-05-28  
 **Status:** Draft
 
+**Amended 2026-12-11:** optional `holder_details` envelope attachment (Common Envelope) and new `holder_details` message type (§23). See `holder_details.md`.
+
 > **Terminology note.** This spec uses the canonical "card" terminology per the Naming Convention. The issuance service is the "press".
 
 ---
@@ -39,7 +41,8 @@ A card's **registry address** (its mutable pointer hash in the Arbitrum One card
       "public_key":   "<ML-DSA-44 public key, base64url>",
       "signature":    "<ML-DSA-44 signature over canonical RFC 8785 JSON of payload, base64url>"
     }
-  ]
+  ],
+  "holder_details": { "<optional HolderDetailsAttachment — see below>" }
 }
 ```
 
@@ -50,6 +53,8 @@ A card's **registry address** (its mutable pointer hash in the Arbitrum One card
 `protocol_version` is required on every message payload. Senders populate it by calling `getProtocolVersion()` on the logic contract (or using the last known value, which is stable between protocol upgrades). Verifiers reject envelopes whose `protocol_version` is missing or not in their known-versions list.
 
 `senders` lists the card hashes of the cards whose identity is being asserted by this message, parallel to the `signatures` array. A signer sub-card maps to exactly one sender master card. For most message types the sender list has one entry; co-signed messages may have several.
+
+**Holder details.** `holder_details` is an optional, holder-signed attachment that sits outside `payload`. It carries the details (name, photo, unit number, etc.) the sender chose to share with this message's recipients (`protocol-objects.md §17`, `holder_details.md`). It is not part of the message ID, so it can be stripped without invalidating any signature. It names the `message_id` and is signed by the same sub-card key as the payload, so it cannot be altered or moved to another envelope. Senders MUST NOT attach it to `reaction`, `read_receipt`, `delete`, `error`, `api.*`, `mcp.*`, `card_update_notification` or `subcard_sibling_*` messages. They SHOULD attach it to the first message to a recipient set, to `introduction`, to `auth_response`, and after the holder's details change. A `ForwardPackage` never carries the original envelope's `holder_details`.
 
 **The entire envelope is E2E encrypted before delivery.** The routing layer (wallet-service-to-wallet-service transport) sees only the recipient card hash from the outer routing header; it does not see `senders`, `type`, `content`, or any other envelope field. See `process_specs/message_routing.md` for the routing envelope format.
 
@@ -596,6 +601,23 @@ A structured error response to any message type that requires a reply.
 
 ---
 
+### 23. `holder_details`
+
+The holder shares or refreshes their holder details, with no other content.
+
+```json
+{
+  "type": "holder_details",
+  "content": {
+    "reason": "requested_at_setup | updated | shared"
+  }
+}
+```
+
+**Notes.** The details themselves ride in the envelope's `holder_details` attachment, as for any other message, and are verified and stripped the same way. `requested_at_setup` is the message a new holder's wallet sends from the newly issued card to `issuer_card`, carrying the details requested by the policy's `details_requests` that the holder chose to share with the issuer (`card_protocol_spec.md §4`). It never goes to the press. `updated` refreshes existing contacts after the holder edits their details. A message of this type with no attachment has no effect.
+
+---
+
 ## Summary Table
 
 | # | Type | Sender | Recipient | Signed | Notes |
@@ -623,6 +645,7 @@ A structured error response to any message type that requires a reply.
 | 16 | `delete` | Recipient card | Sender / all | Yes | Not honored if flagged |
 | 17 | `flag` | Any card | Press of flagged card | Yes | Entry to 6xx/9xx pipeline; not anonymous |
 | 18 | `error` | Any card | Request sender | Yes | Structured error response |
+| 23 | `holder_details` | Any card | Any card(s) | Yes | Carries only a `holder_details` attachment; never sent to the press |
 
 ---
 

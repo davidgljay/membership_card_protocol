@@ -31,6 +31,8 @@ The keyring blob (the append-only encrypted store of the holder's master card pr
 - When the keyring is replaced (re-encrypted under a new `decryption_key`, e.g. during post-recovery re-registration), the broadcast also instructs every federation member to **delete its copy of the previous `keyring_id`**. Unlike the prior IPFS-based design, this deletion is a deliberate, synchronized operation across the whole federation, not a best-effort unpin that other parties may have already cached around.
 - At recovery time, the holder's client may fetch the keyring blob by `keyring_id` from **any** reachable wallet service holding a replica — not necessarily the original primary service. This is what preserves the "recovery is independent of the primary service" property without using IPFS.
 
+**Holder details profiles.** The holder's per-card details profiles (`holder_details.md §2`) are backed up alongside the keyring as a separate blob, `details_blob_id = keccak256(encrypted_details_blob)`. The blob is encrypted client-side under the same `decryption_key` as the keyring, so neither the primary service, the federation, nor any backup service can read it. It is stored and replicated across the federation like the keyring (`wallet.md §5 details_blobs`, `§7.11`), with one difference: it is mutable. Every edit to any profile uploads a new blob and deletes the superseded one federation-wide. A holder's other devices fetch the current blob to stay in sync. Photo images are not in this blob as hosted files. The profile holds the plaintext image and its key, and the encrypted copy recipients fetch is a separate photo blob on the primary service.
+
 **Recovery tiers:**
 
 | Tier | Mechanism | Security | Setup friction | Recovery friction |
@@ -186,6 +188,8 @@ This flow runs when the holder has lost their primary device and has a synced pa
 
 9. The client decrypts the keyring blob using `decryption_key`. The full wallet — master card private keys and all associated card private keys — is now accessible.
 
+9a. The client fetches the current holder details blob for the account (`GET /details/{card_hash}`) from any reachable federation member and decrypts it with the same `decryption_key`, restoring every card's details profile. If no blob exists, the holder simply has no saved details. This never blocks recovery.
+
 10. Recovery is complete. Proceed to Process 3 (post-recovery re-registration).
 
 ### Security notes
@@ -244,6 +248,8 @@ This flow runs when the holder has a YubiKey registered and prefers the higher-s
 
 8. The client decrypts the keyring blob using `decryption_key`. The full wallet is now accessible.
 
+8a. The client restores holder details profiles as in Process 2a step 9a.
+
 9. Recovery is complete. Proceed to Process 3 (post-recovery re-registration).
 
 ---
@@ -283,6 +289,7 @@ After either recovery path, the holder re-establishes their wallet on a new prim
 - All compromised device sub-cards are revoked.
 - The wallet is protected again by the dual-factor encryption model (new passkey + new service secret).
 - Backup registration(s) are updated under the new decryption key.
+- The holder's details profiles are restored, re-encrypted under the new `decryption_key`, and re-uploaded. Photos whose blobs are no longer reachable are re-uploaded from the profile's plaintext copy, which gives them new URLs.
 
 ---
 
@@ -297,6 +304,7 @@ After either recovery path, the holder re-establishes their wallet on a new prim
 | Account compromise alone does not decrypt the wallet | `service_secret` from the primary service is still required during re-registration |
 | Lost synced passkey + lost device | Holder must switch recovery to YubiKey path, or re-enroll after regaining Apple/Google account access |
 | Lost YubiKey + lost device (no synced passkey) | No recovery path; synced passkey default prevents this for most users |
+| Wallet service cannot read holder details | Details profiles are encrypted under `decryption_key` like the keyring; photo blobs are encrypted under per-photo keys the service never receives |
 | Master key is cold during routine operations | All routine signing uses device sub-card keys; master key accessed only for sub-card creation and rotation |
 
 ---
