@@ -78,11 +78,12 @@ export function createRegistryContract(client: PublicClient, storageAddress: Hex
       ]);
       const text = (h: Hex) => new TextDecoder().decode(Uint8Array.from((h.slice(2).match(/../g) ?? []).map((b) => parseInt(b, 16))));
       return [
-        ...registered.map((l) => ({ cid: text(l.args.initial_log_cid!), ts: l.args.timestamp!, b: l.blockNumber ?? 0n, i: l.logIndex ?? 0 })),
-        ...updated.map((l) => ({ cid: text(l.args.new_log_cid!), ts: l.args.timestamp!, b: l.blockNumber ?? 0n, i: l.logIndex ?? 0 })),
+        ...registered.map((l) => ({ cid: text(l.args.initial_log_cid!), ts: l.args.timestamp!, press: l.args.press_address, b: l.blockNumber ?? 0n, i: l.logIndex ?? 0 })),
+        ...updated.map((l) => ({ cid: text(l.args.new_log_cid!), ts: l.args.timestamp!, press: l.args.press_address, b: l.blockNumber ?? 0n, i: l.logIndex ?? 0 })),
       ]
         .sort((a, b) => (a.b === b.b ? a.i - b.i : Number(a.b - b.b)))
-        .map((e) => ({ cid: e.cid, timestamp: new Date(Number(e.ts) * 1000).toISOString() }));
+        // press_address: the press that wrote each object; D24's genesis press-signature check reads it
+        .map((e) => ({ cid: e.cid, timestamp: new Date(Number(e.ts) * 1000).toISOString(), ...(e.press ? { press_address: norm(e.press) } : {}) }));
     },
     async getEasAnnotations() {
       return [];

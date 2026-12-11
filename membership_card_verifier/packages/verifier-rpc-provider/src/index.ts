@@ -53,6 +53,8 @@ export interface RegistryContract {
   getCardEventLog(cardAddress: string): Promise<Array<{
     cid: string;
     timestamp: string;
+    /** The press that wrote the object (D24's genesis press-signature check). */
+    press_address?: string;
   }>>;
   getEasAnnotations(cardAddress: string, annotatorAddresses: string[]): Promise<Array<{
     uid: string;
