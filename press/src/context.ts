@@ -132,6 +132,7 @@ export function createRpcProvider(registry: RegistryClient, kv: KvStore): RpcPro
       return events.map((e) => ({
         cid: cidBytesToString(e.cid),
         timestamp: new Date(Number(e.timestamp) * 1000).toISOString(),
+        ...(e.press_address ? { press_address: e.press_address } : {}),
       }));
     },
 

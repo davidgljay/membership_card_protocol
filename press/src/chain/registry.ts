@@ -149,6 +149,8 @@ export interface CardChainEvent {
   cid: Uint8Array;
   /** On-chain block timestamp (§7's `timestamp uint64`, seconds since epoch). */
   timestamp: bigint;
+  /** The press that wrote the object (bytes32, both events); the verifier checks a card's genesis press signature against it (D24). */
+  press_address?: Hex;
 }
 
 export interface RegistryClient {
@@ -547,12 +549,14 @@ export function createRegistryClient(config: PressConfig): RegistryClient {
       ...registeredLogs.map((log) => ({
         cid: hexToBytes(log.args.initial_log_cid!),
         timestamp: log.args.timestamp!,
+        press_address: log.args.press_address,
         blockNumber: log.blockNumber ?? 0n,
         logIndex: log.logIndex ?? 0,
       })),
       ...headUpdatedLogs.map((log) => ({
         cid: hexToBytes(log.args.new_log_cid!),
         timestamp: log.args.timestamp!,
+        press_address: log.args.press_address,
         blockNumber: log.blockNumber ?? 0n,
         logIndex: log.logIndex ?? 0,
       })),
@@ -564,7 +568,7 @@ export function createRegistryClient(config: PressConfig): RegistryClient {
           ? a.logIndex - b.logIndex
           : Number(a.blockNumber - b.blockNumber)
       )
-      .map(({ cid, timestamp }) => ({ cid, timestamp }));
+      .map(({ cid, timestamp, press_address }) => ({ cid, timestamp, ...(press_address ? { press_address } : {}) }));
   }
 
   // ---- writes (logic contract) ----
