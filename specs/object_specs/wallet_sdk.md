@@ -22,7 +22,7 @@
    - 5.5 [Backup Registration](#55-backup-registration)
    - 5.6 [Recovery and Re-Registration](#56-recovery-and-re-registration)
    - 5.7 [Post-Recovery Sub-Card Deregistration](#57-post-recovery-sub-card-deregistration)
-   - 5.8 [Device-to-Device Transfer and Early Recovery Approval (Proposed)](#58-device-to-device-transfer-and-early-recovery-approval-proposed)
+   - 5.8 [Multiple Devices, Device Transfer and Early Recovery Approval (Proposed)](#58-multiple-devices-device-transfer-and-early-recovery-approval-proposed)
 6. [Sub-Card Authorization (Granter-Side)](#6-sub-card-authorization-granter-side)
    - 6.1 [Wallet-Side Validation](#61-wallet-side-validation-implemented)
    - 6.2 [Consent Assembly](#62-consent-assembly-implemented)
@@ -206,27 +206,40 @@ function recoverWallet(options: RecoverWalletOptions): Promise<RecoverWalletResu
 
 ---
 
-### 5.8 Device-to-Device Transfer and Early Recovery Approval (Proposed)
+### 5.8 Multiple Devices, Device Transfer and Early Recovery Approval (Proposed)
 
-*Proposed, not implemented.* `wallet/transfer.ts`, implementing `wallet_backup_and_recovery.md §Process 4` (transfer) and `§Process 2c` (early approval):
+*Proposed, not implemented.* `wallet/devices.ts` and `wallet/transfer.ts`, implementing `wallet_backup_and_recovery.md` v0.5 §Keyring Key and Device Wrappers, Process 4 (add a device), Process 5 (remove a device) and Process 2c (early approval):
 
 ```typescript
+// Unlock (replaces the single-passkey derivation in §5.1 for v0.5 accounts)
+function unwrapDecryptionKey(passkeyOutput, serviceSecret, deviceWrapper): Uint8Array;
+function migrateToDeviceWrappers(options: MigrateOptions): Promise<MigrateResult>;           // one-time v0.4 → v0.5 re-key
+
+// Settings → Transfer to a new device
+function openTransferWindow(options: OpenTransferWindowOptions): Promise<TransferWindow>;    // fresh passkey assertion inside
+
 // Target side
-function beginTransferAsTarget(options: BeginTransferOptions): Promise<TransferPairing>;   // ephemeral ML-KEM-768 keypair, transfer_secret, POST /transfer; returns QR/12-word payload
-function completeTransferAsTarget(pairing: TransferPairing, options: CompleteTransferOptions): Promise<CompleteTransferResult>;
+function beginDeviceAddAsTarget(options: BeginDeviceAddOptions): Promise<DeviceAddPairing>; // passkey + PRF check, ML-KEM keypair, POST /transfer
+function completeDeviceAddAsTarget(pairing: DeviceAddPairing, options: CompleteDeviceAddOptions): Promise<CompleteDeviceAddResult>; // waits for release (425 → retry), registers device + sub-card
+
 // Source side
-function previewTransferAsSource(transport, pairingPayload): Promise<TransferPreview>;    // fetch + MAC-check target entry, derive confirmation code
-function authorizeTransferAsSource(options: AuthorizeTransferOptions): Promise<AuthorizeTransferResult>;
-function cancelTransfer(transport, transferId, sessionToken): Promise<void>;
-// Early approval
-function approveRecovery(transport, recoveryId, cardHash, masterSecretKey): Promise<ApproveRecoveryResult>;
+function previewDeviceAdd(transport, pairingPayload): Promise<DeviceAddPreview>;            // MAC check, confirmation code
+function authorizeDeviceAdd(options: AuthorizeDeviceAddOptions): Promise<AuthorizeDeviceAddResult>; // { releasesAt, securityActionId? }
+
+// Removal, cancel, reversal
+function listDevices(transport, session): Promise<DeviceSummary[]>;
+function removeDevice(options: RemoveDeviceOptions): Promise<RemoveDeviceResult>;           // master key or backup-factor assertion
+function cancelSecurityAction(options: CancelSecurityActionOptions): Promise<void>;          // master key or backup-factor assertion
+
+// Early approval (requires an open transfer window)
+function approveRecovery(transport, recoveryId, cardHash, transferWindowId, masterSecretKey): Promise<ApproveRecoveryResult>;
 ```
 
-`authorizeTransferAsSource` and `completeTransferAsTarget` are the only new functions that hold the master key, joining `setupWallet` and `recoverWallet` (§10). Like them, each holds it as a local variable cleared in a `finally` block and never returns it. `authorizeTransferAsSource` takes the source's `PasskeyProvider` and performs the fresh assertion itself (Process 4 Step 5), so the caller cannot skip user verification by passing in an already-unlocked key. This also fills, for the transfer case only, the "no general unlock primitive" gap noted in §5.6.
+`authorizeDeviceAdd`, `completeDeviceAddAsTarget` and `migrateToDeviceWrappers` hold the master key, joining `setupWallet` and `recoverWallet` (§10). Like them, each holds it as a local variable cleared in a `finally` block and never returns it. `openTransferWindow` and `authorizeDeviceAdd` take the device's `PasskeyProvider` and perform the fresh assertion themselves, so a caller cannot skip user verification by passing in an already-unlocked key.
 
-`completeTransferAsTarget` mirrors `recoverWallet` from the point the keyring plaintext is available: new device-bound passkey (PRF feature-detected before any server call) → `PUT /accounts/{card_hash}/credential` → re-encrypt → `PUT /accounts/{card_hash}/keyring` with `rotate_service_secret: false` → new device sub-card (§5.4) → backup re-registration with the carried-over notification channels (§5.5) → optional 811 revocation of the source's sub-card (§6.4). It does not report success until a backup registration referencing the new `keyring_id` exists.
+`completeDeviceAddAsTarget` persists `target_kem_sk` encrypted under the new passkey's PRF output through `StorageProvider`, so that a delayed add survives the app being closed, and resumes from it. It changes nothing about the keyring, `decryption_key` or backups.
 
-`approveRecovery` takes `masterSecretKey` as a direct parameter, as `cancelRecovery` does.
+`setupWallet` (§5.3) and `recoverWallet` (§5.6) change for v0.5 accounts: `decryption_key` is random and stored as a per-device wrapper, and backup registration (§5.5) also sends the backup factor's `cancel_credential`.
 
 ## 6. Sub-Card Authorization (Granter-Side)
 
@@ -399,7 +412,7 @@ Covered: cross-platform scenario tests against real (non-stub) `SecureKeyProvide
 
 Cross-cutting properties this package maintains:
 
-- **`decryption_key` and the master private key never cross a function's return boundary.** `setupWallet` and `recoverWallet` are the *only* functions that ever hold them, and both clear the master key in a `finally` block. (Proposed §5.8 would add `authorizeTransferAsSource` and `completeTransferAsTarget` to this list under the same rule.) Every other function that needs `decryption_key` or `masterSecretKey` (e.g., offer countersigning, sub-card authorization) receives it as a direct parameter from a caller that obtained it some other way — this package has no general "unlock the wallet again after initial setup" primitive (documented gap, not silently assumed away).
+- **`decryption_key` and the master private key never cross a function's return boundary.** `setupWallet` and `recoverWallet` are the *only* functions that ever hold them, and both clear the master key in a `finally` block. (Proposed §5.8 would add `authorizeDeviceAdd`, `completeDeviceAddAsTarget` and `migrateToDeviceWrappers` to this list under the same rule.) Every other function that needs `decryption_key` or `masterSecretKey` (e.g., offer countersigning, sub-card authorization) receives it as a direct parameter from a caller that obtained it some other way — this package has no general "unlock the wallet again after initial setup" primitive (documented gap, not silently assumed away).
 - **Persist before sign**, for every per-card keypair generated during offer acceptance — structurally enforced via a non-exported helper in this package's own `offers/countersign.ts` (§7.2), not a call-site convention and not imported from App SDK.
 - **No verification logic is re-derived outside `CardVerifier` calls** — chain walking, revocation checking, and policy-compliance evaluation are delegated to the shared verifier instance inherited from App SDK.
 - **No key derivation input is ever also transmitted to a party the derivation must stay secret from.** The `passkeyOutputFromPrf` correction from the unified spec's CP-1 security review — neither the device passkey's PRF output nor the synced-passkey PRF output is ever sent to the wallet service or any other server (§5.1 reiterates this property).
@@ -444,7 +457,7 @@ Functions that gate on a verification step return a discriminated union (`{ appr
 | 6 | 6.2 Real deployed OHTTP endpoint validation | **Not started** — out of this split's scope; belongs to the follow-on wallet-service/press/relay integration plan |
 | 6 | 6.3 Integrator documentation | **Implemented** — `wallet-sdk/README.md` |
 | 6 | CP-2 pre-production security review | **Done** — see `plans/sdk-split/milestones/cp2-security-review.md`; no CRITICAL/HIGH finding, one MEDIUM finding resolved, one LOW finding tracked and accepted as-is (§10) |
-| — | §5.8 Device-to-device transfer and early recovery approval (`wallet_backup_and_recovery.md` v0.5 Processes 2c, 4) | **Proposed** — spec only |
+| — | §5.8 Multiple devices, device transfer and early recovery approval (`wallet_backup_and_recovery.md` v0.5 Processes 2c, 4, 5) | **Proposed** — spec only |
 | — | §6.6 `active_subcards` directory maintenance (code-510/511 posting, caller-composed) | **Implemented** |
 | — | §8.1 `resolveActiveSubCardTargets` helper (read side) | **Implemented** — salvaged during Step 2.4 platform-package reconciliation |
 | — | Card migration, client-side initiation (`process_specs/card_migration.md`) | **Not started** — no module in this package's `src/` tree implements it yet. Client-side initiation (the cardholder's half of the dual-signature migration announcement, and the challenge-response authentication to the new wallet service, `card_migration.md` Steps 1 and 3) requires master-key or device-sub-card-key signing over a `CardBindingAnnouncement` payload — the same shape of operation (direct `masterSecretKey`/device-sub-card-key parameter, no provider abstraction) this package already performs for recovery (§5.6) and offer countersigning (§7.2). No other object spec claims this capability, so pending an explicit decision otherwise, this package is the natural owner; tracked here as an unimplemented gap rather than silently out of scope. |
@@ -497,7 +510,7 @@ Carried forward from `plans/sdk-split-strategic-plan.md`'s resolved decisions an
 ## 15. Related Specs
 
 - `specs/process_specs/card_offering_and_acceptance.md`, `open_offer_acceptance_new_wallet.md`, `open_offer_acceptance_existing_wallet.md` — §7
-- `specs/process_specs/wallet_backup_and_recovery.md` — §5 (Process 2c and Process 4: §5.8)
+- `specs/process_specs/wallet_backup_and_recovery.md` — §5 (Processes 2c, 4, 5 and device wrappers: §5.8)
 - `specs/process_specs/card_migration.md` — client-side migration initiation (dual-signature construction, new-wallet-service challenge/response); not yet implemented in this package, see §12
 - `specs/subcards.md`, `specs/process_specs/subcard_creation_policy.md` — §6
 - `specs/object_specs/card_verifier.md` — verifier integration (inherited from App SDK)
@@ -511,7 +524,7 @@ Carried forward from `plans/sdk-split-strategic-plan.md`'s resolved decisions an
 
 ## Changelog
 
-- §5.8 (new, proposed): device-to-device transfer and early recovery approval functions for `wallet_backup_and_recovery.md` v0.5 Processes 2c and 4.
+- §5.8 (new, proposed): multi-device unlock, device add/remove, transfer window, security-action cancel and early recovery approval functions for `wallet_backup_and_recovery.md` v0.5.
 - Added `card_migration.md` as a Related Spec (§15) and an unimplemented-gap row in Implementation Status (§12), naming this package as client-side migration-initiation's natural owner pending a firmer decision (`plans/spec-consistency/inconsistencies/phase-1-consolidated-fixes.md` fix #14).
 - §4: removed the `SecureKeyProvider` and `RealtimeTransportProvider` bullets from "Key providers for wallet-specific flows," which contradicted §10/§12 of this same file; added a "Not used by this package" note explaining why (fix #30).
 - §6.5: restored the `// POST /sub-card/deregister` endpoint annotation and rewrote the description to correctly identify `deregisterSubCard` as the on-chain, master-key-signed operation (matching `press.md` §5.4), distinguishing it from App SDK §9.6's unrelated wallet-service-local UUID-pool `deregisterCardUuids` (fix #31).

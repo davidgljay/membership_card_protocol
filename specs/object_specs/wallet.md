@@ -5,7 +5,7 @@
 **Status:** Draft — describes the wallet service as implemented (`wallet-service/`, all six build phases complete). Production deployment remains blocked on an independent security review (`wallet-service/docs/security-review-cp3.md`); this spec describes current code behavior regardless of that gate.
 **Source of truth:** Every claim in this document traces to `wallet-service/server/` or `wallet-service/src/` as of the review underlying `plans/wallet-service/spec-phase1-*.md`, cross-checked against the process specs it implements (`plans/wallet-service/spec-discrepancies.md`). Where the build plans (`plans/wallet-service/strategic-plan.md`, `implementation-plan.md`) described an earlier design the code has since moved past, this spec describes the current behavior only.
 
-**Changelog (device transfer, 2026-12-11):** Added proposed `POST /recovery/{recovery_id}/approve` (§7.4), §7.11 Device Transfer endpoints, and OQ-WALLET-8, for `wallet_backup_and_recovery.md` v0.5 Processes 2c and 4. Nothing in this changelog entry is implemented yet.
+**Changelog (multi-device and transfer, 2026-12-11):** Added proposed `POST /recovery/{recovery_id}/approve` (§7.4), §7.11 Devices and Transfer (multi-device data model, transfer windows, delayed security actions, backup-factor cancel credentials), and OQ-WALLET-8, for `wallet_backup_and_recovery.md` v0.5. Nothing in this changelog entry is implemented yet.
 
 **Changelog (spec-consistency Phase 1):** Fixes #11–#13, #15, #29 — added §7.10 Matrix endpoints, `matrix_credentials` data model row, OQ-WALLET-6/7, and corrected the retired `client-sdk` reference to `app-sdk`. See `plans/spec-consistency/inconsistencies/phase-1-consolidated-fixes.md`.
 
@@ -38,7 +38,7 @@
    - 7.8 [Admin](#78-admin)
    - 7.9 [Oblivious Transport (OHTTP)](#79-oblivious-transport-ohttp)
    - 7.10 [Matrix](#710-matrix)
-   - 7.11 [Device Transfer (Proposed)](#711-device-transfer-proposed)
+   - 7.11 [Devices and Transfer (Proposed)](#711-devices-and-transfer-proposed)
 8. [Error Codes](#8-error-codes)
 9. [Open Questions](#9-open-questions)
 
@@ -300,11 +300,11 @@ Response: `{ service_secret, keyring_id }`.
 
 **`POST /accounts/{card_hash}/recovery`** — No auth (the point of recovery is that the holder may not have their device). Rate limit: 3 per `card_hash` per 24 hours. Request: `{ backup_id }`. Creates a 72-hour `recovery_window` and immediately fans out notifications to every configured channel. A second call while a window is already active returns `409` with the existing `recovery_id`/`expires_at` rather than creating a new one.
 
-**`POST /recovery/{recovery_id}/cancel`** — Request: `{ challenge, signature }`, where `challenge` is the `recovery_id`'s own bytes and `signature` is an ML-DSA-44 signature over them, verified against the backup registration's `cancellation_pubkey`. Idempotent (a second cancellation of an already-cancelled window returns `200`). `410` if the window is no longer cancellable (already released, or past the window).
+**`POST /recovery/{recovery_id}/cancel`** — Request: `{ challenge, signature }`, where `challenge` is the `recovery_id`'s own bytes and `signature` is an ML-DSA-44 signature over them, verified against the backup registration's `cancellation_pubkey`. Idempotent (a second cancellation of an already-cancelled window returns `200`). *Proposed (v0.5):* also accepts a WebAuthn assertion against the `cancel_credential` of a backup registration other than the one the recovery was initiated with. `410` if the window is no longer cancellable (already released, or past the window).
 
 **`GET /recovery/{recovery_id}/release`** — No auth (the recovery window itself, once past its 72-hour mark with no cancellation, is the authorization). `425 Too Early` with a `Retry-After` header before the window closes; `410` if the window was cancelled. Once released, returns `{ wrapped_blob, keyring_id }` and is idempotent on repeat calls. The holder's client then fetches the keyring blob itself by `keyring_id` from any reachable wallet service in the federation (§7.5) — the original primary service need not still be reachable. No `service_secret` is released here; a new one is issued during re-registration (`PUT /accounts/{card_hash}/keyring`, §7.3).
 
-**`POST /recovery/{recovery_id}/approve`** — *Proposed, not implemented* (`wallet_backup_and_recovery.md §Process 2c`). Request: `{ approval: { recovery_id, card_hash, approved_at }, signature }`, `signature` an ML-DSA-44 signature over the canonical `approval`, verified against the backup registration's `cancellation_pubkey`. On success, marks the window releasable immediately (`GET /recovery/{recovery_id}/release` stops returning `425`), records `approved_at`, and enqueues an "approved early from an existing device" notification to every configured channel. `410` if the window was already cancelled or released; an approved window can no longer be cancelled (`410` on a later `/cancel`). Idempotent on repeat approval.
+**`POST /recovery/{recovery_id}/approve`** — *Proposed, not implemented* (`wallet_backup_and_recovery.md §Process 2c`). Request: `{ approval: { recovery_id, card_hash, transfer_window_id, approved_at }, signature }`, `signature` an ML-DSA-44 signature over the canonical `approval`, verified against the backup registration's `cancellation_pubkey`. Requires `transfer_window_id` to name an open, unconsumed transfer window for this account (§7.11), which it consumes. On success, marks the recovery releasable immediately (`GET /recovery/{recovery_id}/release` stops returning `425`), records `approved_at`, and enqueues an "approved early from an existing device" notification to every configured channel. `410` if the window was already cancelled or released; an approved window can no longer be cancelled (`410` on a later `/cancel`). Idempotent on repeat approval.
 
 ### 7.5 Federation and Routing
 
@@ -364,24 +364,46 @@ Endpoints supporting the Matrix room subsystem (`specs/object_specs/matrix_room.
 
 **`PUT /matrix/transactions/{txnId}`** — Added 2026-07-16 (Phase 3 Tier 1 item 9) — already-implemented, previously undocumented. This is the wallet service's Matrix Application Service transaction-push endpoint: the `url` the AS registration file points Synapse at, so Synapse `PUT`s every event relevant to this AS's namespaces here. Bearer-`hs_token`-authenticated per the Matrix AS spec (Synapse authenticates itself with a bearer token equal to this AS's own `hs_token`, as either an `Authorization: Bearer <token>` header or an `access_token` query param); rejects with `401` on mismatch. Full event-driven bridge logic (parsing/acting on the pushed transaction body) is explicitly out of scope for the current implementation — clients talk to Synapse directly for `sync`/`send` once they hold a token from `POST /matrix/token` above. This handler only acknowledges receipt (`{}`, `200`) so Synapse doesn't retry the same transaction.
 
-### 7.11 Device Transfer (Proposed)
+### 7.11 Devices and Transfer (Proposed)
 
-*Proposed, not implemented.* Implements `wallet_backup_and_recovery.md §Process 4`. All calls go through oblivious transport (§7.9). New table `transfer_sessions`: `transfer_id` (PK, random 128-bit), `card_hash` (nullable until authorized), `target_entry` (opaque: `target_kem_pk`, device description, capabilities, MAC), `authorization` (nullable, jsonb), `mailbox_blob` (nullable, opaque ciphertext), `status` (`open` | `authorized` | `delivered` | `completed` | `cancelled` | `expired`), `expires_at`, `created_at`. Rows are deleted 24 hours after reaching a terminal status; `mailbox_blob` is deleted on first successful read.
+*Proposed, not implemented.* Implements `wallet_backup_and_recovery.md` v0.5 §Keyring Key and Device Wrappers, Processes 4 and 5, and §The Device-Add Delay and the Transfer Window. All calls go through oblivious transport (§7.9).
 
-**`POST /transfer`** — No auth (the target does not yet know which card it is receiving). Rate limit: 5 per hashed IP per hour. Request: `{ target_entry }`. Creates an `open` session expiring in 10 minutes. Response: `{ transfer_id, expires_at }`.
+**Proposed data model changes:**
 
-**`GET /transfer/{transfer_id}/target`** — No auth (possession of `transfer_id` from the QR code is the capability; the MAC inside `target_entry` is what the source actually trusts). Returns `target_entry`. `410` once expired or cancelled.
+- **`holder_devices`** (new) replaces `holder_accounts`' single `webauthn_*` columns: `id` (PK), `holder_id` (FK), `webauthn_credential_id` (unique), `webauthn_public_key`, `webauthn_sign_count`, `device_wrapper` (opaque ciphertext, §Keyring Key and Device Wrappers), `description`, `status` (`active` | `suspended` | `removed`), `suspended_until` (nullable), `added_via_transfer_id` (nullable), `added_at`, `last_unlocked_at`. `POST /auth/passkey/login` accepts any `active` credential for the `card_hash`; `GET /accounts/{card_hash}/service-secret` also returns the session's own `device_wrapper`.
+- **`transfer_sessions`** (new): `transfer_id` (PK, random 128-bit), `card_hash` (nullable until authorized), `target_entry` (opaque, MACed by the client), `authorization` (jsonb, nullable), `mailbox_blob` (nullable), `releases_at` (nullable), `status` (`open` | `authorized` | `released` | `completed` | `cancelled` | `expired`), `expires_at`, `created_at`. `mailbox_blob` is deleted on first read after release; rows are deleted 24 hours after a terminal status.
+- **`transfer_windows`** (new): `id`, `holder_id`, `opened_at`, `expires_at` (≤ 15 minutes after `opened_at`), `consumed_by` (nullable: a `transfer_id` or `recovery_id`).
+- **`pending_security_actions`** (new): `id`, `holder_id`, `kind` (`device_add` | `device_removal_final` | `notification_channels_change` | `backup_removal`), `ref` (the transfer, device or backup affected), `execute_at`, `status` (`pending` | `executed` | `cancelled`), `cancelled_by` (nullable). One row per delayed action, so cancellation has a single endpoint.
+- **`backup_registrations.cancel_credential`** (new, jsonb): `{ webauthn_credential_id, webauthn_public_key }` for the backup factor.
 
-**`POST /accounts/{card_hash}/transfer`** — Master card key signs a keyring challenge (§7.3) and the request body's `TransferAuthorization` (`card_hash`, `transfer_id`, `target_kem_pk_hash`, `source_subcard_hash`, `keep_source_subcard`, `authorized_at`, `expires_at`). Also requires a session token for `card_hash` issued within the last 5 minutes (the fresh user verification of Process 4 Step 5). Verifies `target_kem_pk_hash` against the session's `target_entry`, rejects if a recovery window is pending for `card_hash` (`409`) or if another transfer is `authorized` and unexpired (`409`), sets `status: authorized`, and enqueues a "wallet transfer authorized" notification to every channel on every backup registration for `card_hash`. Response: `{ status }`.
+**`POST /accounts/{card_hash}/transfer-window`** — Master card key signs a keyring challenge (§7.3) and `TransferWindow { card_hash, opened_at, expires_at }`. Requires a session token issued within the last 5 minutes (fresh user verification). Rejects `expires_at` more than 15 minutes out. Creates the window and notifies every channel. Response: `{ transfer_window_id, expires_at }`.
 
-**`PUT /transfer/{transfer_id}/payload`** — Session token for the authorizing `card_hash`. Request: `{ mailbox_blob }` (≤ 256 KiB). Requires `status: authorized`.
+**`POST /transfer`** — No auth (the target does not yet know which card it is joining). Rate limit: 5 per hashed IP per hour. Request: `{ target_entry }`. Creates an `open` session that expires in 10 minutes unless authorized. Response: `{ transfer_id, expires_at }`.
 
-**`GET /transfer/{transfer_id}/payload`** — No auth. Long-poll up to 30 s. Returns and deletes `mailbox_blob`, sets `status: delivered`. `404` while no payload yet; `410` once expired, cancelled or already read.
+**`GET /transfer/{transfer_id}/target`** — No auth (possession of `transfer_id` from the QR code is the capability; the client trusts only the MAC inside `target_entry`). `410` once expired or cancelled.
 
-**`POST /transfer/{transfer_id}/cancel`** — Session token for the authorizing `card_hash`, or (before authorization) the target, proving `transfer_secret` by MAC. Sets `status: cancelled`, deletes any `mailbox_blob`.
+**`POST /accounts/{card_hash}/transfer`** — Master card key signs a keyring challenge and `DeviceAddAuthorization` (`card_hash`, `transfer_id`, `target_kem_pk_hash`, `target_webauthn_credential_id`, `transfer_window_id?`, `authorized_at`). Requires a session token issued within the last 5 minutes. `409` if a recovery window is pending for `card_hash`. If `transfer_window_id` names an open, unconsumed window for this account, sets `releases_at = now` and consumes the window; otherwise sets `releases_at = now + 72h` and creates a `device_add` row in `pending_security_actions`. Notifies every channel either way. Response: `{ releases_at, security_action_id? }`.
 
-**`PUT /accounts/{card_hash}/credential`** — Master card key signs a keyring challenge (§7.3). Request: `{ challenge, signature, transfer_id, webauthn_credential_id, webauthn_public_key }`. Requires a `delivered` transfer session for `card_hash`. Replaces the account's WebAuthn credential, mints a new `service_secret` (equivalent to `rotate_service_secret: true`), invalidates every session token previously issued for `card_hash`, sets the session `completed`, and returns `{ service_secret, session_token, expires_at }`. The target then installs its re-encrypted keyring with `PUT /accounts/{card_hash}/keyring` and `rotate_service_secret: false` (§7.3). Keyring stays untouched by this call, so a failure between the two calls leaves the old `keyring_id` (and the backups that unwrap to it) in place.
+**`PUT /transfer/{transfer_id}/payload`** — Session token for the authorizing `card_hash`. Request: `{ mailbox_blob }` (≤ 64 KiB). Requires `status: authorized`.
 
+**`GET /transfer/{transfer_id}/payload`** — No auth. `425 Too Early` with `Retry-After` before `releases_at`; `410` if cancelled or already read. Returns and deletes `mailbox_blob`, sets `status: released`.
+
+**`POST /accounts/{card_hash}/devices`** — Master card key signs a keyring challenge. Request: `{ transfer_id, webauthn_credential_id, webauthn_public_key, device_wrapper, description }`. Requires a `released` transfer session for `card_hash` whose authorized `target_webauthn_credential_id` matches. Inserts an `active` `holder_devices` row, sets the session `completed`, and returns a session token. Does not touch `service_secret`, the keyring or backups.
+
+**`GET /accounts/{card_hash}/devices`** — Session token. Lists devices (`id`, `description`, `status`, `added_at`, `last_unlocked_at`), never wrappers.
+
+**`DELETE /accounts/{card_hash}/devices/{device_id}`** — Either (a) master card key over `DeviceRemoval` plus a session token, or (b) a WebAuthn assertion against any backup registration's `cancel_credential` over a challenge from `POST /accounts/{card_hash}/security-challenge`. Behavior by case:
+- (a), removing the session's own device: `removed` immediately.
+- (a), removing another device: `suspended` immediately (its logins and wrapper fetches are refused), with a `device_removal_final` action executing at +72h. Notifies every channel.
+- (b), device added within the last 7 days: `removed` immediately (reversal).
+- (b), device currently `suspended`: restores it to `active` and cancels the pending removal.
+- (b), any other case: `403`.
+
+**`POST /accounts/{card_hash}/security-challenge`** — No auth. Rate limit: 10 per `card_hash` per hour. Issues a challenge for a backup-factor WebAuthn assertion. Response: `{ challenge, allowed_credentials, expires_at }`.
+
+**`POST /security-actions/{id}/cancel`** — Either a master card key signature over `{ security_action_id }` (any active device), or a backup-factor WebAuthn assertion. Cancels a `pending` action; for `device_add`, also deletes the mailbox blob and sets the transfer `cancelled`. Notifies every channel. Idempotent; `410` once executed.
+
+**`PUT /accounts/{card_hash}/backups/{backup_id}/notification-channels`** and **`DELETE /accounts/{card_hash}/backups/{backup_id}`** — Session token plus master card key signature. Create `notification_channels_change` / `backup_removal` actions executing at +72h, notifying the *existing* channels. Not affected by transfer windows.
 
 ---
 
@@ -420,6 +442,6 @@ The wallet service does not use a single uniform `{ error: CODE }` shape the way
 
 **OQ-WALLET-6: Open-offer hosting and claim-link serving have no implementing endpoint.** `open_offer_creation.md` and `open_offer_acceptance_new_wallet.md` both describe the wallet service as storing the signed open-offer document and serving a claim link (e.g. `https://<wallet-service>/claim/<offer-id>`); no `offer`/`claim` route exists under `wallet-service/server/routes/` as of this review. Not yet determined whether this is a planned-but-unbuilt wallet-service feature or was intended to live on a different component (e.g. the press). (Inbound targeted-offer delivery and the SCIP/audit-record delivery `card_offering_and_acceptance.md` steps 23–24 describe are not part of this gap — both are ordinary encrypted messages already covered by the generic `POST /messages` routing path, §7.6.)
 
-**OQ-WALLET-8: Device transfer (§7.11) is proposed only.** `POST /recovery/{recovery_id}/approve` and the §7.11 endpoints describe `wallet_backup_and_recovery.md` v0.5's Processes 2c and 4 and have no implementation yet. Open design points are tracked as OQ-TRANSFER-1 to 4 in that spec.
+**OQ-WALLET-8: Multi-device and transfer (§7.11) are proposed only.** `POST /recovery/{recovery_id}/approve` and the §7.11 endpoints describe `wallet_backup_and_recovery.md` v0.5 and have no implementation yet. Moving from `holder_accounts`' single credential to `holder_devices` needs a schema migration and a client-side keyring re-key (that spec's §Keyring Key and Device Wrappers, OQ-DEVICE-5). Other open design points are OQ-DEVICE-1 to 4 in that spec.
 
 **OQ-WALLET-7: `card_migration.md` §6's "old wallet service" behavior is not confirmed as implemented.** That section requires the old wallet service, on receiving a valid migration announcement, to (a) forward any queued, undelivered messages for the migrated card to the new wallet service by re-posting each routing envelope, and (b) remove the card from its local store. `POST /bindings/announce`'s implementation (§7.5) updates the routing table on acceptance but contains no message-forwarding step, and this service has no per-card "local store" concept distinct from `message_queue`/`uuid_pools` rows keyed by `card_hash` to remove. Worth confirming whether this is a genuine gap against `card_migration.md` §6 or whether the old-wallet-service side of migration was deliberately deferred.

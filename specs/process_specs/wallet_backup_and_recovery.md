@@ -8,7 +8,7 @@
 
 **Changelog (spec-consistency Phase 2):** Fix #2 — reworded §Keyring Storage and Replication to say keyring broadcast reuses the same peer list (not the same channel/endpoint) as `CardBindingAnnouncement` fanout, citing `wallet.md §7.5`'s actual separate `/federation/keyrings*` endpoints; Fix #56 — added a UUID registration step to Process 3 for newly-registered device sub-cards (`notification_relay.md §Process 1`); Fix #60 — updated Process 1 Steps 3-6 and Process 3 Step 10 to describe the real two-call service_secret/keyring bootstrap sequence (`wallet.md §7.2-7.3`; `wallet_sdk.md §5.3/§5.6`); Fix #61 — reworded the Error Paths "attacker completed recovery" row to reflect the default issuer-only 9xx authorization model; Fix #62 — corrected Process 3 Step 12's sub-card revocation code selection (811 vs. 810) per `subcard_creation_policy.md`/`wallet_sdk.md §6.4`. See `plans/spec-consistency/inconsistencies/phase-2-consolidated-fixes.md`.
 
-**Changes from v0.4:** Added Process 4 (device-to-device wallet transfer), which moves the wallet from a device that can still unlock the master key to a new phone or desktop with no 72-hour wait, and Process 2c (early approval of a pending recovery from such a device). Added §Device Transfer Security Trade-offs. The old device's role in Processes 2a/2b is unchanged: it can still only cancel a recovery, and approving one early is a separate, explicit action (Process 2c).
+**Changes from v0.4:** Several devices can now hold the wallet at once. The keyring is encrypted under a random `decryption_key`, wrapped separately for each device (§Keyring Key and Device Wrappers). Added Process 4 (add a device from an existing one, phone or desktop), Process 5 (remove a device) and Process 2c (early approval of a pending recovery). Adding a device waits 72 hours by default, cancellable from any device or any backup factor; **Settings → Transfer to a new device** opens a short window in which an add completes immediately (§The Device-Add Delay and the Transfer Window). Backup factors can now cancel and reverse device adds. Added §Device Security Trade-offs and open questions.
 
 **Changes from v0.3:** Corrected the backup-registration wire format (Process 1, Steps 13-14) to match the implemented field names (`wrapped_blob`, `cancellation_pubkey`), and named the master card key as the cancellation credential.
 
@@ -18,11 +18,11 @@
 
 ## Overview
 
-A card holder's wallet contains the private keys for every card they control. Loss of the wallet means loss of access to all cards and any services authenticated with them. This spec covers six processes: initial wallet setup with backup registration, synced passkey recovery (default), YubiKey recovery (opt-in upgrade), early approval of a pending recovery from an existing device, post-recovery re-registration, and device-to-device transfer when the old device is still available.
+A card holder's wallet contains the private keys for every card they control. Loss of the wallet means loss of access to all cards and any services authenticated with them. This spec covers initial wallet setup with backup registration, synced passkey recovery (default), YubiKey recovery (opt-in upgrade), early approval of a pending recovery from an existing device, post-recovery re-registration, adding a device from an existing one, and removing a device.
 
-**Which process applies.** Processes 2a/2b are for a holder who has *lost* the device that can unlock the master key; they wait 72 hours because nothing present can prove the holder is who they claim to be. Process 4 is for a holder who still has that device (switching phones, or moving the wallet from a phone to a desktop): the old device proves control of the master key directly, so no waiting period applies. Process 2c covers the overlap, where a holder started 2a/2b on a new device and then found the old one.
+**Which process applies.** Processes 2a/2b are for a holder who has *lost* every device that can unlock the wallet; they wait 72 hours because nothing present can prove the holder is who they claim to be. Process 4 is for a holder who still has such a device (a new phone, or adding a desktop): the existing device proves control of the master key directly. It also waits 72 hours by default, unless the holder starts it from **Settings → Transfer to a new device**. Process 5 removes a device that is retired, lost or not the holder's. Process 2c covers the overlap, where a holder started 2a/2b on a new device and then found an old one.
 
-The security model: the wallet is encrypted with a key that requires both a passkey (device-bound) and a service secret (held by the primary service). Neither alone is sufficient to decrypt. The encrypted keyring is replicated across every wallet service in the federation (see "Keyring Storage and Replication" below), so recovery does not depend on any single operator remaining available. Recovery is enabled by a wrapped copy of the decryption key held at the backup service, unwrappable by a second credential the holder registers at setup.
+The security model: the wallet is encrypted with a key that each device can unlock only with both its own passkey (device-bound) and a service secret (held by the primary service). Neither alone is sufficient to decrypt. The encrypted keyring is replicated across every wallet service in the federation (see "Keyring Storage and Replication" below), so recovery does not depend on any single operator remaining available. Recovery is enabled by a wrapped copy of the decryption key held at the backup service, unwrappable by a second credential the holder registers at setup.
 
 ---
 
@@ -44,6 +44,24 @@ The keyring blob (the append-only encrypted store of the holder's master card pr
 
 Both tiers use the same 72-hour cancellation window and notification flow. They can be registered simultaneously; either suffices to recover. A holder who still has a device that can unlock the master key does not need either tier: see Process 4 (direct transfer) and Process 2c (early approval).
 
+## Keyring Key and Device Wrappers
+
+*New in v0.5.* So that more than one device can unlock the wallet, `decryption_key` is a random 256-bit key rather than being derived from a single passkey. Each device holds a wrapped copy at the primary service:
+
+```
+decryption_key          = random 256 bits, generated at wallet setup (Process 1 Step 4)
+device_wrap_key_i       = KDF(device_passkey_output_i, service_secret)
+device_wrapper_i        = AES-256-GCM.Encrypt(device_wrap_key_i, decryption_key)
+```
+
+- The primary service stores each device's `webauthn_credential_id`, public key and `device_wrapper_i` (`wallet.md §5 holder_devices`). After passkey login with credential *i*, it returns `service_secret` and `device_wrapper_i`; the device derives `device_wrap_key_i` and unwraps `decryption_key`.
+- The two-factor property holds per device: the primary service has `service_secret` and every wrapper but no passkey output; a device has its passkey output but not `service_secret`.
+- Devices never persist `decryption_key` or the master key. Removing a device's credential and wrapper (Process 5) is therefore enough to stop it unlocking the wallet.
+- Backup registrations wrap `decryption_key` itself (Process 1 Steps 12–14), so adding or removing a device does not touch backups or the keyring blob.
+- Rotating `service_secret` (Process 3) invalidates every device wrapper. After recovery the account has one device, the recovering one; others are added again through Process 4.
+
+**Migration from v0.4.** A v0.4 account has one credential and `decryption_key = KDF(passkey_output, service_secret)`. On first unlock after upgrading, the client generates a random `decryption_key`, re-encrypts the keyring under it (`PUT /accounts/{card_hash}/keyring`, `rotate_service_secret: false`), stores its own wrapper, and re-registers backups under the new key. See OQ-DEVICE-5.
+
 ---
 
 ## Actors
@@ -55,8 +73,9 @@ Both tiers use the same 72-hour cancellation window and notification flow. They 
 | **Backup service** | Holds wrapped decryption key blob(s); manages the 72-hour cancellation window |
 | **Synced passkey** | A WebAuthn platform credential backed up to iCloud Keychain or Google Password Manager; syncs to any device on the same account; requires biometric auth to use |
 | **YubiKey** | Hardware token held by the holder; opt-in upgrade over synced passkey |
-| **Source device** | (Process 2c, 4) A device that can currently unlock the keyring with its device-bound passkey and the primary service's `service_secret`, and therefore reconstruct the master card key |
-| **Target device** | (Process 4) The phone or desktop the wallet is moving to |
+| **Active device** | A device registered on the account with its own passkey and device wrapper; it can unlock the keyring and reconstruct the master card key |
+| **Source device** | (Process 2c, 4) The active device used to approve a recovery or add a device |
+| **Target device** | (Process 4) The phone or desktop being added |
 
 ---
 
@@ -76,16 +95,18 @@ This flow runs when a new holder creates their first wallet, or when an existing
 
 3. The client calls `POST /accounts/challenge` to obtain a challenge, then signs it with the freshly generated master card key and calls `POST /accounts` — the first call of a required **two-call bootstrap sequence** (`wallet.md §7.2-7.3`). This call registers the account and WebAuthn credential and submits a provisional `encrypted_keyring_blob` (necessarily provisional — see Step 4 — since the real `decryption_key` cannot be computed until this call returns). The primary service generates a `service_secret` — a random 256-bit value stored server-side, associated with the holder's account — and returns it, along with `keyring_id` and a session token, in the response. The service never sees any key material.
 
-4. The **keyring decryption key** is derived:
+4. The **keyring decryption key** is generated and wrapped for this device (see "Keyring Key and Device Wrappers"):
    ```
-   decryption_key = KDF(device_passkey_output, service_secret)
+   decryption_key   = random 256 bits
+   device_wrap_key  = KDF(device_passkey_output, service_secret)
+   device_wrapper   = AES-256-GCM.Encrypt(device_wrap_key, decryption_key)
    ```
-   Neither `device_passkey_output` alone nor `service_secret` alone can reconstruct `decryption_key`. This is the real `decryption_key`; it cannot be computed until Step 3's `service_secret` is known, which is why Step 3's submitted blob was provisional.
+   Neither `device_passkey_output` alone nor `service_secret` alone can unwrap `decryption_key`. The wrapper cannot be computed until Step 3's `service_secret` is known, which is why Step 3's submitted blob was provisional. The client stores `device_wrapper` at the primary service in Step 5's call.
 
 5. The keyring is finalized as an append-only encrypted blob:
    - The blob contains the master card private key, keyed by card address.
    - The blob is re-encrypted with the real `decryption_key` from Step 4 (AES-GCM).
-   - The client makes the **second** bootstrap call, `PUT /accounts/{card_hash}/keyring`, with the re-encrypted blob and `rotate_service_secret: false` — installing the final blob under a new `keyring_id` without triggering a second, uninvited `service_secret` rotation (`wallet.md §7.3`). The primary service stores the blob and broadcasts it to every other wallet service in the federation (see "Keyring Storage and Replication" above).
+   - The client makes the **second** bootstrap call, `PUT /accounts/{card_hash}/keyring`, with the re-encrypted blob, this device's `device_wrapper`, and `rotate_service_secret: false` — installing the final blob under a new `keyring_id` without triggering a second, uninvited `service_secret` rotation (`wallet.md §7.3`). The primary service stores the blob and broadcasts it to every other wallet service in the federation (see "Keyring Storage and Replication" above).
    - `keyring_id` is stored by the primary service, associated with the holder's account.
 
 6. The master card private key is cleared from memory after the keyring is posted.
@@ -118,7 +139,7 @@ This flow runs when a new holder creates their first wallet, or when an existing
     ```
     { type: "synced_passkey", wrapped_blob, keyring_id, notification_channels, cancellation_pubkey }
     ```
-    `cancellation_pubkey` is the holder's master card key (ML-DSA-44 public key) — the credential used to authorize cancellation in Process 2a/2b below. The backup service stores the blob and returns a **backup registration confirmation**. The backup service never sees `decryption_key` in plaintext.
+    `cancellation_pubkey` is the holder's master card key (ML-DSA-44 public key) — the credential used to authorize cancellation in Process 2a/2b below. *(v0.5)* The request also carries `cancel_credential`, the synced passkey's WebAuthn credential ID and public key, which lets this backup factor cancel and reverse device adds (see "The Device-Add Delay and the Transfer Window"). The backup service stores the blob and returns a **backup registration confirmation**. The backup service never sees `decryption_key` in plaintext.
 
 **YubiKey backup registration (opt-in upgrade):**
 
@@ -128,8 +149,9 @@ This flow runs when a new holder creates their first wallet, or when an existing
     - The client wraps `decryption_key`: `wrapped_decryption_key_yubikey = AES-GCM.Encrypt(yubikey_derived_key, decryption_key)`.
     - The client sends the encrypted blob to the backup service:
       ```
-      { type: "yubikey", wrapped_blob, keyring_id, notification_channels, cancellation_pubkey }
+      { type: "yubikey", wrapped_blob, keyring_id, notification_channels, cancellation_pubkey, cancel_credential }
       ```
+      *(v0.5)* `cancel_credential` is a FIDO2 credential on the YubiKey, used the same way as the synced passkey's.
     - The backup service stores this blob alongside (or instead of) the synced passkey blob.
 
 15. The holder stores the YubiKey in a safe, separate location from their primary device.
@@ -167,7 +189,7 @@ This flow runs when the holder has lost their primary device and has a synced pa
 
 **Cancellation window:**
 
-4. The backup service waits **72 hours** for a valid cancellation. A cancellation is valid if it is signed by the registered cancellation credential — the holder's master card key (`cancellation_pubkey`, registered at backup time, Process 1 Step 13).
+4. The backup service waits **72 hours** for a valid cancellation. A cancellation is valid if it is signed by the registered cancellation credential — the holder's master card key (`cancellation_pubkey`, registered at backup time, Process 1 Step 13). *(v0.5)* A WebAuthn assertion against a `cancel_credential` of a **different** backup registration (for example, the YubiKey cancelling a recovery started with the synced passkey) is also a valid cancellation.
 
 5. If a cancellation is received:
    - The backup service aborts the recovery and notifies the holder via all channels.
@@ -229,7 +251,7 @@ This flow runs when the holder has a YubiKey registered and prefers the higher-s
 
 **Cancellation window:**
 
-3. The backup service waits **72 hours** for a valid cancellation. A cancellation is valid if it is signed by the registered cancellation credential — the holder's master card key (`cancellation_pubkey`, registered at backup time, Process 1 Step 14).
+3. The backup service waits **72 hours** for a valid cancellation. A cancellation is valid if it is signed by the registered cancellation credential — the holder's master card key (`cancellation_pubkey`, registered at backup time, Process 1 Step 14). *(v0.5)* A WebAuthn assertion against a `cancel_credential` of a **different** backup registration (for example, the YubiKey cancelling a recovery started with the synced passkey) is also a valid cancellation.
 
 4. If a cancellation is received:
    - The backup service aborts the recovery and notifies the holder via all channels.
@@ -256,7 +278,7 @@ This flow runs when the holder has a YubiKey registered and prefers the higher-s
 
 ## Process 2c: Early Approval of a Pending Recovery from an Existing Device
 
-This flow runs when a recovery (Process 2a or 2b) is pending and the holder finds, or regains access to, a device that can still unlock the master key. It ends the 72-hour wait early. Where the holder has the old device *before* starting recovery, Process 4 is preferred: it does not depend on the synced passkey or YubiKey being usable on the new device, and it never opens a recovery window that an attacker could race.
+This flow runs when a recovery (Process 2a or 2b) is pending and the holder finds, or regains access to, a device that can still unlock the master key. It ends the 72-hour wait early. Because approving a recovery is equivalent to adding a device immediately, it is available only inside a transfer window opened from **Settings → Transfer to a new device** (see "The Device-Add Delay and the Transfer Window"). Where the holder has the old device *before* starting recovery, Process 4 is preferred: it does not depend on the synced passkey or YubiKey being usable on the new device, and it keeps the old device working.
 
 ### Preconditions
 
@@ -267,24 +289,24 @@ This flow runs when a recovery (Process 2a or 2b) is pending and the holder find
 
 1. The recovering (new) device displays the pending `recovery_id` and its `expires_at`, as a QR code and as a short human-readable code. The recovery notifications sent in Process 2a Step 3 / 2b Step 2 also carry the `recovery_id`.
 
-2. On the source device, the holder chooses "Approve recovery" and scans or enters the code. The source device fetches the window's details from the backup service (recovery method, initiation time, and the coarse location and device description supplied at initiation, if any) and shows them to the holder alongside a warning that approving gives the recovering device full control of the wallet.
+2. On the source device, the holder opens **Settings → Transfer to a new device** (which opens a transfer window, Process 4 Step 1), chooses "Approve a recovery", and scans or enters the code. The source device fetches the window's details from the backup service (recovery method, initiation time, and the coarse location and device description supplied at initiation, if any) and shows them to the holder alongside a warning that approving gives the recovering device full control of the wallet.
 
 3. The holder confirms with **fresh user verification** on the source device (device-bound passkey assertion; native clients SHOULD require biometrics rather than allowing a device-passcode fallback for this step). The source device unlocks the keyring, reconstructs the master card key, and signs an approval:
    ```
-   RecoveryApproval = { recovery_id, card_hash, approved_at }
+   RecoveryApproval = { recovery_id, card_hash, transfer_window_id, approved_at }
    signature = ML-DSA-44.Sign(master_sk, canonical(RecoveryApproval))
    ```
    The master key is cleared from memory immediately after signing.
 
-4. The source device sends `{ approval, signature }` to the backup service (`POST /recovery/{recovery_id}/approve`, `wallet.md §7.4`). The backup service verifies the signature against the backup registration's `cancellation_pubkey` (the same credential that authorizes cancellation), marks the window releasable now, and notifies every configured channel that the recovery was approved early from an existing device.
+4. The source device sends `{ approval, signature }` to the backup service (`POST /recovery/{recovery_id}/approve`, `wallet.md §7.4`). The backup service verifies the signature against the backup registration's `cancellation_pubkey` (the same credential that authorizes cancellation), checks that `transfer_window_id` names an open transfer window for this account (and closes it), marks the recovery releasable now, and notifies every configured channel that the recovery was approved early from an existing device.
 
 5. The recovering device's next `GET /recovery/{recovery_id}/release` returns the wrapped blob immediately. Recovery continues at Process 2a Step 7 / 2b Step 6, then Process 3.
 
 ### Security notes
 
-- Approval uses exactly the credential that can already cancel, so it grants no authority the master key does not already have: anyone who can produce this signature could equally run Process 4 or rotate the master key.
+- Approval needs the master key and an open transfer window, the same conditions as an immediate device add (Process 4), so it grants nothing an immediate add does not.
 - Approval and cancellation are both one-shot. Once a window is approved it can no longer be cancelled, and once cancelled it can no longer be approved.
-- In Process 3 Step 12, because the source device is still in the holder's hands, its sub-card SHOULD be revoked with **811** (or kept, see Process 4 Step 13), not 810.
+- In Process 3 Step 12, because the source device is still in the holder's hands, its sub-card SHOULD be revoked with **811**, not 810. Recovery rotates `service_secret`, so the source device must be added again through Process 4 if the holder wants to keep using it.
 
 ---
 
@@ -297,7 +319,7 @@ After either recovery path, the holder re-establishes their wallet on a new prim
 10. The holder registers with a **new primary service**, via the same two-call bootstrap sequence used in Process 1 Steps 3–5 (`wallet.md §7.2-7.3`; `wallet_sdk.md §5.3/§5.6`):
     - Creates a new device-bound passkey on the new device.
     - First call: registers/re-registers with the new service, which mints a new `service_secret` (`rotate_service_secret: true`, the default), invalidating every session token previously issued for this `card_hash`.
-    - A new `decryption_key` is derived from the new passkey and the new `service_secret`.
+    - A new random `decryption_key` is generated and wrapped for the new device under its passkey and the new `service_secret` ("Keyring Key and Device Wrappers"). Rotating `service_secret` invalidates every other device's wrapper, so the account now has exactly one device; the primary service deletes the others' credentials. The holder adds further devices again through Process 4.
     - The keyring blob is re-encrypted under the new `decryption_key`. Second call: `PUT /accounts/{card_hash}/keyring` with `rotate_service_secret: false` installs this re-encrypted blob under a new `keyring_id` without triggering a further, uninvited rotation of the `service_secret` it was just encrypted under. This second call also broadcasts the new blob to every wallet service in the federation and instructs all federation members to delete their copy of the previous `keyring_id`.
 
 11. The holder registers new **device sub-cards** for their new device(s):
@@ -326,97 +348,108 @@ After either recovery path, the holder re-establishes their wallet on a new prim
 
 ---
 
-## Process 4: Device-to-Device Transfer (Old Device Available)
+## Process 4: Add a Device (Transfer from an Existing Device)
 
-This flow moves the wallet from a source device that can still unlock the master key to a target device, with no waiting period. It covers phone to phone, phone to desktop, desktop to phone and desktop to desktop: the protocol is the same in every direction, and only the platform providers differ (see "Desktop targets" below).
+This flow puts the wallet on a new phone or desktop using a device that already holds it. The new device becomes an additional holder of the master key: it gets its own device wrapper (see "Keyring Key and Device Wrappers"), and the source device keeps working. A holder who is replacing a device runs this process and then removes the old device (Process 5).
 
-The result is a **move of master-key custody**: after the transfer, the target device is the only device whose passkey can unlock the keyring. The holder may keep using the source device for routine operations through its existing device sub-card (Step 13), since routine operations never need the master key. Holding the master key on two devices at once is out of scope for this version (see Open Questions).
+The protocol is the same in every direction (phone to phone, phone to desktop, desktop to phone, desktop to desktop); only the platform providers differ (see "Desktop targets" below).
+
+**Delay by default.** A new device does not receive the wallet until **72 hours** after the source authorizes it, unless the holder started the transfer from **Settings → Transfer to a new device**, which opens a short transfer window in which the add completes immediately. See "The Device-Add Delay and the Transfer Window" below.
 
 ### Preconditions
 
-- The source device can unlock the keyring: its device-bound passkey is registered with the primary service and the primary service is reachable.
+- The source device is an active device on the account (its passkey and device wrapper are registered) and the primary service is reachable.
 - Both devices are online. They do not need to be on the same network; all traffic goes through the primary service's transfer mailbox over oblivious transport (ADR-007).
-- The target device has a platform authenticator that supports the WebAuthn PRF extension for the new device-bound passkey, or the holder uses a roaming authenticator (security key) as the target's device passkey.
-- No recovery window is pending for this `card_hash`. If one is, the source device is offered a choice: cancel it (it was not the holder) or approve it (Process 2c), before a transfer can start.
+- The target device has a platform authenticator that supports the WebAuthn PRF extension, or the holder uses a roaming authenticator (security key) as the target's device passkey.
+- No recovery window is pending for this `card_hash`. If one is, the source device is offered a choice first: cancel it (it was not the holder) or approve it (Process 2c).
 
 ### Steps
 
+**Choosing the path (source device):**
+
+1. On the source device, the holder either:
+   - opens **Settings → Transfer to a new device** (the immediate path), or
+   - chooses "Add a device" anywhere else in the app, or reaches the flow from the target's prompt (the delayed path).
+
+   The immediate path asks for fresh user verification (Step 6 below happens here, up front) and opens a **transfer window** at the primary service: the source signs `TransferWindow = { card_hash, opened_at, expires_at }` with the master key, with `expires_at` at most **15 minutes** later, and sends it to the primary service (`POST /accounts/{card_hash}/transfer-window`, `wallet.md §7.11`). The primary service notifies every configured channel that a transfer window was opened. The window closes when one device has been added through it or when it expires, whichever comes first.
+
 **Pairing (target displays, source scans):**
 
-1. On the target device, the holder installs or opens the wallet app and chooses "Move my wallet from another device". The target device:
-   - generates an ephemeral **ML-KEM-768** keypair (`target_kem_pk`, `target_kem_sk`), held in memory only;
-   - generates a random 128-bit `transfer_secret`;
-   - opens a transfer mailbox at the primary service it is pointed at (`POST /transfer`, `wallet.md §7.11`), receiving a `transfer_id` that expires in **10 minutes**;
-   - uploads `target_kem_pk`, a short device description (e.g. "Chrome on Windows", "iPhone") and its capabilities (PRF-capable device passkey available, hardware-backed key storage available) to the mailbox, MACed under `transfer_secret` so the source can detect substitution;
+2. On the target device, the holder opens the wallet app and chooses "Set up from another device". The target device:
+   - creates its **device-bound passkey** now, with the PRF extension, and checks that PRF output is actually returned (a target without PRF stops here; see Error Paths);
+   - generates an ephemeral **ML-KEM-768** keypair (`target_kem_pk`, `target_kem_sk`) and a random 128-bit `transfer_secret`;
+   - stores `target_kem_sk` encrypted under a key derived from its new passkey's PRF output, so it survives the app being closed during a delayed add;
+   - opens a transfer mailbox at the primary service (`POST /transfer`, `wallet.md §7.11`), receiving a `transfer_id`;
+   - uploads `target_kem_pk`, the new passkey's `webauthn_credential_id` and public key, a short device description (e.g. "Chrome on Windows", "iPhone") and its capabilities (PRF available, hardware-backed key storage available), all MACed under `transfer_secret` so the source can detect substitution;
    - displays a QR code containing `{ v: 1, transfer_id, service_url, transfer_secret }`.
 
-   The QR code carries no key material that unlocks anything by itself: `transfer_secret` only authenticates the target's public key and derives the confirmation code.
+   The QR code carries nothing that unlocks the wallet: `transfer_secret` only authenticates the target's entry and derives the confirmation code. The mailbox must be paired within **10 minutes**.
 
-2. On the source device, the holder chooses "Move wallet to a new device" and scans the QR code. Scanning a desktop screen with a phone covers the phone-to-desktop case directly. If the source device has no camera (moving from a desktop), the target displays the same payload as a **12-word code** (`transfer_id` and `transfer_secret` encoded in a word list) that the holder types into the source.
+3. The source device scans the QR code. Scanning a desktop screen with a phone covers phone-to-desktop directly. If the source has no camera (moving from a desktop), the target shows the same payload as a **12-word code** that the holder types into the source. The wallet's general-purpose QR scanner MUST NOT accept transfer payloads; only the add-device screens do.
 
-3. The source device fetches `target_kem_pk` and the device description from the mailbox and verifies the MAC under `transfer_secret`. A mismatch aborts the transfer.
+4. The source fetches the target's entry and verifies the MAC under `transfer_secret`. A mismatch aborts the transfer.
 
 **Confirmation:**
 
-4. Both devices derive and display a 6-digit **confirmation code**:
+5. Both devices derive and show a 6-digit **confirmation code**:
    ```
    confirmation_code = truncate6(HKDF-SHA3-256(ikm=transfer_secret, salt=transfer_id, info="card-protocol-transfer-confirm-v1" || target_kem_pk))
    ```
-   The source device shows the confirmation code, the target's device description, and a plain warning: "This will move your whole wallet to this new device. This phone will no longer be able to approve new apps or recover your wallet. Only continue if you are holding both devices." The holder confirms the codes match, and chooses whether to keep this device's wallet sub-card for routine use or retire it (Step 13).
+   The source shows the code, the target's device description, whether the add will be immediate or delayed (with the date and time it will complete), and a plain warning: "This device will be able to use and control your whole wallet. Only continue if you are holding both devices." The holder confirms the codes match.
 
-5. The holder authorizes with **fresh user verification** on the source device: a new device-bound passkey assertion (`POST /auth/passkey/login`), even if the app is already unlocked. Native clients SHOULD require biometrics for this step, not a device-passcode fallback, where the platform allows it.
+6. The holder authorizes with **fresh user verification** on the source (a new device-bound passkey assertion, even if the app is already unlocked). Native clients SHOULD require biometrics for this step rather than allowing a device-passcode fallback, where the platform allows it. On the immediate path this already happened in Step 1 and is not repeated if the window is still open.
 
 **Handoff:**
 
-6. The source device fetches `service_secret` (`GET /accounts/{card_hash}/service-secret`), derives `decryption_key`, fetches and decrypts the keyring, and reconstructs the master card key.
-
-7. The source device signs a transfer authorization with the master key and submits it to the primary service (`POST /accounts/{card_hash}/transfer`, `wallet.md §7.11`):
+7. The source unlocks the keyring (fetches `service_secret` and its device wrapper, unwraps `decryption_key`, decrypts the keyring) and signs a device-add authorization with the master key:
    ```
-   TransferAuthorization = {
+   DeviceAddAuthorization = {
      card_hash, transfer_id,
      target_kem_pk_hash = keccak256(target_kem_pk),
-     source_subcard_hash,           // the source device's own wallet sub-card
-     keep_source_subcard: bool,     // Step 13
-     authorized_at, expires_at      // expires_at ≤ authorized_at + 10 minutes
+     target_webauthn_credential_id,
+     transfer_window_id,          // present only on the immediate path
+     authorized_at
    }
    ```
-   The primary service verifies the signature against `master_pubkey`, checks that the mailbox is open and that `target_kem_pk_hash` matches the key the target uploaded, binds the authorization to the mailbox, and **immediately notifies every channel configured on the holder's backup registrations**: time, target device description, and how to respond if the holder did not do this (Error Paths).
+   It submits this to the primary service (`POST /accounts/{card_hash}/transfer`, `wallet.md §7.11`). The primary service verifies the signature against `master_pubkey`, checks the mailbox entry matches, and sets the add's `releases_at`:
+   - **immediate path:** `releases_at = now`, if `transfer_window_id` names an open window for this account (the window is then closed);
+   - **delayed path:** `releases_at = now + 72 hours`.
 
-8. The source device encrypts the handoff payload to the target:
+   It then notifies every configured channel: time, target device description, `releases_at`, and how to cancel.
+
+8. The source encrypts the handoff payload to the target and uploads it to the mailbox:
    ```
    (kem_ct, shared) = ML-KEM-768.Encaps(target_kem_pk)
    k = HKDF-SHA3-256(ikm=shared, salt=transfer_secret, info="card-protocol-transfer-v1")
-   payload = { card_hash, keyring_plaintext, keyring_id, backup_registrations_meta, source_subcard_hash, keep_source_subcard }
+   payload = { card_hash, decryption_key, service_secret, keyring_id }
    mailbox_blob = kem_ct || AES-256-GCM.Encrypt(k, payload, aad=transfer_id)
    ```
-   `keyring_plaintext` is the decrypted keyring (master card private keys keyed by card address). `backup_registrations_meta` is the list of existing backup registrations' `backup_id`, `type` and `notification_channels`, without any `wrapped_blob`. The source device uploads `mailbox_blob` to the mailbox, then clears the master key, `decryption_key` and `keyring_plaintext` from memory.
+   The source then clears the master key, `decryption_key`, `service_secret` and the keyring plaintext from memory. If `service_secret` is rotated before the target registers (a recovery completes in the meantime), Step 11 fails and the add must be started again. The primary service holds `mailbox_blob` and **does not release it before `releases_at`**. The primary service sees only ciphertext.
 
-   The primary service sees only ciphertext. An attacker who reads the QR code but not `target_kem_sk` cannot decrypt the payload; an attacker who substitutes their own `target_kem_pk` fails the MAC check in Step 3 and produces a different confirmation code in Step 4.
+**Waiting period (delayed path only):**
 
-**Target re-registration:**
+9. Until `releases_at`, the pending add can be cancelled (`POST /security-actions/{id}/cancel`, `wallet.md §7.11`) by:
+   - any active device on the account (master key signature), or
+   - any backup factor: the synced passkey or the YubiKey, by a WebAuthn assertion against the `cancel_credential` registered with the backup (Process 1 Steps 13–14).
 
-9. The target device downloads `mailbox_blob` (the mailbox deletes it on first successful read), decapsulates with `target_kem_sk`, decrypts, and destroys `target_kem_sk`.
+   Cancelling deletes `mailbox_blob` and notifies every channel. The target shows the pending state and the time remaining. If the target app is closed, it resumes at Step 10 the next time it opens after `releases_at`.
 
-10. The target device creates its own **device-bound passkey** (with the PRF extension) and installs it, in the same provisional/final two-call shape Process 1 and Process 3 use:
-    - First call: `PUT /accounts/{card_hash}/credential` (`wallet.md §7.11`), signed by the master key over a fresh keyring challenge, with the new `webauthn_credential_id`/`webauthn_public_key` and `transfer_id`. The primary service replaces the account's WebAuthn credential, mints a new `service_secret`, and **invalidates every session token for this `card_hash`**, including the source device's. It returns the new `service_secret` and a session token for the target.
-    - The target derives `decryption_key' = KDF(new_device_passkey_output, new_service_secret)` and encrypts `keyring_plaintext` under it.
-    - Second call: `PUT /accounts/{card_hash}/keyring` with `rotate_service_secret: false`, installing the re-encrypted blob under a new `keyring_id`. As in Process 3, this broadcasts the new blob to the federation and deletes the superseded `keyring_id` everywhere.
+**Target registration:**
 
-    From this point the source device's passkey can no longer derive a working `decryption_key`: the credential it is registered as has been replaced and the `service_secret` it pairs with no longer exists. The primary service closes the transfer mailbox.
+10. After `releases_at`, the target unlocks `target_kem_sk` with its passkey (biometric prompt), downloads `mailbox_blob` (deleted on first successful read), decapsulates and decrypts it, and destroys `target_kem_sk`.
 
-11. The target device registers its own **device sub-card** exactly as in Process 3 Step 11 (keypair in the target's secure storage, master-key-signed registration on Arbitrum One, UUID pool registration with the wallet service).
+11. The target registers itself as a device (`POST /accounts/{card_hash}/devices`, `wallet.md §7.11`):
+    - It fetches `keyring_id`'s blob from any federation member, decrypts it with `decryption_key`, and reconstructs the master key.
+    - Using `service_secret` from the payload, it computes its own wrapper `device_wrapper_target = AES-256-GCM.Encrypt(KDF(target_passkey_output, service_secret), decryption_key)`, and submits `{ transfer_id, webauthn_credential_id, webauthn_public_key, device_wrapper, device_description }` signed by the master key. The credential must match the one the source authorized in Step 7.
+    - The keyring blob, `keyring_id`, `decryption_key` and every backup registration are **unchanged**. Nothing about the source device changes.
 
-12. The target device re-registers **backups** under `decryption_key'` (Process 1 Steps 11–14) and revokes the old backup registrations:
-    - Notification channels carry over unchanged from `backup_registrations_meta`. The transfer flow MUST NOT change notification channels; a holder who wants different channels changes them afterwards through the normal settings flow, which notifies the old channels first.
-    - A synced passkey is created with whatever synced passkey provider the target platform offers (see "Desktop targets"). If the target has none, the client MUST NOT finish the transfer until the holder registers a YubiKey backup instead, or uses a phone's synced passkey through the platform's cross-device (hybrid) passkey flow where that flow supports PRF.
-    - The superseded `keyring_id` was deleted in Step 10, so the old backup registrations can no longer recover anything. Until Step 12 completes, the holder has no working recovery backup; the client keeps the master key unlocked only for as long as this step takes, and retries on failure rather than abandoning it (see Error Paths).
+12. The target registers its own **device sub-card** exactly as in Process 3 Step 11 (keypair in the target's secure storage, master-key-signed registration on Arbitrum One, UUID pool registration with the wallet service).
 
-13. **Source device sub-card.** According to `keep_source_subcard` (chosen by the holder on the source in Step 4):
-    - **Keep** (e.g. moving the wallet to a desktop but still messaging from the phone): the source device's sub-card stays active. The source device continues routine signing and message receipt but can no longer reach the master key, so it can no longer approve new apps, create sub-cards, rotate keys, or cancel a recovery.
-    - **Retire** (default when moving to a replacement phone): the target device, holding the master key, submits a revocation intent for `source_subcard_hash` with code **811** (installation key lost or uninstalled, `subcards.md §Sub-Card Revocation`), not 810: the source was in the holder's hands throughout, so there is no reason to suspect the sub-card key was extracted. The source device also deregisters its UUID pool (`DELETE /cards/{card_hash}/subcards/{subcard_hash}`, signed with its own sub-card key) and deletes its local keyring cache and wallet state.
-    - Sub-cards that *other apps* on the source device hold are not affected by the wallet transfer. Those apps re-request sub-cards on the target the usual way if the holder installs them there (`key_rotation.md §1.5`), and their old sub-cards are revoked with 811 only when the holder retires the source device.
+13. The target clears the master key and `decryption_key` from memory. From now on it unlocks like any other device: passkey login → `service_secret` + its own wrapper → `decryption_key`.
 
-14. The target device clears the master key from memory. The transfer is complete.
+**Reversal (after completion):**
+
+14. For **7 days** after an add completes, any backup factor can remove the added device immediately (Process 5, reversal path), and every channel's notification for the add includes that option. Reversal stops the device from unlocking the wallet from then on. It cannot take back what the device may already have done with the master key, so a holder reversing an add they did not make should also follow the "Device added that the holder did not add" row in Error Paths.
 
 ### Desktop targets
 
@@ -425,45 +458,95 @@ The protocol is the same for a desktop target. The platform-specific parts are t
 | Concern | Phone target | Desktop target |
 |---|---|---|
 | Device-bound passkey (PRF) | Platform authenticator (Face ID / Touch ID, Android biometrics) | Windows Hello, or Touch ID in a native macOS app. A Linux desktop, or any desktop without a PRF-capable platform authenticator, uses a roaming security key as its device passkey. |
-| Synced passkey backup | iCloud Keychain / Google Password Manager | iCloud Keychain (macOS), Google Password Manager (Chrome on Windows, macOS, Linux), or a third-party passkey provider that supports PRF. Windows Hello passkeys are device-bound and cannot serve as the synced backup. |
-| Device sub-card key storage | Secure Enclave / StrongBox or TEE Keystore | Secure Enclave (native macOS app), TPM via the platform crypto provider (Windows). A browser-only wallet has no non-exportable key storage and MUST NOT act as a transfer target. |
-| Sub-card attestation | T2 where the platform supports it | Often T1 only. A policy that does not accept T1 will reject the desktop's sub-card request; the transfer itself still completes, and the client tells the holder which cards cannot be used from the desktop. |
-| Pairing | Scan target's QR with source camera | Phone source scans the desktop's QR; a desktop source with no camera uses the 12-word code |
+| Device sub-card key storage | Secure Enclave / StrongBox or TEE Keystore | Secure Enclave (native macOS app), TPM via the platform crypto provider (Windows). A browser-only wallet has no non-exportable key storage and MUST NOT act as a target. |
+| Sub-card attestation | T2 where the platform supports it | Often T1 only. A policy that does not accept T1 will reject the desktop's sub-card request; the add itself still completes, and the client tells the holder which cards cannot be used from the desktop. |
+| Pairing | Source camera scans target's QR | Phone source scans the desktop's QR; a desktop source with no camera uses the 12-word code |
 
-PRF support differs by browser, OS version and passkey provider and changes often, so clients MUST feature-detect it (a real assertion returning PRF output) before Step 10 rather than relying on a platform list.
+Because adding a device no longer touches backups, a desktop without a synced passkey provider can still be added; the holder's existing synced passkey and YubiKey backups keep working. PRF support differs by browser, OS version and passkey provider and changes often, so clients MUST feature-detect it (a real assertion returning PRF output) in Step 2 rather than relying on a platform list.
 
 ### Postconditions
 
-- The target device holds the only device-bound passkey that, with the new `service_secret`, can unlock the keyring.
-- Every session token issued before the transfer is invalid; the source device cannot fetch the new `service_secret`.
-- The superseded keyring blob is deleted across the federation, and backups are re-registered under the new `decryption_key` with unchanged notification channels.
-- The source device's wallet sub-card is either still active for routine use (keep) or revoked with code 811 (retire).
-- Every configured notification channel has been told that a transfer took place.
+- The target is an additional active device that can unlock the keyring with its own passkey and the shared `service_secret`.
+- The source and every other device are unaffected; the keyring, `keyring_id`, `decryption_key` and backups are unchanged.
+- Every configured channel was told when the add was authorized and, on the delayed path, given the chance to cancel it.
 
 ---
 
-## Device Transfer Security Trade-offs
+## Process 5: Remove a Device
 
-Processes 2c and 4 remove the 72-hour delay whenever the master key can be reconstructed on an existing device. That changes what an attacker gains from that device.
+This flow stops a device from unlocking the wallet: a device being retired after Process 4, a lost or stolen device, or a device added without the holder's consent.
 
-**1. Stolen, unlocked source device.** An attacker who holds the source device and can pass its user verification (the holder's biometrics, or the device passcode where the platform falls back to it) can move the whole wallet to their own device in minutes, with no window for the holder to cancel. This is not new authority: such an attacker can already reconstruct the master key on the device today and use it directly. What transfer adds is convenience for the attacker, and lock-out for the holder: after Step 10 the holder's own device can no longer unlock the keyring, and because the master key is also the recovery *cancellation* credential, the attacker can cancel every recovery the holder starts afterwards. Mitigations in this spec: fresh user verification at Step 5, a biometrics-only requirement where the platform allows it, immediate notification on every channel (Step 7), and channels that the transfer cannot change (Step 12). The holder's remaining recourse is the existing full-compromise path: ask each card's issuer for a 910 revocation and successor cards (Error Paths), plus issuer-initiated recovery rotation (`key_rotation.md §2.6`). See Open Questions for an optional delay and a backup-factor-only cancellation credential, either of which would close the lock-out.
+### Paths
 
-**2. Phishing with a QR code.** An attacker can show the holder a QR code ("scan to verify your membership") that is actually a transfer target they control. The confirmation code does not help here, because the attacker's own device displays the matching code. Mitigations: the source flow is reached only from an explicit "Move wallet to a new device" screen (the wallet's general QR scanner MUST NOT accept transfer payloads), the warning in Step 4 says the holder must be holding both devices, and the device description from the target is shown before confirmation.
+| Path | Who signs | Effect |
+|---|---|---|
+| **Retire** (removing *this* device, from itself) | Master key, on the device being removed | Immediate and final |
+| **Remove another device** | Master key, on any other active device | The removed device is **suspended immediately** (it can no longer fetch its wrapper or `service_secret`). The removal becomes final after 72 hours. Until then, any backup factor can restore it, and every channel is notified. |
+| **Reversal** (within 7 days of the device being added, Process 4 Step 14) | Any backup factor (WebAuthn assertion against a `cancel_credential`) | Immediate and final |
 
-**3. Interception.** An attacker who photographs the QR code (`transfer_secret`) but does not control the target cannot read the payload, which is encrypted to `target_kem_sk`. An attacker who substitutes their own public key in the mailbox fails the MAC check (Step 3) and produces a different confirmation code (Step 4). The primary service and relay see only ciphertext and timing.
+Suspending at once protects against a thief who holds a lost device and can pass its user verification. The 72-hour restore window protects against the opposite case: a thief who holds one of the holder's devices removing all the others.
 
-**4. Window with no working backup.** Between Step 10 (the old keyring is deleted federation-wide) and Step 12 (new backups registered), the only copy of the decryption path is on the target. If the target is lost in that window, the wallet is unrecoverable. Process 3 has the same window today. Clients finish Step 12 before showing the transfer as complete, and a federation implementation MAY defer the delete broadcast until a new backup registration references the new `keyring_id` (see Open Questions).
+### Steps
 
-**5. Early approval (Process 2c).** Approval uses the same signature that already cancels, so it adds no authority. It does let a thief holding the old device approve a recovery the thief started from a compromised Apple or Google account, but that thief could equally run Process 4 directly.
+1. The holder opens **Settings → Devices**, which lists every device on the account (description, when it was added, when it last unlocked), and chooses Remove.
+2. The acting device or backup factor signs `DeviceRemoval = { card_hash, device_id, reason: "retired" | "lost" | "not_mine", signed_at }` and submits it (`DELETE /accounts/{card_hash}/devices/{device_id}`, `wallet.md §7.11`). The primary service deletes (or suspends) the device's credential and wrapper and notifies every channel.
+3. **Sub-card.** The device's wallet sub-card is revoked through the card update flow, signed by the master key from an active device:
+   - **retired**: code **811** (installation key lost or uninstalled); the retiring device also deregisters its UUID pool (`DELETE /cards/{card_hash}/subcards/{subcard_hash}`) and deletes its local wallet state;
+   - **lost**: 811 if there is no reason to think the key was extracted, otherwise **810**, as in Process 3 Step 12;
+   - **not_mine**: 810.
+
+   Sub-cards that *other apps* on the removed device hold follow `key_rotation.md §1.5` and are revoked with 811 when the device is retired or lost.
+4. **When to rotate the keyring key.** A device never stores `decryption_key` or the master key, so removing its wrapper is enough when the device was simply retired or lost. If the device may have been compromised while it was active (malware, or reason "not_mine"), the master key itself may have been copied: the holder rotates `decryption_key` (new random key, re-encrypted keyring, re-registered backups, and every other device re-added through Process 4) and follows the master key compromise response (`key_rotation.md §2.5`, §4).
+
+---
+
+## The Device-Add Delay and the Transfer Window
+
+Adding a device gives that device full control of the wallet. By default the protocol makes that slow and visible, and gives the holder a deliberate way to make it fast.
+
+**Default: 72-hour delay.** Every device add (Process 4) waits 72 hours between authorization and release, the same period as recovery. During that time every channel is notified and the add can be cancelled from any active device or with any backup factor.
+
+**Settings → Transfer to a new device.** This settings option is how the holder skips the delay when they are setting up a new device themselves. Choosing it:
+
+- requires fresh user verification on an active device (biometrics where the platform allows it);
+- opens a **transfer window** of at most 15 minutes, signed by the master key and recorded at the primary service;
+- notifies every channel that the window was opened;
+- lets exactly **one** device add complete immediately, then closes. An add that is not bound to an open window takes the delayed path, even if it was started on the same device a minute later.
+
+The same window also allows early approval of a pending recovery (Process 2c), since approving a recovery is equivalent to adding a device immediately.
+
+**Backup factors can cancel and reverse.** At backup registration (Process 1 Steps 13–14), the client also registers the backup factor's WebAuthn public key as a `cancel_credential` (for the synced passkey, the passkey's own public key; for a YubiKey, a FIDO2 credential on it). A WebAuthn assertion against a `cancel_credential` can cancel a pending device add, restore a device removed in the last 72 hours, reverse a device add from the last 7 days (Process 5), and cancel a pending recovery started with a *different* backup registration. It cannot add a device, open a transfer window, or read anything.
+
+**Other changes that use the same delay.** Changing notification channels or removing a backup registration also waits 72 hours, notifies the existing channels, and can be cancelled the same way, so that a device holder cannot first silence the alerts and then add a device unnoticed. These are not affected by the transfer window.
+
+---
+
+## Device Security Trade-offs
+
+**1. Stolen, unlocked device.** Someone who holds one of the holder's devices and can pass its user verification (the holder's biometrics, or the device passcode where the platform falls back to it) can reconstruct the master key on that device, as they could before this version. What changes:
+   - *Cloning the wallet to the thief's own device* takes 72 hours and notifies every channel, and the holder can cancel it with any other device or backup factor, unless the thief uses **Settings → Transfer to a new device**. That option is protected only by the same user verification the thief already passed, so **against a thief who can unlock the device, the transfer window removes the delay**. It still notifies every channel, and the holder can reverse the add with a backup factor for 7 days. See OQ-DEVICE-1.
+   - *Locking the holder out* is harder: removing another device only suspends it for 72 hours and a backup factor can restore it, and silencing the notification channels is itself delayed.
+   - *Cancelling the holder's recovery* is still possible with the master key. A backup factor can now cancel a recovery too, but nothing stops the thief from cancelling the holder's recovery attempts. See OQ-DEVICE-2.
+
+**2. Phishing with a QR code.** An attacker can show the holder a QR code ("scan to verify your membership") that is a target they control. The confirmation code does not help, because the attacker's device shows the matching code. Mitigations: only the add-device screens accept transfer payloads, the warning in Step 5 says the holder must be holding both devices, the target's description is shown, and **an add started outside Settings → Transfer to a new device waits 72 hours**, during which the holder is notified and can cancel. This is the main case the default delay protects against.
+
+**3. Interception.** An attacker who photographs the QR code but does not control the target cannot read the payload, which is encrypted to `target_kem_sk`. Substituting their own key fails the MAC check (Step 4) and changes the confirmation code (Step 5). The primary service and relay see only ciphertext and timing.
+
+**4. More devices, more exposure.** Each additional device that can unlock the master key is another device that can be stolen. Settings → Devices shows every device and when it last unlocked, so the holder can prune ones they no longer use.
+
+**5. Backup factors as cancel credentials.** Someone who takes over the holder's Apple or Google account gets the synced passkey, and can cancel or reverse the holder's own device adds and restore removed devices. That is a nuisance, not a takeover: a backup factor can never add a device or read the wallet. A holder who sees this can remove the synced passkey backup (which itself waits 72 hours) and rely on a YubiKey.
+
+**6. Early approval (Process 2c).** Approval needs the master key and an open transfer window, the same conditions as an immediate device add, so it grants nothing an immediate add does not.
 
 ---
 
 ## Open Questions
 
-- **OQ-TRANSFER-1: Optional transfer delay.** Should a holder be able to opt into a waiting period for transfers (for example 24 hours, cancellable from any backup factor), trading instant transfer for protection against a stolen unlocked device?
-- **OQ-TRANSFER-2: Cancellation credential.** Recovery cancellation is signed by the master key, which an attacker who completes a transfer also holds. Should a backup factor (YubiKey, or the synced passkey) also be able to cancel, or to reverse a transfer within a short window?
-- **OQ-TRANSFER-3: Master key on more than one device.** `holder_accounts` stores one WebAuthn credential, and `decryption_key` is derived from one device passkey, so only one device can hold master-key access at a time. Supporting several would mean a random `decryption_key` wrapped once per device passkey, a multi-credential account model in `wallet.md`, and a per-device revocation story. Until then, "keep" in Step 13 is the way to use two devices.
-- **OQ-TRANSFER-4: Deferred keyring delete.** Should `PUT /accounts/{card_hash}/keyring` defer the federation delete of the superseded `keyring_id` until a backup registration references the new one (Trade-off 4)? This would also close the same window in Process 3.
+- **OQ-DEVICE-1: Should opening a transfer window require a backup factor?** Requiring a YubiKey or synced-passkey assertion as well as the device's own user verification would mean a thief with one unlocked phone still faces the 72-hour delay. On a phone that also holds the synced passkey this adds little, because the same biometrics unlock both; it is meaningful for holders with a YubiKey.
+- **OQ-DEVICE-2: Recovery cancellation by a thief.** The master key can cancel any recovery, so a thief holding an unlocked device can block every recovery attempt. Should a recovery started with a YubiKey be cancellable only by a backup factor (or not by the master key alone)?
+- **OQ-DEVICE-3: Delay length.** 72 hours matches recovery. Should holders be able to choose a different delay (for example 24 hours or 7 days)?
+- **OQ-DEVICE-4: Suspend/restore loops.** A thief holding one device can suspend a holder's other device; the holder restores it with a backup factor; the thief suspends it again. Should a backup-factor restore also suspend the device that issued the removal?
+- **OQ-DEVICE-5: Migrating existing accounts.** See "Keyring Key and Device Wrappers": the one-time migration from v0.4 accounts re-encrypts the keyring and re-registers backups. Should the wallet service support both models during a transition period, and for how long?
 
 ---
 
@@ -471,16 +554,18 @@ Processes 2c and 4 remove the 72-hour delay whenever the master key can be recon
 
 | Property | Mechanism |
 |---|---|
-| Primary service cannot read the wallet | `decryption_key = KDF(passkey_output, service_secret)`; service holds only `service_secret` |
+| Primary service cannot read the wallet | Each device's wrapper needs `KDF(passkey_output, service_secret)`; the service holds `service_secret` and the wrappers but no passkey output |
 | Backup service cannot read the wallet | Backup service holds wrapped blobs only; unwrapping requires the holder's synced passkey or YubiKey |
 | Synced passkey theft requires Apple/Google account access | Account compromise is needed to access the synced passkey; biometric auth is then enforced on the attacker's device |
 | YubiKey theft cannot immediately compromise wallet | 72-hour cancellation window; multi-channel notification allows the holder to abort |
 | Account compromise alone does not decrypt the wallet | `service_secret` from the primary service is still required during re-registration |
 | Lost synced passkey + lost device | Holder must switch recovery to YubiKey path, or re-enroll after regaining Apple/Google account access |
 | Lost YubiKey + lost device (no synced passkey) | No recovery path; synced passkey default prevents this for most users |
-| Transfer requires the master key, not just possession of the source device | The source device must pass fresh user verification and reconstruct the master key to sign `TransferAuthorization` (Process 4 Steps 5–7) |
-| Transfer payload is readable only by the target | ML-KEM-768 encapsulation to an ephemeral key the target never uploads anywhere except the MACed mailbox entry; the primary service sees only ciphertext |
-| Transfer cannot redirect alerts | Notification channels carry over unchanged; every channel is notified at authorization time (Process 4 Steps 7, 12) |
+| Adding a device requires the master key, not just possession of a device | The source must pass fresh user verification and reconstruct the master key to sign `DeviceAddAuthorization` (Process 4 Steps 6–7) |
+| Adding a device is slow and visible by default | 72-hour delay with notifications, cancellable from any device or backup factor, unless the holder opened a transfer window in settings (§The Device-Add Delay and the Transfer Window) |
+| Transfer payload is readable only by the target | ML-KEM-768 encapsulation to an ephemeral key bound by MAC to the QR code; the primary service sees only ciphertext |
+| Removing a device takes effect at once | The device never stores `decryption_key`; deleting or suspending its wrapper stops it unlocking (Process 5) |
+| Alerts cannot be silenced quickly | Changing notification channels or removing a backup waits 72 hours and notifies the existing channels |
 | Master key is cold during routine operations | All routine signing uses device sub-card keys; master key accessed only for sub-card creation and rotation |
 
 ---
@@ -495,10 +580,11 @@ Processes 2c and 4 remove the 72-hour delay whenever the master key can be recon
 | YubiKey PIN forgotten | YubiKey recovery is blocked; use synced passkey recovery path instead |
 | Keyring blob unavailable from any federation member | Retry against other wallet services in the federation holding a replica; if no federation member has it (last resort), the keyring blob must be re-derived from any surviving private key material (manual recovery) |
 | Cancellation window expires and holder did not intend recovery | Holder must immediately rotate all card sub-cards that may have been exposed; treat master keys as compromised; issue successor cards as needed |
-| Transfer notification received and the holder did not start it | Treat as full wallet compromise: request 910 revocations from each card's issuer (row below) and issuer-initiated recovery rotation (`key_rotation.md §2.6`). If the transfer is still before Process 4 Step 10, the holder can stop it by signing in on the source device, which shows the pending transfer with a Cancel action that closes the mailbox. |
-| Transfer mailbox expires (10 minutes) before the target reads the payload | No state has changed at the primary service except the closed mailbox; start again from Step 1 |
-| Target fails between Process 4 Step 10's two calls | Retry the second call with the same re-encrypted blob; the target still holds `keyring_plaintext` in memory. If the target app was killed, the wallet is in the same state as a lost device: recover through Process 2a/2b (the old backups still point at the old `keyring_id`, which is not deleted until the second call succeeds) |
-| Target has no PRF-capable authenticator | The source refuses to send the payload (the target reports its capabilities in the mailbox entry); use a security key as the target's device passkey |
+| Device-add notification received and the holder did not start it | During the 72-hour delay: cancel it from any device or with a backup factor (Process 4 Step 9). If it was immediate (transfer window) or has completed: reverse it with a backup factor within 7 days (Process 5) and treat the wallet as fully compromised, since that device may have copied the master key: request 910 revocations from each card's issuer (row below) and issuer-initiated recovery rotation (`key_rotation.md §2.6`). |
+| Transfer-window notification received and the holder did not open it | Same as above; the window lasts at most 15 minutes and allows one add. |
+| Transfer mailbox expires (10 minutes) before pairing | Nothing has changed at the primary service except the closed mailbox; start again from Step 2 |
+| Target app closed during the delay | The target resumes at Process 4 Step 10 when reopened after `releases_at`; `target_kem_sk` is kept encrypted under its passkey |
+| Target has no PRF-capable authenticator | The target stops at Process 4 Step 2; use a security key as the target's device passkey |
 | Recovery completed by attacker before holder notices | Under the default authorization model (`card_updates.md §Phase 3 Step 7`: 9xx by issuer only, absent a policy override), the holder cannot unilaterally post a 910 revocation. The holder must request a 910 (full wallet compromise suspected) revocation from each affected card's policy issuer and work with them to obtain successor cards; this may differ if a specific policy's `revocation_permissions` grants broader 9xx authority. |
 
 ---
@@ -509,7 +595,7 @@ Processes 2c and 4 remove the 72-hour delay whenever the master key can be recon
 - `open_offer_acceptance_existing_wallet.md` — keyring update flow for existing holders, including recovery-triggered keyring updates
 - `card_updates.md` — submitting sub-card revocation intents post-recovery
 - `card_protocol_spec.md §3` — full feature spec for keychain setup and backup
-- `specs/object_specs/wallet.md` — wallet service wire protocol (challenge/response, session tokens, keyring/recovery endpoints) implementing this spec's processes; §7.4 `POST /recovery/{recovery_id}/approve` and §7.11 transfer endpoints (proposed) implement Processes 2c and 4
-- `specs/object_specs/wallet_sdk.md` — §5.8 (proposed) client functions for Processes 2c and 4
+- `specs/object_specs/wallet.md` — wallet service wire protocol (challenge/response, session tokens, keyring/recovery endpoints) implementing this spec's processes; §7.4 `POST /recovery/{recovery_id}/approve` and §7.11 device and transfer endpoints (proposed) implement Processes 2c, 4 and 5
+- `specs/object_specs/wallet_sdk.md` — §5.8 (proposed) client functions for Processes 2c, 4 and 5
 - `specs/key_rotation.md §1.5, §3` — sub-card replacement on a new device; keyring re-encryption
-- `specs/subcards.md §Sub-Card Revocation` — code 811 for a retired source device's sub-card
+- `specs/subcards.md §Sub-Card Revocation` — code 811 for a retired device's sub-card
