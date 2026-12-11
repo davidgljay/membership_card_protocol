@@ -34,7 +34,8 @@ Spec changes wait for David's approval of a change summary (Checkpoint B). Contr
 
 ## Known gaps (strategic plan §Where things stand, plus F13)
 
-### G1: the verifier chain walk (the "ancestry-chain gap"): PARTIAL
+### G1: the verifier chain walk (the "ancestry-chain gap"): FIXED 2026-12-11
+- **Summary:** every item below is now done: per-hop signatures (D24), the root's revocation, the ancestry comparison, scope attenuation (D25), live chain tests, and shared vectors PMC-07 to PMC-11. The history follows.
 - **Update 2026-12-11:** the root's revocation and the ancestry-array comparison are FIXED in both ports (`ANCESTRY_MISMATCH`; a truncated start array is allowed). Per-hop signatures are G-SIG. Step 3e (attenuation) and the shared vectors are still open.
 - **Update 2026-12-11 (later):** `card_validation.spec.ts`'s Stage 3 `todo` is now two live tests: a member → branch → trusted root chain of real cards reaches the root, and a chain under an untrusted card doesn't. **Step 3e can't be built as written:** no spec defines a card's or sub-card's "scope", so "the sub-card's registered scope does not exceed the primary card's scope" has nothing to compare. It also sits in the card chain walk, where there's no sub-card. Needs a spec decision (see the open question in the thread).
 - **Update 2026-12-11 (D25):** step 3e is DONE as a sub-card check. Scope means capabilities: a policy may set `subcard_capabilities`, and a sub-card's `capabilities` must be a subset of its primary card's policy's list. Both verifiers check it at Stage 2 step 13a (`SUBCARD_SCOPE_EXCEEDED`, fail closed with `POLICY_FETCH_FAILED`), the press refuses registration with `P-32`, and the wallet SDK refuses to countersign. Shared vector PMC-11. Step 3e is removed from Stage 3.

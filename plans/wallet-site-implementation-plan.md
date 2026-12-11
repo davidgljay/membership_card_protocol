@@ -94,7 +94,7 @@ These are estimates.
 | 5 | Mar 2–20 | |
 | 6 | Apr | |
 
-**Status 2026-12-11:** Phase 0: 0.2 and 0.3 done; 0.1 not started; 0.4 and 0.5 open. Phase 1: decisions D16–D22 applied to the specs; 1.1a's rename done, G1/G10 and D24 card signature checks in PR 36. Phase 2: 2.1–2.3 built (2.1 on `mcard_wallet` main; 2.2 and 2.3 on unmerged branches), 2.4 non-custody half on `wallet-core`; native checks wait on EAS.
+**Status 2026-12-11 (evening):** Phase 0: 0.2 and 0.3 done; 0.1 not started (needs EAS for device builds); 0.4 open questions and 0.5 developer accounts waiting on David. Phase 1: D16–D25 decided and applied to the specs; 1.1a rename done (PR 36); 1.2 chain walk done (G1, D24 card signatures, D25 scope attenuation; PRs 36 and 39); 1.3 Phase 2 policy fields done (G3, G10; PR 36); next is 1.4 (G4, app-sdk inbound checks), then 1.5–1.11 and the milestone review. Phase 2: 2.1–2.3 built (2.1 on `mcard_wallet` main; 2.2 and 2.3 on unmerged branches), 2.4 non-custody half on `wallet-core`; native checks wait on EAS.
 
 **Design dependency.** Final mockups are being produced from the `mcard_ux` walkthrough. Steps marked **⟂ design** below can't finish until the mockups for their screens are approved: 2.3 (kit changes), 2.4 (interface additions for new screens), 3.1–3.4, 3.6, 3.7, 5.2. Phase 0, Phase 1, 2.1, 2.5 and Phase 4 don't depend on design.
 
@@ -184,12 +184,12 @@ Apple's organization enrollment (0.5) has the longest lead time. If it slips, iO
 - *Context needed:* `plans/wallet-site/spec-change-primary-rename.md`; `plans/TODO.md` (the rename item)
 - *Done when:* every package's tests pass (contracts' forge tests included); a grep finds no `master` outside the leave-alone list; the TODO item is struck. The contract files' diff goes to David with 1.7's diff (**Checkpoint C**).
 
-**1.2 Verifier: chain walk and log model** — *Model:* O+S for TS; S→O for the Python port · *Who:* Claude
+**1.2 Verifier: chain walk and log model** ✅ *done 2026-12-11, PRs 36 and 39* — *Model:* O+S for TS; S→O for the Python port · *Who:* Claude
 - *What:* Close the ancestry-chain gap, and move `getLogEntries()` to the IPFS linked-CID log chain. Opus writes the TS fix and the conformance vectors. A Sonnet agent ports the fix to Python against those vectors.
 - *Context needed:* `protocol-fixes.md` §ancestry, §getLogEntries; `specs/object_specs/card_verifier.md`; `specs/ARCHITECTURE.md` (log chain); `plans/g2-verifycard-chain-spec.md`; `membership_card_verifier/packages/verifier*`
 - *Done when:* `card_validation`, `card_updates` and `open_offer_acceptance_*` run full chain walks without the workaround, and both ports pass the same vectors.
 
-**1.3 Verifier: Phase 2 policy fields** — *Model:* S→O (Opus writes the vectors first) · *Who:* Claude
+**1.3 Verifier: Phase 2 policy fields** ✅ *done 2026-12-11, PR 36* — *Model:* S→O (Opus writes the vectors first) · *Who:* Claude
 - *What:* Add checks for `capabilities`, `valid_until`, `attestation_level` and `chain_card_addresses` in both ports.
 - *Context needed:* `protocol-fixes.md` §Phase 2 fields; `specs/protocol-objects.md`; `code-verifier-sdk.md`
 - *Done when:* the new vectors pass in both ports, and an expired card shows as not valid.
