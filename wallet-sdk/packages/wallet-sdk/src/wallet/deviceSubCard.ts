@@ -6,7 +6,7 @@ import type {
   SignedSubCardDocument,
 } from '@membership-card-protocol/app-sdk';
 import { assembleSubCardConsent } from '../subcards/consent.js';
-import { countersignSubCardRequest } from '../subcards/countersign.js';
+import { countersignSubCardRequest, subcardScopeExcess } from '../subcards/countersign.js';
 import { handleSubCardRequest } from '../subcards/handleSubCardRequest.js';
 import type { CardVerifier } from '@membership-card-protocol/app-sdk';
 
@@ -71,6 +71,12 @@ export interface RegisterDeviceSubCardOptions {
    * other sub-card would, per this module's own design goal.
    */
   cardVerifier: CardVerifier;
+  /**
+   * The primary card's policy snapshot (D25). When it carries
+   * `subcard_capabilities` and `capabilities` asks for more, this throws
+   * `SUBCARD_SCOPE_EXCEEDED` before any key is generated or signed.
+   */
+  primaryPolicy?: { subcard_capabilities?: unknown } | null;
 }
 
 export interface DeviceSubCardResult {
@@ -102,6 +108,14 @@ export async function registerDeviceSubCard(
     cardVerifier,
   } = options;
   const subCardKeyId = options.subCardKeyId ?? DEFAULT_SUB_CARD_KEY_ID;
+
+  // D25 scope limit: refuse before generating a key or signing anything.
+  const excess = subcardScopeExcess(capabilities, options.primaryPolicy);
+  if (excess.length > 0) {
+    throw new Error(
+      `registerDeviceSubCard: SUBCARD_SCOPE_EXCEEDED: the primary card's policy does not allow sub-cards these capabilities: ${excess.join(', ')}`
+    );
+  }
 
   // Step 1: request, via App SDK's ordinary requester-side primitive — the
   // wallet acts as its own requesting app.
@@ -141,6 +155,7 @@ export async function registerDeviceSubCard(
     decision: { approved: true, approvedCapabilities: consentData.requestedCapabilities },
     primarySecretKey,
     registerSubCard,
+    primaryPolicy: options.primaryPolicy ?? null,
   });
 
   if (!outcome.countersigned) {

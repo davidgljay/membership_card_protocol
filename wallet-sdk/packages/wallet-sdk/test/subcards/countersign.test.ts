@@ -18,7 +18,7 @@ import type {
 } from '@membership-card-protocol/app-sdk';
 import { handleSubCardRequest } from '../../src/subcards/handleSubCardRequest.js';
 import { assembleSubCardConsent, type SubCardConsentData } from '../../src/subcards/consent.js';
-import { countersignSubCardRequest } from '../../src/subcards/countersign.js';
+import { countersignSubCardRequest, subcardScopeExcess } from '../../src/subcards/countersign.js';
 import { registerDeviceSubCard } from '../../src/wallet/deviceSubCard.js';
 
 const GOVERNANCE_APP_CERT_ROOT = 'ff'.repeat(32);
@@ -161,6 +161,70 @@ describe('countersignSubCardRequest', () => {
 
     expect(outcome.countersigned).toBe(false);
     if (outcome.countersigned) throw new Error('unreachable');
+    expect(registerSubCard).not.toHaveBeenCalled();
+  });
+});
+
+describe('scope limit (D25)', () => {
+  it('refuses with SUBCARD_SCOPE_EXCEEDED when a requested capability is outside the policy subcard_capabilities', async () => {
+    const { consent, holder } = await makeConsent(['auth_response', 'exchange_offer'], ['auth_response', 'exchange_offer']);
+    const registerSubCard = vi.fn(async () => ({ registered: true }));
+
+    const outcome = await countersignSubCardRequest({
+      consentData: consent,
+      decision: { approved: true, approvedCapabilities: consent.requestedCapabilities },
+      primarySecretKey: holder.secretKey,
+      registerSubCard,
+      primaryPolicy: { subcard_capabilities: ['auth_response'] },
+    });
+
+    expect(outcome.countersigned).toBe(false);
+    if (outcome.countersigned) throw new Error('unreachable');
+    expect(outcome.code).toBe('SUBCARD_SCOPE_EXCEEDED');
+    expect(outcome.reason).toMatch(/exchange_offer/);
+    expect(registerSubCard).not.toHaveBeenCalled();
+  });
+
+  it('countersigns within the limit, and when the policy sets no limit', async () => {
+    for (const primaryPolicy of [{ subcard_capabilities: ['auth_response', 'exchange_offer'] }, {}]) {
+      const { consent, holder } = await makeConsent(['auth_response'], ['auth_response']);
+      const outcome = await countersignSubCardRequest({
+        consentData: consent,
+        decision: { approved: true, approvedCapabilities: consent.requestedCapabilities },
+        primarySecretKey: holder.secretKey,
+        registerSubCard: vi.fn(async () => ({ registered: true })),
+        primaryPolicy,
+      });
+      expect(outcome.countersigned).toBe(true);
+    }
+  });
+
+  it('subcardScopeExcess: an empty limit allows nothing; absent allows everything', () => {
+    expect(subcardScopeExcess(['a', 'b'], { subcard_capabilities: [] })).toEqual(['a', 'b']);
+    expect(subcardScopeExcess(['a'], { subcard_capabilities: ['a'] })).toEqual([]);
+    expect(subcardScopeExcess(['a'], {})).toEqual([]);
+    expect(subcardScopeExcess(['a'], null)).toEqual([]);
+  });
+
+  it('registerDeviceSubCard refuses before generating a key when capabilities exceed the policy', async () => {
+    const secureKeyProvider = makeFakeSecureKeyProvider();
+    const generate = secureKeyProvider.generateKey as ReturnType<typeof vi.fn>;
+    const primary = mlDsa44GenerateKeypair();
+    const registerSubCard = vi.fn(async (_doc: SignedSubCardDocument) => ({ registered: true }));
+    await expect(
+      registerDeviceSubCard({
+        secureKeyProvider,
+        cardHash: keccak256(primary.publicKey),
+        primaryPublicKey: primary.publicKey,
+        primarySecretKey: primary.secretKey,
+        walletAppCard: makeFakeAppCard(),
+        registerSubCard,
+        cardVerifier: {} as never,
+        capabilities: ['auth_response', 'exchange_offer'],
+        primaryPolicy: { subcard_capabilities: ['auth_response'] },
+      })
+    ).rejects.toThrow(/SUBCARD_SCOPE_EXCEEDED/);
+    expect(generate).not.toHaveBeenCalled();
     expect(registerSubCard).not.toHaveBeenCalled();
   });
 });

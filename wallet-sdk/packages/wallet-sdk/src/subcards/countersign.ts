@@ -49,11 +49,35 @@ export interface CountersignSubCardRequestOptions {
   primarySecretKey: Uint8Array;
   /** Stands in for the real press-submission flow (App SDK's `createPressSubCardRegistrar`), same injected-callback pattern as `deviceSubCard.ts`'s `registerDeviceSubCard`. */
   registerSubCard: RegisterSubCardFn;
+  /**
+   * The primary card's policy snapshot (D25; `wallet_sdk.md` §6.3 "Scope
+   * limit"). The caller already reads it for the consent screen. When it
+   * carries `subcard_capabilities`, a request for any capability outside it
+   * is refused with `SUBCARD_SCOPE_EXCEEDED` before countersigning. Verifiers
+   * and the press enforce the same limit (`card_verifier.md` §7.2 step 13a,
+   * press `P-32`), so this is the wallet refusing early, not the only check.
+   */
+  primaryPolicy?: { subcard_capabilities?: unknown } | null;
 }
 
 export type CountersignSubCardRequestOutcome =
   | { countersigned: true; document: SignedSubCardDocument; registered: boolean }
-  | { countersigned: false; reason: string };
+  | { countersigned: false; reason: string; code?: 'SUBCARD_SCOPE_EXCEEDED' };
+
+/**
+ * D25 scope attenuation: the capabilities in `capabilities` that the primary
+ * card's policy does not allow. Absent `subcard_capabilities` means no limit
+ * (returns []); an empty list allows none.
+ */
+export function subcardScopeExcess(
+  capabilities: readonly string[],
+  primaryPolicy: { subcard_capabilities?: unknown } | null | undefined
+): string[] {
+  const limit = primaryPolicy?.subcard_capabilities;
+  if (limit === undefined) return [];
+  const allowed: unknown[] = Array.isArray(limit) ? limit : [];
+  return capabilities.filter((capability) => !allowed.includes(capability));
+}
 
 export async function countersignSubCardRequest(
   options: CountersignSubCardRequestOptions
@@ -70,6 +94,15 @@ export async function countersignSubCardRequest(
       countersigned: false,
       reason:
         'approvedCapabilities must exactly match the requested set — narrowing capabilities would change the signed document and invalidate app_signature. Ask the app to submit a new request for the narrower set instead.',
+    };
+  }
+
+  const excess = subcardScopeExcess(requested, options.primaryPolicy);
+  if (excess.length > 0) {
+    return {
+      countersigned: false,
+      code: 'SUBCARD_SCOPE_EXCEEDED',
+      reason: `the primary card's policy does not allow sub-cards these capabilities: ${excess.join(', ')}.`,
     };
   }
 
