@@ -53,6 +53,7 @@ type Fn = Exclude<(typeof LOGIC_ABI)[number]['name'], 'lookupPolicyAddress'>;
 const sel = (sig: string) => viemKeccak(toHex(sig)).slice(0, 10);
 const E49 = sel('PayloadCalldataMismatch()');
 const E43 = sel('InvalidDnsParameter()');
+const E_INVALID_PAYLOAD = sel('InvalidPayload()');
 const ROOT = 0, PRESS_REGISTRY = 1, DNS = 2;
 
 const enc = new TextEncoder();
@@ -208,6 +209,20 @@ describe('governance payload binding (§6.2 step 0), W4 limits and the W6 path r
     expect(await tryCall('rotateGovernanceKeys', [DNS, flat, 3, 3, payload, sigs])).toBe(E49); // another quorum
     expect(await tryCall('rotateGovernanceKeys', [ROOT, flat, 3, 2, payload, sigs])).toBe(E49); // another body
     expect(await tryCall('rotateGovernanceKeys', [DNS, flat, 3, 2, payload, sigs])).toBeUndefined(); // the signed call would succeed
+  }, 120_000);
+
+  it('RotateGovernanceKeys: an unsigned payload for a body that does not exist is refused, so it cannot burn a nonce (step 1.7, H1)', async () => {
+    // Storage returns an all-zero keyset (quorum 0) for any body_id above 2.
+    // Before the fix, zero signatures met quorum 0: anyone could write a
+    // phantom keyset and mark any governance nonce used.
+    const keys = [0, 1, 2].map(() => p256.getPublicKey(p256.utils.randomPrivateKey(), false).slice(1));
+    const flat = Array.from(Buffer.concat(keys));
+    const phantom = 7;
+    const payload = Array.from(
+      enc.encode(canonicalize({ op: 'rotate_governance_keys', body_id: phantom, new_keys: keys.map(b64), new_quorum: 2, governance_version: 0, nonce: b64(randomBytes(32)), timestamp: new Date().toISOString() }))
+    );
+    expect(await tryCall('rotateGovernanceKeys', [phantom, flat, 3, 2, payload, []])).toBe(E_INVALID_PAYLOAD);
+    expect(await tryCall('rotateGovernanceKeys', [255, flat, 3, 2, payload, []])).toBe(E_INVALID_PAYLOAD);
   }, 120_000);
 
   it('ProposeLogicUpgrade: a signed proposal cannot be redirected to another contract (simulated)', async () => {

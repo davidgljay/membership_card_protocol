@@ -48,7 +48,7 @@ use crate::{
     current_timestamp,
     static_call_ctx,
 };
-use protocol_types::{payload_parser, MAX_GOVERNANCE_KEYS};
+use protocol_types::{payload_parser, GovernanceBodyId, MAX_GOVERNANCE_KEYS};
 
 /// Write-gate step 8 (§6.1): revert with E-49 unless `bound` is true.
 ///
@@ -263,10 +263,25 @@ pub fn verify_governance_quorum(
     let storage = IStorage::new(storage_addr);
     let verifier = IVerifierModule::new(verifier_addr);
 
+    // ── Body check: only the three bodies exist (§3.6) ───────────────────────
+    // Security (step 1.7 review, H1): storage returns an all-zero keyset
+    // (key_count 0, quorum 0, version 0) for any other body_id, and zero
+    // signatures would then meet quorum 0. That let anyone write a keyset for
+    // a phantom body and burn any governance nonce for free.
+    if GovernanceBodyId::from_u8(body_id).is_none() {
+        return Err(errors::make_error(errors::INVALID_PAYLOAD));
+    }
+
     // ── Step 1: Confirm governance_version in payload matches stored version (E-15) ──
     let (keys_flat, key_count, quorum, stored_version, _key_scheme) = storage
         .get_governance_keyset(static_call_ctx(), body_id)
         .map_err(|e| e.encode())?;
+
+    // A keyset with no keys or quorum 0 never authorizes anything (E-18),
+    // whatever the signatures. Initialization always sets 1-of-1 or more.
+    if key_count == 0 || quorum == 0 {
+        return Err(errors::make_error(errors::INSUFFICIENT_QUORUM));
+    }
 
     let payload_version = payload_parser::extract_governance_version(governance_payload)
         .ok_or_else(|| errors::make_error(errors::INVALID_PAYLOAD))?;

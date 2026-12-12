@@ -284,9 +284,10 @@ export async function ensureDnsGovernancePolicy(options: DnsGovernanceOptions & 
 }
 
 /** RegisterDomain with a throwaway secp256r1 admin key (dns_resolution.md §6.1 step 4). */
-export async function registerDomain(options: DnsGovernanceOptions & { domain: string; adminCardAddress: string }): Promise<void> {
+export async function registerDomain(options: DnsGovernanceOptions & { domain: string; adminCardAddress: string; adminSecp256r1PrivateKey?: Uint8Array }): Promise<void> {
   const { publicClient, walletClient } = clients(options.rpcUrl);
-  const adminSecp = p256.getPublicKey(p256.utils.randomPrivateKey(), false).slice(1);
+  // A suite that must sign AdminAuthorizeSubCard payloads passes the key; the default is throwaway.
+  const adminSecp = p256.getPublicKey(options.adminSecp256r1PrivateKey ?? p256.utils.randomPrivateKey(), false).slice(1);
   const { payload, sigs } = await dnsQuorum(options, 'register_domain', [
     '--str', `domain=${options.domain}`,
     '--b64', `admin_card_address=${normalizeHexKey(options.adminCardAddress)}`,
