@@ -38,3 +38,4 @@ export {
   type AcceptedTargetedOffer,
 } from './targetedOfferAcceptance.js';
 export * from './loginRouterHook.js';
+export * from './openOfferSlots.js';

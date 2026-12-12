@@ -35,6 +35,13 @@ export interface RpcProvider {
    */
   getDomainRegistration?(domain: string): Promise<DomainRegistration | null>;
   /**
+   * Optional (added 2026-12-11, wallet plan 1.5). How many times an open offer
+   * has been claimed: the registry's `getOpenOfferCount(offer_id)`, where
+   * `offer_id = keccak256(canonicalize(signed offer))` (`open_offer_creation.md`
+   * step 6). The wallet reads it to show slots left before a claim.
+   */
+  getOpenOfferUseCount?(offerId: string): Promise<number>;
+  /**
    * card_verifier.md §4.1 (added 2026-11-12). The active GovernanceKeyset of a body
    * (registry_contract.md §5, GetGovernanceKeyset). Used only by the notary checks, to verify governance
    * list approvals with algorithm L. Optional so existing providers keep compiling; the notary checks

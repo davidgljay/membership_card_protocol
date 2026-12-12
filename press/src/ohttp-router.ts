@@ -30,7 +30,7 @@
 
 import type { PressContext } from './context.js';
 import { handleIssue, handleIssueFinalize } from './handlers/issue.js';
-import { handleOpenOfferClaim } from './handlers/open-offer.js';
+import { handleOpenOfferClaim, handlePublishOpenOffer, handleGetOpenOffer } from './handlers/open-offer.js';
 import { handleUpdate } from './handlers/update.js';
 import { handleSubCardRegister, handleSubCardDeregister } from './handlers/sub-card.js';
 import type { OhttpEnvelope, OhttpResponseEnvelope } from './ohttp-gateway.js';
@@ -58,6 +58,7 @@ const ROUTES: Record<string, (ctx: PressContext, body: unknown) => Promise<unkno
   'POST /api/issue': (ctx, body) => handleIssue(ctx, body as never),
   'POST /api/issue/finalize': (ctx, body) => handleIssueFinalize(ctx, body as never),
   'POST /api/open-offer/claim': (ctx, body) => handleOpenOfferClaim(ctx, body as never),
+  'POST /api/open-offer': (ctx, body) => handlePublishOpenOffer(ctx, body as never),
   'POST /api/update': (ctx, body) => handleUpdate(ctx, body as never),
   'POST /api/sub-card/register': (ctx, body) => handleSubCardRegister(ctx, body as never),
   'POST /api/sub-card/deregister': (ctx, body) => handleSubCardDeregister(ctx, body as never),
@@ -67,7 +68,11 @@ export async function dispatch(
   envelope: OhttpEnvelope,
   ctx: PressContext
 ): Promise<OhttpResponseEnvelope> {
-  const route = ROUTES[`${envelope.method} ${envelope.path}`];
+  // GET /api/open-offer/:offer_id (press.md §5.2 getOpenOffer, D18).
+  const offerGet = envelope.method === 'GET' ? /^\/api\/open-offer\/(0x)?([0-9a-fA-F]{64})$/.exec(envelope.path) : null;
+  const route = offerGet
+    ? (ctx2: PressContext) => handleGetOpenOffer(ctx2, offerGet[2]!)
+    : ROUTES[`${envelope.method} ${envelope.path}`];
   if (!route) {
     return fail(
       404,
@@ -83,7 +88,7 @@ export async function dispatch(
   } catch (err: unknown) {
     const code = (err as { pressCode?: string }).pressCode;
     if (code) {
-      return fail(400, code, (err as Error).message);
+      return fail((err as { httpStatus?: number }).httpStatus ?? 400, code, (err as Error).message);
     }
     throw err;
   }

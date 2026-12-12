@@ -27,6 +27,7 @@ const RATE_LIMITS: Record<string, number> = {
   register_sub_card: 10,
   register_sub_card_app: 500,
   deregister_sub_card: 10,
+  publish_open_offer: 500,
   policy_total: 1000,
 };
 
