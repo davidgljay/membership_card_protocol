@@ -31,6 +31,41 @@ import type { RoutingEnvelope } from './fanout.js';
 
 export type InboundRejectionCode = 'decryption_failed' | 'signature_invalid' | 'no_valid_signature';
 
+/**
+ * A trust problem with one signer of an accepted envelope (G4, `app_sdk.md`
+ * §9.2). The signature itself verified; these say why the signer still isn't
+ * fully trusted, so the host app can mark the message instead of showing it
+ * as if it were.
+ */
+export type SignerTrustProblem =
+  | 'chain_untrusted'
+  | 'scope_violation'
+  | 'app_card_untrusted'
+  | 'revoked'
+  | 'revocation_unknown'
+  | 'not_currently_valid'
+  | 'policy_noncompliant';
+
+export interface SignerTrust {
+  signer_card: string;
+  problems: SignerTrustProblem[];
+}
+
+/** The per-signer trust problems in a verifier result. Empty `problems` means fully trusted. */
+export function signerTrust(verification: EnvelopeVerificationResult): SignerTrust[] {
+  return verification.signatures.map((sig) => {
+    const problems: SignerTrustProblem[] = [];
+    if (sig.chain_reaches_trusted_root !== true) problems.push('chain_untrusted');
+    if (sig.scope_clean === false) problems.push('scope_violation');
+    if (sig.app_card_chain_valid === false) problems.push('app_card_untrusted');
+    if (sig.revocation.status === 'revoked' || sig.revocation.status === 'loud_revocation') problems.push('revoked');
+    else if (sig.revocation.status === 'unknown') problems.push('revocation_unknown');
+    if (sig.is_currently_valid === false) problems.push('not_currently_valid');
+    if (sig.policy_compliant === false) problems.push('policy_noncompliant');
+    return { signer_card: sig.signer_card, problems };
+  });
+}
+
 export interface InboundRejection {
   accepted: false;
   code: InboundRejectionCode;
@@ -42,6 +77,15 @@ export interface InboundMessage {
   envelope: CardMessageEnvelope;
   messageId: string;
   verification: EnvelopeVerificationResult;
+  /**
+   * `true` only when every signer is fully trusted: chain to a trusted root,
+   * clean scope, not revoked, currently valid and policy-compliant. When
+   * `false`, the host app may still show the message, but must mark it
+   * (`signers` says why), never present it as fully trusted.
+   */
+  trusted: boolean;
+  /** Per-signer trust problems, in `signatures` order. */
+  signers: SignerTrust[];
   /** `true` if this exact message ID was already stored — a relay-retransmission duplicate, not a new message. */
   duplicate: boolean;
 }
@@ -67,8 +111,8 @@ const DEFAULT_HISTORY_PREFIX = 'message-history:';
 
 /**
  * Decrypt and verify one inbound routing envelope end to end. Rejects (via
- * a typed result, never a throw) if decryption fails or no signature in
- * the recovered envelope validates — an envelope with an invalid signature
+ * a typed result, never a throw) if decryption fails or any signature in
+ * the recovered envelope does not validate (G4: every signer, not any) — an envelope with an invalid signature
  * must never be displayed to the user. On acceptance, persists the
  * message under its message-ID key via `StorageProvider` and reports
  * whether this exact ID had already been seen (a relay-retransmission
@@ -109,14 +153,27 @@ export async function handleInboundRoutingEnvelope(
     };
   }
 
-  const anySignatureValid = verification.signatures.some((sig) => sig.signature_valid === true);
-  if (!anySignatureValid) {
+  // G4: every signature must verify. One good co-signer must not carry a
+  // forged one, so a single invalid signature rejects the whole envelope.
+  if (verification.signatures.length === 0) {
     return {
       accepted: false,
       code: 'no_valid_signature',
-      reason: 'no signature in the recovered envelope verified successfully — envelope must not be displayed.',
+      reason: 'the recovered envelope carries no signatures — envelope must not be displayed.',
     };
   }
+  const invalid = verification.signatures.filter((sig) => sig.signature_valid !== true);
+  if (invalid.length > 0) {
+    return {
+      accepted: false,
+      code: invalid.length === verification.signatures.length ? 'no_valid_signature' : 'signature_invalid',
+      reason: `${invalid.length} of ${verification.signatures.length} signatures did not verify (${invalid
+        .map((sig) => sig.signer_card)
+        .join(', ')}) — envelope must not be displayed.`,
+    };
+  }
+  const signers = signerTrust(verification);
+  const trusted = signers.every((signer) => signer.problems.length === 0);
 
   const id = messageId(envelope.payload);
   const historyKey = `${historyPrefix}${id}`;
@@ -126,7 +183,7 @@ export async function handleInboundRoutingEnvelope(
     await storage.set(historyKey, new TextEncoder().encode(JSON.stringify(envelope)));
   }
 
-  return { accepted: true, envelope, messageId: id, verification, duplicate };
+  return { accepted: true, envelope, messageId: id, verification, trusted, signers, duplicate };
 }
 
 /**

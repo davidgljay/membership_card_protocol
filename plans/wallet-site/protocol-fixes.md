@@ -34,7 +34,8 @@ Spec changes wait for David's approval of a change summary (Checkpoint B). Contr
 
 ## Known gaps (strategic plan §Where things stand, plus F13)
 
-### G1: the verifier chain walk (the "ancestry-chain gap"): PARTIAL
+### G1: the verifier chain walk (the "ancestry-chain gap"): FIXED 2026-12-11
+- **Summary:** every item below is now done: per-hop signatures (D24), the root's revocation, the ancestry comparison, scope attenuation (D25), live chain tests, and shared vectors PMC-07 to PMC-11. The history follows.
 - **Update 2026-12-11:** the root's revocation and the ancestry-array comparison are FIXED in both ports (`ANCESTRY_MISMATCH`; a truncated start array is allowed). Per-hop signatures are G-SIG. Step 3e (attenuation) and the shared vectors are still open.
 - **Update 2026-12-11 (later):** `card_validation.spec.ts`'s Stage 3 `todo` is now two live tests: a member → branch → trusted root chain of real cards reaches the root, and a chain under an untrusted card doesn't. **Step 3e can't be built as written:** no spec defines a card's or sub-card's "scope", so "the sub-card's registered scope does not exceed the primary card's scope" has nothing to compare. It also sits in the card chain walk, where there's no sub-card. Needs a spec decision (see the open question in the thread).
 - **Update 2026-12-11 (D25):** step 3e is DONE as a sub-card check. Scope means capabilities: a policy may set `subcard_capabilities`, and a sub-card's `capabilities` must be a subset of its primary card's policy's list. Both verifiers check it at Stage 2 step 13a (`SUBCARD_SCOPE_EXCEEDED`, fail closed with `POLICY_FETCH_FAILED`), the press refuses registration with `P-32`, and the wallet SDK refuses to countersign. Shared vector PMC-11. Step 3e is removed from Stage 3.
@@ -84,7 +85,8 @@ Spec changes wait for David's approval of a change summary (Checkpoint B). Contr
 - **Correction to the proposal (resolved 2026-12-06: option (a) applied, see `spec-change-T1.md`):** `subcards.md` §Attestation Tiers defines T1 as a key generated inside Secure Enclave or StrongBox that can't be extracted. ML-DSA-44 can't run in either, so no wallet sub-card key meets that, web or native. At best, native wraps a software key with a hardware key. The proposal's "native can claim T2" is also wrong, because T2 means App Attest or Play Integrity. Two ways to make the label honest: (a) redefine T1 as "held by the platform keystore or wrapped by a key that is; app binary not checked", or (b) add a software level below T1 for web and keep T1 for hardware-wrapped native keys.
 - **Proving test:** both ports reject a missing capability, an expired sub-card and T1 under the default, and accept T1 when it's listed. Stage 7 gets positive and negative tests.
 
-### G4: the app-sdk inbound message check: OPEN
+### G4: the app-sdk inbound message check: FIXED 2026-12-11 (D33)
+- **Update 2026-12-11:** the spec did not already require this: `app_sdk.md` §9.2 accepted on any one signature by design. David chose D33: every signature must verify, and `trusted` plus per-signer problems report chain, scope, revocation, validity and policy. Only Messages (v1.1) calls this path; login and offers verify through `CardVerifier` directly.
 - **Code:** `app-sdk/packages/app-sdk/src/messaging/inbound.ts:112-129`, unchanged since 2026-07-07. It accepts a message if **any** signature is valid. It ignores the chain, revocation, validity and policy results.
 - **Fix:** accept only if **every** signer passes signature, chain-to-trusted-root, not revoked, currently valid and policy-compliant checks. Return a precise reject code for each.
 - **Spec impact:** none. `app_sdk.md` §9.2 and §11 already require it.

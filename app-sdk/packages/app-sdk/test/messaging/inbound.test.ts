@@ -8,6 +8,7 @@ import { buildMessagePayload, signMessageEnvelope } from '../../src/messaging/en
 import { fanOutMessageToSubCards, type SubCardRecipient } from '../../src/messaging/fanout.js';
 import {
   handleInboundRoutingEnvelope,
+  signerTrust,
   editTarget,
   reactionTarget,
   retractionTarget,
@@ -15,6 +16,7 @@ import {
 } from '../../src/messaging/inbound.js';
 import { messageId } from '../../src/messaging/envelope.js';
 import type { StorageProvider } from '../../src/providers/StorageProvider.js';
+import type { CardVerifier, EnvelopeVerificationResult } from '../../src/verification/index.js';
 
 const TRUSTED_ROOT = 'aa'.repeat(32);
 
@@ -177,6 +179,143 @@ describe('handleInboundRoutingEnvelope (Step 5.2)', () => {
     }
     // Only one write for this message's history key, not two.
     expect(setSpy.filter((k) => k.includes(first.accepted ? first.messageId : ''))).toHaveLength(1);
+  });
+});
+
+// --- G4: every signer must verify; trust problems are reported, never hidden ---
+
+type SigResult = EnvelopeVerificationResult['signatures'][number];
+
+function sigResult(overrides: Partial<SigResult> = {}): SigResult {
+  return {
+    signer_card: '0xsigner',
+    signature_valid: true,
+    scope_clean: true,
+    chain_reaches_trusted_root: true,
+    chain_card_addresses: [],
+    app_card_chain_valid: true,
+    revocation: { status: 'not_revoked', code: null, effective_date: null, data_freshness_seconds: 0 },
+    was_valid_at_signing_time: true,
+    is_currently_valid: true,
+    log_updates: [],
+    policy_compliant: true,
+    policy_match: null,
+    press_subsequently_revoked: false,
+    non_compliance_reported: false,
+    addressed_to_verifier: true,
+    errors: [],
+    annotations: [],
+    ...overrides,
+  } as SigResult;
+}
+
+function stubVerifier(signatures: SigResult[]): CardVerifier {
+  return { verifyEnvelope: async () => ({ signatures }) } as unknown as CardVerifier;
+}
+
+async function runWith(signatures: SigResult[]) {
+  const { routingEnvelope, mlKemSecretKey } = await buildRoutingEnvelopeFixture();
+  return handleInboundRoutingEnvelope({
+    routingEnvelope,
+    mlKemSecretKey,
+    cardVerifier: stubVerifier(signatures),
+    storage: makeInMemoryStorage(),
+  });
+}
+
+describe('handleInboundRoutingEnvelope: every signer, and trust (G4)', () => {
+  it('a fully trusted signer is accepted with trusted: true', async () => {
+    const result = await runWith([sigResult()]);
+    expect(result.accepted).toBe(true);
+    if (result.accepted) {
+      expect(result.trusted).toBe(true);
+      expect(result.signers).toEqual([{ signer_card: '0xsigner', problems: [] }]);
+    }
+  });
+
+  it('one valid and one invalid co-signer rejects the whole envelope', async () => {
+    const result = await runWith([sigResult(), sigResult({ signer_card: '0xforged', signature_valid: false })]);
+    expect(result.accepted).toBe(false);
+    if (!result.accepted) {
+      expect(result.code).toBe('signature_invalid');
+      expect(result.reason).toMatch(/0xforged/);
+    }
+  });
+
+  it('an envelope with no signatures is rejected', async () => {
+    const result = await runWith([]);
+    expect(result.accepted).toBe(false);
+  });
+
+  it('a revoked sender is accepted only as untrusted, with the reason', async () => {
+    const result = await runWith([
+      sigResult({ revocation: { status: 'revoked', code: 801, effective_date: '2026-12-01T00:00:00Z', data_freshness_seconds: 0 }, is_currently_valid: false }),
+    ]);
+    expect(result.accepted).toBe(true);
+    if (result.accepted) {
+      expect(result.trusted).toBe(false);
+      expect(result.signers[0]!.problems).toEqual(['revoked', 'not_currently_valid']);
+    }
+  });
+
+  it('a broken chain is accepted only as untrusted', async () => {
+    const result = await runWith([sigResult({ chain_reaches_trusted_root: false })]);
+    expect(result.accepted && result.trusted).toBe(false);
+    if (result.accepted) expect(result.signers[0]!.problems).toEqual(['chain_untrusted']);
+  });
+
+  it('a policy failure is accepted only as untrusted', async () => {
+    const result = await runWith([sigResult({ policy_compliant: false })]);
+    expect(result.accepted && result.trusted).toBe(false);
+    if (result.accepted) expect(result.signers[0]!.problems).toEqual(['policy_noncompliant']);
+  });
+
+  it('signerTrust flags scope, app card, unknown revocation and skipped chains', () => {
+    const [a, b] = signerTrust({
+      signatures: [
+        sigResult({ scope_clean: false, app_card_chain_valid: false, chain_reaches_trusted_root: 'skipped' }),
+        sigResult({ revocation: { status: 'unknown', code: null, effective_date: null, data_freshness_seconds: 0 } }),
+      ],
+    } as EnvelopeVerificationResult);
+    expect(a!.problems).toEqual(['chain_untrusted', 'scope_violation', 'app_card_untrusted']);
+    expect(b!.problems).toEqual(['revocation_unknown']);
+  });
+
+  it('a real co-signed envelope with one tampered signature is rejected', async () => {
+    const a = mlDsa44GenerateKeypair();
+    const b = mlDsa44GenerateKeypair();
+    const subCardKeypair = mlKem768GenerateKeypair();
+    const recipientCardHash = 'r'.repeat(64);
+    const payload = buildMessagePayload({
+      type: 'text',
+      content: { body: 'co-signed', format: 'plain', attachments: [] },
+      recipients: [recipientCardHash],
+      senders: [keccak256(a.publicKey), keccak256(b.publicKey)],
+      protocolVersion: '0.1',
+    });
+    const envelope = await signMessageEnvelope(payload, [
+      { publicKey: a.publicKey, sign: (m) => mlDsa44Sign(a.secretKey, m) },
+      { publicKey: b.publicKey, sign: (m) => mlDsa44Sign(a.secretKey, m) }, // b's slot, signed with a's key: forged
+    ]);
+    const [routingEnvelope] = fanOutMessageToSubCards(recipientCardHash, envelope, [
+      { subCardHash: 'subcard-0', mlKemPublicKey: subCardKeypair.publicKey },
+    ]);
+    const cardVerifier = createCardVerifier({
+      rpc: fakeRpc(),
+      ipfs: fakeIpfs,
+      appCertificationRoot: TRUSTED_ROOT,
+      loginServiceCertificationRoot: '5e'.repeat(32),
+      trustedRoots: [TRUSTED_ROOT],
+      fetchAnnotations: false,
+    });
+    const result = await handleInboundRoutingEnvelope({
+      routingEnvelope: routingEnvelope!,
+      mlKemSecretKey: subCardKeypair.secretKey,
+      cardVerifier,
+      storage: makeInMemoryStorage(),
+    });
+    expect(result.accepted).toBe(false);
+    if (!result.accepted) expect(result.code).toBe('signature_invalid');
   });
 });
 
