@@ -1,6 +1,7 @@
 /** @type {import('jest').Config} */
 export default {
-  preset: 'react-native',
+  // React Native 0.80+ ships its Jest preset as a separate package.
+  preset: '@react-native/jest-preset',
   testMatch: ['**/test/**/*.test.ts'],
   moduleNameMapper: {
     // Map straight to source rather than the compiled dist/ output: the

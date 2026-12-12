@@ -9,6 +9,7 @@ import {
   base64UrlToBytes,
 } from '@membership-card-protocol/app-sdk';
 import { AsyncStorageProvider } from './StorageProvider.js';
+import { assertSecureRandom } from './csprng.js';
 
 const KEYCHAIN_SERVICE_PREFIX = 'membership-card-protocol-client-sdk:wrapping-key:';
 const WRAPPED_KEY_NAMESPACE = 'secure-key-provider';
@@ -66,15 +67,16 @@ interface WrappedKeyRecord {
  * `crypto.getRandomValues` by default. The host app must install and
  * import `react-native-get-random-values` (or an equivalent polyfill)
  * before this provider — or any ML-DSA-44 key generation anywhere in
- * `@membership-card-protocol/app-sdk` — is used, or key generation
- * will either throw or silently fall back to a non-CSPRNG source
- * depending on the platform. This applies to the whole SDK on RN, not
- * just this provider.
+ * `@membership-card-protocol/app-sdk` — is used. The constructor calls
+ * `assertSecureRandom()` (see `csprng.ts`), so a missing or broken source
+ * fails here, at startup, with `InsecureRandomError`, instead of later or
+ * silently. This applies to the whole SDK on RN, not just this provider.
  */
 export class SecureEnclaveKeyProvider implements SecureKeyProvider {
   readonly #wrappedKeyStore: AsyncStorageProvider;
 
   constructor() {
+    assertSecureRandom();
     this.#wrappedKeyStore = new AsyncStorageProvider(WRAPPED_KEY_NAMESPACE);
   }
 

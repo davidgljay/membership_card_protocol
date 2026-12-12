@@ -196,7 +196,7 @@ Abstracts platform SSE/WebSocket for receiving real-time messages. Interface and
 
 ### 4.6 MultiInstanceLock
 
-Acquire/release a named lock. **Defaults:** `BroadcastChannel`-based on web (multi-tab coordination, OQ-SDK-8); a no-op on RN (single-foreground-instance model has no equivalent to coordinate).
+Acquire/release a named lock. **Defaults:** `BroadcastChannel`-based on web (multi-tab coordination, OQ-SDK-8); an in-process mutex keyed by name on RN (no second tab, but one JS runtime can still run a background handler and a foreground flow against the same storage at once; it does not coordinate across processes such as an app extension).
 
 ### 4.7 ObliviousProtocolTransport
 
@@ -633,7 +633,7 @@ Carried forward from `plans/sdk-split-strategic-plan.md`'s resolved decisions an
 | OQ-SDK-5 | Local persistence: App SDK imports `StorageProvider`; platform packages supply IndexedDB (web), AsyncStorage (RN) defaults. |
 | OQ-SDK-6 | Verifier dependency: `@membership-card-protocol/verifier` consumed as a normal pinned npm dependency. |
 | OQ-SDK-7 | Wallet-service federation: single preferred base URL per SDK configuration; no federation peer-list/retry logic in this package. |
-| OQ-SDK-8 | Multi-tab coordination: `BroadcastChannel`-based on web (via shared platform package); not applicable on RN. |
+| OQ-SDK-8 | Multi-tab coordination: `BroadcastChannel`-based on web (via shared platform package); an in-process mutex on RN (12-12). |
 | OQ-SDK-9 | Sub-card request transport/UI: this package exposes only a validation entry point and requester-side request construction (§7.1); no owned deep-link transport, no shipped consent UI. |
 | OQ-SDK-10 | Requester-side sub-card flow: in scope (§7.1). Requester and granter are both expected to run this SDK (on the granter side as part of Wallet SDK). |
 | OQ-SDK-11 | Annotation-board integration: out of scope for now. `fetchAnnotations: false` throughout. |
