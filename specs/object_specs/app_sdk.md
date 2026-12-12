@@ -176,7 +176,7 @@ interface PasskeyProvider {
 
 Abstracts WebAuthn registration/assertion. `prfOutput` (the WebAuthn PRF extension's evaluated output) is required in practice by wallet-side recovery flows (see `wallet_sdk.md` §7.1) — this package exports the interface for consistency with the other provider interfaces, but does not require or consume `PasskeyProvider` directly. **Defaults:** `navigator.credentials` on web; `react-native-passkey` on RN.
 
-**Known gap, closed for web; open for React Native.** The default web `WebAuthnPasskeyProvider` (`sdk-providers-web`) requests the WebAuthn PRF extension and returns `prfOutput` (commit 90f2bc06). The default React Native provider (`sdk-providers-rn`) still never returns `prfOutput`, so setup and recovery can't complete in a native app until it does (`plans/wallet-site/protocol-fixes.md` G9).
+**Known gap, closed in code on both platforms.** The default web `WebAuthnPasskeyProvider` (`sdk-providers-web`) requests the WebAuthn PRF extension and returns `prfOutput` (commit 90f2bc06). The default React Native provider (`sdk-providers-rn`) does the same with the same salt, via `react-native-passkey` 3.7+ (Android, iOS 18+), as of step 1.6. Where a platform has no PRF, no `prfOutput` is returned and setup and recovery can't complete there; there is no non-PRF fallback. On-device proof is still open (`plans/wallet-site/protocol-fixes.md` G9).
 
 **Account locator (2026-12-06, D19).** Wallet SDK registers the synced recovery passkey with `userId` set to the account locator and `discoverable: true` (`wallet_backup_and_recovery.md §Account Locator`), and reads `userHandle` from a credential-less `assert()` to start passkey recovery on a fresh device. Both platform providers must pass `userId`/`userName`/`discoverable` through to `navigator.credentials.create` / `react-native-passkey`, and return `userHandle`.
 
@@ -196,7 +196,7 @@ Abstracts platform SSE/WebSocket for receiving real-time messages. Interface and
 
 ### 4.6 MultiInstanceLock
 
-Acquire/release a named lock. **Defaults:** `BroadcastChannel`-based on web (multi-tab coordination, OQ-SDK-8); a no-op on RN (single-foreground-instance model has no equivalent to coordinate).
+Acquire/release a named lock. **Defaults:** `BroadcastChannel`-based on web (multi-tab coordination, OQ-SDK-8); an in-process mutex keyed by name on RN (no second tab, but one JS runtime can still run a background handler and a foreground flow against the same storage at once; it does not coordinate across processes such as an app extension).
 
 ### 4.7 ObliviousProtocolTransport
 
@@ -633,7 +633,7 @@ Carried forward from `plans/sdk-split-strategic-plan.md`'s resolved decisions an
 | OQ-SDK-5 | Local persistence: App SDK imports `StorageProvider`; platform packages supply IndexedDB (web), AsyncStorage (RN) defaults. |
 | OQ-SDK-6 | Verifier dependency: `@membership-card-protocol/verifier` consumed as a normal pinned npm dependency. |
 | OQ-SDK-7 | Wallet-service federation: single preferred base URL per SDK configuration; no federation peer-list/retry logic in this package. |
-| OQ-SDK-8 | Multi-tab coordination: `BroadcastChannel`-based on web (via shared platform package); not applicable on RN. |
+| OQ-SDK-8 | Multi-tab coordination: `BroadcastChannel`-based on web (via shared platform package); an in-process mutex on RN (12-12). |
 | OQ-SDK-9 | Sub-card request transport/UI: this package exposes only a validation entry point and requester-side request construction (§7.1); no owned deep-link transport, no shipped consent UI. |
 | OQ-SDK-10 | Requester-side sub-card flow: in scope (§7.1). Requester and granter are both expected to run this SDK (on the granter side as part of Wallet SDK). |
 | OQ-SDK-11 | Annotation-board integration: out of scope for now. `fetchAnnotations: false` throughout. |

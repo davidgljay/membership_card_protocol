@@ -49,6 +49,10 @@ jobs:
           # notary/ is one pnpm workspace (its host and e2e packages depend on the wallet SDK, so install only attestation-ts)
           (cd notary && pnpm install --frozen-lockfile --filter "@membership-card-protocol/notary-attestation..." && pnpm --filter @membership-card-protocol/notary-attestation run build)
 
+      - name: Test sdk-providers-rn
+        working-directory: sdk-providers-rn/packages/sdk-providers-rn
+        run: pnpm test
+
       - name: Install
         working-directory: wallet-sdk
         run: pnpm install --frozen-lockfile
