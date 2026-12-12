@@ -18,7 +18,7 @@ interface OpenOfferClaimResponseBody {
 }
 
 /**
- * `POST /open-offer/claim` (`press.md §4`, `§5.2 processOpenOfferClaim`) —
+ * `POST /api/open-offer/claim` (`press.md §4`, the press OHTTP router path, `§5.2 processOpenOfferClaim`) —
  * routed through `ObliviousProtocolTransport` targeting the offer's named
  * press, per `open_offer_acceptance_new_wallet.md §Phase 3` Step 15 and
  * `plans/client-sdk/strategic-plan.md §Goal 7` (the press never sees the
@@ -40,14 +40,14 @@ export async function submitOpenOfferClaim(
     { kind: 'press', baseUrl: press.baseUrl },
     {
       method: 'POST',
-      path: '/open-offer/claim',
+      path: '/api/open-offer/claim',
       headers: { 'content-type': 'application/json' },
       body: new TextEncoder().encode(JSON.stringify(claimSubmission)),
     }
   );
 
   if (response.status < 200 || response.status >= 300) {
-    throw new Error(`submitOpenOfferClaim: POST /open-offer/claim returned status ${response.status}`);
+    throw new Error(`submitOpenOfferClaim: POST /api/open-offer/claim returned status ${response.status}`);
   }
 
   const body = JSON.parse(new TextDecoder().decode(response.body)) as OpenOfferClaimResponseBody;

@@ -39,3 +39,4 @@ export {
 } from './targetedOfferAcceptance.js';
 export * from './loginRouterHook.js';
 export * from './openOfferSlots.js';
+export * from './fetchOpenOffer.js';
