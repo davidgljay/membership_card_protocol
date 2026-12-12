@@ -94,7 +94,7 @@ These are estimates.
 | 5 | Mar 2–20 | |
 | 6 | Apr | |
 
-**Status 2026-12-11 (evening):** Phase 0: 0.2 and 0.3 done; 0.1 not started (needs EAS for device builds); 0.4 done (D26–D32, 2026-12-11); 0.5 developer accounts waiting on David (Apple org enrollment, Play Console, Expo/EAS). Phase 1: D16–D25 decided and applied to the specs; 1.1a rename done (PR 36); 1.2 chain walk done (G1, D24 card signatures, D25 scope attenuation; PRs 36 and 39); 1.3 Phase 2 policy fields done (G3, G10; PR 36); 1.4 done (G4, D33); 1.5 done except the v0.5 keyring, which moved to 1.10; next is 1.6, then 1.7–1.11 and the milestone review. Phase 2: 2.1–2.3 built (2.1 on `mcard_wallet` main; 2.2 and 2.3 on unmerged branches), 2.4 non-custody half on `wallet-core`; native checks wait on EAS.
+**Status 2026-12-11 (evening):** Phase 0: 0.2 and 0.3 done; 0.1 not started (needs EAS for device builds); 0.4 done (D26–D32, 2026-12-11); 0.5 developer accounts waiting on David (Apple org enrollment, Play Console, Expo/EAS). Phase 1: D16–D25 decided and applied to the specs; 1.1a rename done (PR 36); 1.2 chain walk done (G1, D24 card signatures, D25 scope attenuation; PRs 36 and 39); 1.3 Phase 2 policy fields done (G3, G10; PR 36); 1.4 done (G4, D33); 1.5 done except the v0.5 keyring, which moved to 1.10; 1.6 code done (2026-12-12; device checks wait on 0.1); next is 1.7–1.11 and the milestone review. Phase 2: 2.1–2.3 built (2.1 on `mcard_wallet` main; 2.2 and 2.3 on unmerged branches), 2.4 non-custody half on `wallet-core`; native checks wait on EAS.
 
 **Design dependency.** Final mockups are being produced from the `mcard_ux` walkthrough. Steps marked **⟂ design** below can't finish until the mockups for their screens are approved: 2.3 (kit changes), 2.4 (interface additions for new screens), 3.1–3.4, 3.6, 3.7, 5.2. Phase 0, Phase 1, 2.1, 2.5 and Phase 4 don't depend on design.
 
@@ -208,6 +208,7 @@ Apple's organization enrollment (0.5) has the longest lead time. If it slips, iO
 - *Done when:* the ordering test and the new unit tests pass, and the custody-invariant tests are unchanged and green.
 
 **1.6 sdk-providers-rn: production-ready** — *Model:* O+S · *Who:* Claude
+- *Status 2026-12-12: code done; device checks wait on 0.1.* React Native 0.88.2 and `@react-native/jest-preset` (Expo SDK 58), `react-native-passkey` 3.7.1. `assertSecureRandom()` throws `InsecureRandomError` at provider construction when there is no working `crypto.getRandomValues` (tested with the global removed). PRF on native (G9). `InProcessMultiInstanceLock` is the RN default (app_sdk.md §5 updated, David 12-12). 64 device-independent tests, run in CI. The native crypto module waits on 0.1's ML-DSA-44 timings.
 - *What:*
   - Move to the Expo SDK's React Native version.
   - Make a missing or weak CSPRNG a hard error at startup, never a silent fallback.

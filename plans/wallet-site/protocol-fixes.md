@@ -138,7 +138,8 @@ Spec changes wait for David's approval of a change summary (Checkpoint B). Contr
 
 ## Other gaps the audit found
 
-### G9: React Native passkeys return no PRF output: OPEN, and blocks native custody
+### G9: React Native passkeys return no PRF output: CODE FIXED 2026-12-12, device check open
+- **Status 12-12 (step 1.6):** `ReactNativePasskeyProvider` now requests PRF with the web salt on create and get (`react-native-passkey` 3.7.1) and returns `prfOutput`. If create reports `prf.enabled` with no output, it runs one follow-up assertion to get it. Where PRF is missing it returns no `prfOutput` and Wallet SDK's flows stop with their existing error; there is no non-PRF fallback (that would be a spec change). Still open: proving it on real iOS 18+ and Android devices in the 0.1 spike.
 - **Code:** `sdk-providers-rn/.../PasskeyProvider.ts:40-44, 60-65` never returns `prfOutput`. `setupWallet` throws without it (`setupWallet.ts:246`). So **setup and recovery can't complete in the native apps.**
 - **Fix:**
   - `react-native-passkey` PRF support, or a native module;
