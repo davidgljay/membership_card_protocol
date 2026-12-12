@@ -69,6 +69,8 @@ export interface RegistryContract {
    * (admin_card_address, registered_at, fraud_risk, suspension_expires_at, exists).
    * Optional: providers without it cannot be used for card login.
    */
+  /** Optional: the registry's open-offer claim count. Providers without it can't show slots left. */
+  getOpenOfferCount?(offerId: string): Promise<number | bigint>;
   getDomainRegistration?(domain: string): Promise<{
     admin_card_address: string;
     fraud_risk: number;
@@ -150,6 +152,12 @@ export class EthersRpcProvider implements RpcProvider {
   async getCardEventLog(cardAddress: string): Promise<CardChainEvent[]> {
     const entries = await this.#contract.getCardEventLog(cardAddress);
     return entries as CardChainEvent[];
+  }
+
+  async getOpenOfferUseCount(offerId: string): Promise<number> {
+    if (!this.#contract.getOpenOfferCount) throw new Error("RegistryContract.getOpenOfferCount is not available; slots left needs it");
+    const hex = offerId.startsWith("0x") ? offerId : `0x${offerId}`;
+    return Number(await this.#contract.getOpenOfferCount(hex));
   }
 
   async getDomainRegistration(domain: string): Promise<DomainRegistration | null> {

@@ -14,12 +14,99 @@ import {
   issueScip,
   fetchPolicyCard,
 } from '../functions/issuance.js';
-import { evaluatePredicates, recordWrite } from '../functions/predicates.js';
+import { checkRateLimits, evaluatePredicates, recordWrite } from '../functions/predicates.js';
 import { appendIssuanceRecord } from '../functions/log.js';
 import type { OpenOfferClaimSubmission, OpenOfferClaimResponse } from '../types.js';
 import type { Hex } from 'viem';
 
 const UINT64_MAX = 18446744073709551615n;
+
+// ---------------------------------------------------------------------------
+// Hosting (press.md §5.2 publishOpenOffer / getOpenOffer, D18)
+// ---------------------------------------------------------------------------
+
+const offerKey = (offerId: string) => `press:open_offer:${offerId}`;
+
+/** `open_offer_creation.md` step 6: keccak256 of the canonical signed offer, 0x-prefixed hex. */
+export function openOfferId(offer: Record<string, unknown>): string {
+  return '0x' + Buffer.from(keccak256(canonicalize(offer))).toString('hex');
+}
+
+interface StoredOpenOffer {
+  offer: Record<string, unknown>;
+  offer_cid: string;
+}
+
+/** POST /open-offer: check and store a signed OpenCardOffer naming this press. */
+export async function handlePublishOpenOffer(
+  ctx: PressContext,
+  body: { offer?: Record<string, unknown> } | Record<string, unknown>
+): Promise<{ offer_id: string; offer_cid: string }> {
+  // Accept either `{ offer }` or the bare offer document.
+  const offer = ((body as { offer?: unknown }).offer ?? body) as OpenOfferClaimSubmission['claim_payload']['offer'];
+
+  // 1. Structure.
+  for (const field of ['offer_type', 'policy_id', 'press_card', 'issuer_card', 'issuer_pubkey', 'issuer_signature'] as const) {
+    if (typeof (offer as Record<string, unknown>)[field] !== 'string') {
+      throw Object.assign(new Error(`P-05: open offer is missing ${field}`), { pressCode: 'P-05' });
+    }
+  }
+
+  // 2. Names this press.
+  if (offer.press_card !== ctx.config.PRESS_CARD_CID) {
+    throw Object.assign(new Error('P-30: offer.press_card names a different press'), { pressCode: 'P-30' });
+  }
+
+  // 3. Policy allows open offers.
+  const policy = await fetchPolicyCard(ctx.ipfs, offer.policy_id);
+  if (!policy.allow_open_offers) {
+    throw Object.assign(new Error('P-31: Policy does not allow open offers'), { pressCode: 'P-31' });
+  }
+
+  // 4. Issuer binding and signature.
+  const issuerPubkeyBytes = fromBase64url(offer.issuer_pubkey);
+  const derivedAddress = Buffer.from(keccak256(issuerPubkeyBytes)).toString('hex');
+  if (derivedAddress.toLowerCase() !== offer.issuer_card.toLowerCase().replace(/^0x/, '')) {
+    throw Object.assign(new Error('P-05: issuer_pubkey binding check failed'), { pressCode: 'P-05' });
+  }
+  const { issuer_signature: sig, ...offerWithoutSig } = offer;
+  const toVerify = canonicalizeExcluding(offerWithoutSig as Record<string, unknown>, ['issuer_signature']);
+  if (!mlDsa44Verify(issuerPubkeyBytes, toVerify, fromBase64url(sig))) {
+    throw Object.assign(new Error('P-05: Invalid issuer_signature'), { pressCode: 'P-05' });
+  }
+
+  // 5. Not expired.
+  if (offer.expires_at && Date.now() >= new Date(offer.expires_at).getTime()) {
+    throw Object.assign(new Error('P-07: Open offer has expired'), { pressCode: 'P-07' });
+  }
+
+  // 6. The issuer may issue under the policy (as at claim time).
+  await evaluatePredicates(ctx.verifier, policy, offer.issuer_card, offer.issuer_card, ctx.config.STALENESS_WINDOW_SECONDS);
+
+  // 8. Idempotent: the same document returns the stored result.
+  const offerId = openOfferId(offer as Record<string, unknown>);
+  const existing = await ctx.kv.getItem<StoredOpenOffer>(offerKey(offerId));
+  if (existing) return { offer_id: offerId, offer_cid: existing.offer_cid };
+
+  // 7. Rate limit per issuer card.
+  await checkRateLimits(ctx.kv, 'publish_open_offer', offer.issuer_card, 'issuer', offer.policy_id);
+
+  // 9–10. Pin and store the exact document. (KvStore has no TTL; the
+  // expires_at + 30 days drop is left to a sweep.)
+  const offerCid = await ctx.ipfs.pinToIPFS(canonicalize(offer as Record<string, unknown>));
+  await ctx.kv.setItem<StoredOpenOffer>(offerKey(offerId), { offer: offer as Record<string, unknown>, offer_cid: offerCid });
+  await recordWrite(ctx.kv, 'publish_open_offer', offer.issuer_card, 'issuer', offer.policy_id, policy);
+
+  return { offer_id: offerId, offer_cid: offerCid };
+}
+
+/** GET /open-offer/:offer_id: the stored document exactly as submitted, or P-404. */
+export async function handleGetOpenOffer(ctx: PressContext, offerId: string): Promise<Record<string, unknown>> {
+  const id = offerId.startsWith('0x') ? offerId.toLowerCase() : `0x${offerId.toLowerCase()}`;
+  const stored = await ctx.kv.getItem<StoredOpenOffer>(offerKey(id));
+  if (!stored) throw Object.assign(new Error('Open offer not found'), { pressCode: 'NOT_FOUND', httpStatus: 404 });
+  return stored.offer;
+}
 
 export async function handleOpenOfferClaim(
   ctx: PressContext,
@@ -40,8 +127,8 @@ export async function handleOpenOfferClaim(
   const policy = await fetchPolicyCard(ctx.ipfs, offer.policy_id);
   if (!policy.allow_open_offers) {
     throw Object.assign(
-      new Error('P-01: Policy does not allow open offers'),
-      { pressCode: 'P-01' }
+      new Error('P-31: Policy does not allow open offers'),
+      { pressCode: 'P-31' }
     );
   }
 

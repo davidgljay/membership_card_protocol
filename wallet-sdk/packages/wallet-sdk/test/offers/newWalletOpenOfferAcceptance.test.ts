@@ -178,7 +178,7 @@ function makeCombinedTransport() {
       const { method, path } = requestOptions;
 
       if (destination.kind === 'press') {
-        if (method === 'POST' && path === '/open-offer/claim') {
+        if (method === 'POST' && path === '/api/open-offer/claim') {
           const body = readJsonBody(requestOptions);
           state.openOfferClaims.push({ baseUrl: destination.baseUrl, body });
           return jsonResponse(200, {

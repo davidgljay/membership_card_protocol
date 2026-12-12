@@ -105,7 +105,7 @@ Spec changes wait for David's approval of a change summary (Checkpoint B). Contr
   - bind `rotate_on_chain_key_scheme` and give it a sequence before any phase change, or explicitly defer it with a guard test proving it stays unreachable.
 - **Proving test:** `registry_write_gate.spec.ts` against Sepolia after the upgrade (read-only probes where possible), plus a unit test that `rotate_on_chain_key_scheme` reverts while the phase is below 1.
 
-### G6: `setupWallet` order: FIXED (test gap)
+### G6: `setupWallet` order: FIXED (order test added 2026-12-11)
 - **Code:** `wallet-sdk/.../wallet/setupWallet.ts` registers the device sub-card (:361) before the backups (:412, :432). Fixed in d071d78a.
 - **Follow-up:** `setupWallet.test.ts` doesn't assert the order. Add an `invocationCallOrder` assertion so it can't regress.
 

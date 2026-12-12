@@ -96,3 +96,16 @@ describe("getDomainRegistration (card_verifier.md §4.1, card login)", () => {
     await expect(new EthersRpcProvider(mockContract()).getDomainRegistration("example.org")).rejects.toThrow(/getDomainRegistration/);
   });
 });
+
+describe("getOpenOfferUseCount (wallet plan 1.5)", () => {
+  it("reads getOpenOfferCount with a 0x-prefixed id and returns a number", async () => {
+    const getOpenOfferCount = vi.fn().mockResolvedValue(3n);
+    const provider = new EthersRpcProvider(mockContract({ getOpenOfferCount }));
+    expect(await provider.getOpenOfferUseCount("ab".repeat(32))).toBe(3);
+    expect(getOpenOfferCount).toHaveBeenCalledWith("0x" + "ab".repeat(32));
+  });
+  it("throws when the contract has no getOpenOfferCount", async () => {
+    const provider = new EthersRpcProvider(mockContract({}));
+    await expect(provider.getOpenOfferUseCount("0x01")).rejects.toThrow(/getOpenOfferCount/);
+  });
+});

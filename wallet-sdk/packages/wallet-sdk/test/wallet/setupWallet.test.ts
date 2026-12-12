@@ -694,6 +694,39 @@ describe('setupWallet', () => {
       expect(unwrapped).toEqual(decryptionKey);
     });
 
+    it('G6: registers the device sub-card before any backup (wallet_backup_and_recovery.md Process 1)', async () => {
+      const { passkeyProvider, storageProvider, secureKeyProvider, walletAppCard, registerSubCard, cardVerifier, transport } =
+        makeFixtures(new Uint8Array(32).fill(44), new TextEncoder().encode('order-attestation'), new TextEncoder().encode('order-credential'));
+      const yubiKeyProvider: YubiKeyProvider = { deriveWrappingKey: vi.fn(async () => new Uint8Array(32).fill(66)) };
+
+      await setupWallet({
+        passkeyProvider,
+        storageProvider,
+        transport,
+        secureKeyProvider,
+        walletAppCard,
+        registerSubCard: registerSubCard.fn,
+        cardVerifier,
+        capabilities: CAPABILITIES,
+        notificationChannels: NOTIFICATION_CHANNELS,
+        yubiKeyProvider,
+        yubiKeyPin: '1234',
+      });
+
+      const request = vi.mocked(transport.request);
+      const backupCalls = request.mock.calls
+        .map((call, i) => ({ path: call[1].path, method: call[1].method, order: request.mock.invocationCallOrder[i]! }))
+        .filter((c) => c.method === 'POST' && /^\/accounts\/[^/]+\/backups$/.test(c.path));
+      expect(backupCalls).toHaveLength(2);
+
+      const subCardOrder = vi.mocked(registerSubCard.fn).mock.invocationCallOrder[0]!;
+      expect(subCardOrder).toBeDefined();
+      for (const backup of backupCalls) expect(subCardOrder).toBeLessThan(backup.order);
+      // The second passkey (the synced backup) and the YubiKey are only asked for after the sub-card exists.
+      expect(subCardOrder).toBeLessThan(vi.mocked(passkeyProvider.register).mock.invocationCallOrder[1]!);
+      expect(subCardOrder).toBeLessThan(vi.mocked(yubiKeyProvider.deriveWrappingKey).mock.invocationCallOrder[0]!);
+    });
+
     it('throws if a YubiKeyProvider is supplied without a PIN', async () => {
       const attestationObject = new TextEncoder().encode('yubikey-no-pin-attestation-object');
       const credentialId = new TextEncoder().encode('yubikey-no-pin-credential-id');
