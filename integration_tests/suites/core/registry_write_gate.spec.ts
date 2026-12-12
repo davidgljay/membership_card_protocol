@@ -268,7 +268,8 @@ describe('registry write gate step 8 (E-49) on the devnode', () => {
     expect(await tryCall('claimOpenOffer', args(offer, card, cid('junk')))).toBe(E49); // another genesis
     // null in the payload is the sentinel only: calldata 10 / 0 is not unlimited, and the reverse.
     expect(await tryCall('claimOpenOffer', [offer, UINT64_MAX, 0n, card, Array.from(genesis), policy, press, payload, sig])).toBe(E49);
-    expect(await tryCall('claimOpenOffer', [offer, 10n, 1n, card, Array.from(genesis), policy, press, payload, sig])).toBe(E49);
+    // A future expiry (2096), so the expiry check passes and only the binding can refuse it.
+    expect(await tryCall('claimOpenOffer', [offer, 10n, 4_000_000_000n, card, Array.from(genesis), policy, press, payload, sig])).toBe(E49);
     expect(await nextSequence()).toBe(seq);
 
     await send('claimOpenOffer', args(offer, card, genesis));
