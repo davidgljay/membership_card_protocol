@@ -236,7 +236,7 @@ Apple's organization enrollment (0.5) has the longest lead time. If it slips, iO
 
   F10 stays in v1.1.
 - *Context needed:* `plans/card-login-code-plan.md`; `login-router/src/core.ts`; `specs/object_specs/login_router.md`; `governance/AppCertificationBody/login_service_certification.md`
-- *Done when:* router tests cover the fallback and the native hand-off, the login runs in three engines, and `dev-tests/card_login` passes on Sepolia. *(Added 2026-12-13, David:)* a same-device login on a real iPhone in Safari completes, confirming the site's `SameSite=None` state cookie survives the wallet's cross-site `form_post`. Playwright's Linux WebKit drops it, so the harness resends it in WebKit only.
+- *Done when:* router tests cover the fallback and the native hand-off, the login runs in three engines, and `dev-tests/card_login` passes on Sepolia. *(Added 2026-12-13, David:)* a same-device login on a real iPhone in Safari completes, confirming the site's `SameSite=None` state cookie survives the wallet's cross-site `form_post` and the session cookie set in its response sticks. Playwright's Linux WebKit drops both, so the harness resends them in WebKit only.
 
 **1.10 Multi-device wallets (D23)** — *Model:* O★ for the keyring, transfer and cancel-credential paths; S→O for routes and SDK wrappers; a separate Sonnet agent writes adversarial tests from the spec · *Who:* Claude
 - *What:*
