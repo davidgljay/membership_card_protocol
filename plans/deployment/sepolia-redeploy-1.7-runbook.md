@@ -20,6 +20,8 @@ Every signed payload now names the chain and the storage contract. Old Sepolia s
   ```
 - The deployer address has some Sepolia ETH (the 2026-08-08 deploy used well under 0.05 ETH).
 
+Initialize authorisation (audit D1): `deploy.sh` compiles the signing account's address into the storage and logic contracts (`PROTOCOL_INITIALIZER`), and only that account can call `initialize`. Run `deploy.sh` with the same key or keystore that will send the two initialize transactions, and don't build the contracts separately and deploy them by hand.
+
 ## 0b. Pre-flight: confirm Sepolia will accept the contracts (no gas spent)
 
 The logic contract is about 60 KB once brotli-compressed, against Stylus's old 24 KB code limit. It deploys only because ArbOS 61 (Elara) raised the Stylus limit to 96 KB, and the integration devnode deploys under that same ArbOS version. These checks confirm that Sepolia and your tools agree, before anything is spent.

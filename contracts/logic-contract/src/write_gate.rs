@@ -76,6 +76,22 @@ pub fn require_deployment(contract: &LogicContract, payload: &[u8]) -> Result<()
     ))
 }
 
+/// Audit D2 (2026-12-13): refuse a signed payload whose `valid_until` has passed.
+/// With `required` false an absent field passes (the signer chose no expiry);
+/// a present field must be one well-formed number. This stops a signed write
+/// that the signer gave up on from landing later.
+pub fn require_not_expired(payload: &[u8], required: bool) -> Result<(), Vec<u8>> {
+    match protocol_types::payload_parser::check_expiry(payload, current_timestamp(), required) {
+        Ok(()) => Ok(()),
+        Err(protocol_types::payload_parser::ExpiryError::Expired) => {
+            Err(errors::make_error(errors::PAYLOAD_EXPIRED))
+        }
+        Err(protocol_types::payload_parser::ExpiryError::Malformed) => {
+            Err(errors::make_error(errors::INVALID_PAYLOAD))
+        }
+    }
+}
+
 /// Result of running the card write gate.
 /// On success, returns the press's current next_sequence (before increment).
 pub struct WriteGateResult {
@@ -159,6 +175,7 @@ pub fn run_write_gate(
 
     // §6.0 (E-49): the payload names this chain and this registry.
     require_deployment(contract, press_sig_payload)?;
+    require_not_expired(press_sig_payload, false)?;
 
     // ── Step 6: Verify sequence and increment (E-07) ─────────────────────────
     let payload_sequence = payload_parser::extract_sequence(press_sig_payload)
@@ -245,6 +262,7 @@ pub fn validate_write_gate_only(
 
     // §6.0 (E-49): the payload names this chain and this registry.
     require_deployment(contract, press_sig_payload)?;
+    require_not_expired(press_sig_payload, false)?;
 
     // Step 6: Sequence (read only, no increment).
     let payload_sequence = payload_parser::extract_sequence(press_sig_payload)
@@ -299,6 +317,7 @@ pub fn verify_governance_quorum(
 
     // §6.0 (E-49): the payload names this chain and this registry.
     require_deployment(contract, governance_payload)?;
+    require_not_expired(governance_payload, false)?;
 
     // A keyset with no keys or quorum 0 never authorizes anything (E-18),
     // whatever the signatures. Initialization always sets 1-of-1 or more.

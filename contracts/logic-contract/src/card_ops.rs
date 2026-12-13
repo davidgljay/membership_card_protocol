@@ -374,11 +374,17 @@ pub fn register_address_forward(
     }
 
     // Pre-check 2: new_address must exist (E-02).
-    let (_new_cid, _new_policy, _new_last_press, _new_forward, new_exists) = storage
+    let (_new_cid, new_policy, _new_last_press, _new_forward, new_exists) = storage
         .get_card_entry(static_call_ctx(), new_address)
         .map_err(|e| e.encode())?;
     if !new_exists {
         return Err(errors::make_error(errors::CARD_NOT_FOUND));
+    }
+
+    // Audit D4 (2026-12-13): a forward stays inside one policy, so a press
+    // cannot redirect a card to a card another community issued.
+    if new_policy != old_policy {
+        return Err(errors::make_error(errors::FORWARD_POLICY_MISMATCH));
     }
 
     // Pre-check 3: forward_to must be zero (E-27).
@@ -416,6 +422,14 @@ pub fn register_address_forward(
 
     // §6.0 (E-49): the payload names this chain and this registry.
     crate::write_gate::require_deployment(contract, &holder_sig_payload)?;
+
+    // Audit D2/D4: §4.13 requires the holder payload to carry a nonce and an
+    // expiry. The forward is write-once, so the nonce needs no storage; it
+    // makes each signed request unique. `valid_until` (unix seconds) is required.
+    if protocol_types::payload_parser::extract_nonce_bytes(&holder_sig_payload).map_or(true, |n| n.is_empty()) {
+        return Err(errors::make_error(errors::INVALID_PAYLOAD));
+    }
+    crate::write_gate::require_not_expired(&holder_sig_payload, true)?;
 
     // Write-gate step 8 (E-49): the forward written is the one the holder signed.
     require_bound(bind::register_address_forward(

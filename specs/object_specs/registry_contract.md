@@ -215,7 +215,10 @@ PressAuthEntry {
                                       by 1. The press must include the current next_sequence value
                                       in its signed payload; the contract rejects any payload whose
                                       sequence does not match. Initialized to 0 at AuthorizePress.
-                                      Resets to 0 on key rotation.
+                                      Never reset: AuthorizePress on an existing entry (key
+                                      rotation, or re-authorization after revoke) keeps it, so
+                                      payloads signed earlier cannot be replayed (audit D3,
+                                      2026-12-13).
 
     authorized_at     uint64         — Unix timestamp of the most recent AuthorizePress call
                                       for this (policy, press) pair. Retained for audit purposes.
@@ -1166,7 +1169,7 @@ RegisterAddressForward(
   "old_address": "<base64url bytes32>",
   "new_address": "<base64url bytes32>",
   "nonce":       "<base64url>",
-  "deadline_block": <uint64>
+  "valid_until": <uint64 unix seconds>
 }
 ```
 
@@ -1174,8 +1177,8 @@ Note: `secp256r1_sig` signs over `keccak256(holder_sig_payload)`. There is only 
 
 **Authorization checks:**
 
-1. `old_address` must exist in `CardEntries` (`exists == true`).
-2. `new_address` must exist in `CardEntries` (`exists == true`). The successor card must be registered before the forward is set.
+1. `old_address` must exist in `CardEntries` (`exists == true`), and `new_address` must differ from it.
+2. `new_address` must exist in `CardEntries` (`exists == true`) and be under the same policy as `old_address` (error FORWARD_POLICY_MISMATCH). The successor card must be registered before the forward is set. The payload must carry a non-empty `nonce` and an unexpired `valid_until` (§6.0a).
 3. `old_address.forward_to` must be zero — a forward may only be registered once. Attempting to overwrite returns error E-27.
 4. The old card's log must contain no 8xx or 9xx revocation entries. Because the contract is revocation-agnostic and cannot read IPFS content, this check is performed by the press before submitting. If the press finds that a revocation has already been written to the old card's log, it must reject the `RegisterAddressForward` request and return error E-28 to the caller. The contract does not enforce this constraint on-chain; E-28 is a press-side rejection. (The `last_press_address` field does not encode revocation status; full revocation detection requires reading the IPFS log.)
 5. The press verifies `holder_signature` (ML-DSA-44) off-chain against the holder's old card pubkey (resolved from the old card's `CardDocument` on IPFS) before submitting. The contract does not re-verify the ML-DSA-44 signature. A press submitting without a valid holder signature is detectable by observers and constitutes a press policy violation (press-side error E-22).
@@ -2131,10 +2134,14 @@ These are view functions — no state change, no fee beyond RPC costs.
 
 The contract checks both against its own chain and storage address. This covers press payloads (§6.1), governance payloads (§6.2), the holder payload of `RegisterAddressForward` (§4.13) and `AdminAuthorizeSubCardPayload` (§4.3).
 
-Why: press sequences and governance versions start again from zero on a new deployment, and a press's sequence restarts when it is re-authorized. Without these fields, every payload ever signed on Sepolia is public calldata that can be replayed in order on a fresh deployment that reuses a key, and a key used on both Sepolia and mainnet would make its signatures valid on both.
+Why: press sequences and governance versions start again from zero on a new deployment, and, before the audit of 2026-12-13, a press's sequence restarted when it was re-authorized (it is now kept). Without these fields, every payload ever signed on Sepolia is public calldata that can be replayed in order on a fresh deployment that reuses a key, and a key used on both Sepolia and mainnet would make its signatures valid on both.
 
 - **Press and governance payloads:** the check is part of §6.1 step 8 and §6.2 step 0. Error: PAYLOAD_CALLDATA_MISMATCH (E-49).
 - **`AdminAuthorizeSubCardPayload`:** the error is INVALID_ADMIN_CARD_SIGNATURE (E-47), like the payload's other fields.
+
+### 6.0a Payload expiry (`valid_until`)
+
+*Added 2026-12-13 (security audit, D2, decided by David).* A press or governance payload may carry a top-level `valid_until`: a unix time in seconds, as a JSON number in shortest decimal form. If it is present and the block time is later, the contract reverts with PAYLOAD_EXPIRED. A `valid_until` that is not exactly one such number reverts with INVALID_PAYLOAD. If it is absent the payload does not expire. A press should always set it, a little past its own submission timeout, so a write it gave up on cannot land later. The holder payload of `RegisterAddressForward` (§4.13) must carry it. The field is named `valid_until` because `ClaimOpenOffer` payloads already use `expires_at` for the offer's own expiry.
 
 ### 6.1 Card Write Gate
 
