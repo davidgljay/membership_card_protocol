@@ -436,13 +436,8 @@ describe('registry write gate step 8 (E-49) on the devnode', () => {
 
       const dereg = await sign('deregister_sub_card', { sub_card_address: b64h(liveSub) }, bind);
       expect(await tryCall('deregisterSubCard', [liveSub, press, dereg.payload, dereg.sig, [1, 2, 3], [1, 2, 3]])).toBe(E49);
-
-      const setPol = await sign('set_policy_address', { domain: 'x.test', path: '/p', policy_card_address: b64h(a.card), admin_card_address: b64h(a.card), sub_card_address: b64h(ZERO32) }, bind);
-      expect(await tryCall('setPolicyAddress', [utf8('x.test'), utf8('/p'), a.card, a.card, ZERO32, press, setPol.payload, setPol.sig])).toBe(E49);
-
-      const rem = await sign('remove_policy_address', { domain: 'x.test', path: '/p', card_address: b64h(a.card) }, bind);
-      expect(await tryCall('removePolicyAddress', [utf8('x.test'), utf8('/p'), a.card, press, rem.payload, rem.sig, [], []])).toBe(E49);
     }
+    // SetPolicyAddress and RemovePolicyAddress need a registered domain: see the DNS block below.
   }, 300_000);
 
   it('RegisterAddressForward: a holder payload for another chain or registry cannot be co-signed into a forward (E-49)', async () => {
@@ -499,6 +494,22 @@ describe('registry write gate step 8 (E-49) on the devnode', () => {
       expect((await lookup('/members')).toLowerCase()).toBe(target.card.toLowerCase());
       expect(await nextSequence()).toBe(seq + 1);
     }, 240_000);
+
+    it('SetPolicyAddress and RemovePolicyAddress refuse a payload for another chain or registry (§6.0, E-49)', async () => {
+      const target = await registerFresh('dns-deploy-target');
+      const path = '/deploy-bind';
+      const set = (bind: Record<string, unknown> = {}) =>
+        sign('set_policy_address', { domain, path, policy_card_address: b64h(target.card), admin_card_address: b64h(admin.card), sub_card_address: b64h(ZERO32) }, bind);
+      const setArgs = (p: { payload: unknown; sig: unknown }) => [utf8(domain), utf8(path), target.card, admin.card, ZERO32, press, p.payload, p.sig] as const;
+      for (const bind of [{ chain_id: chainId + 1 }, { registry: b64h(logic) }]) {
+        expect(await tryCall('setPolicyAddress', setArgs(await set(bind)))).toBe(E49);
+      }
+      await send('setPolicyAddress', setArgs(await set()));
+      for (const bind of [{ chain_id: chainId + 1 }, { registry: b64h(logic) }]) {
+        const rem = await sign('remove_policy_address', { domain, path, card_address: b64h(admin.card) }, bind);
+        expect(await tryCall('removePolicyAddress', [utf8(domain), utf8(path), admin.card, press, rem.payload, rem.sig, [], []])).toBe(E49);
+      }
+    }, 300_000);
 
     it('RemovePolicyAddress (press path): the signed domain, path and card are the only ones removed', async () => {
       const target = await registerFresh('dns-rm-target');
