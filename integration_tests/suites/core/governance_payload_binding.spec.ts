@@ -276,8 +276,9 @@ describe('governance payload binding (§6.2 step 0), W4 limits and the W6 path r
       expect(await tryCall('proposeLogicUpgrade', [target, up.payload, up.sigs])).toBe(E49);
       const rot = await gov(DNS, 'rotate_governance_keys', { body_id: DNS, new_keys: keys.map(b64), new_quorum: 2 }, bind);
       expect(await tryCall('rotateGovernanceKeys', [DNS, Array.from(Buffer.concat(keys)), 3, 2, rot.payload, rot.sigs])).toBe(E49);
-      const rev = await gov(PRESS_REGISTRY, 'revoke_press', { policy_address: b64h(policy), press_address: b64h(otherPress) }, bind);
-      expect(await tryCall('revokePress', [policy, otherPress, rev.payload, rev.sigs])).toBe(E49);
+      // The suite's own press, which exists, so the existence check passes and only the binding refuses.
+      const rev = await gov(PRESS_REGISTRY, 'revoke_press', { policy_address: b64h(policy), press_address: b64h(press) }, bind);
+      expect(await tryCall('revokePress', [policy, press, rev.payload, rev.sigs])).toBe(E49);
     }
     // The honest binding passes the same call (so the refusals above are the binding's).
     const honest = await gov(PRESS_REGISTRY, 'authorize_press', fields);

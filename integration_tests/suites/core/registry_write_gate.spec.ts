@@ -410,6 +410,11 @@ describe('registry write gate step 8 (E-49) on the devnode', () => {
   it('every other press operation refuses a payload for another chain or registry (E-49)', async () => {
     const a = await registerFresh('deploy-a');
     const other = [{ chain_id: chainId + 1 }, { registry: b64h(logic) }];
+    // A real sub-card, so DeregisterSubCard's existence check passes and only the binding refuses.
+    const liveSub = bytes32();
+    const liveDoc = cid('deploy-live-doc');
+    const liveReg = await sign('register_sub_card', { sub_card_address: b64h(liveSub), primary_card_address: b64h(a.card), registration_log_head: b64(a.genesis), sub_card_doc_cid: b64(liveDoc) });
+    await send('registerSubCard', [liveSub, a.card, Array.from(a.genesis), Array.from(liveDoc), press, liveReg.payload, liveReg.sig, [], Array(64).fill(0)]);
     const next = cid('deploy-next');
     for (const bind of other) {
       const upd = await sign('update_card_head', { card_address: b64h(a.card), prev_log_cid: b64(a.genesis), new_log_cid: b64(next) }, bind);
@@ -429,8 +434,8 @@ describe('registry write gate step 8 (E-49) on the devnode', () => {
       const reg = await sign('register_sub_card', { sub_card_address: b64h(sub), primary_card_address: b64h(a.card), registration_log_head: b64(a.genesis), sub_card_doc_cid: b64(doc) }, bind);
       expect(await tryCall('registerSubCard', [sub, a.card, Array.from(a.genesis), Array.from(doc), press, reg.payload, reg.sig, [], Array(64).fill(0)])).toBe(E49);
 
-      const dereg = await sign('deregister_sub_card', { sub_card_address: b64h(sub) }, bind);
-      expect(await tryCall('deregisterSubCard', [sub, press, dereg.payload, dereg.sig, [1, 2, 3], [1, 2, 3]])).toBe(E49);
+      const dereg = await sign('deregister_sub_card', { sub_card_address: b64h(liveSub) }, bind);
+      expect(await tryCall('deregisterSubCard', [liveSub, press, dereg.payload, dereg.sig, [1, 2, 3], [1, 2, 3]])).toBe(E49);
 
       const setPol = await sign('set_policy_address', { domain: 'x.test', path: '/p', policy_card_address: b64h(a.card), admin_card_address: b64h(a.card), sub_card_address: b64h(ZERO32) }, bind);
       expect(await tryCall('setPolicyAddress', [utf8('x.test'), utf8('/p'), a.card, a.card, ZERO32, press, setPol.payload, setPol.sig])).toBe(E49);
