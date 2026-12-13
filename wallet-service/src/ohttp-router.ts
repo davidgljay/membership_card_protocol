@@ -87,14 +87,14 @@ function ok(status: number, body: unknown): OhttpResponseEnvelope {
   return encoded === undefined ? { status, headers: {} } : { status, headers: {}, body: encoded };
 }
 
-function fail(statusCode: number, statusMessage: string, retryAfterSeconds?: number): OhttpResponseEnvelope {
-  const res = ok(statusCode, { error: statusMessage });
+function fail(statusCode: number, statusMessage: string, retryAfterSeconds?: number, extra?: Record<string, unknown>): OhttpResponseEnvelope {
+  const res = ok(statusCode, { ...extra, error: statusMessage });
   return retryAfterSeconds === undefined ? res : { ...res, headers: { 'retry-after': String(retryAfterSeconds) } };
 }
 
 /** A handler failure, carrying Retry-After for 425/429 (wallet.md §7.12). */
-function failOutcome(o: { statusCode: number; statusMessage: string; retryAfterSeconds?: number }): OhttpResponseEnvelope {
-  return fail(o.statusCode, o.statusMessage, o.retryAfterSeconds);
+function failOutcome(o: { statusCode: number; statusMessage: string; retryAfterSeconds?: number; extra?: Record<string, unknown> }): OhttpResponseEnvelope {
+  return fail(o.statusCode, o.statusMessage, o.retryAfterSeconds, o.extra);
 }
 
 function okBody<T extends { ok: true }>(outcome: T): OhttpResponseEnvelope {

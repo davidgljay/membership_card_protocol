@@ -375,7 +375,12 @@ export async function handleTransferPayloadGet(params: {
     if (!perIp.allowed || !perTransfer.allowed) {
       return fail(429, 'Too many failed mailbox read proofs.', Math.max(perIp.allowed ? 0 : perIp.retryAfterSeconds, perTransfer.allowed ? 0 : perTransfer.retryAfterSeconds));
     }
-    return fail(401, proof.reason === 'stale' ? 'The mailbox read proof is too old or from the future.' : 'A valid mailbox read proof is required.');
+    if (proof.reason === 'stale') {
+      // The proof's issued_at is the reader's clock: say what ours is, so a
+      // reader whose clock is off can tell that apart from a wrong secret.
+      return { ...fail(401, 'The mailbox read proof is too old or from the future.'), extra: { server_time: proof.now } };
+    }
+    return fail(401, 'A valid mailbox read proof is required.');
   }
 
   const wait = row.releases_at ? Math.ceil((row.releases_at.getTime() - Date.now()) / 1000) : 0;

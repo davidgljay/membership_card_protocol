@@ -24,7 +24,11 @@ export const MAILBOX_READ_SKEW_MS = 5 * 60 * 1000;
 export const MAILBOX_READ_KEY_BYTES = 32;
 const SCHEME = 'TransferRead ';
 
-export type MailboxReadProofResult = { ok: true } | { ok: false; reason: 'missing' | 'malformed' | 'stale' | 'mismatch' };
+export type MailboxReadProofResult =
+  | { ok: true }
+  | { ok: false; reason: 'missing' | 'malformed' | 'mismatch' }
+  /** `now`: the service clock (ms since the epoch) the proof was judged against. */
+  | { ok: false; reason: 'stale'; now: number };
 
 export function mailboxReadMessage(transferId: string, issuedAt: number): Uint8Array {
   return canonicalize({ purpose: 'transfer-mailbox-read', transfer_id: transferId, issued_at: issuedAt });
@@ -42,7 +46,7 @@ export function verifyMailboxReadProof(params: {
   if (!m) return { ok: false, reason: 'malformed' };
   const issuedAt = Number(m[1]);
   const now = params.now ?? Date.now();
-  if (!Number.isSafeInteger(issuedAt) || Math.abs(now - issuedAt) > MAILBOX_READ_SKEW_MS) return { ok: false, reason: 'stale' };
+  if (!Number.isSafeInteger(issuedAt) || Math.abs(now - issuedAt) > MAILBOX_READ_SKEW_MS) return { ok: false, reason: 'stale', now };
   const given = Buffer.from(m[2]!, 'base64url');
   const key = Buffer.from(params.readKeyB64, 'base64url');
   try {

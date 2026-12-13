@@ -4,6 +4,8 @@ export type Fail<C extends number = number> = {
   statusCode: C;
   statusMessage: string;
   retryAfterSeconds?: number;
+  /** Extra fields for the error body, beside `error` (for instance `server_time`). */
+  extra?: Record<string, unknown>;
 };
 
 export function fail<C extends number>(statusCode: C, statusMessage: string, retryAfterSeconds?: number): Fail<C> {

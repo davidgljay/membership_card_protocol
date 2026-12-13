@@ -8,7 +8,7 @@ export function throwIfFailed<T extends { ok: boolean }>(event: Parameters<typeo
   if (outcome.ok) return;
   const f = outcome as unknown as Fail;
   if (f.retryAfterSeconds !== undefined) setResponseHeader(event, 'Retry-After', f.retryAfterSeconds);
-  throw createError({ statusCode: f.statusCode, statusMessage: f.statusMessage });
+  throw createError({ statusCode: f.statusCode, statusMessage: f.statusMessage, ...(f.extra ? { data: f.extra } : {}) });
 }
 
 export function stripOk<T extends { ok: true }>(outcome: T): Omit<T, 'ok'> {

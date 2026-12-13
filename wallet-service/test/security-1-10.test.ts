@@ -4,7 +4,7 @@
  * change adds, tested directly. The attacks they close are in
  * adversarial-multidevice.test.ts (block B and H).
  */
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { Pool } from 'pg';
 import { randomBytes } from 'node:crypto';
 import { createRequire } from 'node:module';
@@ -20,6 +20,7 @@ import { findDeviceById, insertDevice } from '../server/db/devices.js';
 import { consumeRecoveryForRotation, createRecoveryWindow, findRecoveryWindowById } from '../server/db/recovery.js';
 import { findPendingActionForRef } from '../server/db/security-actions.js';
 import { issueChallenge } from '../server/db/challenges.js';
+import { getSecretsService } from '../server/utils/secrets.js';
 import {
   DATABASE_URL,
   FakeAuthenticator,
@@ -344,5 +345,33 @@ describe('migration 1772401600000: recoveries released before rotation_used_at e
       client.release();
     }
     expect((await findRecoveryWindowById(pool, released))!.rotation_used_at).toBeNull();
+  });
+});
+
+describe('PUT keyring: the new service_secret leaves no unzeroed copy behind (review 2 L4)', () => {
+  it('the buffer handed to encryptSecret is the one zeroed after the response is built', async () => {
+    const h = await makeHolder(pool, { backups: [{ channels }] });
+    const seen: Buffer[] = [];
+    const secrets = getSecretsService();
+    const encrypt = secrets.encryptSecret.bind(secrets);
+    const spy = vi.spyOn(secrets, 'encryptSecret').mockImplementation(async (plaintext: Buffer) => {
+      seen.push(plaintext);
+      expect(plaintext.some((b) => b !== 0)).toBe(true); // a real secret while it is being encrypted
+      return encrypt(plaintext);
+    });
+    try {
+      const r = await rotate(h, { recovery_id: await releasedRecovery(pool, h), device: freshDevice().device });
+      if (!r.ok) throw new Error(r.statusMessage);
+      expect(seen).toHaveLength(1);
+      expect(seen[0]!.length).toBe(32);
+      expect(seen[0]!.every((b) => b === 0)).toBe(true);
+      // the response still carries the secret (encoded before the wipe), and the service stored it
+      const sent = Buffer.from((r as unknown as { service_secret: string }).service_secret, 'base64url');
+      expect(sent.length).toBe(32);
+      const row = (await findAccountByCardHash(pool, h.cardHash))!;
+      expect(Buffer.compare(await secrets.decryptSecret(row.service_secret_enc, row.service_secret_dek_enc), sent)).toBe(0);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

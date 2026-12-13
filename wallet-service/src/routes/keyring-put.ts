@@ -114,6 +114,8 @@ export interface KeyringUpdateBody {
 }
 
 const SERVICE_SECRET_BYTES = 32;
+/** A Buffer over the same memory (no copy), so zeroing `bytes` zeroes it too. */
+const bufferView = (bytes: Uint8Array): Buffer => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 /** Prefix of the 409 message for a stale `expected_keyring_id` (clients match on it). */
 export const STALE_KEYRING = 'stale_keyring';
 const staleKeyring = () => ({
@@ -261,7 +263,8 @@ export async function handleKeyringUpdate(params: {
       responseServiceSecretPlain = serviceSecretPlain;
       let ciphertext: string, dekEnc: string;
       try {
-        ({ ciphertext, dekEnc } = await secretsService.encryptSecret(Buffer.from(serviceSecretPlain)));
+        // A view, not a copy: the one buffer is zeroed in the finally below.
+        ({ ciphertext, dekEnc } = await secretsService.encryptSecret(bufferView(serviceSecretPlain)));
       } catch (err) {
         auditLog('error', 'secrets_backend_failure', { operation: 'encryptSecret', card_hash: cardHash, error: String(err) });
         throw err;
@@ -412,7 +415,7 @@ export async function handleKeyringUpdate(params: {
 
     return {
       ok: true,
-      service_secret: Buffer.from(responseServiceSecretPlain).toString('base64url'),
+      service_secret: bufferView(responseServiceSecretPlain).toString('base64url'),
       keyring_id: newKeyringId,
       ...(session ?? {}),
     };

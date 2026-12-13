@@ -129,53 +129,60 @@ export async function handleAccountsCreate(params: {
 
   const secretsService = getSecretsService();
   const serviceSecretPlain = crypto.getRandomValues(new Uint8Array(SERVICE_SECRET_BYTES));
-  let ciphertext: string, dekEnc: string;
+  // A Buffer view over the same memory (no copy): zeroing serviceSecretPlain on
+  // the way out zeroes every buffer that held the plaintext here.
+  const serviceSecretView = Buffer.from(serviceSecretPlain.buffer, serviceSecretPlain.byteOffset, serviceSecretPlain.byteLength);
   try {
-    ({ ciphertext, dekEnc } = await secretsService.encryptSecret(Buffer.from(serviceSecretPlain)));
-  } catch (err) {
-    auditLog('error', 'secrets_backend_failure', {
-      operation: 'encryptSecret',
-      card_hash: cardHash,
-      error: String(err),
-    });
-    throw err;
-  }
-
-  let account;
-  try {
-    account = await createAccount(pool, {
-      cardHash,
-      primaryPubkey,
-      keyringId,
-      serviceSecretEnc: ciphertext,
-      serviceSecretDekEnc: dekEnc,
-      webauthnCredentialId,
-      webauthnPublicKey,
-    });
-  } catch (err) {
-    if (err instanceof Error && 'code' in err && err.code === '23505') {
-      return { ok: false, statusCode: 409, statusMessage: 'Account or credential already registered.' };
+    let ciphertext: string, dekEnc: string;
+    try {
+      ({ ciphertext, dekEnc } = await secretsService.encryptSecret(serviceSecretView));
+    } catch (err) {
+      auditLog('error', 'secrets_backend_failure', {
+        operation: 'encryptSecret',
+        card_hash: cardHash,
+        error: String(err),
+      });
+      throw err;
     }
-    throw err;
+
+    let account;
+    try {
+      account = await createAccount(pool, {
+        cardHash,
+        primaryPubkey,
+        keyringId,
+        serviceSecretEnc: ciphertext,
+        serviceSecretDekEnc: dekEnc,
+        webauthnCredentialId,
+        webauthnPublicKey,
+      });
+    } catch (err) {
+      if (err instanceof Error && 'code' in err && err.code === '23505') {
+        return { ok: false, statusCode: 409, statusMessage: 'Account or credential already registered.' };
+      }
+      throw err;
+    }
+
+    await insertKeyringBlob(pool, keyringId, cardHash, encryptedKeyringBlob);
+    await Promise.all([
+      announceOwnCardRegistration(cardHash),
+      replicateKeyringBlob(keyringId, cardHash, encryptedKeyringBlob),
+    ]);
+
+    const { token, payload } = issueSessionToken(cardHash, config.SESSION_TOKEN_SECRET, account.device_id, { setup: true });
+
+    auditLog('info', 'account_created', { card_hash: cardHash });
+    auditLog('info', 'service_secret_created', { card_hash: cardHash });
+
+    return {
+      ok: true,
+      service_secret: serviceSecretView.toString('base64url'),
+      account_id: account.id,
+      keyring_id: keyringId,
+      session_token: token,
+      expires_at: new Date(payload.expires_at).toISOString(),
+    };
+  } finally {
+    serviceSecretPlain.fill(0);
   }
-
-  await insertKeyringBlob(pool, keyringId, cardHash, encryptedKeyringBlob);
-  await Promise.all([
-    announceOwnCardRegistration(cardHash),
-    replicateKeyringBlob(keyringId, cardHash, encryptedKeyringBlob),
-  ]);
-
-  const { token, payload } = issueSessionToken(cardHash, config.SESSION_TOKEN_SECRET, account.device_id, { setup: true });
-
-  auditLog('info', 'account_created', { card_hash: cardHash });
-  auditLog('info', 'service_secret_created', { card_hash: cardHash });
-
-  return {
-    ok: true,
-    service_secret: Buffer.from(serviceSecretPlain).toString('base64url'),
-    account_id: account.id,
-    keyring_id: keyringId,
-    session_token: token,
-    expires_at: new Date(payload.expires_at).toISOString(),
-  };
 }

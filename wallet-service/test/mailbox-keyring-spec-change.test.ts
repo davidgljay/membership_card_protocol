@@ -27,6 +27,7 @@ import { handleServiceSecretGet } from '../src/routes/devices.js';
 import { handleLogin, handleLoginChallenge } from '../src/routes/passkey-login.js';
 import { handleRecoveryRelease } from '../src/routes/recovery-actions.js';
 import { verifyMailboxReadProof } from '../src/auth/mailbox-read-proof.js';
+import { dispatch } from '../src/ohttp-router.js';
 import { findAccountByCardHash } from '../server/db/accounts.js';
 import { findDeviceById } from '../server/db/devices.js';
 import { findKeyringBlob } from '../server/db/keyrings.js';
@@ -141,6 +142,28 @@ describe('A. mailbox read proof', () => {
     expect(await get(t.transferId, readProof(t.transferId))).toMatchObject({ ok: false, statusCode: 410 });
     const done = (await findTransferSession(pool, t.transferId))!;
     expect([done.status, done.mailbox_blob, done.mailbox_read_key]).toEqual(['completed', null, null]);
+  });
+
+  it('a stale proof (reader clock off by more than 5 minutes) is answered 401 with the service clock as server_time; other failures carry none (review 2 L4)', async () => {
+    const h = await makeHolder(pool, { backups: [{ channels }] });
+    const t = await readyMailbox(h);
+    const before = Date.now();
+    const stale = await get(t.transferId, readProof(t.transferId, TEST_READ_KEY, Date.now() - 6 * MIN));
+    expect(stale).toMatchObject({ ok: false, statusCode: 401, extra: { server_time: expect.any(Number) } });
+    const serverTime = (stale as { extra: { server_time: number } }).extra.server_time;
+    expect(serverTime).toBeGreaterThanOrEqual(before);
+    expect(serverTime).toBeLessThanOrEqual(Date.now());
+    const wrong = await get(t.transferId, readProof(t.transferId, Buffer.alloc(32, 1).toString('base64url')));
+    expect(wrong).toMatchObject({ ok: false, statusCode: 401 });
+    expect(wrong).not.toHaveProperty('extra');
+    // and over the OHTTP router the body carries it beside `error`
+    const res = await dispatch(
+      { path: `/transfer/${t.transferId}/payload`, method: 'GET', headers: { authorization: readProof(t.transferId, TEST_READ_KEY, Date.now() + 6 * MIN)! } },
+      { pool, ip: ip() }
+    );
+    expect(res.status).toBe(401);
+    const body = JSON.parse(Buffer.from(res.body!, 'base64url').toString('utf-8')) as Record<string, unknown>;
+    expect(body).toMatchObject({ error: expect.stringMatching(/too old or from the future/), server_time: expect.any(Number) });
   });
 
   it('failed proofs are rate limited per transfer (429), but a valid proof is still served: the limit cannot be used to deny the holder', async () => {
