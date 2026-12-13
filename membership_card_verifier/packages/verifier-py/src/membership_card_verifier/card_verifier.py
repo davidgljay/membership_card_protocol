@@ -10,6 +10,12 @@ from .constants import PROTOCOL_VERSION_0_1
 from .crypto import hkdf_sha3_256, keccak256
 from .errors import CardProtocolError
 from .head import decrypt_card_head
+from .holder_details import (
+    check_holder_details,
+    holder_details_for_rejected_envelope,
+    holder_details_for_signature,
+    without_holder_details,
+)
 from .policy_match import evaluate_policy_match
 from .stages.stage1 import verify_stage1
 from .stages.stage2 import verify_stage2
@@ -149,6 +155,7 @@ class CardVerifier:
                 errors=[VerificationError(stage=1, code=e.code, message=str(e))],
                 annotations=[],
                 chain=[] if self.config.return_chain else None,
+                holder_details=holder_details_for_rejected_envelope(envelope),
             )
             return EnvelopeVerificationResult(
                 envelope_id="",
@@ -158,7 +165,9 @@ class CardVerifier:
                 policy_match=self._aggregate_envelope_policy_match([early_signature]),
             )
 
-        canonical_envelope = canonicalize(envelope)
+        # The holder details attachment is detachable: the envelope's identity covers only
+        # what it would be without it.
+        canonical_envelope = canonicalize(without_holder_details(envelope))
         envelope_id = hashlib.sha256(canonical_envelope).hexdigest()
 
         # Sequential, not asyncio.gather: this package is embedded inside
@@ -191,6 +200,12 @@ class CardVerifier:
         )
         for sig in signatures:
             sig.addressed_to_verifier = addressed
+
+        # card_protocol_spec.md §7 step 9: only after the signature(s); a bad attachment is
+        # reported and discarded, never an error on the message.
+        attachment = check_holder_details(envelope)
+        for sig, entry in zip(signatures, envelope["signatures"]):
+            sig.holder_details = holder_details_for_signature(attachment, entry.get("public_key", ""), sig.signature_valid)
 
         return EnvelopeVerificationResult(
             envelope_id=envelope_id,

@@ -5,6 +5,7 @@
  * server instances.
  */
 import type { AuthenticationRequest } from '@membership-card-protocol/verifier';
+import type { HolderDetailsResult } from '../messaging/holderDetails.js';
 
 export type PendingLoginStatus = 'issued' | 'responded' | 'complete' | 'failed';
 
@@ -19,6 +20,8 @@ export interface PendingLogin {
   code?: string;
   codeExpiresAt?: string;
   codeAttempts?: number;
+  /** Verified-or-discarded holder details that came with the login response (holder_details.md §8). Self-asserted. */
+  holderDetails?: HolderDetailsResult;
 }
 
 export interface LoginStore {

@@ -67,6 +67,8 @@ export interface AuthResponseContent {
 export interface AuthenticationResponse {
   state: string;
   signed_statement: SignedMessageEnvelope;
+  /** Optional HolderDetailsAttachment (protocol-objects.md §36), bound to `signed_statement.payload`. */
+  holder_details?: unknown;
 }
 
 /** protocol-objects.md §17 — stored in a login service card's `domain_binding`. */

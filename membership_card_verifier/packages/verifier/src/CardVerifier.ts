@@ -9,6 +9,7 @@ import {
 } from "./login/verify.js";
 import { decryptCardHead } from "./head.js";
 import { canonicalize } from "./canonicalize.js";
+import { checkHolderDetails, holderDetailsForSignature, holderDetailsForRejectedEnvelope, withoutHolderDetails } from "./holderDetails.js";
 import { PROTOCOL_VERSION_0_1 } from "./constants.js";
 import { keccak256, hkdfSha3256, aes256gcmDecrypt, base64UrlToBytes, bytesToBase64Url } from "./crypto.js";
 import { CardProtocolError } from "./errors.js";
@@ -124,6 +125,7 @@ export class CardVerifier {
           addressed_to_verifier: false,
           errors: [{ stage: 1, code: e.code, message: e.message }],
           annotations: [],
+          holder_details: holderDetailsForRejectedEnvelope(envelope),
           ...(this.config.returnChain ? { chain: [] } : {}),
         };
         return {
@@ -137,7 +139,9 @@ export class CardVerifier {
       throw e;
     }
 
-    const canonicalEnvelope = canonicalize(envelope);
+    // The holder details attachment is detachable: the envelope's identity and
+    // signatures cover only what it would be without it.
+    const canonicalEnvelope = canonicalize(withoutHolderDetails(envelope));
     const envelopeIdDigest = await crypto.subtle.digest("SHA-256", Uint8Array.from(canonicalEnvelope));
     const envelope_id = Buffer.from(envelopeIdDigest).toString("hex");
 
@@ -151,7 +155,14 @@ export class CardVerifier {
     const recipients = envelope.payload["recipients"];
     const norm = (a: string) => a.toLowerCase().replace(/^0x/, "");
     const addressed = !!me && Array.isArray(recipients) && recipients.some((r) => typeof r === "string" && norm(r) === norm(me));
-    const signatures = signed.map((s) => ({ ...s, addressed_to_verifier: addressed }));
+    // Card_protocol_spec.md §7 step 9: only after the signature(s); a bad attachment
+    // is reported and discarded, never an error on the message.
+    const attachment = checkHolderDetails(envelope);
+    const signatures = signed.map((s, i) => ({
+      ...s,
+      addressed_to_verifier: addressed,
+      holder_details: holderDetailsForSignature(attachment, envelope.signatures[i]!, s.signature_valid),
+    }));
 
     return {
       envelope_id,

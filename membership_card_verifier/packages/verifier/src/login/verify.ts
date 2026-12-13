@@ -16,6 +16,7 @@ import type {
   VerifyCardOptions,
 } from "../types.js";
 import { requestHash, httpsOrigin } from "./encoding.js";
+import type { HolderDetailsResult } from "../holderDetails.js";
 import { readCardFields, readSubCardDocument, matchMcardQuery, normAddress } from "./chain.js";
 import { checkDomainBinding } from "./domainBinding.js";
 import type { AuthenticationRequest, AuthenticationResponse, AuthResponseContent } from "./types.js";
@@ -159,6 +160,8 @@ export type LoginVerificationResult =
       login_service_card: string;
       matched_policy: string;
       verification: SignatureVerificationResult;
+      /** card_login.md step 24a: the response's details attachment, checked against `signed_statement`. Self-asserted; a bad one is discarded and never fails the login. */
+      holder_details: HolderDetailsResult;
     }
   | { valid: false; code: string; reason: string; verification?: SignatureVerificationResult };
 
@@ -171,7 +174,10 @@ export async function verifyLoginResponse(deps: LoginDeps, input: VerifyLoginRes
   const maxAgeMs = (input.maxResponseAgeSeconds ?? 300) * 1000;
 
   const wrapperState = "signed_statement" in input.response ? input.response.state : undefined;
-  const envelope = "signed_statement" in input.response ? input.response.signed_statement : input.response;
+  const received = "signed_statement" in input.response ? input.response.signed_statement : input.response;
+  // form_post: the attachment is a sibling of signed_statement on the wrapper; mcard_message: of the envelope.
+  const attached = "signed_statement" in input.response ? input.response.holder_details : (input.response as SignedMessageEnvelope).holder_details;
+  const envelope: SignedMessageEnvelope = attached === undefined ? received : { ...received, holder_details: attached };
   const payload = envelope.payload as Record<string, unknown>;
   const content = (payload["content"] ?? {}) as Partial<AuthResponseContent>;
 
@@ -235,5 +241,12 @@ export async function verifyLoginResponse(deps: LoginDeps, input: VerifyLoginRes
   const match = await matchMcardQuery(presentedFields, query, deps, presented);
   if (!match.matched) return { ...fail("LOGIN_CARD_NOT_ACCEPTED", match.reason), verification: sig };
 
-  return { valid: true, presented_card: presented, login_service_card: loginServiceCard, matched_policy: match.policy, verification: sig };
+  return {
+    valid: true,
+    presented_card: presented,
+    login_service_card: loginServiceCard,
+    matched_policy: match.policy,
+    verification: sig,
+    holder_details: sig.holder_details ?? { present: false, verified: false, self_asserted: true, fields: {} },
+  };
 }

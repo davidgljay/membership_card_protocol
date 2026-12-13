@@ -331,6 +331,10 @@ class SignatureVerificationResult:
     chain: Optional[list[ChainLink]] = None
     # card_verifier.md §8 — branch of the signing sub-card's app_card (Stage 2 step 16f).
     app_card_branch: Optional[Literal["login_service", "other"]] = None
+    # card_protocol_spec.md §7 step 9: the signer's holder details attachment, checked after the
+    # signature (a `HolderDetailsResult`). Self-asserted; a bad attachment is `verified=False` and
+    # never fails the message. Set by `verify_envelope`.
+    holder_details: Any = None
 
 
 @dataclass

@@ -36,7 +36,8 @@ export type MessageType =
   | 'auth_request'
   | 'auth_response'
   | 'auth_confirmation'
-  | 'error';
+  | 'error'
+  | 'holder_details';
 
 export interface TextContent {
   body: string;
@@ -140,6 +141,16 @@ export interface MessageContentByType {
   auth_response: AuthResponseContent;
   auth_confirmation: AuthConfirmationContent;
   error: ErrorContent;
+  holder_details: HolderDetailsContent;
+}
+
+/**
+ * `messaging_protocol.md §25`: carries only a `holder_details` attachment
+ * (`messaging/holderDetails.ts`); a message of this type with none has no
+ * effect.
+ */
+export interface HolderDetailsContent {
+  reason: 'requested_at_setup' | 'updated' | 'shared';
 }
 
 export interface MessagePayload<T extends MessageType = MessageType> {

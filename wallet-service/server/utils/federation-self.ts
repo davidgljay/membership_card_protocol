@@ -14,7 +14,17 @@ import {
   buildSignedKeyringMessage,
   buildSignedKeyringDeleteMessage,
 } from '../../src/federation/keyring-sync.js';
-import { broadcastAnnouncement, broadcastKeyring, broadcastKeyringDelete } from './federation-broadcast.js';
+import {
+  buildSignedDetailsMessage,
+  buildSignedDetailsDeleteMessage,
+} from '../../src/federation/details-sync.js';
+import {
+  broadcastAnnouncement,
+  broadcastKeyring,
+  broadcastKeyringDelete,
+  broadcastDetails,
+  broadcastDetailsDelete,
+} from './federation-broadcast.js';
 
 function privateKeyBytes(config: ReturnType<typeof loadConfig>): Uint8Array {
   return new Uint8Array(Buffer.from(config.WALLET_SERVICE_PRIVATE_KEY, 'base64url'));
@@ -80,4 +90,28 @@ export async function replicateKeyringDelete(keyringId: string): Promise<void> {
     privateKeyBytes(config)
   );
   await broadcastKeyringDelete(message);
+}
+
+export async function replicateDetailsBlob(
+  detailsBlobId: string,
+  cardHash: string,
+  encryptedBlob: string
+): Promise<void> {
+  const config = loadConfig();
+  const message = buildSignedDetailsMessage(
+    { details_blob_id: detailsBlobId, card_hash: cardHash, encrypted_blob: encryptedBlob },
+    config.WALLET_SERVICE_ID,
+    privateKeyBytes(config)
+  );
+  await broadcastDetails(message);
+}
+
+export async function replicateDetailsDelete(detailsBlobId: string): Promise<void> {
+  const config = loadConfig();
+  const message = buildSignedDetailsDeleteMessage(
+    { details_blob_id: detailsBlobId },
+    config.WALLET_SERVICE_ID,
+    privateKeyBytes(config)
+  );
+  await broadcastDetailsDelete(message);
 }

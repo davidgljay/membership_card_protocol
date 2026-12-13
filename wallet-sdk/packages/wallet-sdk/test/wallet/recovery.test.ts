@@ -8,6 +8,14 @@ import {
   recoverWallet,
 } from '../../src/wallet/recovery.js';
 import { decryptKeyring } from '../../src/wallet/keyring.js';
+import {
+  uploadDetailsBackup,
+  decryptDetailsProfiles,
+  flushPendingDetailsBackup,
+  hasPendingDetailsBackup,
+  DetailsProfileStore,
+  type DetailsProfileSet,
+} from '../../src/details/index.js';
 import { deriveDecryptionKey, passkeyOutputFromPrf } from '../../src/wallet/kdf.js';
 import type { NotificationChannels } from '../../src/wallet/backupRegistration.js';
 import {
@@ -213,6 +221,8 @@ function makeStubWalletService() {
     >(),
     recoveryWindows: new Map<string, { backupId: string; status: 'pending' | 'cancelled' | 'released'; releasable: boolean }>(),
     keyringUpdateCalls: 0,
+    detailsByCard: new Map<string, { id: string; blob: string }>(),
+    detailsPutAuth: [] as Array<string | undefined>,
     backupIdCounter: 0,
     recoveryIdCounter: 0,
     challengeCounter: 0,
@@ -356,6 +366,21 @@ function makeStubWalletService() {
         window.status = 'released';
         const backup = state.backups.get(window.backupId)!;
         return jsonResponse(200, { wrapped_blob: backup.wrappedBlob, keyring_id: backup.keyringId });
+      }
+
+      // wallet.md §7.11 holder details backup (ciphertext only)
+      const detailsPutMatch = path.match(/^\/accounts\/([^/]+)\/details$/);
+      if (method === 'PUT' && detailsPutMatch) {
+        state.detailsPutAuth.push(requestOptions.headers?.['authorization']);
+        const blob = readJsonBody(requestOptions).encrypted_details_blob as string;
+        const id = keccak256(base64UrlToBytes(blob));
+        state.detailsByCard.set(detailsPutMatch[1]!, { id, blob });
+        return jsonResponse(200, { details_blob_id: id });
+      }
+      const detailsGetMatch = path.match(/^\/details\/([^/]+)$/);
+      if (method === 'GET' && detailsGetMatch) {
+        const d = state.detailsByCard.get(detailsGetMatch[1]!);
+        return d ? jsonResponse(200, { details_blob_id: d.id, encrypted_blob: d.blob }) : jsonResponse(404, { error: 'none' });
       }
 
       const keyringGetMatch = path.match(/^\/keyrings\/([^/]+)$/);
@@ -718,6 +743,129 @@ describe('recovery', () => {
       });
 
       expect(recovered.subCardDeregistrations).toBeUndefined();
+    });
+  });
+
+  describe('holder details survive recovery (holder_details.md §2; wallet_backup_and_recovery.md Process 2a 9a, Process 3)', () => {
+    const PROFILES = (card: string): DetailsProfileSet => ({
+      version: 1,
+      profiles: {
+        [card]: {
+          card,
+          updated_at: '2026-12-13T00:00:00Z',
+          fields: {
+            display_name: { value: 'Ana', share_default: 'on' },
+            unit: { value: '4B', share_default: 'on', audience: { chain_includes: 'building-policy' } },
+            photo: {
+              value: {
+                image: bytesToBase64Url(new Uint8Array([1, 2, 3])),
+                blob_id: 'photo-1',
+                reference: { url: 'https://ws.example/photos/photo-1', key: bytesToBase64Url(new Uint8Array(32).fill(7)), sha256: bytesToBase64Url(new Uint8Array(32).fill(9)), type: 'image/jpeg' },
+              },
+              share_default: 'ask',
+            },
+          },
+        },
+      },
+    });
+
+    /** Set up a wallet, save details under its real decryption_key, lose the device, and release the backup. */
+    async function lostDeviceWithDetails(opts: { saveDetails?: boolean } = {}) {
+      const setup = await performSetup();
+      const { result, transport, state, forceExpire, cardVerifier } = setup;
+      const account = state.accounts.get(result.cardHash)!;
+      const oldDecryptionKey = deriveDecryptionKey(passkeyOutputFromPrf(new TextEncoder().encode('device-bound-attestation')), account.serviceSecret);
+      if (opts.saveDetails !== false) {
+        await uploadDetailsBackup({ transport, sessionToken: 'session-token-1', cardHash: result.cardHash, profiles: PROFILES(result.cardHash), decryptionKey: oldDecryptionKey });
+      }
+      const initiation = await initiateRecovery(transport, result.cardHash, result.syncedPasskeyBackupId);
+      forceExpire(initiation.recoveryId);
+      const released = await releaseRecoveryKey(transport, initiation.recoveryId);
+      if (released.status !== 'released') throw new Error('unreachable');
+      const newAttestation = new TextEncoder().encode('new-device-attestation');
+      const storageProvider = makeFakeStorageProvider();
+      const recover = (extra: { sessionToken?: string } = {}) =>
+        recoverWallet({
+          transport,
+          storageProvider,
+          secureKeyProvider: makeFakeSecureKeyProvider(),
+          passkeyProvider: makeFakePasskeyProvider(newAttestation, new TextEncoder().encode('new-device-credential'), new TextEncoder().encode('fixed-synced-prf-output')),
+          walletAppCard: makeFakeWalletAppCard(),
+          registerSubCard: makeFakeRegisterSubCard().fn,
+          cardVerifier,
+          capabilities: CAPABILITIES,
+          cardHash: result.cardHash,
+          method: 'synced_passkey',
+          wrappedBlob: released.wrappedBlob,
+          keyringId: released.keyringId,
+          ...extra,
+        });
+      const newKeyOf = () => deriveDecryptionKey(passkeyOutputFromPrf(newAttestation), state.accounts.get(result.cardHash)!.serviceSecret);
+      return { ...setup, cardHash: result.cardHash, oldDecryptionKey, storageProvider, recover, newKeyOf };
+    }
+
+    it('restores the profiles onto the new device, re-encrypts them under the NEW decryption_key, and uploads them once a session exists', async () => {
+      const t = await lostDeviceWithDetails();
+      const recovered = await t.recover();
+
+      expect(recovered.detailsRestore).toBe('restored');
+      expect(recovered.detailsBackup).toBe('pending'); // recovery has no session of its own
+      expect(await hasPendingDetailsBackup(t.storageProvider)).toBe(true);
+
+      // The profiles, photo key and image included, are on the device again.
+      const local = await new DetailsProfileStore(t.storageProvider).load();
+      expect(local).toEqual(PROFILES(t.cardHash));
+
+      // Until the pending blob is sent, the service still holds the one under the old key.
+      expect(() => decryptDetailsProfiles(base64UrlToBytes(t.state.detailsByCard.get(t.cardHash)!.blob), t.newKeyOf())).toThrow();
+      expect(t.state.detailsPutAuth).toEqual(['Bearer session-token-1']); // only the pre-loss upload so far
+
+      expect(await flushPendingDetailsBackup({ transport: t.transport, storage: t.storageProvider, sessionToken: 'session-token-2', cardHash: t.cardHash })).toBe(true);
+      expect(t.state.detailsPutAuth).toEqual(['Bearer session-token-1', 'Bearer session-token-2']);
+      expect(decryptDetailsProfiles(base64UrlToBytes(t.state.detailsByCard.get(t.cardHash)!.blob), t.newKeyOf())).toEqual(PROFILES(t.cardHash));
+      // ...and the old key no longer opens it.
+      expect(() => decryptDetailsProfiles(base64UrlToBytes(t.state.detailsByCard.get(t.cardHash)!.blob), t.oldDecryptionKey)).toThrow();
+      expect(await hasPendingDetailsBackup(t.storageProvider)).toBe(false);
+    });
+
+    it('with a session token from the caller, the re-encrypted backup is uploaded during recovery', async () => {
+      const t = await lostDeviceWithDetails();
+      const recovered = await t.recover({ sessionToken: 'fresh-session' });
+      expect(recovered.detailsBackup).toBe('uploaded');
+      expect(await hasPendingDetailsBackup(t.storageProvider)).toBe(false);
+      expect(t.state.detailsPutAuth.at(-1)).toBe('Bearer fresh-session');
+      expect(decryptDetailsProfiles(base64UrlToBytes(t.state.detailsByCard.get(t.cardHash)!.blob), t.newKeyOf())).toEqual(PROFILES(t.cardHash));
+    });
+
+    it('nothing saved: recovery completes and reports none', async () => {
+      const t = await lostDeviceWithDetails({ saveDetails: false });
+      const recovered = await t.recover();
+      expect(recovered).toMatchObject({ detailsRestore: 'none', detailsBackup: 'none' });
+      expect(await new DetailsProfileStore(t.storageProvider).load()).toEqual({ version: 1, profiles: {} });
+    });
+
+    it('an unreadable or corrupt details blob never blocks recovery', async () => {
+      const t = await lostDeviceWithDetails();
+      const stored = t.state.detailsByCard.get(t.cardHash)!;
+      const corrupt = base64UrlToBytes(stored.blob).slice();
+      corrupt[20]! ^= 0xff;
+      t.state.detailsByCard.set(t.cardHash, { id: keccak256(corrupt), blob: bytesToBase64Url(corrupt) });
+      const recovered = await t.recover();
+      expect(recovered.detailsRestore).toBe('undecryptable');
+      expect(recovered.detailsBackup).toBe('none');
+      expect(recovered.cardHash).toBe(t.cardHash);
+      expect(await new DetailsProfileStore(t.storageProvider).load()).toEqual({ version: 1, profiles: {} });
+    });
+
+    it('a failed upload during recovery falls back to pending rather than failing recovery', async () => {
+      const t = await lostDeviceWithDetails();
+      const realRequest = t.transport.request as (d: unknown, o: RequestOptions) => Promise<ObliviousResponse>;
+      (t.transport.request as unknown) = vi.fn(async (d: unknown, o: RequestOptions) =>
+        o.method === 'PUT' && o.path.endsWith('/details') ? jsonResponse(401, { error: 'expired' }) : realRequest(d, o)
+      );
+      const recovered = await t.recover({ sessionToken: 'stale' });
+      expect(recovered.detailsBackup).toBe('pending');
+      expect(await hasPendingDetailsBackup(t.storageProvider)).toBe(true);
     });
   });
 });

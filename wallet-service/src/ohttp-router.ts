@@ -40,6 +40,13 @@ import {
   handleSubcardDeregistration,
   type RawSubcardDeregistrationBody,
 } from './routes/subcard-deregistration.js';
+import {
+  handleDetailsPut,
+  handleDetailsGet,
+  handlePhotoPost,
+  handlePhotoGet,
+  handlePhotoDelete,
+} from './routes/holder-details.js';
 import type { OhttpEnvelope, OhttpResponseEnvelope } from './ohttp-gateway.js';
 
 export interface DispatchContext {
@@ -100,6 +107,31 @@ function matchBackupsPath(path: string): { cardHash: string } | null {
   return { cardHash: match[1]! };
 }
 
+/** Matches `/accounts/{card_hash}/details`. */
+function matchAccountDetailsPath(path: string): { cardHash: string } | null {
+  const match = /^\/accounts\/([^/]+)\/details$/.exec(path);
+  return match ? { cardHash: match[1]! } : null;
+}
+
+/** Matches `/details/{card_hash}`. */
+function matchDetailsGetPath(path: string): { cardHash: string } | null {
+  const match = /^\/details\/([^/]+)$/.exec(path);
+  return match ? { cardHash: match[1]! } : null;
+}
+
+/** Matches `/accounts/{card_hash}/photos` and `/accounts/{card_hash}/photos/{blob_id}`. */
+function matchAccountPhotosPath(path: string): { cardHash: string; blobId?: string } | null {
+  const match = /^\/accounts\/([^/]+)\/photos(?:\/([^/]+))?$/.exec(path);
+  if (!match) return null;
+  return match[2] ? { cardHash: match[1]!, blobId: match[2] } : { cardHash: match[1]! };
+}
+
+/** Matches `/photos/{blob_id}`. */
+function matchPhotoGetPath(path: string): { blobId: string } | null {
+  const match = /^\/photos\/([^/]+)$/.exec(path);
+  return match ? { blobId: match[1]! } : null;
+}
+
 export async function dispatch(
   envelope: OhttpEnvelope,
   ctx: DispatchContext
@@ -154,6 +186,59 @@ export async function dispatch(
     });
     if (!outcome.ok) return fail(outcome.statusCode, outcome.statusMessage);
     return ok(200, { backup_id: outcome.backup_id });
+  }
+
+  const accountDetailsMatch = envelope.method === 'PUT' ? matchAccountDetailsPath(envelope.path) : null;
+  if (accountDetailsMatch) {
+    const outcome = await handleDetailsPut({
+      pool,
+      cardHash: accountDetailsMatch.cardHash,
+      authorizationHeader: envelope.headers?.authorization,
+      body: decodeBody<{ encrypted_details_blob?: string }>(envelope.body),
+    });
+    if (!outcome.ok) return fail(outcome.statusCode, outcome.statusMessage);
+    return ok(200, { details_blob_id: outcome.details_blob_id });
+  }
+
+  const detailsGetMatch = envelope.method === 'GET' ? matchDetailsGetPath(envelope.path) : null;
+  if (detailsGetMatch) {
+    const outcome = await handleDetailsGet({ pool, cardHash: detailsGetMatch.cardHash });
+    if (!outcome.ok) return fail(outcome.statusCode, outcome.statusMessage);
+    return ok(200, { details_blob_id: outcome.details_blob_id, encrypted_blob: outcome.encrypted_blob });
+  }
+
+  const accountPhotosMatch = matchAccountPhotosPath(envelope.path);
+  if (accountPhotosMatch && !accountPhotosMatch.blobId && envelope.method === 'POST') {
+    const outcome = await handlePhotoPost({
+      pool,
+      cardHash: accountPhotosMatch.cardHash,
+      authorizationHeader: envelope.headers?.authorization,
+      body: decodeBody<{ encrypted_blob?: string }>(envelope.body),
+    });
+    if (!outcome.ok) return fail(outcome.statusCode, outcome.statusMessage);
+    return ok(200, { blob_id: outcome.blob_id, url: outcome.url });
+  }
+  if (accountPhotosMatch && accountPhotosMatch.blobId && envelope.method === 'DELETE') {
+    const outcome = await handlePhotoDelete({
+      pool,
+      cardHash: accountPhotosMatch.cardHash,
+      blobId: accountPhotosMatch.blobId,
+      authorizationHeader: envelope.headers?.authorization,
+    });
+    if (!outcome.ok) return fail(outcome.statusCode, outcome.statusMessage);
+    return ok(204, null);
+  }
+
+  const photoGetMatch = envelope.method === 'GET' ? matchPhotoGetPath(envelope.path) : null;
+  if (photoGetMatch) {
+    const outcome = await handlePhotoGet({ pool, blobId: photoGetMatch.blobId });
+    if (!outcome.ok) return fail(outcome.statusCode, outcome.statusMessage);
+    // Raw ciphertext, base64url as every OHTTP body is; no requester is recorded.
+    return {
+      status: 200,
+      headers: { 'content-type': 'application/octet-stream', 'cache-control': 'private' },
+      body: outcome.ciphertext.toString('base64url'),
+    };
   }
 
   if (envelope.method === 'POST' && envelope.path === '/messages') {

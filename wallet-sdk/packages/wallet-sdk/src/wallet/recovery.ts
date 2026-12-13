@@ -11,6 +11,14 @@ import { unwrapDecryptionKey } from './backupRegistration.js';
 import { requestJson } from './httpJson.js';
 import { registerDeviceSubCard } from './deviceSubCard.js';
 import {
+  restoreDetailsBackup,
+  encryptDetailsProfiles,
+  uploadEncryptedDetailsBlob,
+  savePendingDetailsBackup,
+  type RestoreDetailsOutcome,
+} from '../details/backup.js';
+import { DetailsProfileStore } from '../details/profile.js';
+import {
   deregisterSubCardsAfterRecovery,
   type PreviouslyActiveSubCard,
   type SubCardDeregistrationOutcome,
@@ -245,6 +253,14 @@ export interface RecoverWalletOptions {
    * entirely.
    */
   previouslyActiveSubCards?: PreviouslyActiveSubCard[];
+  /**
+   * A bearer session token for `cardHash`, if the host has one. Recovery
+   * itself has none (the keyring update is authorized by the primary card key),
+   * so without it the restored holder details are re-encrypted under the new
+   * `decryption_key` and held locally until `flushPendingDetailsBackup` is
+   * called with a session.
+   */
+  sessionToken?: string;
 }
 
 export interface RecoverWalletResult {
@@ -260,6 +276,19 @@ export interface RecoverWalletResult {
   subCardRegistered: boolean;
   /** Per-sub-card outcomes from batch deregistration; present only if `previouslyActiveSubCards` was supplied. */
   subCardDeregistrations?: SubCardDeregistrationOutcome[];
+  /**
+   * Process 2a step 9a: whether the holder's details profiles were restored
+   * ('restored'), there were none saved ('none'), the blob could not be fetched
+   * ('unavailable') or not decrypted ('undecryptable'). Never blocks recovery.
+   */
+  detailsRestore: RestoreDetailsOutcome['status'];
+  /**
+   * Process 3: after re-encrypting the restored profiles under the new
+   * `decryption_key`, 'uploaded' if they are already backed up again,
+   * 'pending' if they wait locally for `flushPendingDetailsBackup` (no session
+   * yet, or the upload failed), 'none' if there was nothing to back up.
+   */
+  detailsBackup: 'uploaded' | 'pending' | 'none';
 }
 
 /**
@@ -333,6 +362,14 @@ export async function recoverWallet(options: RecoverWalletOptions): Promise<Reco
   if (!primaryEntry) {
     throw new Error(`recoverWallet: decrypted keyring has no entry for card_hash ${cardHash}.`);
   }
+  // --- Step 9a (both): restore the holder's details profiles with the same
+  // decryption_key (`holder_details.md §2`). Never blocks recovery: any failure
+  // is a status, and the holder simply has no saved details on this device. ---
+  const detailsRestore = await restoreDetailsBackup({ transport, cardHash, decryptionKey });
+  if (detailsRestore.status === 'restored') {
+    await new DetailsProfileStore(storageProvider).save(detailsRestore.profiles);
+  }
+
   let primarySecretKey: Uint8Array | undefined = primaryEntry.privateKey;
   const primaryPublicKey = mlDsa44GetPublicKey(primarySecretKey);
   if (keccak256(primaryPublicKey) !== cardHash) {
@@ -432,6 +469,25 @@ export async function recoverWallet(options: RecoverWalletOptions): Promise<Reco
 
     await storageProvider.set(storageKey, finalBlob);
 
+    // --- Process 3 postcondition: the restored profiles are re-encrypted
+    // under the NEW decryption_key and re-uploaded (the old blob was under the
+    // key this recovery just replaced). No session exists yet, so without one
+    // from the caller the ciphertext waits locally (needs no key to send). ---
+    let detailsBackup: RecoverWalletResult['detailsBackup'] = 'none';
+    if (detailsRestore.status === 'restored') {
+      const reencrypted = encryptDetailsProfiles(detailsRestore.profiles, newDecryptionKey);
+      detailsBackup = 'pending';
+      if (options.sessionToken) {
+        try {
+          await uploadEncryptedDetailsBlob({ transport, sessionToken: options.sessionToken, cardHash, blob: reencrypted });
+          detailsBackup = 'uploaded';
+        } catch {
+          // fall through: keep it pending
+        }
+      }
+      if (detailsBackup === 'pending') await savePendingDetailsBackup(storageProvider, reencrypted);
+    }
+
     // --- Process 3, Step 11: new device sub-card. ---
     const deviceSubCard = await registerDeviceSubCard({
       secureKeyProvider,
@@ -455,6 +511,8 @@ export async function recoverWallet(options: RecoverWalletOptions): Promise<Reco
       subCardDocument: deviceSubCard.document,
       subCardRegistered: deviceSubCard.registered,
       ...(subCardDeregistrations ? { subCardDeregistrations } : {}),
+      detailsRestore: detailsRestore.status,
+      detailsBackup,
     };
   } finally {
     if (primarySecretKey) {

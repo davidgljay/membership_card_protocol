@@ -18,6 +18,7 @@ export {
   type CardUpdateNotificationContent,
   type AuthRequestContent,
   type AuthResponseContent,
+  type HolderDetailsContent,
   type EnvelopeSignatureEntry,
   /**
    * Re-exported as `MessageEnvelope` at this package's top level: the
@@ -88,3 +89,23 @@ export {
   type DeregisterCardUuidsResult,
   type UuidDeregistrationPayload,
 } from './uuidDeregistration.js';
+export {
+  signHolderDetails,
+  verifyHolderDetails,
+  attachHolderDetails,
+  stripHolderDetails,
+  detailsAllowedFor,
+  detailsMessageId,
+  holderDetailsFieldsProblem,
+  decryptHolderPhoto,
+  processHolderDetails,
+  sanitizeForwardPackage,
+  type HolderDetailsAttachment,
+  type HolderDetailsFields,
+  type HolderDetailsPhoto,
+  type HolderDetailsCheck,
+  type HolderDetailsResult,
+  type ForwardPackageLike,
+  type EnvelopeWithDetails,
+  type SignHolderDetailsOptions,
+} from './holderDetails.js';
