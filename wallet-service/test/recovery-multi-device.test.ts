@@ -61,10 +61,11 @@ const approve = (h: Holder, recoveryId: string, windowId: string, over = {}) =>
 
 const windowConsumedBy = async (id: string) => (await pool.query('SELECT consumed_by FROM transfer_windows WHERE id = $1', [id])).rows[0].consumed_by as string | null;
 
-describe('who may cancel a recovery: the single decision function (OQ-DEVICE-2 still open)', () => {
-  it('keeps today\'s rule: the primary key cancels any recovery; a backup\'s credential cancels only a recovery of a DIFFERENT registration', () => {
+describe('who may cancel a recovery: the single decision function (OQ-DEVICE-2, resolved 2026-12-13)', () => {
+  it('the primary key cancels a passkey or paper recovery but never a YubiKey one; a backup credential cancels only a DIFFERENT registration\'s recovery', () => {
+    expect(mayCancelRecovery({ backupId: 'a', type: 'synced_passkey' }, { kind: 'primary_card_key' })).toBe(true);
+    expect(mayCancelRecovery({ backupId: 'a', type: 'yubikey' }, { kind: 'primary_card_key' })).toBe(false);
     for (const type of ['synced_passkey', 'yubikey'] as const) {
-      expect(mayCancelRecovery({ backupId: 'a', type }, { kind: 'primary_card_key' })).toBe(true);
       expect(mayCancelRecovery({ backupId: 'a', type }, { kind: 'backup_cancel_credential', backupId: 'b' })).toBe(true);
       expect(mayCancelRecovery({ backupId: 'a', type }, { kind: 'backup_cancel_credential', backupId: 'a' })).toBe(false);
     }
@@ -72,9 +73,16 @@ describe('who may cancel a recovery: the single decision function (OQ-DEVICE-2 s
 });
 
 describe('POST /recovery/{id}/cancel', () => {
-  it('the primary card key cancels a recovery started with either factor, notifies every channel, and a repeat is 200', async () => {
+  it('the primary card key cannot cancel a YubiKey-started recovery (OQ-DEVICE-2): 403, and the window stays pending', async () => {
     const h = await holderWithBackups();
-    for (const idx of [0, 1]) {
+    const rec = await createRecoveryWindow(pool, h.backups[1]!.id); // yubikey
+    expect(await handleRecoveryCancel({ pool, recoveryId: rec.id, body: keyCancel(h, rec.id) })).toMatchObject({ ok: false, statusCode: 403 });
+    expect((await findRecoveryWindowById(pool, rec.id))!.status).toBe('pending');
+  });
+
+  it('the primary card key cancels a passkey-started recovery, notifies every channel, and a repeat is 200', async () => {
+    const h = await holderWithBackups();
+    for (const idx of [0]) {
       const rec = await createRecoveryWindow(pool, h.backups[idx]!.id);
       expect(await handleRecoveryCancel({ pool, recoveryId: rec.id, body: keyCancel(h, rec.id) })).toEqual({ ok: true, cancelled: true });
       expect((await findRecoveryWindowById(pool, rec.id))!.status).toBe('cancelled');
@@ -109,7 +117,7 @@ describe('POST /recovery/{id}/cancel', () => {
     expect(await handleRecoveryRelease({ pool, recoveryId: elapsed.id })).toMatchObject({ ok: true });
     expect(await handleRecoveryCancel({ pool, recoveryId: elapsed.id, body: keyCancel(h, elapsed.id) })).toMatchObject({ ok: false, statusCode: 410 });
     const c = await holderWithBackups();
-    const rec = await createRecoveryWindow(pool, c.backups[1]!.id);
+    const rec = await createRecoveryWindow(pool, c.backups[0]!.id);
     await handleRecoveryCancel({ pool, recoveryId: rec.id, body: keyCancel(c, rec.id) });
     expect(await handleRecoveryRelease({ pool, recoveryId: rec.id })).toMatchObject({ ok: false, statusCode: 410 });
   });

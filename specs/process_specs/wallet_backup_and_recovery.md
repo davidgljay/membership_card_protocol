@@ -6,7 +6,7 @@
 
 > **Terminology note.** This spec now uses "card" as the canonical term per the Naming Convention.
 
-**Changelog (2026-12-13, David, step 1.10):** OQ-DEVICE-3, 4 and 5 resolved. The delay is fixed at 72 hours in v1. A backup-factor restore of a removed device also suspends the device that issued the removal (Process 5). v0.4 accounts migrate on first unlock, with no period where the service supports both models.
+**Changelog (2026-12-13, David, step 1.10):** OQ-DEVICE-2, 3, 4 and 5 resolved. A recovery started with a YubiKey (Process 2b) can't be cancelled by the primary card key, only by a different backup factor. The delay is fixed at 72 hours in v1. A backup-factor restore of a removed device also suspends the device that issued the removal (Process 5). v0.4 accounts migrate on first unlock, with no period where the service supports both models.
 
 **Changelog (2026-12-06, wallet v1 D20):** New **paper backup** (a printed recovery code): Process 1 step 14b registers it, new Process 2c recovers with it, and §Recovery Code defines the code and its derived keys. Security properties and error paths updated.
 
@@ -329,7 +329,7 @@ This flow runs when the holder has a YubiKey registered and prefers the higher-s
 
 **Cancellation window:**
 
-3. The backup service waits **72 hours** for a valid cancellation. A cancellation is valid if it is signed by the registered cancellation credential — the holder's primary card key (`cancellation_pubkey`, registered at backup time, Process 1 Step 14). *(v0.5)* A WebAuthn assertion against a `cancel_credential` of a **different** backup registration (for example, the YubiKey cancelling a recovery started with the synced passkey) is also a valid cancellation.
+3. The backup service waits **72 hours** for a valid cancellation. *(Changed 2026-12-13, OQ-DEVICE-2.)* A recovery started with a YubiKey can be cancelled **only** by a WebAuthn assertion against the `cancel_credential` of a **different** backup registration (for example, the synced passkey). The primary card key (`cancellation_pubkey`) can't cancel it, so a thief holding an unlocked device can't block the holder's YubiKey recovery. A holder with no other backup factor can't cancel a YubiKey recovery at all; the 72-hour window and its alerts still apply.
 
 4. If a cancellation is received:
    - The backup service aborts the recovery and notifies the holder via all channels.
@@ -633,7 +633,7 @@ The same window also allows early approval of a pending recovery (Process 2d), s
 **1. Stolen, unlocked device.** Someone who holds one of the holder's devices and can pass its user verification (the holder's biometrics, or the device passcode where the platform falls back to it) can reconstruct the primary card key on that device, as they could before this version. What changes:
    - *Cloning the wallet to the thief's own device* takes 72 hours and notifies every channel, and the holder can cancel it with any other device or backup factor, unless the thief uses **Settings → Transfer to a new device**. That option is protected by the card-use check, the same check that already lets whoever passes it sign with the holder's cards, so **against a thief who can unlock the device, the transfer window removes the delay**. This was accepted deliberately (OQ-DEVICE-1, resolved). It still notifies every channel, and the holder can reverse the add with a backup factor for 7 days.
    - *Locking the holder out* is harder: removing another device only suspends it for 72 hours and a backup factor can restore it, and silencing the notification channels is itself delayed.
-   - *Cancelling the holder's recovery* is still possible with the primary card key. A backup factor can now cancel a recovery too, but nothing stops the thief from cancelling the holder's recovery attempts. See OQ-DEVICE-2.
+   - *Cancelling the holder's recovery* is possible with the primary card key for a recovery started with the synced passkey or the paper code, because that is how the holder stops someone who took over their Apple or Google account or found the sheet. A recovery started with a YubiKey can't be cancelled with the primary card key (OQ-DEVICE-2, resolved), so a holder who keeps a YubiKey has a recovery path a thief holding a device can't block.
 
 **2. Phishing with a QR code.** An attacker can show the holder a QR code ("scan to verify your membership") that is a target they control. The confirmation code does not help, because the attacker's device shows the matching code. Mitigations: only the add-device screens accept transfer payloads, the warning in Step 5 says the holder must be holding both devices, the target's description is shown, and **an add started outside Settings → Transfer to a new device waits 72 hours**, during which the holder is notified and can cancel. This is the main case the default delay protects against.
 
@@ -650,7 +650,7 @@ The same window also allows early approval of a pending recovery (Process 2d), s
 ## Open Questions
 
 - **OQ-DEVICE-1 (resolved 2026-12-10): Should opening a transfer window require a backup factor?** No. Opening the window requires the card-use check, the same user verification as signing with a card, and nothing more. The consequence (a thief who can pass that check can skip the delay) is recorded in Device Security Trade-offs item 1.
-- **OQ-DEVICE-2: Recovery cancellation by a thief.** The primary card key can cancel any recovery, so a thief holding an unlocked device can block every recovery attempt. Should a recovery started with a YubiKey be cancellable only by a backup factor (or not by the primary card key alone)?
+- **OQ-DEVICE-2 (resolved 2026-12-13): Recovery cancellation by a thief.** A recovery started with a YubiKey can be cancelled only by a different backup factor, never by the primary card key. Passkey and paper recoveries stay cancellable by the primary card key (Process 2b step 3).
 - **OQ-DEVICE-3 (resolved 2026-12-13): Delay length.** Fixed at 72 hours in v1, matching recovery. Holders can't choose another delay.
 - **OQ-DEVICE-4 (resolved 2026-12-13): Suspend/restore loops.** Yes: a backup-factor restore also suspends the device that issued the removal (Process 5).
 - **OQ-DEVICE-5 (resolved 2026-12-13): Migrating existing accounts.** No transition period. Only development accounts exist, so they migrate on first unlock (§Keyring Key and Device Wrappers).
