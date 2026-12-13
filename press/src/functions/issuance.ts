@@ -46,6 +46,37 @@ export async function fetchPolicyCard(
   return JSON.parse(new TextDecoder().decode(bytes)) as PolicyDocument;
 }
 
+/**
+ * A policy's registry address (G7 / F13). A policy is a card
+ * (protocol-objects.md §2), so its address is `keccak256(recipient_pubkey)`,
+ * the same derivation as every other card. Editing a policy publishes a new
+ * CID under the same key, so the address, and every press authorization and
+ * card registered under it, survives the edit. A policy snapshot without a
+ * `recipient_pubkey` is not a policy card and is rejected with P-01.
+ */
+export function policyAddressOf(policy: PolicyDocument): Hex {
+  const pk = policy['recipient_pubkey'];
+  if (typeof pk !== 'string' || pk.length === 0) {
+    throw Object.assign(
+      new Error('P-01: Policy card has no recipient_pubkey, so it has no registry address'),
+      { pressCode: 'P-01' }
+    );
+  }
+  let bytes: Uint8Array;
+  try {
+    bytes = fromBase64url(pk);
+  } catch {
+    bytes = new Uint8Array();
+  }
+  if (bytes.length !== 1312) {
+    throw Object.assign(
+      new Error('P-01: Policy card recipient_pubkey is not a 1312-byte ML-DSA-44 public key'),
+      { pressCode: 'P-01' }
+    );
+  }
+  return ('0x' + Buffer.from(keccak256(bytes)).toString('hex')) as Hex;
+}
+
 // ---------------------------------------------------------------------------
 // validateIssuanceRequest (press.md §5.1)
 // ---------------------------------------------------------------------------
@@ -96,9 +127,13 @@ export async function validateIssuanceRequest(
     );
   }
 
-  // 6. Rate limit check.
+  // The policy's on-chain address (G7): keccak256 of the policy card's key.
+  const policyAddress = policyAddressOf(policy);
+
+  // 6. Rate limit check, keyed by policy address (press.md §5.1 step 6) so a
+  // policy edit (new CID) does not reset the window.
   await import('./predicates.js').then((m) =>
-    m.checkRateLimits(kv, 'register_card', request.requester_card_address, 'holder', request.policy_cid)
+    m.checkRateLimits(kv, 'register_card', request.requester_card_address, 'holder', policyAddress)
   );
 
   // 7. Card login fields (press.md §5.1 step 7). A policy card issued with
@@ -113,10 +148,6 @@ export async function validateIssuanceRequest(
   if (offerFields['domain_binding'] !== undefined) {
     throw Object.assign(new Error('P-28: domain_binding cannot be set at issuance; post it with code 520'), { pressCode: 'P-28' });
   }
-
-  // Derive the policy's on-chain address = keccak256(policy_cid bytes).
-  const policyAddress =
-    '0x' + Buffer.from(keccak256(new TextEncoder().encode(request.policy_cid))).toString('hex');
 
   return { policy, policyAddress };
 }

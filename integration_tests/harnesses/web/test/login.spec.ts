@@ -23,10 +23,7 @@ const ROUTER_OUT = join(HERE, '../test-results/login-router-dist');
 const ROUTER = 'https://router.test';
 const WALLET = 'https://wallet.test';
 
-// This harness pins an older Playwright than the browsers installed for the
-// login router; reuse an installed Chromium when the pinned one is missing.
-const INSTALLED_CHROMIUM = join(process.env.HOME ?? '', 'Library/Caches/ms-playwright/chromium_headless_shell-1254/chrome-headless-shell-mac-arm64/chrome-headless-shell');
-if (existsSync(INSTALLED_CHROMIUM)) test.use({ launchOptions: { executablePath: INSTALLED_CHROMIUM } });
+// The installed-Chromium fallback for local runs lives in playwright.config.ts (chromium project only).
 
 let w: LoginWorld;
 let routerDir: string;
@@ -42,7 +39,7 @@ test.beforeAll(async () => {
   routerDir = ROUTER_OUT;
 });
 
-test('card_login: same-device form_post login through the router logs the user in as their card', async ({ page }) => {
+test('card_login: same-device form_post login through the router logs the user in as their card', async ({ page, browserName }) => {
   test.setTimeout(300_000);
   const origin = w.origin;
   const site = createReferenceSite({ origin, routerOrigin: ROUTER, server: w.server, keyProvider: w.server.keyProvider, verifier: w.verifier, policy: w.policyAddress });
@@ -61,11 +58,39 @@ test('card_login: same-device form_post login through the router logs the user i
     fetch: siteFetch,
   });
 
+  // Playwright's WebKit build on Linux loses the site's cookies around the
+  // wallet's cross-site form_post: the SameSite=None state cookie
+  // (card_login.md step 4) isn't sent on the POST, and the session cookie set
+  // in its response isn't sent afterwards. Chromium and Firefox keep both, and
+  // Safari is expected to. Decided 2026-12-13 (David): in WebKit only, the
+  // harness resends cookies the site set that the browser left out, and logs
+  // each time; a login on a real iPhone checks the real behaviour
+  // (implementation plan step 1.8). Every other step is still checked.
+  const siteCookies = new Map<string, { value: string; path: string }>();
+
   // The site.
   await page.context().route(`${origin}/**`, async (route) => {
     const req = route.request();
     try {
-      const r = await site.handle({ method: req.method(), url: req.url(), headers: await req.allHeaders(), body: req.postData() ?? undefined });
+      const path = new URL(req.url()).pathname;
+      const headers = await req.allHeaders();
+      if (browserName === 'webkit') {
+        const sent = new Set((headers['cookie'] ?? '').split(/;\s*/).filter(Boolean).map((c) => c.split('=')[0]));
+        const missing = [...siteCookies].filter(([name, c]) => !sent.has(name) && path.startsWith(c.path));
+        if (missing.length) {
+          console.warn(`[harness] WebKit left out ${missing.map(([n]) => n).join(', ')} on ${req.method()} ${path}; resending`);
+          headers['cookie'] = [headers['cookie'], ...missing.map(([n, c]) => `${n}=${c.value}`)].filter(Boolean).join('; ');
+        }
+      }
+      const r = await site.handle({ method: req.method(), url: req.url(), headers, body: req.postData() ?? undefined });
+      for (const line of (r.headers['set-cookie'] ?? '').split(/\n/).filter(Boolean)) {
+        const [pair, ...attrs] = line.split(/;\s*/);
+        const [name, value] = [pair!.slice(0, pair!.indexOf('=')), pair!.slice(pair!.indexOf('=') + 1)];
+        const pathAttr = attrs.find((a) => /^path=/i.test(a))?.slice(5) ?? '/';
+        if (/max-age=0/i.test(line) || !value) siteCookies.delete(name);
+        else siteCookies.set(name, { value, path: pathAttr });
+      }
+      if (r.status >= 400) console.warn(`[harness] site ${req.method()} ${new URL(req.url()).pathname} → ${r.status}: ${String(r.body).slice(0, 200)}`);
       if (r.status >= 301 && r.status <= 303 && r.headers['location']) {
         // Chromium does not follow redirects that a Playwright route fulfills for a
         // navigation; redirect by script instead (cookies still set from the header).

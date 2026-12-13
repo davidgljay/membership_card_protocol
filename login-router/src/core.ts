@@ -91,7 +91,17 @@ export function parseStorage(raw: string | null | undefined): RouterStorage {
   }
 }
 
-/** §3 step 2: wallets no longer on the certified list are dropped. */
+/**
+ * §5a: the certified list plus the build's default wallet (D8), which is
+ * treated as listed but is never written into wallets.json. A certified entry
+ * for the same app card wins.
+ */
+export function listedWallets(certified: CertifiedWallet[], defaultWallet?: CertifiedWallet | null): CertifiedWallet[] {
+  if (!defaultWallet || certified.some((c) => norm(c.app_card) === norm(defaultWallet.app_card))) return certified;
+  return [defaultWallet, ...certified];
+}
+
+/** §3 step 2: wallets no longer listed (certified or the default wallet) are dropped. */
 export function withoutDelisted(storage: RouterStorage, certified: CertifiedWallet[]): RouterStorage {
   const listed = new Set(certified.map((c) => norm(c.app_card)));
   const wallets = storage.wallets.filter((w) => listed.has(norm(w.app_card)));
@@ -105,6 +115,39 @@ export interface LoginParams {
   requestUri: string;
   walletHint?: string;
   fallbackUri?: string;
+  /** `choose=1`: never forward automatically (§3 step 3). */
+  choose?: boolean;
+}
+
+export type Platform = 'web' | 'ios' | 'android';
+
+/** What the router knows about the environment it is routing in. */
+export interface RouteOptions {
+  /** Certified wallets plus the default wallet (`listedWallets`). */
+  listed: CertifiedWallet[];
+  /** The build's default wallet (§5a), if any. */
+  defaultWallet?: CertifiedWallet | null;
+  platform: Platform;
+}
+
+/** A wallet the router can open: a stored wallet or a listed entry. */
+export interface RouteTarget {
+  app_card: string;
+  name: string;
+  icon?: string;
+  handler_url: string;
+}
+
+/**
+ * §3b: a wallet whose listed entry names the current mobile platform is opened
+ * by a tapped link, because iOS and Android open universal links and App Links
+ * only from a user gesture. Web, or a wallet with no such entry, forwards
+ * silently.
+ */
+export function needsHandoff(target: { app_card: string }, opts: Pick<RouteOptions, 'listed' | 'platform'>): boolean {
+  if (opts.platform === 'web') return false;
+  const entry = opts.listed.find((c) => norm(c.app_card) === norm(target.app_card));
+  return !!entry && entry.platforms.includes(opts.platform);
 }
 
 export function parseLoginFragment(hash: string): LoginParams | { error: 'broken_link' } {
@@ -113,32 +156,104 @@ export function parseLoginFragment(hash: string): LoginParams | { error: 'broken
   if (!isHttpsUrl(requestUri)) return { error: 'broken_link' };
   const walletHint = p.get('wallet_hint') ?? undefined;
   const fallbackUri = p.get('fallback_uri');
-  return { requestUri, ...(walletHint ? { walletHint } : {}), ...(isHttpsUrl(fallbackUri) ? { fallbackUri } : {}) };
+  return {
+    requestUri,
+    ...(walletHint ? { walletHint } : {}),
+    ...(isHttpsUrl(fallbackUri) ? { fallbackUri } : {}),
+    ...(p.get('choose') === '1' ? { choose: true } : {}),
+  };
 }
 
-export type LoginDecision =
-  | { kind: 'forward'; url: string; wallet: StoredWallet }
+export type RouteDecision =
+  /** `handoff`: show the §3b hand-off page instead of `location.replace`. */
+  | { kind: 'forward'; url: string; wallet: RouteTarget; handoff: boolean }
   | { kind: 'picker'; wallets: StoredWallet[] }
   | { kind: 'recovery'; showUseMyPhone: boolean };
+export type LoginDecision = RouteDecision;
 
-/** The URL a wallet is opened at: handler_url#request_uri=… */
-export function walletUrl(wallet: { handler_url: string }, requestUri: string): string {
-  return `${wallet.handler_url}#${new URLSearchParams({ request_uri: requestUri }).toString()}`;
+/**
+ * The URL a wallet is opened at: handler_url#request_uri=…, plus
+ * &fallback_uri=… when forwarding to the default wallet (§3 step 4, §5a).
+ */
+export function walletUrl(wallet: { handler_url: string }, requestUri: string, fallbackUri?: string): string {
+  const f = new URLSearchParams({ request_uri: requestUri });
+  if (fallbackUri) f.set('fallback_uri', fallbackUri);
+  return `${wallet.handler_url}#${f.toString()}`;
 }
 
-/** §3 step 3: hint → single wallet → picker (default first) → recovery. */
-export function decideLogin(params: LoginParams, storage: RouterStorage): LoginDecision {
+function sortedWithDefault(storage: RouterStorage): StoredWallet[] {
+  const def = storage.wallets.find((w) => w.app_card === storage.default);
+  return def ? [def, ...storage.wallets.filter((w) => w !== def)] : storage.wallets;
+}
+
+function forwardTo(wallet: RouteTarget, url: string, opts: RouteOptions): RouteDecision {
+  return { kind: 'forward', url, wallet, handoff: needsHandoff(wallet, opts) };
+}
+
+/**
+ * §3 step 3: choose=1 → picker or recovery; hint → single wallet → picker
+ * (default first); none stored → the default wallet (§5a) → recovery.
+ */
+export function decideLogin(params: LoginParams, storage: RouterStorage, opts: RouteOptions): LoginDecision {
   const { wallets } = storage;
+  if (params.choose) {
+    return wallets.length ? { kind: 'picker', wallets: sortedWithDefault(storage) } : { kind: 'recovery', showUseMyPhone: !!params.fallbackUri };
+  }
   if (params.walletHint) {
     const hinted = wallets.find((w) => norm(w.app_card) === norm(params.walletHint!));
-    if (hinted) return { kind: 'forward', url: walletUrl(hinted, params.requestUri), wallet: hinted };
+    if (hinted) return forwardTo(hinted, walletUrl(hinted, params.requestUri), opts);
   }
-  if (wallets.length === 1) return { kind: 'forward', url: walletUrl(wallets[0]!, params.requestUri), wallet: wallets[0]! };
-  if (wallets.length > 1) {
-    const def = wallets.find((w) => w.app_card === storage.default);
-    return { kind: 'picker', wallets: def ? [def, ...wallets.filter((w) => w !== def)] : wallets };
+  if (wallets.length === 1) return forwardTo(wallets[0]!, walletUrl(wallets[0]!, params.requestUri), opts);
+  if (wallets.length > 1) return { kind: 'picker', wallets: sortedWithDefault(storage) };
+  if (opts.defaultWallet) {
+    return forwardTo(opts.defaultWallet, walletUrl(opts.defaultWallet, params.requestUri, params.fallbackUri), opts);
   }
   return { kind: 'recovery', showUseMyPhone: !!params.fallbackUri };
+}
+
+// ─── /offer (§3a) ────────────────────────────────────────────────────────────
+
+export interface OfferParams {
+  /** The received fragment without `choose`, forwarded verbatim as #offer=… */
+  fragment: string;
+  walletHint?: string;
+  choose?: boolean;
+}
+
+export function parseOfferFragment(hash: string): OfferParams | { error: 'broken_link' } {
+  const p = new URLSearchParams(hash.replace(/^#/, ''));
+  const o = p.get('o');
+  const press = p.get('p');
+  if (!o || !isHttpsUrl(press)) return { error: 'broken_link' };
+  const choose = p.get('choose') === '1';
+  p.delete('choose');
+  const walletHint = p.get('wallet_hint') ?? undefined;
+  return { fragment: p.toString(), ...(walletHint ? { walletHint } : {}), ...(choose ? { choose: true } : {}) };
+}
+
+/** The URL a wallet is opened at for an offer: handler_url#offer=<encoded fragment>. */
+export function offerWalletUrl(wallet: { handler_url: string }, fragment: string): string {
+  return `${wallet.handler_url}#offer=${encodeURIComponent(fragment)}`;
+}
+
+/**
+ * §3a step 3: choose=1 → picker or recovery; one stored → it; several →
+ * picker; none → a certified wallet_hint → the default wallet → recovery.
+ * The hint never overrides a stored wallet.
+ */
+export function decideOffer(params: OfferParams, storage: RouterStorage, opts: RouteOptions): RouteDecision {
+  const { wallets } = storage;
+  if (params.choose) {
+    return wallets.length ? { kind: 'picker', wallets: sortedWithDefault(storage) } : { kind: 'recovery', showUseMyPhone: false };
+  }
+  if (wallets.length === 1) return forwardTo(wallets[0]!, offerWalletUrl(wallets[0]!, params.fragment), opts);
+  if (wallets.length > 1) return { kind: 'picker', wallets: sortedWithDefault(storage) };
+  if (params.walletHint) {
+    const hinted = opts.listed.find((c) => norm(c.app_card) === norm(params.walletHint!));
+    if (hinted) return forwardTo(hinted, offerWalletUrl(hinted, params.fragment), opts);
+  }
+  if (opts.defaultWallet) return forwardTo(opts.defaultWallet, offerWalletUrl(opts.defaultWallet, params.fragment), opts);
+  return { kind: 'recovery', showUseMyPhone: false };
 }
 
 // ─── Token validation (§5) ───────────────────────────────────────────────────

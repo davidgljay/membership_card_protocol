@@ -16,6 +16,30 @@
 
 import { S3Client, PutObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3';
 import { keccak256 } from 'viem';
+import { base64UrlToBytes, bytesToBase64Url } from '@membership-card-protocol/app-sdk';
+import { deriveKeypair } from './keys.js';
+
+/** Returns a copy of `doc` stamped with the deterministic policy-card ML-DSA-44 key for `label` (G7). */
+export function withPolicyKey<T extends Record<string, unknown>>(doc: T, label: string): T & { recipient_pubkey: string } {
+  return { ...doc, recipient_pubkey: bytesToBase64Url(deriveKeypair(`policy:${label}`).publicKey) };
+}
+
+/**
+ * A policy's on-chain address (G7/F13): keccak256 of the decoded
+ * `recipient_pubkey` (1312-byte ML-DSA-44), mirroring press's `policyAddressOf`.
+ * Stable across policy edits (new CID, same key). Throws if the key is missing.
+ */
+export function policyAddressOf(policyDocument: unknown): `0x${string}` {
+  const pk = (policyDocument as { recipient_pubkey?: unknown } | null)?.recipient_pubkey;
+  if (typeof pk !== 'string' || pk.length === 0) {
+    throw new Error('pinPolicy: policy document has no recipient_pubkey -- add one (see withPolicyKey); press rejects keyless policies with P-01.');
+  }
+  const bytes = base64UrlToBytes(pk);
+  if (bytes.length !== 1312) {
+    throw new Error(`pinPolicy: recipient_pubkey must be 1312 bytes (ML-DSA-44), got ${bytes.length}.`);
+  }
+  return keccak256(bytes);
+}
 
 const FILEBASE_ENDPOINT = process.env['FILEBASE_ENDPOINT'] ?? 'https://s3.filebase.com';
 const FILEBASE_REGION = process.env['FILEBASE_REGION'] ?? 'us-east-1';
@@ -44,11 +68,13 @@ function getS3Client(): S3Client {
 
 export interface PinnedPolicy {
   policyId: string; // the CID
-  policyAddress: `0x${string}`; // keccak256 of the CID string
+  policyAddress: `0x${string}`; // keccak256 of the doc's recipient_pubkey (G7), NOT of the CID
 }
 
 /** Pins an arbitrary JSON document (a policy card) to real dev Filebase, returning its CID and on-chain address. */
 export async function pinPolicyDocument(policyDocument: unknown): Promise<PinnedPolicy> {
+  // Fail before touching Filebase if the doc has no usable policy-card key.
+  const policyAddress = policyAddressOf(policyDocument);
   const bucket = process.env['FILEBASE_BUCKET'];
   if (!bucket) {
     throw new Error('pinPolicy: FILEBASE_BUCKET is not set -- see dev-tests/.env.example.');
@@ -77,13 +103,8 @@ export async function pinPolicyDocument(policyDocument: unknown): Promise<Pinned
     throw new Error('pinPolicy: fetched bytes differ from uploaded bytes -- do not use this CID.');
   }
 
-  // keccak256 of the CID string, not the document bytes -- matches
-  // press's own derivation (src/handlers/issue.ts, open-offer.ts:
-  // keccak256(new TextEncoder().encode(offer.policy_id))), the address
-  // press will actually look up at issuance time. Confirmed live: a
-  // keccak256(content)-based address here caused every registerCard call
-  // to revert with UnrecognizedPolicy() because press computed a
-  // different address than what was registered on-chain.
-  const policyAddress = keccak256(new TextEncoder().encode(cid));
+  // G7: the address is keccak256(recipient_pubkey), matching press's
+  // `policyAddressOf` (src/functions/issuance.ts). It no longer depends on the
+  // CID, so re-pinning an edited policy (same key) keeps the same address.
   return { policyId: cid, policyAddress };
 }

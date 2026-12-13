@@ -1,4 +1,12 @@
 import { defineConfig } from '@playwright/test';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+
+// This harness pins an older Playwright than the browsers installed for the
+// login router; reuse an installed Chromium when the pinned one is missing
+// (a local macOS convenience; CI installs the pinned browsers).
+const INSTALLED_CHROMIUM = join(process.env.HOME ?? '', 'Library/Caches/ms-playwright/chromium_headless_shell-1254/chrome-headless-shell-mac-arm64/chrome-headless-shell');
+const chromiumLaunch = existsSync(INSTALLED_CHROMIUM) ? { launchOptions: { executablePath: INSTALLED_CHROMIUM } } : {};
 
 export default defineConfig({
   testDir: './test',
@@ -26,4 +34,11 @@ export default defineConfig({
   use: {
     baseURL: 'http://localhost:8901',
   },
+  // card_login.md / wallet plan step 1.8: the login runs in all three engines.
+  // smoke.spec uses Chrome's CDP virtual authenticator, so it stays Chromium-only.
+  projects: [
+    { name: 'chromium', use: { browserName: 'chromium', ...chromiumLaunch } },
+    { name: 'firefox', use: { browserName: 'firefox' }, testMatch: /login\.spec\.ts/ },
+    { name: 'webkit', use: { browserName: 'webkit' }, testMatch: /login\.spec\.ts/ },
+  ],
 });

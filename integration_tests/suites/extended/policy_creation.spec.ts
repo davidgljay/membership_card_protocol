@@ -29,7 +29,7 @@ import {
   keccak256,
 } from '@membership-card-protocol/app-sdk';
 import { canonicalize as verifierCanonicalize, mlDsa44Verify as verifierMlDsa44Verify } from '@membership-card-protocol/verifier';
-import { deriveKeypair, InMemorySecureKeyProvider, pinJsonToKubo, ensureGovernanceBootstrap, type GovernanceKeypair } from '@membership-card-protocol/integration-fixtures';
+import { deriveKeypair, InMemorySecureKeyProvider, pinJsonToKubo, withPolicyKey, policyAddressOf, buildPermissiveTestPolicy, mintCard, ensureGovernanceBootstrap, type GovernanceKeypair } from '@membership-card-protocol/integration-fixtures';
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -120,7 +120,10 @@ describe('policy_creation.md (live stack)', () => {
     expect(policyDoc.approved_presses).toBeDefined();
     expect(policyDoc.approved_presses).toContain(governance.pressCardCid);
 
-    expect(policyDoc).not.toHaveProperty('recipient_pubkey');
+    // G7: a policy document is a policy card snapshot; its recipient_pubkey
+    // (1312-byte ML-DSA-44, base64url) determines the on-chain policy address.
+    const keyed = withPolicyKey(policyDoc, policyDoc.policy_id);
+    expect(policyAddressOf(keyed)).toMatch(/^0x[0-9a-f]{64}$/);
     expect(policyDoc).not.toHaveProperty('issuer_signature');
     expect(policyDoc).not.toHaveProperty('holder_signature');
     expect(policyDoc).not.toHaveProperty('press_signature');
@@ -141,11 +144,13 @@ describe('policy_creation.md (live stack)', () => {
     };
 
     // Step 1: Pin the policy document to IPFS to get its CID
-    const policyId = await pinJsonToKubo(KUBO_API_URL, policyDoc);
+    const keyedPolicyDoc = withPolicyKey(policyDoc, policyDoc.policy_id);
+    const policyId = await pinJsonToKubo(KUBO_API_URL, keyedPolicyDoc);
     expect(policyId).toBeTruthy();
 
     // Step 2: Derive the policy's on-chain address from the policy ID
-    const policyAddress = '0x' + keccak256(new TextEncoder().encode(policyId));
+    // G7: the policy's address is keccak256 of its recipient_pubkey, not of its CID.
+    const policyAddress = policyAddressOf(keyedPolicyDoc);
     expect(policyAddress).toMatch(/^0x[0-9a-f]{64}$/i);
 
     // Step 3: Ensure governance bootstrap for this specific policy address
@@ -227,8 +232,10 @@ describe('policy_creation.md (live stack)', () => {
     };
 
     // Pin to IPFS
-    const policyId = await pinJsonToKubo(KUBO_API_URL, policyDoc);
-    const policyAddress = '0x' + keccak256(new TextEncoder().encode(policyId));
+    const keyedPolicyDoc = withPolicyKey(policyDoc, policyDoc.policy_id);
+    const policyId = await pinJsonToKubo(KUBO_API_URL, keyedPolicyDoc);
+    // G7: the policy's address is keccak256 of its recipient_pubkey, not of its CID.
+    const policyAddress = policyAddressOf(keyedPolicyDoc);
 
     // Bootstrap governance for this policy
     const deploymentFile = join(REPO_ROOT, 'contracts/deployments/local.json');
@@ -355,8 +362,10 @@ describe('policy_creation.md (live stack)', () => {
     };
 
     // Pin and bootstrap
-    const policyId = await pinJsonToKubo(KUBO_API_URL, policyDoc);
-    const policyAddress = '0x' + keccak256(new TextEncoder().encode(policyId));
+    const keyedPolicyDoc = withPolicyKey(policyDoc, policyDoc.policy_id);
+    const policyId = await pinJsonToKubo(KUBO_API_URL, keyedPolicyDoc);
+    // G7: the policy's address is keccak256 of its recipient_pubkey, not of its CID.
+    const policyAddress = policyAddressOf(keyedPolicyDoc);
 
     const deploymentFile = join(REPO_ROOT, 'contracts/deployments/local.json');
     const deployment = JSON.parse(readFileSync(deploymentFile, 'utf-8')) as {
@@ -446,6 +455,68 @@ describe('policy_creation.md (live stack)', () => {
     const finalizeBody = (await finalizeRes.json()) as { card_cid?: string };
     expect(finalizeBody.card_cid).toBeTruthy();
   });
+
+  // G7/F13: a policy's on-chain address is keccak256(recipient_pubkey), so editing
+  // a policy (re-pinning => new CID, same policy card key) must not move it: the
+  // press authorization registered once stays valid and cards keep issuing.
+  it('Policy edit: re-pinned edited policy (new CID, same recipient_pubkey) keeps its address and still issues under the same press authorization', async () => {
+    const label = `policy-edit-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const v1 = {
+      ...buildPermissiveTestPolicy(governance.pressCardCid, label),
+      policy_id: `${label}-v1`,
+    };
+    const v1Id = await pinJsonToKubo(KUBO_API_URL, v1);
+    const policyAddress = policyAddressOf(v1);
+    expect(policyAddress).toMatch(/^0x[0-9a-f]{64}$/);
+
+    // Register + authorize the press exactly once, under the key-derived address.
+    const deployment = JSON.parse(readFileSync(join(REPO_ROOT, 'contracts/deployments/local.json'), 'utf-8')) as {
+      contracts: { logic_contract: string; storage_contract: string };
+      dev_governance_keypair: GovernanceKeypair;
+    };
+    const vars: Record<string, string> = {};
+    for (const line of readFileSync(join(REPO_ROOT, 'integration_tests/env/press/.dev.vars'), 'utf-8').split('\n')) {
+      const eq = line.indexOf('=');
+      if (eq > 0 && !line.trim().startsWith('#')) vars[line.slice(0, eq).trim()] = line.slice(eq + 1).trim();
+    }
+    await ensureGovernanceBootstrap({
+      rpcUrl: ARBITRUM_RPC_URL,
+      logicAddress: deployment.contracts.logic_contract as `0x${string}`,
+      storageAddress: deployment.contracts.storage_contract as `0x${string}`,
+      policyAddress,
+      pressAddress: governance.pressAddress as `0x${string}`,
+      pressSecp256r1PrivateKey: vars['PRESS_SECP256R1_PRIVATE_KEY']!,
+      pressMlDsa44PrivateKey: base64UrlToBytes(vars['PRESS_MLDSA44_PRIVATE_KEY']!),
+      governanceKeypair: deployment.dev_governance_keypair,
+      pressGasWalletPrivateKey: vars['PRESS_GAS_WALLET_PRIVATE_KEY']!,
+      contractsScriptsDir: join(REPO_ROOT, 'contracts/scripts'),
+    });
+
+    const first = await mintCard({ pressBaseUrl: PRESS_BASE_URL, policyId: v1Id, label: `${label}-a`, fieldValues: { display_name: 'before edit' } });
+    expect(first.cardCid).toBeTruthy();
+
+    // Edit the policy: change policy_id and add a field definition, keep the key.
+    const v2 = {
+      ...v1,
+      policy_id: `${label}-v2`,
+      field_definitions: { ...v1.field_definitions, nickname: { type: 'string', required: false } },
+    };
+    const v2Id = await pinJsonToKubo(KUBO_API_URL, v2);
+    expect(v2Id).not.toBe(v1Id);
+    expect(v2.recipient_pubkey).toBe(v1.recipient_pubkey);
+    expect(policyAddressOf(v2)).toBe(policyAddress);
+
+    // No further governance calls: the same authorization must cover the edited CID.
+    const second = await mintCard({ pressBaseUrl: PRESS_BASE_URL, policyId: v2Id, label: `${label}-b`, fieldValues: { display_name: 'after edit', nickname: 'edited' } });
+    expect(second.cardCid).toBeTruthy();
+
+    // A keyless snapshot of the same policy is rejected by the press (P-01).
+    const { recipient_pubkey: _drop, ...keyless } = v2;
+    const keylessId = await pinJsonToKubo(KUBO_API_URL, { ...keyless, policy_id: `${label}-keyless` });
+    await expect(
+      mintCard({ pressBaseUrl: PRESS_BASE_URL, policyId: keylessId, label: `${label}-c` })
+    ).rejects.toThrow(/HTTP 4\d\d/);
+  }, 180_000);
 
   // This tests the error condition documented in policy_creation.md's error paths table:
   // "Press sub-card pointer not yet in approved_presses — Press cannot write to Arbitrum One registry"

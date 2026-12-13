@@ -18,6 +18,7 @@ import {
   verifyIssuerSignature,
   verifyHolderSignature,
   fetchPolicyCard,
+  policyAddressOf,
 } from '../functions/issuance.js';
 import { recordWrite } from '../functions/predicates.js';
 import { appendIssuanceRecord } from '../functions/log.js';
@@ -123,6 +124,7 @@ export async function handleIssueFinalize(
 
   // Assemble, sign, and publish card.
   const policy = await fetchPolicyCard(ctx.ipfs, offerRecord.policy_cid);
+  const policyAddress = policyAddressOf(policy);
   // The offerer sets ancestry_pubkeys when constructing the offer
   // (card_protocol_spec.md step 5) and issuer_signature covers it —
   // verifyIssuerSignature above already binding-checks ancestry_pubkeys[0]
@@ -150,7 +152,6 @@ export async function handleIssueFinalize(
   // Register on-chain.
   const recipientPubkeyBytes = fromBase64url(body.recipient_pubkey);
   const cardAddress = ('0x' + Buffer.from(keccak256(recipientPubkeyBytes)).toString('hex')) as Hex;
-  const policyAddress = ('0x' + Buffer.from(keccak256(new TextEncoder().encode(offerRecord.policy_cid))).toString('hex')) as Hex;
 
   await ctx.gas.checkGasBalance('RegisterCard');
   await ctx.registry.registerCard({
@@ -180,7 +181,7 @@ export async function handleIssueFinalize(
 
   // Record rate-limit write.
   const issuerCard = offer['issuer_card'] as string ?? '';
-  await recordWrite(ctx.kv, 'register_card', issuerCard, 'holder', offerRecord.policy_cid, policy);
+  await recordWrite(ctx.kv, 'register_card', issuerCard, 'holder', policyAddress, policy);
 
   return { card_cid: cardCid, scip };
 }

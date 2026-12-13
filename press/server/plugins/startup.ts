@@ -38,6 +38,7 @@ import {
 } from '../../src/context.js';
 import { mlDsa44PublicKeyFromPrivate, keccak256 } from '../../src/functions/crypto.js';
 import { createNitroKvStore } from '../utils/kv.js';
+import { fetchPolicyCard, policyAddressOf } from '../../src/functions/issuance.js';
 
 let pressReady = false;
 let pressStartupError: string | null = null;
@@ -154,9 +155,8 @@ async function runStartupSteps(): Promise<void> {
   let authorizedCount = 0;
   for (const policyCid of config.PRESS_POLICY_CIDS) {
     try {
-      const policyAddress = ('0x' + Buffer.from(
-        keccak256(new TextEncoder().encode(policyCid))
-      ).toString('hex')) as `0x${string}`;
+      // G7: a policy's address is keccak256 of its card key, not of its CID.
+      const policyAddress = policyAddressOf(await fetchPolicyCard(ipfs, policyCid));
       const auth = await registry.getPressAuthorization(policyAddress, pressAddress as `0x${string}`);
       if (auth.active) authorizedCount++;
     } catch {

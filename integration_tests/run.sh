@@ -234,9 +234,11 @@ run_unit_tests() {
       pnpm --filter @membership-card-protocol/notary-attestation run build && \
       cd '$ROOT/wallet-sdk' && pnpm install --frozen-lockfile && pnpm run build && pnpm run typecheck && pnpm run test"
 
-  # Unit tests only; the router's browser tests (test:e2e) run on their own.
   step "login-router: npm test" \
     bash -c "cd '$ROOT/login-router' && npm ci && npm run typecheck && npm test"
+  # login_router.md §10: the acceptance tests run in Chromium, Firefox and WebKit.
+  step "login-router: browser tests (3 engines)" \
+    bash -c "cd '$ROOT/login-router' && npx playwright install --with-deps chromium firefox webkit && CI=1 npm run test:e2e -- --trace off"
 }
 
 run_integration() {
@@ -314,7 +316,7 @@ run_integration() {
     # .../chromium_headless_shell...").
     # login.spec.ts builds login-router (esbuild) from source, so its
     # dependencies must be installed even under --integration-only.
-    step "harness: web (playwright)" bash -c "(cd '$ROOT/login-router' && npm ci) && npm ci && npx playwright install --with-deps chromium && npm test"
+    step "harness: web (playwright)" bash -c "(cd '$ROOT/login-router' && npm ci) && npm ci && npx playwright install --with-deps chromium firefox webkit && npm test"
 
     cd "$INTEGRATION_DIR/harnesses/rn"
     step "harness: rn (jest)" bash -c "npm ci && npm test"
