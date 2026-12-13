@@ -21,6 +21,8 @@ import {
   deriveConfirmationCode,
   sealHandoff,
   openHandoff,
+  deriveMailboxReadKey,
+  mailboxReadAuthorization,
 } from '../../src/wallet/transfer.js';
 import { fakeAttestationObject, makeP256CoseKey } from '../helpers/webauthn.js';
 
@@ -232,5 +234,26 @@ describe('transfer pairing payload, confirmation code and hand-off', () => {
     expect(() => openHandoff(blob.slice(0, 100), kem.secretKey, secret, transferId)).toThrow(/too short/);
     // Fresh encapsulation each time.
     expect(base64UrlToBytes(bytesToBase64Url(sealHandoff(kem.publicKey, secret, transferId, payload)))).not.toEqual(blob);
+  });
+});
+
+describe('mailbox read proof (wallet_backup_and_recovery.md §Byte Formats)', () => {
+  // The same vector is pinned in wallet-service test/mailbox-keyring-spec-change.test.ts,
+  // computed independently with node:crypto (HKDF + HMAC over SHA3-256).
+  it('pinned vector: read_key and the TransferRead header for a fixed secret, transfer_id and issued_at', () => {
+    const secret = Uint8Array.from({ length: 16 }, (_, i) => i);
+    const transferId = bytesToBase64Url(Uint8Array.from({ length: 16 }, (_, i) => 0x10 + i));
+    expect(transferId).toBe('EBESExQVFhcYGRobHB0eHw');
+    expect(Buffer.from(deriveMailboxReadKey(secret, transferId)).toString('hex')).toBe('6cfd1ac6625c5aecb8ee2c32ae8011b2c229d54d3f8f2e3c92fa7f45669ab077');
+    expect(mailboxReadAuthorization(secret, transferId, 1765584000000)).toBe('TransferRead 1765584000000.eWlayqRU1KHLG5c6B4aV4zs2G4U3_FM7ZwZetHXZaOE');
+  });
+
+  it('the read key is bound to the transfer and is not the secret, the entry-MAC key or the confirmation input', () => {
+    const secret = new Uint8Array(randomBytes(16));
+    const a = deriveMailboxReadKey(secret, 'AAAAAAAAAAAAAAAAAAAAAA');
+    const b = deriveMailboxReadKey(secret, 'AAAAAAAAAAAAAAAAAAAAAQ');
+    expect(a).not.toEqual(b);
+    expect(a).toHaveLength(32);
+    expect(Buffer.from(a).includes(Buffer.from(secret))).toBe(false);
   });
 });

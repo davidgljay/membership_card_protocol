@@ -75,6 +75,13 @@ import { DetailsProfileStore } from '../details/profile.js';
  *  - Mailbox blob: `kem_ct (1088) || nonce (12) || AES-256-GCM(k, payload,
  *    aad = UTF-8 transfer_id)`; payload is JSON `{ card_hash, decryption_key,
  *    service_secret, keyring_id }` with the keys base64url.
+ *  - Mailbox read proof: the source uploads `read_key = HKDF-SHA3-256(
+ *    transfer_secret, salt = UTF-8 transfer_id, info
+ *    "card-protocol-transfer-mailbox-read-v1")` with the blob; every read sends
+ *    `Authorization: TransferRead <issued_at ms>.<base64url HMAC-SHA3-256(
+ *    read_key, canonical { issued_at, purpose: "transfer-mailbox-read",
+ *    transfer_id })>`. The blob stays on the service until the target
+ *    registers, so a read whose answer was lost is simply read again.
  */
 
 const QR_PREFIX = 'mcard-transfer:v1:';
@@ -82,6 +89,7 @@ const ENTRY_MAC_INFO = new TextEncoder().encode('card-protocol-transfer-entry-ma
 const CONFIRM_INFO = new TextEncoder().encode('card-protocol-transfer-confirm-v1');
 const HANDOFF_INFO = new TextEncoder().encode('card-protocol-transfer-v1');
 const PENDING_INFO = new TextEncoder().encode('card-protocol-transfer-pending-v1');
+const MAILBOX_READ_INFO = new TextEncoder().encode('card-protocol-transfer-mailbox-read-v1');
 const PENDING_STORAGE_KEY = 'device-add-pending';
 const KEM_PK_LENGTH = 1184;
 const KEM_CT_LENGTH = 1088;
@@ -196,6 +204,34 @@ export function deriveConfirmationCode(transferSecret: Uint8Array, transferId: s
   let n = 0n;
   for (const b of okm) n = (n << 8n) | BigInt(b);
   return (n % 1_000_000n).toString().padStart(6, '0');
+}
+
+/**
+ * The mailbox read verifier key the source uploads with the hand-off
+ * (`mailbox_read_key`): `HKDF-SHA3-256(ikm = transfer_secret, salt = UTF-8
+ * transfer_id, info = "card-protocol-transfer-mailbox-read-v1", 32 bytes)`. One
+ * way: the service holding it learns nothing that opens the entry MAC, the
+ * confirmation code or the hand-off. Caller wipes the result.
+ */
+export function deriveMailboxReadKey(transferSecret: Uint8Array, transferId: string): Uint8Array {
+  return hkdf(sha3_256, transferSecret, utf8(transferId), MAILBOX_READ_INFO, 32);
+}
+
+/**
+ * The `Authorization` header value for `GET /transfer/{transfer_id}/payload`:
+ * `TransferRead <issued_at>.<mac>`, with `mac = HMAC-SHA3-256(read_key,
+ * canonicalize({ purpose: "transfer-mailbox-read", transfer_id, issued_at }))`
+ * and `issued_at` this device's clock in integer milliseconds (the service
+ * accepts 5 minutes of skew).
+ */
+export function mailboxReadAuthorization(transferSecret: Uint8Array, transferId: string, issuedAt: number = Date.now()): string {
+  const key = deriveMailboxReadKey(transferSecret, transferId);
+  try {
+    const mac = hmac(sha3_256, key, canonicalize({ purpose: 'transfer-mailbox-read', transfer_id: transferId, issued_at: issuedAt }));
+    return `TransferRead ${issuedAt}.${bytesToBase64Url(mac)}`;
+  } finally {
+    key.fill(0);
+  }
 }
 
 function codesMatch(a: string, b: string): boolean {
@@ -712,7 +748,10 @@ export async function authorizeDeviceAdd(options: AuthorizeDeviceAddOptions): Pr
     }
     const securityActionId = auth.body.security_action_id;
 
-    const body = { mailbox_blob: bytesToBase64Url(mailboxBlob) };
+    // The verifier for every later read of the mailbox (never transfer_secret itself).
+    const readKey = deriveMailboxReadKey(target.pairing.transferSecret, target.transferId);
+    const body = { mailbox_blob: bytesToBase64Url(mailboxBlob), mailbox_read_key: bytesToBase64Url(readKey) };
+    readKey.fill(0);
     let put = await requestOutcome(transport, 'PUT', `/transfer/${target.transferId}/payload`, body, { authorization: `Bearer ${w.sessionToken}` }).catch(() => null);
     if (!put || !isOk(put.status)) {
       // One retry with the same bytes (the service accepts an identical re-upload).
@@ -806,14 +845,17 @@ export type CompleteDeviceAddOutcome =
  * service releases the hand-off it returns `'waiting'` (425, with Retry-After).
  * The passkey prompt here unlocks the sealed KEM key (step 10).
  *
- * The mailbox is deleted on first read, so the hand-off is re-sealed locally
- * at once (H3): under the same key derived from this device passkey's PRF
- * output, with the KEM private key and `transfer_secret` dropped from the
- * record. If anything after the read fails (the keyring fetch, the device
- * registration, the app closing), calling this again finishes from the
- * re-sealed hand-off. The record is deleted only after the device
- * registration succeeded; a hand-off that does not open, or a transfer that
- * is gone, is abandoned.
+ * Every mailbox read carries a proof of knowing `transfer_secret`
+ * ({@link mailboxReadAuthorization}), and the service keeps the blob until this
+ * device registers, so a read whose answer was lost (crash, closed tab,
+ * dropped connection) is simply made again on the next call. Once read, the
+ * hand-off is also re-sealed locally (H3): under the same key derived from
+ * this device passkey's PRF output, with the KEM private key and
+ * `transfer_secret` dropped from the record. If anything after that fails (the
+ * keyring fetch, the device registration, the app closing), calling this again
+ * finishes from the re-sealed hand-off. The record is deleted only after the
+ * device registration succeeded; a hand-off that does not open, or a transfer
+ * that is gone, is abandoned.
  */
 export async function completeDeviceAddAsTarget(options: CompleteDeviceAddOptions): Promise<CompleteDeviceAddOutcome> {
   const { transport, passkeyProvider, storageProvider } = options;
@@ -861,8 +903,17 @@ export async function completeDeviceAddAsTarget(options: CompleteDeviceAddOption
         throw new DeviceTransferError('handoff_invalid', 'The saved hand-off could not be opened with this passkey.');
       }
     } else {
-      const mailbox = await requestOutcome<{ mailbox_blob: string }>(transport, 'GET', `/transfer/${state.transfer_id}/payload`);
-      if (mailbox.status === 425) {
+      const readSecret = base64UrlToBytes(state.transfer_secret);
+      let readAuthorization: string;
+      try {
+        readAuthorization = mailboxReadAuthorization(readSecret, state.transfer_id);
+      } finally {
+        readSecret.fill(0);
+      }
+      const mailbox = await requestOutcome<{ mailbox_blob: string }>(transport, 'GET', `/transfer/${state.transfer_id}/payload`, undefined, {
+        authorization: readAuthorization,
+      });
+      if (mailbox.status === 425 || mailbox.status === 429) {
         prf.fill(0);
         return { status: 'waiting', retryAfterSeconds: mailbox.retryAfterSeconds ?? 5, message: mailbox.body.error ?? 'Not released yet.' };
       }
@@ -882,7 +933,8 @@ export async function completeDeviceAddAsTarget(options: CompleteDeviceAddOption
         payloadBytes = openHandoff(base64UrlToBytes(mailbox.body.mailbox_blob), kemSk, transferSecret, state.transfer_id);
       } catch {
         prf.fill(0);
-        // The service deleted the blob on this read: nothing left that could open.
+        // The blob is not for this device's KEM key and secret (a substituted or
+        // corrupted hand-off): reading it again cannot help.
         await abandonDeviceAdd(storageProvider);
         throw new DeviceTransferError('handoff_invalid', 'The hand-off did not decrypt for this device: start the add again.');
       } finally {

@@ -686,6 +686,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
     const signedBody = await signedRequestBody(w.transport, w.cardHash, s.primarySecretKey, 'keyring-update', {
       new_encrypted_keyring_blob: bytesToBase64Url(legacyBlob),
       rotate_service_secret: false,
+      expected_keyring_id: computeKeyringId((await w.storage.get('keyring'))!),
     });
     const put = await w.transport.request(
       { kind: 'wallet_service' },

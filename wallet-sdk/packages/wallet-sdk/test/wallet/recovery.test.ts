@@ -320,6 +320,11 @@ function makeStubWalletService() {
           state.recoveriesUsedForRotation.add(body.recovery_id as string);
         }
         const existingAccount = state.accounts.get(cardHash);
+        // wallet.md §7.3 (spec change 2026-12-13): the body names the keyring it replaces.
+        if (body.expected_keyring_id !== existingAccount?.keyringId) {
+          if (rotateServiceSecret) state.recoveriesUsedForRotation.delete(body.recovery_id as string);
+          return jsonResponse(409, { error: 'stale_keyring: expected_keyring_id is not the current keyring_id' });
+        }
         const serviceSecret = rotateServiceSecret ? crypto.getRandomValues(new Uint8Array(32)) : existingAccount!.serviceSecret;
         state.keyringPutBodies.push(body);
         // v0.5 (wallet-service keyring-put.ts): `device` installs this
@@ -415,7 +420,7 @@ function makeStubWalletService() {
         if (!window.releasable) return jsonResponse(425, { error: 'too early', retry_after: 259200 });
         window.status = 'released';
         const backup = state.backups.get(window.backupId)!;
-        return jsonResponse(200, { wrapped_blob: backup.wrappedBlob, keyring_id: backup.keyringId });
+        return jsonResponse(200, { wrapped_blob: backup.wrappedBlob, keyring_id: backup.keyringId, current_keyring_id: state.accounts.get(backup.cardHash)?.keyringId });
       }
 
       // wallet.md §7.11 holder details backup (ciphertext only)

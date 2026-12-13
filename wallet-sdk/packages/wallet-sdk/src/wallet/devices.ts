@@ -34,7 +34,7 @@ import {
 } from './deviceSession.js';
 import { revokeSubCard, type SubCardRevocationCode } from '../subcards/revocation.js';
 import { assertCanonicalRecoveryId } from './signingGuards.js';
-import { assertNoPendingKeyring, savePendingKeyring, stagePendingBlob, clearPendingKeyring } from './pendingKeyring.js';
+import { assertNoPendingKeyring, savePendingKeyring, stagePendingBlob, clearPendingKeyring, putKeyring } from './pendingKeyring.js';
 import {
   restoreDetailsBackup,
   encryptDetailsProfiles,
@@ -735,6 +735,8 @@ export async function migrateToDeviceWrappers(options: MigrateOptions): Promise<
           devicePasskeyOutput: w.devicePasskeyOutput,
           decryptionKey: newKey,
           stagedBlob: newBlob,
+          // The keyring this device holds and is about to replace (wallet.md §7.3).
+          replacesKeyringId: computeKeyringId(w.keyringBlob),
         });
 
         const backups = await registerPrepared({
@@ -749,17 +751,19 @@ export async function migrateToDeviceWrappers(options: MigrateOptions): Promise<
           factors,
         });
 
-        await stagePendingBlob(storageProvider, newBlob);
+        const replaces = computeKeyringId(w.keyringBlob);
+        await stagePendingBlob(storageProvider, newBlob, replaces);
         // Step 1.10: the whole body is a `keyring-update` signed action, sent
         // from this device's own session (a device installs only its own wrapper).
+        // It names the keyring it replaces: if another device changed the
+        // keyring since this device cached it, the service refuses (409).
         const putBody = await signedRequestBody(transport, w.cardHash, w.primarySecretKey, 'keyring-update', {
           new_encrypted_keyring_blob: bytesToBase64Url(newBlob),
           rotate_service_secret: false,
+          expected_keyring_id: replaces,
           device: { webauthn_credential_id: bytesToBase64Url(w.credentialId), device_wrapper: bytesToBase64Url(wrapper) },
         });
-        const put = await requestJson<{ keyring_id: string }>(transport, 'PUT', `/accounts/${w.cardHash}/keyring`, putBody, {
-          authorization: `Bearer ${w.sessionToken}`,
-        });
+        const put = await putKeyring<{ keyring_id: string }>(transport, w.cardHash, putBody, { authorization: `Bearer ${w.sessionToken}` }, 'migrateToDeviceWrappers');
         if (put.keyring_id !== newKeyringId) throw new Error('migrateToDeviceWrappers: server keyring_id does not match keccak256(blob).');
         await storageProvider.set(options.storageKey ?? 'keyring', newBlob);
         await clearPendingKeyring(storageProvider);

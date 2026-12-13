@@ -9,7 +9,7 @@ import { passkeyOutputFromPrf } from './kdf.js';
 import { encryptKeyring, computeKeyringId } from './keyring.js';
 import { generateKeyringKey, wrapForDevice } from './deviceWrapper.js';
 import { serviceChallengeBytes } from './signingGuards.js';
-import { assertNoPendingKeyring, savePendingKeyring, stagePendingBlob, clearPendingKeyring } from './pendingKeyring.js';
+import { assertNoPendingKeyring, savePendingKeyring, stagePendingBlob, clearPendingKeyring, putKeyring } from './pendingKeyring.js';
 import { coseKeyFromAttestationObject } from './webauthn.js';
 import { saveDeviceCredentialId, signedRequestBody } from './deviceSession.js';
 import { requestJson } from './httpJson.js';
@@ -297,6 +297,9 @@ export async function setupWallet<T = void>(options: WalletSetupOptions<T>): Pro
       devicePasskeyOutput,
       decryptionKey,
       stagedBlob: provisionalKeyringBlob,
+      // The account does not exist yet: the first keyring change replaces the
+      // keyring POST /accounts is about to create from this very blob.
+      replacesKeyringId: computeKeyringId(provisionalKeyringBlob),
     });
 
     const accountsCreateResponse = await requestJson<AccountsCreateResponseBody>(
@@ -348,21 +351,28 @@ export async function setupWallet<T = void>(options: WalletSetupOptions<T>): Pro
     // Step 1.10 (wallet.md §7.3): the whole PUT body is a `keyring-update`
     // signed action, and installing this device's wrapper needs this device's
     // own session: the one `POST /accounts` just issued.
-    await stagePendingBlob(storageProvider, finalKeyringBlob);
+    // The PUT names the keyring it replaces (wallet.md §7.3): the one POST
+    // /accounts just created.
+    const createdKeyringId = computeKeyringId(provisionalKeyringBlob);
+    if (accountsCreateResponse.keyring_id !== undefined && accountsCreateResponse.keyring_id !== createdKeyringId) {
+      throw new Error('setupWallet: server-reported keyring_id does not match keccak256 of the submitted blob.');
+    }
+    await stagePendingBlob(storageProvider, finalKeyringBlob, createdKeyringId);
     const keyringUpdateBody = await signedRequestBody(transport, cardHash, primarySecretKey, 'keyring-update', {
       new_encrypted_keyring_blob: bytesToBase64Url(finalKeyringBlob),
       rotate_service_secret: false,
+      expected_keyring_id: createdKeyringId,
       device: {
         webauthn_credential_id: bytesToBase64Url(registration.credentialId),
         device_wrapper: bytesToBase64Url(deviceWrapper),
       },
     });
-    const keyringUpdateResponse = await requestJson<KeyringUpdateResponseBody>(
+    const keyringUpdateResponse = await putKeyring<KeyringUpdateResponseBody>(
       transport,
-      'PUT',
-      `/accounts/${cardHash}/keyring`,
+      cardHash,
       keyringUpdateBody,
-      { authorization: `Bearer ${accountsCreateResponse.session_token}` }
+      { authorization: `Bearer ${accountsCreateResponse.session_token}` },
+      'setupWallet'
     );
 
     // Sanity check: the blob we just submitted server-side is the blob

@@ -48,6 +48,13 @@ import { bytesEqual } from './webauthn.js';
  *  - `staged_blob`: the keyring blob (already ciphertext under that key) the
  *    flow is about to submit, re-staged before every keyring PUT, so the local
  *    copy is never behind the service.
+ *  - `replaces_keyring_id` (bound into the seal's AAD): the account's
+ *    `keyring_id` the flow saw when it staged, i.e. the keyring its first
+ *    keyring change replaces (for a recovery, the keyring the rotation
+ *    replaces). `staged_replaces_keyring_id`: the keyring the PUT of the
+ *    current `staged_blob` replaces (it moves on after a recovery's rotation).
+ *    Every keyring PUT names one of them as `expected_keyring_id`, and the
+ *    service refuses a stale one with 409 (wallet.md §7.3).
  *
  * and deletes it only once the keyring, this device's wrapper and the local
  * cache all agree. {@link resumePendingKeyring} finishes whatever was left: it
@@ -76,13 +83,30 @@ interface PendingKeyringRecord {
   webauthn_public_key: string | null;
   /** Recovery flow: the released recovery its `service_secret` rotation names (wallet.md §7.3). */
   recovery_id?: string;
+  /** The account's keyring_id when the flow staged (AAD-bound): what its first keyring change replaces. */
+  replaces_keyring_id?: string;
   staged_blob: string;
+  /** The keyring_id the PUT of `staged_blob` replaces (`expected_keyring_id`). */
+  staged_replaces_keyring_id?: string;
   sealed: string;
   created_at: string;
 }
 
 export class PendingKeyringError extends Error {
-  readonly code: 'pending_exists' | 'no_pending' | 'unseal_failed' | 'keyring_mismatch' | 'not_registered' | 'finalize_failed';
+  readonly code:
+    | 'pending_exists'
+    | 'no_pending'
+    | 'unseal_failed'
+    | 'keyring_mismatch'
+    | 'not_registered'
+    | 'finalize_failed'
+    /**
+     * The service's keyring is no longer the one this flow staged against (a
+     * newer recovery or another device replaced it): finishing would roll the
+     * wallet back, so the record is left in place and nothing is sent. Whether
+     * to give it up is the host's decision (`discardPendingKeyring`).
+     */
+    | 'stale_pending_keyring';
   constructor(code: PendingKeyringError['code'], message: string) {
     super(message);
     this.name = 'PendingKeyringError';
@@ -95,10 +119,42 @@ function sealKey(devicePasskeyOutput: Uint8Array, credentialId: Uint8Array): Uin
 }
 
 /** Every cleartext field resume acts on, unambiguously (a JSON array of strings). */
-function sealAad(h: Pick<PendingKeyringRecord, 'v' | 'flow' | 'card_hash' | 'credential_id' | 'webauthn_public_key' | 'recovery_id'>): Uint8Array {
+function sealAad(
+  h: Pick<PendingKeyringRecord, 'v' | 'flow' | 'card_hash' | 'credential_id' | 'webauthn_public_key' | 'recovery_id' | 'replaces_keyring_id'>
+): Uint8Array {
   const fields: unknown[] = [h.v, h.flow, h.card_hash, h.credential_id, h.webauthn_public_key];
   if (h.recovery_id !== undefined) fields.push(h.recovery_id);
+  if (h.replaces_keyring_id !== undefined) fields.push(`replaces:${h.replaces_keyring_id}`);
   return new TextEncoder().encode(JSON.stringify(fields));
+}
+
+/** The 409 the service answers a stale `expected_keyring_id` with (wallet.md §7.3). */
+export function isStaleKeyringResponse(r: { status: number; body: { error?: string } }): boolean {
+  return r.status === 409 && /^stale_keyring/.test(r.body.error ?? '');
+}
+
+/**
+ * `PUT /accounts/{card_hash}/keyring` with a body that already names
+ * `expected_keyring_id` and is signed. Throws {@link PendingKeyringError}
+ * `stale_pending_keyring` on the service's stale-keyring 409, and a plain error
+ * on any other non-2xx.
+ */
+export async function putKeyring<T>(
+  transport: ObliviousProtocolTransport,
+  cardHash: string,
+  body: Record<string, unknown>,
+  headers: Record<string, string> | undefined,
+  fn: string
+): Promise<T> {
+  const r = await requestOutcome<T>(transport, 'PUT', `/accounts/${cardHash}/keyring`, body, headers);
+  if (isStaleKeyringResponse(r)) {
+    throw new PendingKeyringError(
+      'stale_pending_keyring',
+      `${fn}: the wallet's keyring was replaced since this flow started (a newer recovery or another device). Nothing was changed; finishing would roll the wallet back. Use discardPendingKeyring to give this flow up.`
+    );
+  }
+  if (!isOk(r.status)) throw new Error(`/accounts/${cardHash}/keyring: PUT returned status ${r.status}${r.body.error ? ` (${r.body.error})` : ''}`);
+  return r.body as T;
 }
 
 async function load(storage: StorageProvider): Promise<PendingKeyringRecord | null> {
@@ -134,6 +190,8 @@ export async function savePendingKeyring(
     stagedBlob: Uint8Array;
     /** Recovery flow only: the released recovery the rotation names. */
     recoveryId?: string;
+    /** The account's current keyring_id as seen now: what the flow's next keyring change replaces. */
+    replacesKeyringId: string;
   }
 ): Promise<void> {
   const key = sealKey(p.devicePasskeyOutput, p.credentialId);
@@ -145,6 +203,7 @@ export async function savePendingKeyring(
       credential_id: bytesToBase64Url(p.credentialId),
       webauthn_public_key: p.webauthnPublicKey ? bytesToBase64Url(p.webauthnPublicKey) : null,
       ...(p.recoveryId !== undefined ? { recovery_id: p.recoveryId } : {}),
+      replaces_keyring_id: p.replacesKeyringId,
     };
     const nonce = randomBytes(NONCE);
     const ct = gcm(key, nonce, sealAad(header)).encrypt(p.decryptionKey);
@@ -154,6 +213,7 @@ export async function savePendingKeyring(
     await store(storage, {
       ...header,
       staged_blob: bytesToBase64Url(p.stagedBlob),
+      staged_replaces_keyring_id: p.replacesKeyringId,
       sealed: bytesToBase64Url(sealed),
       created_at: new Date().toISOString(),
     });
@@ -162,11 +222,15 @@ export async function savePendingKeyring(
   }
 }
 
-/** Re-stages the blob about to be PUT (always before the PUT, so the local copy is never behind the service). */
-export async function stagePendingBlob(storage: StorageProvider, blob: Uint8Array): Promise<void> {
+/**
+ * Re-stages the blob about to be PUT (always before the PUT, so the local copy
+ * is never behind the service), with the keyring_id that PUT replaces.
+ */
+export async function stagePendingBlob(storage: StorageProvider, blob: Uint8Array, replacesKeyringId: string): Promise<void> {
   const rec = await load(storage);
   if (!rec) throw new PendingKeyringError('no_pending', 'stagePendingBlob: no pending keyring on this device.');
   rec.staged_blob = bytesToBase64Url(blob);
+  rec.staged_replaces_keyring_id = replacesKeyringId;
   await store(storage, rec);
 }
 
@@ -180,13 +244,21 @@ export interface PendingKeyringInfo {
   cardHash: string;
   credentialId: Uint8Array;
   createdAt: string;
+  /** The account's keyring_id when the flow staged (absent in records written before this field existed). */
+  replacesKeyringId?: string;
 }
 
 /** Public facts about an unfinished setup, recovery or migration on this device (nothing secret). */
 export async function getPendingKeyring(storage: StorageProvider): Promise<PendingKeyringInfo | null> {
   const rec = await load(storage);
   if (!rec) return null;
-  return { flow: rec.flow, cardHash: rec.card_hash, credentialId: base64UrlToBytes(rec.credential_id), createdAt: rec.created_at };
+  return {
+    flow: rec.flow,
+    cardHash: rec.card_hash,
+    credentialId: base64UrlToBytes(rec.credential_id),
+    createdAt: rec.created_at,
+    ...(rec.replaces_keyring_id !== undefined ? { replacesKeyringId: rec.replaces_keyring_id } : {}),
+  };
 }
 
 /**
@@ -239,13 +311,15 @@ export interface ResumePendingKeyringResult {
  * `migrateToDeviceWrappers` on this device (see the module doc). Prompts for
  * this device's passkey (twice if the service never registered it).
  *
- * Call it promptly. The service cannot tell this device "you were never
- * registered" apart from "you were dropped since" (both are a 404 at login), so
- * for an interrupted RECOVERY, resuming after a later recovery of the same card
- * finished on another device repeats this device's rotation: that other device
- * is dropped and the keyring rolls back to the entries staged here. Hosts should
- * offer `discardPendingKeyring` instead when the holder has since recovered
- * elsewhere.
+ * Every keyring PUT names the keyring it replaces (`expected_keyring_id`,
+ * wallet.md §7.3): the one this flow saw when it staged, or, once the flow's
+ * own earlier PUT took effect, that PUT's keyring. If the service's keyring has
+ * moved on since (for an interrupted RECOVERY: a later recovery of the same
+ * card finished on another device), the service refuses with 409 and this
+ * throws {@link PendingKeyringError} `stale_pending_keyring` without changing
+ * anything: the newer keyring and its device stay intact, and the pending
+ * record stays on this device. Whether to give it up is the host's (and the
+ * holder's) decision: `discardPendingKeyring`. Nothing is rolled back.
  */
 export async function resumePendingKeyring(options: ResumePendingKeyringOptions): Promise<ResumePendingKeyringResult> {
   const { transport, passkeyProvider, storageProvider } = options;
@@ -314,19 +388,25 @@ export async function resumePendingKeyring(options: ResumePendingKeyringOptions)
         if (!rec.recovery_id) {
           throw new PendingKeyringError('not_registered', 'The pending recovery names no recovery_id; start the recovery again.');
         }
+        // The keyring this recovery saw when it staged (sealed into the AAD):
+        // if a newer recovery has replaced it since, the service refuses.
+        if (rec.replaces_keyring_id === undefined) {
+          throw new PendingKeyringError('stale_pending_keyring', 'The pending recovery does not record which keyring it replaces; it cannot be resumed safely.');
+        }
         const body = await signedRequestBody(transport, cardHash, primary.privateKey, 'keyring-update', {
           new_encrypted_keyring_blob: rec.staged_blob,
           rotate_service_secret: true,
           recovery_id: rec.recovery_id,
+          expected_keyring_id: rec.replaces_keyring_id,
           device: { webauthn_credential_id: rec.credential_id, webauthn_public_key: rec.webauthn_public_key, device_wrapper: bytesToBase64Url(randomBytes(60)) },
         });
-        await requestJson(transport, 'PUT', `/accounts/${cardHash}/keyring`, body);
+        await putKeyring(transport, cardHash, body, undefined, 'resumePendingKeyring');
       }
       session = await login();
       session.prfOutput?.fill(0);
     }
 
-    const secret = await requestOutcome<{ service_secret: string; device_wrapper: string | null }>(
+    const secret = await requestOutcome<{ service_secret: string; device_wrapper: string | null; keyring_id?: string }>(
       transport,
       'GET',
       `/accounts/${cardHash}/service-secret`,
@@ -355,18 +435,26 @@ export async function resumePendingKeyring(options: ResumePendingKeyringOptions)
     const alreadyFinalized = finalBlob !== null;
 
     if (!finalBlob) {
+      // Which keyring this PUT replaces: our own staged blob if the service
+      // already holds it (our earlier PUT, or the account creation / rotation,
+      // took effect and only its answer was lost), otherwise the keyring the
+      // staged blob was meant to replace. Never simply "whatever is current".
+      const stagedId = computeKeyringId(staged);
+      const expected = secret.body.keyring_id === stagedId ? stagedId : (rec.staged_replaces_keyring_id ?? rec.replaces_keyring_id);
+      if (expected === undefined) {
+        throw new PendingKeyringError('stale_pending_keyring', 'The pending keyring does not record which keyring it replaces; it cannot be finished safely.');
+      }
       const blob = encryptKeyring(entries, decryptionKey);
-      await stagePendingBlob(storageProvider, blob);
+      await stagePendingBlob(storageProvider, blob, expected);
       const wrapper = wrapForDevice(decryptionKey, devicePasskeyOutput, serviceSecret, binding);
       const body = await signedRequestBody(transport, cardHash, primary.privateKey, 'keyring-update', {
         new_encrypted_keyring_blob: bytesToBase64Url(blob),
         rotate_service_secret: false,
+        expected_keyring_id: expected,
         device: { webauthn_credential_id: rec.credential_id, device_wrapper: bytesToBase64Url(wrapper) },
       });
       // This device installs its own wrapper, from its own session.
-      const put = await requestJson<{ keyring_id: string }>(transport, 'PUT', `/accounts/${cardHash}/keyring`, body, {
-        authorization: `Bearer ${session.sessionToken}`,
-      });
+      const put = await putKeyring<{ keyring_id: string }>(transport, cardHash, body, { authorization: `Bearer ${session.sessionToken}` }, 'resumePendingKeyring');
       if (put.keyring_id !== computeKeyringId(blob)) {
         throw new PendingKeyringError('finalize_failed', 'resumePendingKeyring: server keyring_id does not match keccak256(blob).');
       }

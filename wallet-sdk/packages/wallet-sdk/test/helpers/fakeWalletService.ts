@@ -8,13 +8,15 @@
  *    ML-DSA-44 signature over `canonicalize({ purpose, challenge, payload })`
  *    with a single-use challenge from `POST /accounts/{c}/keyring/challenge`;
  *  - failures are `{ error }` with the real status codes; 425 carries Retry-After;
- *  - the mailbox is deleted on first read, then 410.
+ *  - every mailbox read needs the `TransferRead` proof (HMAC under the
+ *    `mailbox_read_key` uploaded with the blob, 5 minutes of skew); a read
+ *    never deletes the blob, registration does (then 410).
  *
  * WebAuthn signatures are NOT verified here (the in-process suite runs the real
  * verifier); the login checks the challenge in clientDataJSON and the
  * credential id.
  */
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID, createHmac, timingSafeEqual } from 'node:crypto';
 import {
   canonicalize,
   keccak256,
@@ -50,6 +52,7 @@ interface Transfer {
   cardHash?: string;
   authorization?: Record<string, unknown>;
   mailbox?: string;
+  mailboxReadKey?: string;
   mailboxRead?: boolean;
   releasesAt?: number;
   securityActionId?: string;
@@ -170,7 +173,7 @@ export class FakeWalletService {
       if (this.overrides.loginStatus) return fail(this.overrides.loginStatus.status, this.overrides.loginStatus.error);
       if (d.status === 'suspended') return fail(403, 'This device is suspended.');
       if (d.status === 'removed') return fail(401, 'This device was removed.');
-      return res(200, this.newSession(cardHash, d.id));
+      return res(200, { ...this.newSession(cardHash, d.id), keyring_id: a.keyringId });
     }
     if (method === 'GET' && seg[0] === 'keyrings' && seg[1]) {
       const blob = this.keyrings.get(seg[1]);
@@ -227,7 +230,7 @@ export class FakeWalletService {
     if (method === 'GET' && sub === 'service-secret') {
       const s = this.session(a.cardHash, authorization);
       if (!s) return fail(401, 'Invalid session.');
-      return res(200, { service_secret: bytesToBase64Url(a.serviceSecret), device_wrapper: s.device.wrapper });
+      return res(200, { service_secret: bytesToBase64Url(a.serviceSecret), device_wrapper: s.device.wrapper, keyring_id: a.keyringId });
     }
     if (method === 'GET' && sub === 'devices') {
       const s = this.session(a.cardHash, authorization);
@@ -299,6 +302,8 @@ export class FakeWalletService {
       if (!t || t.cardHash !== a.cardHash || !t.mailboxRead) return fail(409, 'This transfer is not ready for registration.');
       if (t.authorization?.['target_webauthn_credential_id'] !== b['webauthn_credential_id']) return fail(403, 'Credential differs from the authorized one.');
       t.status = 'completed';
+      delete t.mailbox; // registration deletes the mailbox
+      delete t.mailboxReadKey;
       const d: FakeDevice = {
         id: randomUUID(),
         credentialId: String(b['webauthn_credential_id']),
@@ -352,22 +357,39 @@ export class FakeWalletService {
       if (!t.cardHash) return fail(409, 'This transfer has not been authorized.');
       if (!this.session(t.cardHash, authorization)) return fail(401, 'Invalid session.');
       const blob = String(body?.['mailbox_blob']);
-      if (t.mailbox && t.mailbox !== blob) return fail(409, 'A different payload is already stored.');
+      const readKey = body?.['mailbox_read_key'];
+      if (typeof readKey !== 'string' || Buffer.from(readKey, 'base64url').length !== 32) return fail(400, 'mailbox_read_key must be 32 bytes, base64url.');
+      if (t.mailbox && (t.mailbox !== blob || t.mailboxReadKey !== readKey)) return fail(409, 'A different payload is already stored.');
       t.mailbox = blob;
+      t.mailboxReadKey = readKey;
       return res(200, {});
     }
     if (method === 'GET' && seg[2] === 'payload') {
-      if (t.mailboxRead) return fail(410, 'The payload was already read.');
-      if (!t.mailbox || (t.releasesAt ?? Infinity) > Date.now()) {
+      if (t.status === 'completed') return fail(410, 'The device was registered: the mailbox was deleted.');
+      if (!t.mailbox || !t.mailboxReadKey) return fail(425, 'Not released yet.', { 'retry-after': '5' });
+      if (!this.readProofOk(seg[1]!, t.mailboxReadKey, authorization)) return fail(401, 'A valid mailbox read proof is required.');
+      if ((t.releasesAt ?? Infinity) > Date.now()) {
         const wait = t.releasesAt ? Math.max(1, Math.ceil((t.releasesAt - Date.now()) / 1000)) : 5;
         return fail(425, 'Not released yet.', { 'retry-after': String(wait) });
       }
       const blob = this.overrides.mailbox ? this.overrides.mailbox(t.mailbox) : t.mailbox;
-      delete t.mailbox;
       t.mailboxRead = true;
       return res(200, { mailbox_blob: blob });
     }
     return fail(404, 'fake service: no transfer route');
+  }
+
+  /** The wallet-service `verifyMailboxReadProof` check (wallet.md §7.12). */
+  private readProofOk(transferId: string, readKey: string, authorization: string | undefined): boolean {
+    const m = /^TransferRead (\d{1,15})\.([A-Za-z0-9_-]{43})$/.exec(authorization ?? '');
+    if (!m) return false;
+    const issuedAt = Number(m[1]);
+    if (Math.abs(Date.now() - issuedAt) > 5 * 60_000) return false;
+    const expected = createHmac('sha3-256', Buffer.from(readKey, 'base64url'))
+      .update(canonicalize({ purpose: 'transfer-mailbox-read', transfer_id: transferId, issued_at: issuedAt }))
+      .digest();
+    const given = Buffer.from(m[2]!, 'base64url');
+    return given.length === expected.length && timingSafeEqual(given, expected);
   }
 
   /** Simulates 72 hours passing for a pending device add. */

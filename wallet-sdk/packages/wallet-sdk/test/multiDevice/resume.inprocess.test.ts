@@ -16,7 +16,8 @@ import { setupWallet } from '../../src/wallet/setupWallet.js';
 import { deriveDecryptionKey } from '../../src/wallet/kdf.js';
 import { encryptKeyring, computeKeyringId } from '../../src/wallet/keyring.js';
 import { withUnlockedWallet, signedRequestBody } from '../../src/wallet/deviceSession.js';
-import { resumePendingKeyring, getPendingKeyring, PendingKeyringError } from '../../src/wallet/pendingKeyring.js';
+import { resumePendingKeyring, getPendingKeyring, PendingKeyringError, putKeyring } from '../../src/wallet/pendingKeyring.js';
+import { wrapForDevice } from '../../src/wallet/deviceWrapper.js';
 import { releaseRecoveryKey, recoverWallet } from '../../src/wallet/recovery.js';
 import { migrateToDeviceWrappers } from '../../src/wallet/devices.js';
 import { beginDeviceAddAsTarget, openTransferWindow, authorizeDeviceAdd, completeDeviceAddAsTarget, getPendingDeviceAdd } from '../../src/wallet/transfer.js';
@@ -242,6 +243,85 @@ describe.skipIf(!process.env['DATABASE_URL'])('H3: interrupted keyring flows res
         await expect(opened(t.w.unlock)).rejects.toBeDefined();
       });
     }
+
+    // Spec change 2026-12-13 (wallet.md §7.3): every keyring PUT names the keyring
+    // it replaces. A recovery staged before a NEWER recovery finished elsewhere
+    // must not roll that newer recovery back when it is resumed.
+    it('stale resume: after a newer recovery finished on another device, resuming the older one is refused (stale_pending_keyring), nothing changes, and the record is left for discardPendingKeyring', async () => {
+      const a = await lostDevice();
+      await expect(a.recover(crashing(svc.transport, 'PUT', /\/keyring$/, 'before'))).rejects.toBeInstanceOf(SimulatedCrash);
+      expect(await getPendingKeyring(a.storage)).toMatchObject({ flow: 'recovery', replacesKeyringId: a.w.r.keyringId });
+
+      // A second recovery of the same card completes on device B.
+      const second = await svc.createRecoveryWindow(a.w.r.syncedPasskeyBackupId);
+      await svc.query(`UPDATE recovery_windows SET expires_at = now() - interval '1 minute' WHERE id = $1`, [second.id]);
+      const released = await releaseRecoveryKey(svc.transport, second.id);
+      if (released.status !== 'released') throw new Error(`not released: ${released.status}`);
+      const bAuth = new FakeAuthenticator();
+      const synced = a.w.auth.credentials[1]!;
+      bAuth.credentials.push(synced);
+      bAuth.discoverable = synced.id;
+      const bStorage = makeStorage();
+      const b = await recoverWallet({
+        transport: svc.transport,
+        storageProvider: bStorage,
+        secureKeyProvider: makeSecureKeyProvider(),
+        passkeyProvider: bAuth,
+        walletAppCard: makeWalletAppCard(),
+        registerSubCard: makeRegisterSubCard().fn,
+        cardVerifier: makeTrustingCardVerifier(),
+        capabilities: ['auth_response'],
+        cardHash: a.w.cardHash,
+        method: 'synced_passkey',
+        wrappedBlob: released.wrappedBlob,
+        keyringId: released.keyringId,
+        recoveryId: second.id,
+      });
+      const accountBefore = (await svc.query<{ keyring_id: string; service_secret_enc: string }>('SELECT keyring_id, service_secret_enc FROM holder_accounts WHERE card_hash = $1', [a.w.cardHash]))[0]!;
+      expect(accountBefore.keyring_id).toBe(b.keyringId);
+
+      // Device A resumes its older recovery: refused, nothing sent that changes anything.
+      await expect(resumePendingKeyring({ transport: svc.transport, passkeyProvider: a.newAuth, storageProvider: a.storage })).rejects.toMatchObject({ code: 'stale_pending_keyring' });
+      expect(await getPendingKeyring(a.storage)).toMatchObject({ flow: 'recovery' }); // the decision is the host's
+      const accountAfter = (await svc.query<{ keyring_id: string; service_secret_enc: string }>('SELECT keyring_id, service_secret_enc FROM holder_accounts WHERE card_hash = $1', [a.w.cardHash]))[0]!;
+      expect(accountAfter).toEqual(accountBefore);
+      const firstRecovery = (await svc.query<{ rotation_used_at: Date | null }>('SELECT rotation_used_at FROM recovery_windows WHERE backup_reg_id = $1 AND id <> $2', [a.w.r.syncedPasskeyBackupId, second.id]))[0]!;
+      expect(firstRecovery.rotation_used_at).toBeNull();
+      // Device B still unlocks the newer keyring, with the same primary key.
+      const bOpened = await opened({ transport: svc.transport, passkeyProvider: bAuth, cardHash: a.w.cardHash, storageProvider: bStorage });
+      expect(bOpened.primarySecretKey).toEqual(a.before.primarySecretKey);
+      expect(computeKeyringId((await bStorage.get('keyring'))!)).toBe(b.keyringId);
+    });
+
+    it('concurrent keyring PUTs naming the same keyring: exactly one wins, the other gets stale_pending_keyring, and the device unlocks the winner', async () => {
+      const w = await newWallet();
+      const outcome = await withUnlockedWallet(w.unlock, async (u) => {
+        const attempts = await Promise.all(
+          [0, 1, 2].map(async () => {
+            const blob = encryptKeyring(u.entries, u.decryptionKey);
+            const body = await signedRequestBody(svc.transport, u.cardHash, u.primarySecretKey, 'keyring-update', {
+              new_encrypted_keyring_blob: bytesToBase64Url(blob),
+              rotate_service_secret: false,
+              expected_keyring_id: u.keyringId,
+              device: { webauthn_credential_id: bytesToBase64Url(u.credentialId), device_wrapper: bytesToBase64Url(wrapForDevice(u.decryptionKey, u.devicePasskeyOutput, u.serviceSecret, { cardHash: u.cardHash, credentialId: u.credentialId })) },
+            });
+            return { blob, body };
+          })
+        );
+        const settled = await Promise.allSettled(
+          attempts.map((x) => putKeyring<{ keyring_id: string }>(svc.transport, u.cardHash, x.body, { authorization: `Bearer ${u.sessionToken}` }, 'test'))
+        );
+        return { attempts, settled };
+      });
+      const wins = outcome.settled.map((r, i) => (r.status === 'fulfilled' ? i : -1)).filter((i) => i >= 0);
+      expect(wins).toHaveLength(1);
+      for (const r of outcome.settled) if (r.status === 'rejected') expect(r.reason).toMatchObject({ code: 'stale_pending_keyring' });
+      const winner = outcome.attempts[wins[0]!]!.blob;
+      const current = (await svc.query<{ keyring_id: string }>('SELECT keyring_id FROM holder_accounts WHERE card_hash = $1', [w.cardHash]))[0]!;
+      expect(current.keyring_id).toBe(computeKeyringId(winner));
+      await w.storage.set('keyring', winner);
+      expect((await opened(w.unlock)).cardAddresses).toContain(w.cardHash);
+    });
   });
 
   describe('migrateToDeviceWrappers', () => {
@@ -255,6 +335,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('H3: interrupted keyring flows res
       const signedBody = await signedRequestBody(svc.transport, w.cardHash, s.primarySecretKey, 'keyring-update', {
         new_encrypted_keyring_blob: bytesToBase64Url(legacyBlob),
         rotate_service_secret: false,
+        expected_keyring_id: computeKeyringId((await w.storage.get('keyring'))!),
       });
       const put = await svc.transport.request(
         { kind: 'wallet_service' },
@@ -321,8 +402,8 @@ describe.skipIf(!process.env['DATABASE_URL'])('H3: interrupted keyring flows res
       return { w, auth, storage, complete };
     }
 
-    // The mailbox is single-read on the service: from the moment the SDK has the
-    // blob, it is re-sealed locally. These are every crash point after that.
+    // From the moment the SDK has the blob it is re-sealed locally. These are
+    // every crash point after that.
     for (const [label, method, path, when] of [
       ['after the one-shot mailbox was read, before the keyring fetch', 'GET', /^\/keyrings\/[^/]+$/, 'before'],
       ['after the one-shot mailbox was read, before the device registration is sent', 'POST', /^\/accounts\/[^/]+\/devices$/, 'before'],
@@ -344,17 +425,15 @@ describe.skipIf(!process.env['DATABASE_URL'])('H3: interrupted keyring flows res
       });
     }
 
-    // Waits on the owner's decision about the single-read mailbox (the same one
-    // as adversarial.test.ts's QR-photographer [SPEC] test): the service deletes
-    // the blob when it SERVES it, so if that answer is lost in transit the
-    // target never held the hand-off and nothing client-side can bring it back.
-    // Only a service change (e.g. delete on device registration, or a
-    // target-authenticated re-read) can make this pass.
-    it('[SPEC] crash while the one-shot mailbox answer is in transit: calling it again completes the add', async () => {
+    // The mailbox is no longer single-read (spec change approved 2026-12-13):
+    // the service keeps the blob until the target registers, and every read
+    // carries a proof of transfer_secret, so a target whose answer was lost in
+    // transit reads it again on the next call.
+    it('crash while the mailbox answer is in transit: calling it again completes the add', async () => {
       const t = await authorizedTarget();
       await expect(t.complete(crashing(svc.transport, 'GET', /^\/transfer\/[^/]+\/payload$/, 'after'))).rejects.toBeInstanceOf(SimulatedCrash);
       const done = await t.complete(svc.transport);
-      expect(done.status, '[SPEC] a lost mailbox response burns the hand-off for good (single-read mailbox)').toBe('completed');
+      expect(done.status, 'a lost mailbox response burns the hand-off for good (single-read mailbox)').toBe('completed');
     });
   });
 });

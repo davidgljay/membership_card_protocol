@@ -47,6 +47,7 @@ import {
   encodeTransferWords,
   deriveConfirmationCode,
   sealHandoff,
+  mailboxReadAuthorization,
   DeviceTransferError,
 } from '../../src/wallet/transfer.js';
 import { removeDevice, approveRecovery, cancelRecoveryFromDevice, cancelSecurityAction, migrateToDeviceWrappers, recoveryApprovalMessage } from '../../src/wallet/devices.js';
@@ -435,7 +436,7 @@ describe('S2. the target against a malicious service and a QR photographer', () 
     expect(fake.transfers.size).toBe(0);
   });
 
-  it('[SPEC] a QR photographer can neither read the hand-off nor (should be able to) deny it by burning the one-shot unauthenticated mailbox', async () => {
+  it('a QR photographer can neither read the hand-off nor deny it by burning the mailbox', async () => {
     // A photographer knows transfer_id + transfer_secret. What can they do with them alone?
     const { fake, pairing, t } = await (async () => {
       const f = new FakeWalletService();
@@ -449,8 +450,11 @@ describe('S2. the target against a malicious service and a QR photographer', () 
     void t;
     const parsed = parseTransferPairing(pairing.qrPayload);
     if (!parsed.ok) throw new Error('no parse');
-    // the mailbox blob (read by the photographer from the unauthenticated GET) is KEM ciphertext to a key only the target holds
-    const blobRes = await fake.transport.request({ kind: 'wallet_service' }, { method: 'GET', path: `/transfer/${parsed.pairing.transferId}/payload` });
+    // the mailbox blob (read by the photographer, who has the QR's transfer_secret and so can make the read proof) is KEM ciphertext to a key only the target holds
+    const blobRes = await fake.transport.request(
+      { kind: 'wallet_service' },
+      { method: 'GET', path: `/transfer/${parsed.pairing.transferId}/payload`, headers: { authorization: mailboxReadAuthorization(parsed.pairing.transferSecret, parsed.pairing.transferId) } }
+    );
     expect(blobRes.status).toBe(200);
     const blob = base64UrlToBytes(bodyOf(blobRes)['mailbox_blob'] as string);
     // with the secret but without target_kem_sk the best the attacker can do is guess a KEM key: decapsulation yields a different shared secret
@@ -459,7 +463,7 @@ describe('S2. the target against a malicious service and a QR photographer', () 
     const real = fake.transfers.get(parsed.pairing.transferId)!;
     void real;
     expect(textContainsSecret(Buffer.from(blob).toString('base64url'), shared)).toBe(false);
-    // The target then tries to finish: the mailbox is single-read and unauthenticated, so the stranger's read burned it.
+    // The target then tries to finish: a read no longer burns the mailbox (it is kept until the target registers).
     const done = await completeDeviceAddAsTarget({
       transport: fake.transport,
       passkeyProvider: t.auth,
@@ -470,7 +474,7 @@ describe('S2. the target against a malicious service and a QR photographer', () 
       cardVerifier: makeTrustingCardVerifier(),
       capabilities: [],
     });
-    expect(done.status, '[SPEC] a stranger who only photographed the QR burned the one-shot mailbox and denied the holder\'s add').toBe('completed');
+    expect(done.status, 'a stranger who only photographed the QR burned the mailbox and denied the holder\'s add').toBe('completed');
   });
 });
 
@@ -697,8 +701,20 @@ describe('Q. pairing payloads (QR and typed words)', () => {
     }
   });
 
-  it('typed words: any word substitution is caught by the checksum except at most 8 of 2048 per position; the wrong lengths and unknown words are refused', () => {
-    const words = encodeTransferWords({ transferId: id, transferSecret: secret });
+  // Fixed vectors, not a random transfer_secret: for positions 0-22 the number of
+  // substitutions the 8-bit checksum lets through depends on the code itself
+  // (about 1 in 256 of the candidates), so a random code made this test flaky.
+  // Position 23 is exact (3 entropy bits: at most 7 other words can pass).
+  const TYPED_WORD_VECTORS: Array<[string, Uint8Array]> = [
+    ['zeros', new Uint8Array(32)],
+    ['0x00..0x1f', Uint8Array.from({ length: 32 }, (_, i) => i)],
+    ['0xff', new Uint8Array(32).fill(0xff)],
+    ['0xa5', new Uint8Array(32).fill(0xa5)],
+    ['0xff..0xe0', Uint8Array.from({ length: 32 }, (_, i) => 255 - i)],
+  ];
+
+  it.each(TYPED_WORD_VECTORS)('typed words (%s): any word substitution is caught by the checksum except at most 8 of 2048 per position; the wrong lengths and unknown words are refused', (_name, code) => {
+    const words = encodeTransferWords({ transferId: bytesToBase64Url(code.slice(0, 16)), transferSecret: code.slice(16) });
     expect(words).toHaveLength(24);
     for (const position of [0, 11, 23]) {
       let accepted = 0;

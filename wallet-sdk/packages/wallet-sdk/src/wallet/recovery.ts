@@ -13,7 +13,7 @@ import { encryptKeyring, decryptKeyring, computeKeyringId } from './keyring.js';
 import { unwrapDecryptionKey } from './backupRegistration.js';
 import { requestJson } from './httpJson.js';
 import { assertCanonicalRecoveryId } from './signingGuards.js';
-import { assertNoPendingKeyring, savePendingKeyring, stagePendingBlob, clearPendingKeyring } from './pendingKeyring.js';
+import { assertNoPendingKeyring, savePendingKeyring, stagePendingBlob, clearPendingKeyring, putKeyring } from './pendingKeyring.js';
 import { registerDeviceSubCard } from './deviceSubCard.js';
 import {
   restoreDetailsBackup,
@@ -165,7 +165,14 @@ export async function cancelRecovery(
 }
 
 export type ReleaseRecoveryKeyOutcome =
-  | { status: 'released'; wrappedBlob: Uint8Array; keyringId: string }
+  | {
+      status: 'released';
+      wrappedBlob: Uint8Array;
+      /** The keyring the backup unwraps to (may be older than the account's current one). */
+      keyringId: string;
+      /** The account's keyring now: what the re-registration replaces (wallet.md §7.3). Absent from a service that predates it. */
+      currentKeyringId?: string;
+    }
   | { status: 'too_early'; retryAfterSeconds: number }
   | { status: 'cancelled' };
 
@@ -189,11 +196,17 @@ export async function releaseRecoveryKey(
   const body = JSON.parse(new TextDecoder().decode(response.body)) as {
     wrapped_blob?: string;
     keyring_id?: string;
+    current_keyring_id?: string;
     retry_after?: number;
   };
 
   if (response.status === 200 && body.wrapped_blob && body.keyring_id) {
-    return { status: 'released', wrappedBlob: base64UrlToBytes(body.wrapped_blob), keyringId: body.keyring_id };
+    return {
+      status: 'released',
+      wrappedBlob: base64UrlToBytes(body.wrapped_blob),
+      keyringId: body.keyring_id,
+      ...(typeof body.current_keyring_id === 'string' ? { currentKeyringId: body.current_keyring_id } : {}),
+    };
   }
   if (response.status === 425) {
     return { status: 'too_early', retryAfterSeconds: body.retry_after ?? 0 };
@@ -206,6 +219,22 @@ export async function releaseRecoveryKey(
 
 interface KeyringGetResponseBody {
   encrypted_blob: string;
+}
+
+/**
+ * The account's current `keyring_id`, from the released recovery
+ * (`GET /recovery/{recovery_id}/release`, idempotent once released): what the
+ * re-registration's rotation names as `expected_keyring_id` (wallet.md §7.3).
+ */
+async function fetchCurrentKeyringId(transport: ObliviousProtocolTransport, recoveryId: string): Promise<string> {
+  const released = await releaseRecoveryKey(transport, recoveryId);
+  if (released.status !== 'released') {
+    throw new Error(`recoverWallet: the recovery is not released (${released.status}); it cannot re-register yet.`);
+  }
+  if (!released.currentKeyringId) {
+    throw new Error('recoverWallet: the service did not report the account\'s current keyring_id; cannot name the keyring this recovery replaces.');
+  }
+  return released.currentKeyringId;
 }
 
 /**
@@ -424,6 +453,12 @@ export async function recoverWallet(options: RecoverWalletOptions): Promise<Reco
     );
     const newCredentialB64 = bytesToBase64Url(newPasskeyRegistration.credentialId);
 
+    // The account's keyring NOW (it may be newer than the backup's): the
+    // rotation names it as expected_keyring_id (wallet.md §7.3), and the
+    // pending record keeps it, so a resume after a newer recovery finished
+    // elsewhere is refused instead of rolling that recovery back.
+    const replacesKeyringId = await fetchCurrentKeyringId(transport, recoveryId);
+
     // v0.5: the new keyring key is random (Process 3 step 10).
     newDecryptionKey = generateKeyringKey();
     const provisionalBlob = encryptKeyring(entries, newDecryptionKey);
@@ -436,6 +471,7 @@ export async function recoverWallet(options: RecoverWalletOptions): Promise<Reco
       decryptionKey: newDecryptionKey,
       stagedBlob: provisionalBlob,
       recoveryId,
+      replacesKeyringId,
     });
 
     // --- Process 3 postcondition: the restored profiles re-encrypted under
@@ -487,13 +523,18 @@ export async function recoverWallet(options: RecoverWalletOptions): Promise<Reco
       new_encrypted_keyring_blob: bytesToBase64Url(provisionalBlob),
       rotate_service_secret: true,
       recovery_id: recoveryId,
+      expected_keyring_id: replacesKeyringId,
       device: {
         webauthn_credential_id: newCredentialB64,
         webauthn_public_key: bytesToBase64Url(newDevicePublicKey),
         device_wrapper: bytesToBase64Url(randomBytes(60)),
       },
     });
-    const provisionalUpdate = await requestJson<KeyringUpdateResponseBody>(transport, 'PUT', `/accounts/${cardHash}/keyring`, provisionalBody);
+    const provisionalUpdate = await putKeyring<KeyringUpdateResponseBody>(transport, cardHash, provisionalBody, undefined, 'recoverWallet');
+    const provisionalKeyringId = computeKeyringId(provisionalBlob);
+    if (provisionalUpdate.keyring_id !== provisionalKeyringId) {
+      throw new Error('recoverWallet: server-reported keyring_id does not match keccak256 of the rotation blob.');
+    }
     if (!provisionalUpdate.session_token) {
       throw new Error('recoverWallet: the rotation did not return a session for this device; it cannot install its wrapper.');
     }
@@ -510,7 +551,7 @@ export async function recoverWallet(options: RecoverWalletOptions): Promise<Reco
     }
 
     const finalBlob = encryptKeyring(entries, newDecryptionKey);
-    await stagePendingBlob(storageProvider, finalBlob);
+    await stagePendingBlob(storageProvider, finalBlob, provisionalKeyringId);
     // Install the blob already encrypted under the provisional call's
     // `service_secret` without the server minting another, mismatched one
     // (`rotate_service_secret: false`), from this device's own session (the
@@ -518,11 +559,16 @@ export async function recoverWallet(options: RecoverWalletOptions): Promise<Reco
     const finalBody = await signedRequestBody(transport, cardHash, primarySecretKey, 'keyring-update', {
       new_encrypted_keyring_blob: bytesToBase64Url(finalBlob),
       rotate_service_secret: false,
+      expected_keyring_id: provisionalKeyringId,
       device: { webauthn_credential_id: newCredentialB64, device_wrapper: bytesToBase64Url(deviceWrapper) },
     });
-    const finalUpdate = await requestJson<KeyringUpdateResponseBody>(transport, 'PUT', `/accounts/${cardHash}/keyring`, finalBody, {
-      authorization: `Bearer ${provisionalUpdate.session_token}`,
-    });
+    const finalUpdate = await putKeyring<KeyringUpdateResponseBody>(
+      transport,
+      cardHash,
+      finalBody,
+      { authorization: `Bearer ${provisionalUpdate.session_token}` },
+      'recoverWallet'
+    );
 
     const expectedKeyringId = computeKeyringId(finalBlob);
     if (finalUpdate.keyring_id !== expectedKeyringId) {
