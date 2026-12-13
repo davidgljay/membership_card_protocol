@@ -29,7 +29,7 @@ export interface NotificationJobRow {
 }
 
 export async function enqueueNotificationJob(
-  pool: Pool,
+  pool: Pick<Pool, 'query'>,
   recoveryId: string,
   channel: NotificationChannel,
   payload: object

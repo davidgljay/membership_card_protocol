@@ -45,7 +45,7 @@ import { findBackupRegistrationById, type BackupRegistrationRow } from '../../se
 import { findActiveRecoveryWindow, createRecoveryWindow, cancelPendingRecoveriesOfBackup, type RecoveryWindowRow } from '../../server/db/recovery.js';
 import { findDeviceByCredentialId } from '../../server/db/devices.js';
 import type { NotificationJobRow } from '../../server/db/notification-jobs.js';
-import { fanOutRecoveryNotifications } from '../../server/utils/notification-fanout.js';
+import { enqueueRecoveryNotifications, dispatchRecoveryNotifications } from '../../server/utils/notification-fanout.js';
 import { enqueueHolderChannelNotifications, dispatchHolderNotifications } from '../../server/utils/security-notifications.js';
 import { createKvStore } from '../../server/utils/kv-store.js';
 import { checkSlidingWindow } from '../../server/utils/rate-limit.js';
@@ -159,10 +159,12 @@ export async function handleRecoveryInitiate(params: {
     return { ok: true, recovery_id: opened.recovery.id, expires_at: opened.recovery.expires_at.toISOString() };
   }
 
-  const { recovery, replaced, notices } = opened;
-  // The replacement notices committed with the change; this is their inline attempt.
+  const { recovery, replaced, notices, initiatedNotices } = opened;
+  // Every notice (replacement and initiation) committed with the new window
+  // (review 4, L2: an outbox, so a crash after COMMIT never leaves a window
+  // nobody was told about); this is their inline attempt.
   await dispatchHolderNotifications(pool, notices);
-  const notifiedChannels = await fanOutRecoveryNotifications(pool, recovery, backup, 'recovery_initiated');
+  const notifiedChannels = await dispatchRecoveryNotifications(pool, initiatedNotices);
   auditLog('info', 'recovery_initiated', {
     card_hash: cardHash,
     recovery_id: recovery.id,
@@ -180,13 +182,23 @@ export async function handleRecoveryInitiate(params: {
 type Opened =
   | { kind: 'missing' }
   | { kind: 'same'; recovery: RecoveryWindowRow }
-  | { kind: 'new'; recovery: RecoveryWindowRow; replaced: RecoveryWindowRow[]; notices: NotificationJobRow[] };
+  | {
+      kind: 'new';
+      recovery: RecoveryWindowRow;
+      replaced: RecoveryWindowRow[];
+      /** `recovery_replaced` notices, if any window was replaced. */
+      notices: NotificationJobRow[];
+      /** `recovery_initiated` jobs of the new window. */
+      initiatedNotices: NotificationJobRow[];
+    };
 
 /**
  * In one transaction, under a lock on the backup's row (so two initiations of
  * one backup run one after the other): answers a same-device repeat with its
  * running window, or cancels every pending window of the backup, opens the new
- * one, and enqueues the `recovery_replaced` notices if any window was replaced.
+ * one, and enqueues the `recovery_replaced` notices if any window was
+ * replaced, then the new window's `recovery_initiated` notices (L2, review 4:
+ * all in the same transaction, dispatched by the caller after COMMIT).
  */
 async function openOrReplaceWindow(
   pool: Pool,
@@ -214,8 +226,9 @@ async function openOrReplaceWindow(
       const latest = replaced.reduce((a, b) => (a.initiated_at > b.initiated_at ? a : b));
       notices = await enqueueHolderChannelNotifications(client, backup.holder_id, 'recovery_replaced', { recovery_id: latest.id });
     }
+    const initiatedNotices = await enqueueRecoveryNotifications(client, recovery, backup, 'recovery_initiated');
     await client.query('COMMIT');
-    return { kind: 'new', recovery, replaced, notices };
+    return { kind: 'new', recovery, replaced, notices, initiatedNotices };
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {});
     throw err;
