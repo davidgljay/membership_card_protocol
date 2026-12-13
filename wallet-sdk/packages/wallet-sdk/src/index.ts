@@ -6,3 +6,4 @@ export * from './messaging/index.js';
 export * from './matrix/index.js';
 export * from './updates/postCardUpdate.js';
 export * from './login/index.js';
+export * from './details/index.js';
