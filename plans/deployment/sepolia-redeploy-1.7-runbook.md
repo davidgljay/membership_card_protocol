@@ -20,6 +20,30 @@ Every signed payload now names the chain and the storage contract. Old Sepolia s
   ```
 - The deployer address has some Sepolia ETH (the 2026-08-08 deploy used well under 0.05 ETH).
 
+## 0b. Pre-flight: confirm Sepolia will accept the contracts (no gas spent)
+
+The logic contract is about 60 KB once brotli-compressed, against Stylus's old 24 KB code limit. It deploys only because ArbOS 61 (Elara) raised the Stylus limit to 96 KB, and the integration devnode deploys under that same ArbOS version. These checks confirm that Sepolia and your tools agree, before anything is spent.
+
+```bash
+source contracts/.env
+cast chain-id --rpc-url $ARBITRUM_SEPOLIA_RPC                       # 421614
+cast call 0x0000000000000000000000000000000000000064 "arbOSVersion()(uint256)" --rpc-url $ARBITRUM_SEPOLIA_RPC
+#   ArbSys reports ArbOS version + 55, so expect 116 or more (ArbOS 61+)
+cast balance <deployer address> --ether --rpc-url $ARBITRUM_SEPOLIA_RPC   # some Sepolia ETH
+cargo stylus --version                                                # update first: cargo install cargo-stylus --locked --force
+for c in verifier-module storage-contract logic-contract; do
+  (cd contracts/$c && cargo stylus check --endpoint $ARBITRUM_SEPOLIA_RPC) || echo "CHECK FAILED: $c"
+done
+```
+
+`cargo stylus check` builds each contract the way `deploy` will, and asks the chain whether it would activate. It spends nothing.
+- If all three pass, step 3 should go through.
+- If any check fails, or the ArbOS version is below 116, stop and paste the output in the thread.
+
+Earlier Sepolia deploys hit two problems:
+- a transient gas-price failure. Just re-run that step.
+- a logic contract whose ABI was out of date. The 2026-08-08 notes in `deployments/sepolia-*-superseded.json` cover it. Today's contracts are the ones CI deploys and tests on the devnode on every PR, so it shouldn't recur.
+
 ## 1. Keep the old record
 
 ```bash
