@@ -52,7 +52,7 @@ function makeCtx(overrides: Partial<PressContext> = {}): PressContext {
         return new TextEncoder().encode(JSON.stringify({
           policy_id: POLICY_CID,
           field_definitions: {},
-          approved_presses: [PRESS_CID],
+          approved_presses: [PRESS_CID], recipient_pubkey: POLICY_PK_B64,
           valid_until: new Date(Date.now() + 86400_000).toISOString(),
           allow_open_offers: true,
         }));
@@ -118,6 +118,10 @@ function makeCtx(overrides: Partial<PressContext> = {}): PressContext {
 // ---------------------------------------------------------------------------
 
 import { canonicalize, canonicalizeExcluding } from '../../src/serialization.js';
+
+// G7: a policy is a card; its registry address is keccak256(recipient_pubkey).
+const POLICY_PK_B64 = toBase64url(ml_dsa44.keygen(new Uint8Array(32).fill(0x55)).publicKey);
+
 
 // `issuer_signature` is a bare base64url string (`protocol-objects.md §1`) —
 // no embedded public key. Targeted offers (`IssuerOffer`) are verified
@@ -264,7 +268,7 @@ describe('handleOpenOfferClaim — success', () => {
         fetchFromIPFS: vi.fn().mockImplementation(async (cid: string) => {
           if (cid === POLICY_CID) {
             return new TextEncoder().encode(JSON.stringify({
-              policy_id: POLICY_CID, field_definitions: {}, approved_presses: [PRESS_CID],
+              policy_id: POLICY_CID, field_definitions: {}, approved_presses: [PRESS_CID], recipient_pubkey: POLICY_PK_B64,
               valid_until: new Date(Date.now() + 86400_000).toISOString(), allow_open_offers: true,
             }));
           }
@@ -590,7 +594,7 @@ describe('P-21', () => {
       ipfs: {
         fetchFromIPFS: vi.fn().mockResolvedValue(new TextEncoder().encode(JSON.stringify({
           policy_id: POLICY_CID, field_definitions: {},
-          approved_presses: [PRESS_CID],
+          approved_presses: [PRESS_CID], recipient_pubkey: POLICY_PK_B64,
           valid_until: new Date(Date.now() - 86400_000).toISOString(), // yesterday
         }))),
         pinToIPFS: vi.fn(),

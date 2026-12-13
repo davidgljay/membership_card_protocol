@@ -10,6 +10,10 @@ import { canonicalize } from '../../src/serialization.js';
 import { toBase64url, keccak256 } from '../../src/functions/crypto.js';
 import type { PressContext } from '../../src/context.js';
 
+// G7: a policy is a card; its registry address is keccak256(recipient_pubkey).
+const POLICY_PK_B64 = toBase64url(ml_dsa44.keygen(new Uint8Array(32).fill(0x55)).publicKey);
+
+
 const PRESS_CID = 'bafybeipress';
 const POLICY_CID = 'bafybeipolicy';
 const ISSUER = ml_dsa44.keygen(new Uint8Array(32).fill(0x41));
@@ -27,7 +31,7 @@ function makeCtx(policy: Record<string, unknown> = { allow_open_offers: true }):
     } as never,
     registry: {} as never,
     ipfs: {
-      fetchFromIPFS: vi.fn(async () => new TextEncoder().encode(JSON.stringify({ policy_id: POLICY_CID, field_definitions: {}, approved_presses: [PRESS_CID], ...policy }))),
+      fetchFromIPFS: vi.fn(async () => new TextEncoder().encode(JSON.stringify({ policy_id: POLICY_CID, field_definitions: {}, approved_presses: [PRESS_CID], recipient_pubkey: POLICY_PK_B64, ...policy }))),
       pinToIPFS: vi.fn().mockResolvedValue('bafybeioffer'),
     } as never,
     gas: {} as never,

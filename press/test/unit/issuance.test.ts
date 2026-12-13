@@ -12,6 +12,7 @@ import {
   publishCard,
   verifyIssuerSignature,
   verifyHolderSignature,
+  policyAddressOf,
 } from '../../src/functions/issuance.js';
 
 import { canonicalize, canonicalizeExcluding } from '../../src/serialization.js';
@@ -249,5 +250,38 @@ describe('assembleOpenOfferCardDocument (D24)', () => {
     expect(
       ml_dsa44.verify(fromBase64url(claimSig), canonicalize({ offer: doc['open_offer'], recipient_pubkey: recipient }), HOLDER_PK)
     ).toBe(true);
+  });
+});
+
+// G7 / F13: a policy is a card, so its registry address is keccak256 of its
+// recipient_pubkey, never of its CID.
+describe('policyAddressOf', () => {
+  const policyPk = ml_dsa44.keygen(new Uint8Array(32).fill(0x44)).publicKey;
+  const expected = '0x' + Buffer.from(keccak256(policyPk)).toString('hex');
+  const base = { policy_id: 'meta', field_definitions: {}, approved_presses: [], recipient_pubkey: toBase64url(policyPk) };
+
+  it('derives the address from the policy card key', () => {
+    expect(policyAddressOf(base)).toBe(expected);
+  });
+
+  it('keeps the address when the policy is edited (new CID, same key)', () => {
+    const edited = { ...base, notes: ['edited'], allow_open_offers: true, valid_until: '2099-01-01T00:00:00Z' };
+    expect(policyAddressOf(edited)).toBe(expected);
+  });
+
+  it('does not depend on the policy document bytes or CID', () => {
+    const cidHash = '0x' + Buffer.from(keccak256(new TextEncoder().encode(JSON.stringify(base)))).toString('hex');
+    expect(policyAddressOf(base)).not.toBe(cidHash);
+  });
+
+  it('rejects a policy with no recipient_pubkey (P-01)', () => {
+    const { recipient_pubkey: _omit, ...noKey } = base;
+    expect(() => policyAddressOf(noKey)).toThrow(/P-01/);
+    try { policyAddressOf(noKey); } catch (e) { expect((e as { pressCode?: string }).pressCode).toBe('P-01'); }
+  });
+
+  it('rejects a recipient_pubkey that is not 1312 bytes', () => {
+    expect(() => policyAddressOf({ ...base, recipient_pubkey: toBase64url(new Uint8Array(32)) })).toThrow(/P-01/);
+    expect(() => policyAddressOf({ ...base, recipient_pubkey: 42 as unknown as string })).toThrow(/P-01/);
   });
 });

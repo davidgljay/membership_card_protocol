@@ -14,6 +14,10 @@ import { toBase64url, keccak256 } from '../../src/functions/crypto.js';
 import type { PressContext } from '../../src/context.js';
 import type { SubCardRegistrationRequest, UpdateRequest, IssuanceRequest } from '../../src/types.js';
 
+// G7: a policy is a card; its registry address is keccak256(recipient_pubkey).
+const POLICY_PK_B64 = toBase64url(ml_dsa44.keygen(new Uint8Array(32).fill(0x55)).publicKey);
+
+
 const kp = (b: number) => ml_dsa44.keygen(new Uint8Array(32).fill(b));
 const addr = (pk: Uint8Array) => Buffer.from(keccak256(pk)).toString('hex');
 const SERVICE = kp(0x61);
@@ -54,7 +58,7 @@ function makeCtx(opts: { chain?: string[]; roots?: boolean; domainReg?: { admin:
     } as never,
     ipfs: {
       fetchFromIPFS: vi.fn().mockImplementation(async (cid: string) =>
-        new TextEncoder().encode(JSON.stringify({ policy_id: POLICY_CID, field_definitions: {}, approved_presses: [PRESS_CID] }))
+        new TextEncoder().encode(JSON.stringify({ policy_id: POLICY_CID, field_definitions: {}, approved_presses: [PRESS_CID], recipient_pubkey: POLICY_PK_B64 }))
       ),
       pinToIPFS: vi.fn().mockResolvedValue('bafybeimock'),
     } as never,

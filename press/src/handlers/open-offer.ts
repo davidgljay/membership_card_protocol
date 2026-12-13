@@ -13,6 +13,7 @@ import {
   publishCard,
   issueScip,
   fetchPolicyCard,
+  policyAddressOf,
 } from '../functions/issuance.js';
 import { checkRateLimits, evaluatePredicates, recordWrite } from '../functions/predicates.js';
 import { appendIssuanceRecord } from '../functions/log.js';
@@ -59,6 +60,7 @@ export async function handlePublishOpenOffer(
 
   // 3. Policy allows open offers.
   const policy = await fetchPolicyCard(ctx.ipfs, offer.policy_id);
+  const policyAddress = policyAddressOf(policy);
   if (!policy.allow_open_offers) {
     throw Object.assign(new Error('P-31: Policy does not allow open offers'), { pressCode: 'P-31' });
   }
@@ -89,13 +91,13 @@ export async function handlePublishOpenOffer(
   if (existing) return { offer_id: offerId, offer_cid: existing.offer_cid };
 
   // 7. Rate limit per issuer card.
-  await checkRateLimits(ctx.kv, 'publish_open_offer', offer.issuer_card, 'issuer', offer.policy_id);
+  await checkRateLimits(ctx.kv, 'publish_open_offer', offer.issuer_card, 'issuer', policyAddress);
 
   // 9–10. Pin and store the exact document. (KvStore has no TTL; the
   // expires_at + 30 days drop is left to a sweep.)
   const offerCid = await ctx.ipfs.pinToIPFS(canonicalize(offer as Record<string, unknown>));
   await ctx.kv.setItem<StoredOpenOffer>(offerKey(offerId), { offer: offer as Record<string, unknown>, offer_cid: offerCid });
-  await recordWrite(ctx.kv, 'publish_open_offer', offer.issuer_card, 'issuer', offer.policy_id, policy);
+  await recordWrite(ctx.kv, 'publish_open_offer', offer.issuer_card, 'issuer', policyAddress, policy);
 
   return { offer_id: offerId, offer_cid: offerCid };
 }
@@ -125,6 +127,7 @@ export async function handleOpenOfferClaim(
 
   // 2. Resolve policy.
   const policy = await fetchPolicyCard(ctx.ipfs, offer.policy_id);
+  const policyAddress = policyAddressOf(policy);
   if (!policy.allow_open_offers) {
     throw Object.assign(
       new Error('P-31: Policy does not allow open offers'),
@@ -209,7 +212,6 @@ export async function handleOpenOfferClaim(
   // 9. Register on-chain via ClaimOpenOffer.
   const recipientPubBytes = fromBase64url(recipient_pubkey);
   const cardAddress = ('0x' + Buffer.from(keccak256(recipientPubBytes)).toString('hex')) as Hex;
-  const policyAddress = ('0x' + Buffer.from(keccak256(new TextEncoder().encode(offer.policy_id))).toString('hex')) as Hex;
 
   await ctx.gas.checkGasBalance('ClaimOpenOffer');
   await ctx.registry.claimOpenOffer({
@@ -233,7 +235,7 @@ export async function handleOpenOfferClaim(
     ctx.config, cardCid, 0, cardCid, offer.issued_at, undefined, adminUrl
   );
 
-  await recordWrite(ctx.kv, 'register_card', offer.issuer_card, 'holder', offer.policy_id, policy);
+  await recordWrite(ctx.kv, 'register_card', offer.issuer_card, 'holder', policyAddress, policy);
 
   return { card_cid: cardCid, scip };
 }
