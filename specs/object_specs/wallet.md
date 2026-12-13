@@ -5,6 +5,8 @@
 **Status:** Draft — describes the wallet service as implemented (`wallet-service/`, all six build phases complete). Production deployment remains blocked on an independent security review (`wallet-service/docs/security-review-cp3.md`); this spec describes current code behavior regardless of that gate.
 **Source of truth:** Every claim in this document traces to `wallet-service/server/` or `wallet-service/src/` as of the review underlying `plans/wallet-service/spec-phase1-*.md`, cross-checked against the process specs it implements (`plans/wallet-service/spec-discrepancies.md`). Where the build plans (`plans/wallet-service/strategic-plan.md`, `implementation-plan.md`) described an earlier design the code has since moved past, this spec describes the current behavior only.
 
+**Changelog (step 1.10 security fixes, 2026-12-13, approved by David at Checkpoint B):** Two endpoints let a thief holding one unlocked device undo the v0.5 protections, and the spec allowed it. §7.3: `PUT /accounts/{card_hash}/keyring` signs its whole body as a signed action (purpose `keyring-update`); `rotate_service_secret: true` needs the `recovery_id` of a released or approved recovery of this account, usable once, and notifies every channel; `rotate_service_secret: false` with a `device` object is accepted only from that device's own session; a removed device is never revived. §7.4: after the wallet's first setup, `POST /accounts/{card_hash}/backups` is a 72-hour delayed security action (`backup_add`) signed by the primary card key; a backup that started a pending recovery cannot be removed until that recovery ends. §7.12: `security-challenge` is limited per client IP, with a higher ceiling per card; a backup factor names its action (`reverse` or `restore`), bound to its challenge; a device added in the last 7 days can be reversed while suspended. §6.1 pins the signed-action bytes. Data model: `pending_security_actions.kind` gains `backup_add`, `recovery_windows` gains `rotation_used_at` (migration `1772401400000_security-review-1-10`). Implemented in `wallet-service/` and `wallet-sdk/`.
+
 **Changelog (multi-device and transfer, 2026-12-11):** Added proposed `POST /recovery/{recovery_id}/approve` (§7.4), §7.12 Devices and Transfer (multi-device data model, transfer windows, delayed security actions, backup-factor cancel credentials), and OQ-WALLET-8, for `wallet_backup_and_recovery.md` v0.5. Nothing in this changelog entry is implemented yet.
 
 **Changelog (2026-12-07, wallet v1 D22):** `master` identifiers renamed to `primary` (for example `master_card_address` → `primary_card_address`). See `plans/wallet-site/spec-change-primary-rename.md`.
@@ -169,7 +171,7 @@ PostgreSQL, schema managed via `node-pg-migrate` (`server/db/migrations/`, 10 mi
 
 ### `recovery_windows`
 
-`id` (PK), `backup_reg_id` (FK → `backup_registrations`), `initiated_at`, `expires_at` (= `initiated_at` + 72 hours), `status` (`pending` | `cancelled` | `released`), `cancelled_at`, `released_at`.
+`id` (PK), `backup_reg_id` (FK → `backup_registrations`), `initiated_at`, `expires_at` (= `initiated_at` + 72 hours), `status` (`pending` | `cancelled` | `released`), `cancelled_at`, `released_at`, `approved_at` and `approved_transfer_window_id` (Process 2d), `rotation_used_at` (nullable; set when a `PUT /accounts/{card_hash}/keyring` rotation spends this recovery, §7.3 — each recovery authorizes one rotation). *(`rotation_used_at` added 2026-12-13, step 1.10.)*
 
 ### `message_queue`
 
@@ -238,17 +240,25 @@ Created in the initial schema to hold per-sub-card UMBRAL proxy re-encryption ke
 
 ### 6.1 Primary card key signature
 
-Holder signs a server-issued challenge (or, for cancellation, the `recovery_id`'s own bytes) with their ML-DSA-44 primary card key. Verified against `primary_pubkey` (account creation, keyring rotation) or `cancellation_pubkey` (recovery cancellation — currently always the primary card key; no other cancellation credential type is implemented).
+Holder signs a server-issued challenge (or, for cancellation, the `recovery_id`'s own bytes) with their ML-DSA-44 primary card key. Verified against `primary_pubkey` (account creation, signed actions) or `cancellation_pubkey` (recovery cancellation — currently always the primary card key; a backup factor cancels with a WebAuthn assertion instead, §7.12).
 
-Used by: `POST /accounts`, `PUT /accounts/{card_hash}/keyring`, `POST /recovery/{recovery_id}/cancel`.
+**Signed action bytes (pinned 2026-12-13, step 1.10).** Every multi-device call authorized by the primary card key is a *signed action*. The client takes a fresh challenge from `POST /accounts/{card_hash}/keyring/challenge` (purpose `keyring_rotation`, single use, 5 minutes, bound to the `card_hash`) and signs the UTF-8 bytes of the RFC 8785 canonical JSON
+
+```
+canonicalize({ purpose, challenge, payload })
+```
+
+with ML-DSA-44 (FIPS 204, empty context). `challenge` is the base64url string exactly as issued. `purpose` names the call, so a signature for one call is never valid for another: `transfer-window`, `device-add`, `device-register`, `device-removal`, `security-action-cancel`, `notification-channels-change`, `backup-removal`, `keyring-update`, `backup-add`. `payload` is the call's object (for example `DeviceRemoval`). For `keyring-update` and `backup-add`, `payload` is the **whole request body** without its `challenge` and `signature` members, so no body field can be changed after signing. The request carries `{ challenge, signature }` (`signature` base64url) beside the payload. Recovery approval (Process 2d) signs `canonicalize({ purpose: "recovery-approval", payload: approval })` with no challenge.
+
+Used by: `POST /accounts`, `PUT /accounts/{card_hash}/keyring`, `POST /accounts/{card_hash}/backups` (after first setup), `POST /recovery/{recovery_id}/cancel`, `POST /recovery/{recovery_id}/approve`, and the §7.12 calls.
 
 ### 6.2 Session token
 
-HMAC-SHA256 over `{ card_hash, issued_at, expires_at }`, 15-minute TTL, format `base64url(payload).base64url(hmac)`. Issued directly in the response to `POST /accounts` (new wallet) or `POST /auth/passkey/login` (existing wallet) — no separate login step needed after either.
+HMAC-SHA256 over `{ card_hash, issued_at, expires_at, device_id?, setup? }`, 15-minute TTL, format `base64url(payload).base64url(hmac)`. Issued directly in the response to `POST /accounts` (new wallet), `POST /auth/passkey/login` (existing wallet), `POST /accounts/{card_hash}/devices` (a device just added) or a rotating `PUT /accounts/{card_hash}/keyring` (the recovered device, §7.3) — no separate login step needed after any of them. `device_id` names the device the session belongs to. `setup: true` appears only in the token `POST /accounts` issues; it marks the session of the wallet's first setup (§7.4).
 
 Revocation: single-token revoke (keyed by `sessionTokenId` = `sha256(token)`, never the raw token) and a per-`card_hash` bulk cutoff (`sessionMinIssuedAt`) used by keyring rotation to invalidate every session issued before the rotation without enumerating them.
 
-Used by: `GET /accounts/{card_hash}/service-secret`, `POST /accounts/{card_hash}/backups`, `GET /accounts/{card_hash}/backups/{backup_id}`.
+Used by: `GET /accounts/{card_hash}/service-secret`, `POST /accounts/{card_hash}/backups`, `GET /accounts/{card_hash}/backups/{backup_id}`, `PUT /accounts/{card_hash}/keyring` with a `device` and `rotate_service_secret: false`, and the §7.12 calls that name one.
 
 ### 6.3 WebAuthn passkey login
 
@@ -306,18 +316,20 @@ Response: `{ service_secret, account_id, keyring_id, session_token, expires_at }
 
 **`POST /accounts/{card_hash}/keyring/challenge`** — No auth (the account must exist). Response: `{ challenge, expires_at }`.
 
-**`PUT /accounts/{card_hash}/keyring`** — Primary card key signs the challenge above. Replaces the keyring blob under a new `keyring_id`, broadcasts it to the federation alongside a delete instruction for the superseded `keyring_id`.
+**`PUT /accounts/{card_hash}/keyring`** — A signed action, purpose `keyring-update`, over the whole request body (§6.1). Replaces the keyring blob under a new `keyring_id`, broadcasts it to the federation alongside a delete instruction for the superseded `keyring_id`.
 
-Request: `{ challenge, signature, new_encrypted_keyring_blob, rotate_service_secret? }` (`rotate_service_secret` defaults `true`).
+Request: `{ challenge, signature, new_encrypted_keyring_blob, rotate_service_secret?, recovery_id?, device? }`. `rotate_service_secret` defaults to `true`. `device` is `{ webauthn_credential_id, webauthn_public_key?, device_wrapper }` (§7.12).
 
-- `rotate_service_secret: true` (default): mints a new `service_secret`, invalidates every session token previously issued for this `card_hash`. This is the behavior used for genuine recovery re-registration.
-- `rotate_service_secret: false`: replaces the keyring blob and `keyring_id` but leaves the existing `service_secret` untouched and echoes it back unchanged, without invalidating sessions. This exists because a client that has already encrypted `new_encrypted_keyring_blob` under the account's *current* `service_secret` needs a way to install that exact blob without a second, uninvited rotation displacing the secret it was encrypted under from underneath it. Both the initial finalize call right after `POST /accounts` and the second call in a recovery re-registration sequence (after a first, provisional `PUT` that does rotate) use `rotate_service_secret: false`.
+- `rotate_service_secret: true` (default): re-registration after a recovery. Accepted only with `recovery_id` naming a recovery of this account that is `released`, or `pending` and approved (Process 2d), and that has not been used for a rotation before (`recovery_windows.rotation_used_at`); otherwise `400` without a `recovery_id`, `403` with one that does not qualify. In one transaction the service spends the recovery, stores the blob, mints a new `service_secret`, cancels every pending `device_add`, keeps only the named `device` (registering it if new, which needs `webauthn_public_key`) and marks every other device `removed`, and cancels every pending `device_removal_final`. A `device` whose credential belongs to a `removed` device is refused with `409` and nothing changes: a removed device is never revived. It then invalidates every session token previously issued for this `card_hash`, notifies every channel (`service_secret_rotated`), and returns a session token for the kept device, from which the client sends the final `rotate_service_secret: false` call. A rotation that fails leaves the recovery unspent; two concurrent rotations naming one recovery cannot both succeed.
+- `rotate_service_secret: false`: replaces the keyring blob and `keyring_id` but leaves the existing `service_secret` untouched and echoes it back unchanged, without invalidating sessions. This exists because a client that has already encrypted `new_encrypted_keyring_blob` under the account's *current* `service_secret` needs a way to install that exact blob without a second, uninvited rotation displacing the secret it was encrypted under from underneath it. Both the initial finalize call right after `POST /accounts` and the second call in a recovery re-registration sequence (after a first, provisional `PUT` that does rotate) use `rotate_service_secret: false`. `recovery_id` is refused here (`400`). With a `device`, the call must carry a session token (`Authorization: Bearer`) of that same device (`401` without one, `403` from another device's session): a device installs only its own wrapper. Without a `device`, every device's wrapper is cleared (the v0.4 path).
 
-Response: `{ service_secret, keyring_id }`.
+Response: `{ service_secret, keyring_id }`, plus `{ session_token, expires_at }` after a rotation. The service fills its copy of `service_secret` with zeros once the response is built.
 
 ### 7.4 Backup Registration and Recovery
 
-**`POST /accounts/{card_hash}/backups`** — Session token, matching `card_hash`. Request: `{ type: "synced_passkey" | "yubikey" | "paper", wrapped_blob, keyring_id, notification_channels, cancellation_pubkey }`, plus, for `synced_passkey`, `{ account_tag, passkey_credential_id, passkey_public_key, passkey_rp_id }` (`wallet_backup_and_recovery.md` Process 1 step 13), and for `paper`, `{ account_tag, initiation_proof_hash }` (step 14b). A duplicate `account_tag` is rejected with `409`. At least one notification channel required. The wallet service never attempts to decrypt `wrapped_blob`. Response: `{ backup_id }`.
+**`POST /accounts/{card_hash}/backups`** — Session token, matching `card_hash`. Request: `{ type: "synced_passkey" | "yubikey" | "paper", wrapped_blob, keyring_id, notification_channels, cancellation_pubkey }`, plus, for `synced_passkey`, `{ account_tag, passkey_credential_id, passkey_public_key, passkey_rp_id }` (`wallet_backup_and_recovery.md` Process 1 step 13), and for `paper`, `{ account_tag, initiation_proof_hash }` (step 14b). Optional `cancel_credential` (`{ webauthn_credential_id, webauthn_public_key }`, §7.12). A duplicate `account_tag` is rejected with `409`. At least one notification channel required. The wallet service never attempts to decrypt `wrapped_blob`.
+
+*Initial setup versus later (2026-12-13, step 1.10).* A registration made from the session `POST /accounts` issued (`setup: true`, §6.2) while the account has only ever had one device is immediate: response `{ backup_id, status: "active" }`. Any other registration (after a recovery, a v0.4 migration, from a second device, or a later YubiKey) is a delayed security action: the body must also be a signed action, purpose `backup-add`, over the whole body (§6.1); the service creates a `backup_add` row in `pending_security_actions` executing at +72h, notifies the account's *existing* channels (the new registration's own channels are not told until it exists), and answers `{ backup_id, status: "pending", security_action_id, execute_at }`. Until the action executes the registration does not exist: it cannot start or cancel a recovery, its `cancel_credential` is not offered by `security-challenge`, and its channels get nothing. On execution it is inserted with the promised `backup_id`. It can be cancelled like a device add (`POST /security-actions/{id}/cancel`, §7.12).
 
 **`GET /accounts/{card_hash}/backups/{backup_id}`** — Session token, matching `card_hash`. Returns every field except `wrapped_blob` (only ever released to the holder at registration time, and to the recovering device at key release).
 
@@ -424,7 +436,7 @@ Endpoints supporting the Matrix room subsystem (`specs/object_specs/matrix_room.
 - **`holder_devices`** (new) replaces `holder_accounts`' single `webauthn_*` columns: `id` (PK), `holder_id` (FK), `webauthn_credential_id` (unique), `webauthn_public_key`, `webauthn_sign_count`, `device_wrapper` (opaque ciphertext, §Keyring Key and Device Wrappers), `description`, `status` (`active` | `suspended` | `removed`), `suspended_until` (nullable), `added_via_transfer_id` (nullable), `added_at`, `last_unlocked_at`. `POST /auth/passkey/login` accepts any `active` credential for the `card_hash`; `GET /accounts/{card_hash}/service-secret` also returns the session's own `device_wrapper`.
 - **`transfer_sessions`** (new): `transfer_id` (PK, random 128-bit), `card_hash` (nullable until authorized), `target_entry` (opaque, MACed by the client), `authorization` (jsonb, nullable), `mailbox_blob` (nullable), `releases_at` (nullable), `status` (`open` | `authorized` | `released` | `completed` | `cancelled` | `expired`), `expires_at`, `created_at`. `mailbox_blob` is deleted on first read after release; rows are deleted 24 hours after a terminal status.
 - **`transfer_windows`** (new): `id`, `holder_id`, `opened_at`, `expires_at` (≤ 15 minutes after `opened_at`), `consumed_by` (nullable: a `transfer_id` or `recovery_id`).
-- **`pending_security_actions`** (new): `id`, `holder_id`, `kind` (`device_add` | `device_removal_final` | `notification_channels_change` | `backup_removal`), `ref` (the transfer, device or backup affected), `execute_at`, `status` (`pending` | `executed` | `cancelled`), `cancelled_by` (nullable). One row per delayed action, so cancellation has a single endpoint.
+- **`pending_security_actions`** (new): `id`, `holder_id`, `kind` (`device_add` | `device_removal_final` | `notification_channels_change` | `backup_removal` | `backup_add`), `ref` (the transfer, device or backup affected; for `backup_add` the `backup_id` the registration will get), `payload` (jsonb; for `backup_add` the whole registration, whose `wrapped_blob` stays opaque), `execute_at`, `status` (`pending` | `executed` | `cancelled`), `cancelled_by` (nullable). One row per delayed action, so cancellation has a single endpoint. *(`backup_add` added 2026-12-13, step 1.10.)*
 - **`backup_registrations.cancel_credential`** (new, jsonb): `{ webauthn_credential_id, webauthn_public_key }` for the backup factor.
 
 **`POST /accounts/{card_hash}/transfer-window`** — Primary card key signs a keyring challenge (§7.3) and `TransferWindow { card_hash, opened_at, expires_at }`. Requires a session token issued within the last 5 minutes (the client-side card-use check, `wallet_backup_and_recovery.md §The Device-Add Delay and the Transfer Window`, is a fresh passkey login). Rejects `expires_at` more than 15 minutes out. Creates the window and notifies every channel. Response: `{ transfer_window_id, expires_at }`.
@@ -443,18 +455,17 @@ Endpoints supporting the Matrix room subsystem (`specs/object_specs/matrix_room.
 
 **`GET /accounts/{card_hash}/devices`** — Session token. Lists devices (`id`, `description`, `status`, `added_at`, `last_unlocked_at`), never wrappers.
 
-**`DELETE /accounts/{card_hash}/devices/{device_id}`** — Either (a) primary card key over `DeviceRemoval` plus a session token, or (b) a WebAuthn assertion against any backup registration's `cancel_credential` over a challenge from `POST /accounts/{card_hash}/security-challenge`. Behavior by case:
-- (a), removing the session's own device: `removed` immediately.
+**`DELETE /accounts/{card_hash}/devices/{device_id}`** — Either (a) primary card key over `DeviceRemoval` plus a session token, or (b) `{ action, challenge, assertion }`: a WebAuthn assertion against any backup registration's `cancel_credential` over a challenge from `POST /accounts/{card_hash}/security-challenge` issued for this same `action` and `device_id`. `action` is `reverse` or `restore` (required, `400` otherwise); a challenge issued for one action and device is refused for any other. Behavior by case:
+- (a), removing the session's own device: `removed` immediately (retire).
 - (a), removing another device: `suspended` immediately (its logins and wrapper fetches are refused), with a `device_removal_final` action executing at +72h. Notifies every channel.
-- (b), device added within the last 7 days: `removed` immediately (reversal).
-- (b), device currently `suspended`: restores it to `active` and cancels the pending removal.
-- (b), any other case: `403`.
+- (b) `reverse`: a device added through a transfer within the last 7 days, `active` or `suspended`, becomes `removed` immediately and any pending `device_removal_final` for it is cancelled. Notifies every channel (`device_add_reversed`). Any other device: `403`.
+- (b) `restore`: a `suspended` device returns to `active`, its pending removal is cancelled, and the device that removed it is suspended in turn (OQ-DEVICE-4). Any other device: `403`.
 
-**`POST /accounts/{card_hash}/security-challenge`** — No auth. Rate limit: 10 per `card_hash` per hour. Issues a challenge for a backup-factor WebAuthn assertion. Response: `{ challenge, allowed_credentials, expires_at }`.
+**`POST /accounts/{card_hash}/security-challenge`** — No auth. Request: `{ kind: "device" | "security_action", target_id, action? }`; `action` (`reverse` | `restore`) is required with `kind: "device"` and refused otherwise. The challenge is bound to `device:<action>:<target_id>` or `security_action:<target_id>`. Rate limits (2026-12-13, step 1.10): 10 per hashed client IP per hour, then 100 per `card_hash` per hour, so someone who only knows a `card_hash` cannot use up the holder's budget for the whole 72 hours. Under oblivious transport the client IP the service sees is the relay's. Response: `{ challenge, allowed_credentials, expires_at }`.
 
-**`POST /security-actions/{id}/cancel`** — Either a primary card key signature over `{ security_action_id }` (any active device), or a backup-factor WebAuthn assertion. Cancels a `pending` action; for `device_add`, also deletes the mailbox blob and sets the transfer `cancelled`. Notifies every channel. Idempotent; `410` once executed.
+**`POST /security-actions/{id}/cancel`** — Either a primary card key signature over `{ security_action_id }` (any active device), or a backup-factor WebAuthn assertion. Cancels a `pending` action; for `device_add`, also deletes the mailbox blob and sets the transfer `cancelled`; a cancelled `backup_add` never creates its registration. Notifies every channel. Idempotent; `410` once executed.
 
-**`PUT /accounts/{card_hash}/backups/{backup_id}/notification-channels`** and **`DELETE /accounts/{card_hash}/backups/{backup_id}`** — Session token plus primary card key signature. Create `notification_channels_change` / `backup_removal` actions executing at +72h, notifying the *existing* channels. Not affected by transfer windows.
+**`PUT /accounts/{card_hash}/backups/{backup_id}/notification-channels`** and **`DELETE /accounts/{card_hash}/backups/{backup_id}`** — Session token plus primary card key signature. Create `notification_channels_change` / `backup_removal` actions executing at +72h, notifying the *existing* channels. Not affected by transfer windows. A backup that started a recovery that is still `pending` cannot be removed until that recovery ends (2026-12-13, step 1.10): the `DELETE` is refused with `409`, and a `backup_removal` that falls due while such a recovery is pending waits until an hour after the recovery's window closes, then is checked again.
 
 ---
 
@@ -474,7 +485,7 @@ The wallet service does not use a single uniform `{ error: CODE }` shape the way
 | 409 | Account/credential already exists; duplicate `account_tag`; recovery window already active | `POST /accounts`, `POST /accounts/{card_hash}/backups`, `POST /accounts/{card_hash}/recovery`, `POST /recovery/passkey`, `POST /recovery/paper` |
 | 410 | Card migrated (with redirect hint); recovery window cancelled or no longer cancellable; UUID already consumed | `POST /messages`, `POST /recovery/{recovery_id}/cancel`, delivery-path UUID handling |
 | 425 | Recovery window's 72 hours has not yet elapsed (`Retry-After` header present) | `GET /recovery/{recovery_id}/release` |
-| 429 | Rate limit exceeded (`Retry-After` header present) | `POST /accounts/challenge`, `POST /accounts`, `POST /accounts/{card_hash}/recovery`, `GET /accounts/{card_hash}/service-secret`, `POST /bindings/announce` |
+| 429 | Rate limit exceeded (`Retry-After` header present) | `POST /accounts/challenge`, `POST /accounts`, `POST /accounts/{card_hash}/recovery`, `GET /accounts/{card_hash}/service-secret`, `POST /bindings/announce`, `POST /accounts/{card_hash}/security-challenge` |
 | 503 | Dependency (Postgres or `SecretsBackend`) unhealthy | `GET /health` |
 
 ---
