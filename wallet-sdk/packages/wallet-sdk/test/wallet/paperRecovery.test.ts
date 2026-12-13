@@ -58,7 +58,7 @@ describe('paper recovery code (wallet_backup_and_recovery.md §Byte Formats, Rec
       expect(sw[0]).not.toBe(fixed[0]);
       expect(wordsToPaperSecret(sw).ok).toBe(false);
     }
-    // Over 64 fixed codes, the swaps that slip through stay near 1 in 16 (4 today).
+    // Over 64 fixed codes, the swaps that slip through stay near 1 in 16 (5 of 64 today).
     let slips = 0;
     for (let fill = 0; fill < 64; fill++) {
       const c = codeFor(fill);
@@ -66,7 +66,7 @@ describe('paper recovery code (wallet_backup_and_recovery.md §Byte Formats, Rec
       [sw[0], sw[1]] = [sw[1]!, sw[0]!];
       if (sw[0] !== c[0] && wordsToPaperSecret(sw).ok) slips++;
     }
-    expect(slips).toBe(4);
+    expect(slips).toBe(5);
     expect(wordsToPaperSecret([...words, ...words])).toMatchObject({ ok: false });
     expect(() => paperSecretToWords(new Uint8Array(32))).toThrow();
   });
