@@ -7,6 +7,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { Pool } from 'pg';
 import { randomBytes } from 'node:crypto';
+import { createRequire } from 'node:module';
 import { handleKeyringUpdate } from '../src/routes/keyring-put.js';
 import { handleCreateBackup } from '../src/routes/create-backup.js';
 import { handleDeviceDelete, handleSecurityChallenge, handleSecurityActionCancel } from '../src/routes/devices.js';
@@ -16,7 +17,7 @@ import { dispatch } from '../src/ohttp-router.js';
 import { findAccountByCardHash } from '../server/db/accounts.js';
 import { findBackupRegistrationById } from '../server/db/backups.js';
 import { findDeviceById, insertDevice } from '../server/db/devices.js';
-import { createRecoveryWindow, findRecoveryWindowById } from '../server/db/recovery.js';
+import { consumeRecoveryForRotation, createRecoveryWindow, findRecoveryWindowById } from '../server/db/recovery.js';
 import { findPendingActionForRef } from '../server/db/security-actions.js';
 import { issueChallenge } from '../server/db/challenges.js';
 import {
@@ -294,5 +295,54 @@ describe('security-challenge through the OHTTP router is limited per client IP',
     expect(last.status).toBe(429);
     expect(Number(last.headers?.['retry-after'])).toBeGreaterThan(0);
     expect((await call(`other-${crypto.randomUUID()}`)).status).toBe(200);
+  });
+});
+
+describe('migration 1772401600000: recoveries released before rotation_used_at existed are spent', () => {
+  const migration = createRequire(import.meta.url)('../server/db/migrations/1772401600000_spent-released-recoveries.cjs') as {
+    up: (pgm: { sql: (q: string) => void }) => void;
+  };
+
+  it('backfills released rows (released_at, else now()) so they cannot authorize a rotation; approved-pending and spent rows are untouched', async () => {
+    const h = await makeHolder(pool, { backups: [{ channels }, { type: 'yubikey', channels }] });
+    const released = await releasedRecovery(pool, h);
+    await pool.query(`UPDATE recovery_windows SET released_at = now() - interval '5 days' WHERE id = $1`, [released]);
+    const releasedNoTime = await releasedRecovery(pool, h, 1);
+    await pool.query(`UPDATE recovery_windows SET released_at = NULL WHERE id = $1`, [releasedNoTime]);
+    const approved = await createRecoveryWindow(pool, h.backups[0]!.id);
+    await pool.query(`UPDATE recovery_windows SET approved_at = now() WHERE id = $1`, [approved.id]);
+    const spentAt = new Date(Date.now() - 10 * HOUR);
+    const alreadySpent = await releasedRecovery(pool, h);
+    await pool.query(`UPDATE recovery_windows SET rotation_used_at = $2 WHERE id = $1`, [alreadySpent, spentAt]);
+
+    const statements: string[] = [];
+    migration.up({ sql: (q) => statements.push(q) });
+    expect(statements).toHaveLength(1);
+
+    // Run the backfill in a transaction that is rolled back, so the shared
+    // test database (and test files running in parallel) never see it.
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(statements[0]!);
+      const get = async (id: string) =>
+        (await client.query<{ rotation_used_at: Date | null; released_at: Date | null }>(
+          'SELECT rotation_used_at, released_at FROM recovery_windows WHERE id = $1',
+          [id]
+        )).rows[0]!;
+      const r1 = await get(released);
+      expect(r1.rotation_used_at?.getTime()).toBe(r1.released_at!.getTime());
+      expect((await get(releasedNoTime)).rotation_used_at).not.toBeNull();
+      expect((await get(approved.id)).rotation_used_at).toBeNull();
+      expect((await get(alreadySpent)).rotation_used_at?.getTime()).toBe(spentAt.getTime());
+      // the backfilled recoveries can no longer authorize a rotation; the in-flight approved one still can
+      expect(await consumeRecoveryForRotation(client, released, h.holderId)).toBeNull();
+      expect(await consumeRecoveryForRotation(client, releasedNoTime, h.holderId)).toBeNull();
+      expect(await consumeRecoveryForRotation(client, approved.id, h.holderId)).not.toBeNull();
+    } finally {
+      await client.query('ROLLBACK');
+      client.release();
+    }
+    expect((await findRecoveryWindowById(pool, released))!.rotation_used_at).toBeNull();
   });
 });
