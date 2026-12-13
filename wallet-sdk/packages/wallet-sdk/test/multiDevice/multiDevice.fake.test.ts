@@ -47,7 +47,15 @@ import {
   DeviceTransferError,
   TRANSFER_WINDOW_MAX_MS,
 } from '../../src/wallet/transfer.js';
-import { removeDevice, revocationCodeFor, revokeRemovedDeviceSubCard, approveRecovery, listDevices } from '../../src/wallet/devices.js';
+import {
+  removeDevice,
+  revocationCodeFor,
+  revokeRemovedDeviceSubCard,
+  approveRecovery,
+  listDevices,
+  getDeferredSubCardRevocations,
+  retryDeferredSubCardRevocations,
+} from '../../src/wallet/devices.js';
 
 async function seedWallet(svc: FakeWalletService) {
   const auth = new FakeAuthenticator();
@@ -477,11 +485,15 @@ describe('Process 5: sub-card revocation codes and the card update flow', () => 
     expect(intent).toMatchObject({ target_card: 'sub-card-ptr', updater_card: w.cardHash, code });
     const sig = base64UrlToBytes((pressCalls[0]!['intent_signature'] as { signature: string }).signature);
     expect(mlDsa44Verify(w.primary.publicKey, canonicalize(intent), sig)).toBe(true);
+    // the explicit revocation settled the stored deferral
+    expect(await getDeferredSubCardRevocations(w.storage)).toEqual([]);
   });
 
   it('a press failure is reported but does not undo the removal', async () => {
-    const { out } = await removalWithRevocation('not_mine', 500);
+    const { out, w } = await removalWithRevocation('not_mine', 500);
     expect(out).toMatchObject({ ok: true, revocation: { code: 810, ok: false } });
+    // the deferral stays stored for a later unlock
+    expect(await getDeferredSubCardRevocations(w.storage)).toHaveLength(1);
   });
 
   it('the device path needs a reason', async () => {
@@ -490,6 +502,93 @@ describe('Process 5: sub-card revocation codes and the card update flow', () => 
     await expect(
       removeDevice({ transport: svc.transport, cardHash: w.cardHash, deviceId: w.device.id, auth: { kind: 'device', passkeyProvider: w.auth, storageProvider: w.storage } })
     ).rejects.toThrow(/reason/);
+  });
+});
+
+describe('Process 5 step 3: a deferred sub-card revocation is persisted and retried on later unlocks (review 2 L2)', () => {
+  async function deferred() {
+    const svc = new FakeWalletService();
+    const w = await seedWallet(svc);
+    const t = target(svc);
+    const p = await t.begin();
+    await authorizeDeviceAdd({ ...w.unlock, pairing: p.qrPayload, confirmationCode: p.confirmationCode, transferWindowId: (await openTransferWindow(w.unlock)).transferWindowId });
+    const done = await t.complete();
+    if (done.status !== 'completed') throw new Error('not completed');
+    const press = { status: 200, calls: [] as Array<Record<string, unknown>> };
+    const transport: ObliviousProtocolTransport = {
+      request: async (dest, options) => {
+        if (dest.kind === 'press') {
+          press.calls.push(JSON.parse(new TextDecoder().decode(options.body!)) as Record<string, unknown>);
+          return { status: press.status, headers: {}, body: new TextEncoder().encode(JSON.stringify({ log_entry_cid: `cid-${press.calls.length}`, new_log_head_cid: 'head' })) };
+        }
+        return svc.transport.request(dest, options);
+      },
+    };
+    const subCardRevocation = { pressBaseUrl: 'https://press.example', targetSubCard: 'sub-card-ptr', targetSubCardPublicKey: 'sub-pk', primaryCardPointer: w.cardHash };
+    const removed = await removeDevice({
+      transport,
+      cardHash: w.cardHash,
+      deviceId: done.deviceId,
+      reason: 'lost',
+      lostKeyCompromise: 'not_suspected',
+      auth: { kind: 'device', passkeyProvider: w.auth, storageProvider: w.storage },
+      subCardRevocation,
+    });
+    expect(removed).toMatchObject({ ok: true, status: 'suspended', subCardRevocationDeferred: true });
+    const unlock = { ...w.unlock, transport };
+    const deviceRow = () => svc.accounts.get(w.cardHash)!.devices.find((d) => d.id === done.deviceId)!;
+    return { svc, w, press, unlock, deviceId: done.deviceId, subCardRevocation, deviceRow };
+  }
+  const anyUnlock = (unlock: Parameters<typeof withUnlockedWallet>[0]) => withUnlockedWallet(unlock, async () => 'ok');
+
+  it('stores the deferral; unlocks retry it: nothing while suspended, kept on a press failure, revoked and cleared once, never twice', async () => {
+    const d = await deferred();
+    expect(await getDeferredSubCardRevocations(d.w.storage)).toEqual([
+      expect.objectContaining({ card_hash: d.w.cardHash, device_id: d.deviceId, reason: 'lost', lost_key_compromise: 'not_suspected', sub_card_revocation: d.subCardRevocation, attempts: 0 }),
+    ]);
+
+    // still suspended: an unlock leaves it alone and never reaches the press
+    expect(await anyUnlock(d.unlock)).toBe('ok');
+    expect(d.press.calls).toHaveLength(0);
+    expect(await getDeferredSubCardRevocations(d.w.storage)).toHaveLength(1);
+
+    // the removal becomes final; the press fails once: the unlock still succeeds, the record is kept
+    d.deviceRow().status = 'removed';
+    d.press.status = 500;
+    expect(await anyUnlock(d.unlock)).toBe('ok');
+    expect(d.press.calls).toHaveLength(1);
+    expect(await getDeferredSubCardRevocations(d.w.storage)).toEqual([expect.objectContaining({ device_id: d.deviceId, attempts: 1, last_error: expect.any(String) })]);
+
+    // next unlock: revoked with the primary card key (lost, not suspected: 811) and cleared
+    d.press.status = 200;
+    expect(await anyUnlock(d.unlock)).toBe('ok');
+    expect(d.press.calls).toHaveLength(2);
+    const intent = d.press.calls[1]!['update_intent'] as Record<string, unknown>;
+    expect(intent).toMatchObject({ target_card: 'sub-card-ptr', updater_card: d.w.cardHash, code: 811 });
+    const sig = base64UrlToBytes((d.press.calls[1]!['intent_signature'] as { signature: string }).signature);
+    expect(mlDsa44Verify(d.w.primary.publicKey, canonicalize(intent), sig)).toBe(true);
+    expect(await getDeferredSubCardRevocations(d.w.storage)).toEqual([]);
+
+    // idempotent: later unlocks and an explicit retry send nothing more
+    await anyUnlock(d.unlock);
+    expect(await retryDeferredSubCardRevocations(d.unlock)).toEqual({ revoked: [], dropped: [], notFinal: [], failed: [] });
+    expect(d.press.calls).toHaveLength(2);
+  });
+
+  it('a removal undone by a backup factor (device active again) drops the record without revoking', async () => {
+    const d = await deferred();
+    d.deviceRow().status = 'active';
+    expect(await retryDeferredSubCardRevocations(d.unlock)).toEqual({ revoked: [], dropped: [d.deviceId], notFinal: [], failed: [] });
+    expect(d.press.calls).toHaveLength(0);
+    expect(await getDeferredSubCardRevocations(d.w.storage)).toEqual([]);
+  });
+
+  it('the explicit retry reports what it did', async () => {
+    const d = await deferred();
+    expect(await retryDeferredSubCardRevocations(d.unlock)).toEqual({ revoked: [], dropped: [], notFinal: [d.deviceId], failed: [] });
+    d.deviceRow().status = 'removed';
+    expect(await retryDeferredSubCardRevocations(d.unlock)).toEqual({ revoked: [{ deviceId: d.deviceId, logEntryCid: 'cid-1' }], dropped: [], notFinal: [], failed: [] });
+    expect(await getDeferredSubCardRevocations(d.w.storage)).toEqual([]);
   });
 });
 

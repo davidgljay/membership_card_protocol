@@ -6,6 +6,7 @@ import {
   deregisterCardUuids,
 } from '@membership-card-protocol/app-sdk';
 import type {
+  StorageProvider,
   CardVerifier,
   ObliviousProtocolTransport,
   PasskeyProvider,
@@ -30,7 +31,9 @@ import {
   signAction,
   signedRequestBody,
   DEVICE_CREDENTIAL_STORAGE_KEY,
+  DEFERRED_SUBCARD_REVOCATIONS_STORAGE_KEY,
   type UnlockOptions,
+  type UnlockedWallet,
 } from './deviceSession.js';
 import { revokeSubCard, type SubCardRevocationCode } from '../subcards/revocation.js';
 import { assertCanonicalRecoveryId } from './signingGuards.js';
@@ -187,8 +190,10 @@ export interface RemoveDeviceOptions {
    * Revoked here only when the removal is final at once (retiring this
    * device). Removing another device only suspends it for 72 hours, and a
    * suspension can be undone while a revocation cannot: the result then says
-   * `subCardRevocationDeferred`, and {@link revokeRemovedDeviceSubCard} revokes
-   * it once the removal is final.
+   * `subCardRevocationDeferred`, the revocation is stored in `auth.storageProvider`,
+   * and every later unlock on this device revokes it once the removal is final
+   * (or {@link revokeRemovedDeviceSubCard} / {@link retryDeferredSubCardRevocations}
+   * do so explicitly).
    */
   subCardRevocation?: SubCardRevocationTarget;
   /**
@@ -216,7 +221,12 @@ export type RemoveDeviceOutcome =
       revocation?: { code: SubCardRevocationCode; ok: true; logEntryCid: string } | { code: SubCardRevocationCode; ok: false; error: string };
       /** Backup-factor reversal: the device's sub-card is still valid, and only an active device can revoke it. */
       subCardStillActive?: boolean;
-      /** Another device was suspended: its sub-card is revoked only when the removal becomes final ({@link revokeRemovedDeviceSubCard}). */
+      /**
+       * Another device was suspended: its sub-card is revoked only when the
+       * removal becomes final. The pending revocation is stored on this device
+       * ({@link getDeferredSubCardRevocations}) and every later unlock retries it
+       * until it succeeds; {@link revokeRemovedDeviceSubCard} also settles it.
+       */
       subCardRevocationDeferred?: true;
       uuidPoolDeregistered?: boolean;
       localStateWiped?: boolean;
@@ -302,6 +312,18 @@ export async function removeDevice(options: RemoveDeviceOptions): Promise<Remove
         outcome.revocation = await revokeWithPrimaryKey(transport, options.subCardRevocation, code, w.primaryPublicKey, w.primarySecretKey);
       } else {
         outcome.subCardRevocationDeferred = true;
+        // Persisted, so the revocation is not lost when the host forgets the
+        // result: every later unlock on this device retries it.
+        await storeDeferredSubCardRevocation(auth.storageProvider, {
+          card_hash: cardHash,
+          device_id: res.body.device_id,
+          reason,
+          ...(options.lostKeyCompromise ? { lost_key_compromise: options.lostKeyCompromise } : {}),
+          sub_card_revocation: options.subCardRevocation,
+          ...(res.body.security_action_id ? { security_action_id: res.body.security_action_id } : {}),
+          deferred_at: new Date().toISOString(),
+          attempts: 0,
+        });
       }
     }
 
@@ -320,6 +342,7 @@ export async function removeDevice(options: RemoveDeviceOptions): Promise<Remove
       await auth.storageProvider.delete(storageKey ?? 'keyring');
       await auth.storageProvider.delete(DEVICE_CREDENTIAL_STORAGE_KEY);
       await auth.storageProvider.delete('holder-details-profiles');
+      await auth.storageProvider.delete(DEFERRED_SUBCARD_REVOCATIONS_STORAGE_KEY);
       await secureKeyProvider.delete(keyId);
       outcome.localStateWiped = true;
     }
@@ -375,13 +398,155 @@ export async function revokeRemovedDeviceSubCard(
   }
 ): Promise<RevokeRemovedDeviceSubCardOutcome> {
   const { transport, cardHash } = options;
-  return withUnlockedWallet(options, async (w) => {
-    const listed = await listDevices({ transport, cardHash, sessionToken: w.sessionToken });
-    const still = listed.find((d) => d.deviceId === options.deviceId);
-    if (still && still.status !== 'removed') return { ok: false, reason: 'removal_not_final', status: still.status };
-    const code = revocationCodeFor(options.reason, options.lostKeyCompromise);
-    return { ok: true, revocation: await revokeWithPrimaryKey(transport, options.subCardRevocation, code, w.primaryPublicKey, w.primarySecretKey) };
-  });
+  return withUnlockedWallet(
+    options,
+    async (w) => {
+      const listed = await listDevices({ transport, cardHash, sessionToken: w.sessionToken });
+      const still = listed.find((d) => d.deviceId === options.deviceId);
+      if (still && still.status !== 'removed') return { ok: false, reason: 'removal_not_final', status: still.status };
+      const code = revocationCodeFor(options.reason, options.lostKeyCompromise);
+      const revocation = await revokeWithPrimaryKey(transport, options.subCardRevocation, code, w.primaryPublicKey, w.primarySecretKey);
+      // Settled here: the stored deferral for this device (if any) is done.
+      if (revocation.ok) await dropDeferredSubCardRevocation(options.storageProvider, cardHash, options.deviceId);
+      return { ok: true, revocation };
+    },
+    // This call settles its own device; retrying the stored records in the
+    // same unlock could revoke that sub-card twice.
+    { skipDeferredSubCardRevocations: true }
+  );
+}
+
+// ─── Deferred sub-card revocations (Process 5 step 3) ───────────────────────
+
+/** A sub-card revocation `removeDevice` deferred, as stored on this device. */
+export interface DeferredSubCardRevocation {
+  card_hash: string;
+  device_id: string;
+  reason: DeviceRemovalReason;
+  lost_key_compromise?: 'suspected' | 'not_suspected';
+  sub_card_revocation: SubCardRevocationTarget;
+  security_action_id?: string;
+  deferred_at: string;
+  /** Revocation attempts made after the removal became final. */
+  attempts: number;
+  last_error?: string;
+}
+
+function parseDeferred(raw: Uint8Array | undefined): DeferredSubCardRevocation[] {
+  if (!raw) return [];
+  try {
+    const v = JSON.parse(new TextDecoder().decode(raw)) as unknown;
+    return Array.isArray(v) ? (v as DeferredSubCardRevocation[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+async function writeDeferred(storage: StorageProvider, records: DeferredSubCardRevocation[]): Promise<void> {
+  if (records.length === 0) await storage.delete(DEFERRED_SUBCARD_REVOCATIONS_STORAGE_KEY);
+  else await storage.set(DEFERRED_SUBCARD_REVOCATIONS_STORAGE_KEY, new TextEncoder().encode(JSON.stringify(records)));
+}
+
+const sameDeferred = (a: { card_hash: string; device_id: string }, cardHash: string, deviceId: string) => a.card_hash === cardHash && a.device_id === deviceId;
+
+async function storeDeferredSubCardRevocation(storage: StorageProvider, rec: DeferredSubCardRevocation): Promise<void> {
+  const records = parseDeferred(await storage.get(DEFERRED_SUBCARD_REVOCATIONS_STORAGE_KEY)).filter((r) => !sameDeferred(r, rec.card_hash, rec.device_id));
+  records.push(rec);
+  await writeDeferred(storage, records);
+}
+
+async function dropDeferredSubCardRevocation(storage: StorageProvider, cardHash: string, deviceId: string): Promise<void> {
+  const records = parseDeferred(await storage.get(DEFERRED_SUBCARD_REVOCATIONS_STORAGE_KEY));
+  const kept = records.filter((r) => !sameDeferred(r, cardHash, deviceId));
+  if (kept.length !== records.length) await writeDeferred(storage, kept);
+}
+
+async function updateDeferredSubCardRevocation(storage: StorageProvider, cardHash: string, deviceId: string, patch: Partial<DeferredSubCardRevocation>): Promise<void> {
+  const records = parseDeferred(await storage.get(DEFERRED_SUBCARD_REVOCATIONS_STORAGE_KEY));
+  const i = records.findIndex((r) => sameDeferred(r, cardHash, deviceId));
+  if (i < 0) return;
+  records[i] = { ...records[i]!, ...patch };
+  await writeDeferred(storage, records);
+}
+
+/** The sub-card revocations deferred on this device and not settled yet (nothing secret). */
+export async function getDeferredSubCardRevocations(storage: StorageProvider): Promise<DeferredSubCardRevocation[]> {
+  return parseDeferred(await storage.get(DEFERRED_SUBCARD_REVOCATIONS_STORAGE_KEY));
+}
+
+/** Gives up a deferred revocation (for instance one the press keeps refusing because it is already revoked). */
+export async function discardDeferredSubCardRevocation(storage: StorageProvider, cardHash: string, deviceId: string): Promise<void> {
+  await dropDeferredSubCardRevocation(storage, cardHash, deviceId);
+}
+
+export interface DeferredSubCardRevocationReport {
+  revoked: Array<{ deviceId: string; logEntryCid: string }>;
+  /** The removal was undone (the device is active again): the record was dropped, nothing revoked. */
+  dropped: string[];
+  /** Still suspended: kept for a later unlock. */
+  notFinal: string[];
+  failed: Array<{ deviceId: string; error: string }>;
+}
+
+/**
+ * Called by `withUnlockedWallet` after its callback, with the records stored
+ * before the unlock (`snapshot`). For each one of this card: a device still
+ * suspended is left for later; a device active again (restored by a backup
+ * factor) is dropped without revoking; a device no longer listed (the service
+ * lists only devices that are not removed) has its sub-card revoked with the
+ * primary card key, and the record is cleared only when that succeeds.
+ */
+export async function retryStoredSubCardRevocations(
+  transport: ObliviousProtocolTransport,
+  storage: StorageProvider,
+  w: Pick<UnlockedWallet, 'cardHash' | 'sessionToken' | 'primaryPublicKey' | 'primarySecretKey'>,
+  snapshot: Uint8Array
+): Promise<DeferredSubCardRevocationReport> {
+  const report: DeferredSubCardRevocationReport = { revoked: [], dropped: [], notFinal: [], failed: [] };
+  const before = parseDeferred(snapshot).filter((r) => r.card_hash === w.cardHash);
+  if (before.length === 0) return report;
+  const listed = await listDevices({ transport, cardHash: w.cardHash, sessionToken: w.sessionToken });
+  for (const snap of before) {
+    // Re-read: another call may have settled or replaced it meanwhile.
+    const rec = parseDeferred(await storage.get(DEFERRED_SUBCARD_REVOCATIONS_STORAGE_KEY)).find((r) => sameDeferred(r, snap.card_hash, snap.device_id));
+    if (!rec) continue;
+    const still = listed.find((d) => d.deviceId === rec.device_id);
+    if (still?.status === 'suspended') {
+      report.notFinal.push(rec.device_id);
+      continue;
+    }
+    if (still?.status === 'active') {
+      await dropDeferredSubCardRevocation(storage, rec.card_hash, rec.device_id);
+      report.dropped.push(rec.device_id);
+      continue;
+    }
+    const code = revocationCodeFor(rec.reason, rec.lost_key_compromise);
+    const out = await revokeWithPrimaryKey(transport, rec.sub_card_revocation, code, w.primaryPublicKey, w.primarySecretKey);
+    if (out.ok) {
+      await dropDeferredSubCardRevocation(storage, rec.card_hash, rec.device_id);
+      report.revoked.push({ deviceId: rec.device_id, logEntryCid: out.logEntryCid });
+    } else {
+      await updateDeferredSubCardRevocation(storage, rec.card_hash, rec.device_id, { attempts: rec.attempts + 1, last_error: out.error });
+      report.failed.push({ deviceId: rec.device_id, error: out.error });
+    }
+  }
+  return report;
+}
+
+/**
+ * Retries this device's deferred sub-card revocations now (every unlock
+ * already does this; this is the explicit form, with a report).
+ */
+export async function retryDeferredSubCardRevocations(options: UnlockOptions): Promise<DeferredSubCardRevocationReport> {
+  return withUnlockedWallet(
+    options,
+    async (w) => {
+      const snapshot = await options.storageProvider.get(DEFERRED_SUBCARD_REVOCATIONS_STORAGE_KEY);
+      if (!snapshot) return { revoked: [], dropped: [], notFinal: [], failed: [] };
+      return retryStoredSubCardRevocations(options.transport, options.storageProvider, w, snapshot);
+    },
+    { skipDeferredSubCardRevocations: true }
+  );
 }
 
 // ─── Delayed security actions ───────────────────────────────────────────────

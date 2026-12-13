@@ -74,6 +74,12 @@ export class WalletMigrationRequiredError extends Error {
 // ─── This device's credential ID (public, not secret) ──────────────────────
 
 export const DEVICE_CREDENTIAL_STORAGE_KEY = 'device-passkey-credential-id';
+/**
+ * Sub-card revocations of other devices that `removeDevice` deferred because
+ * the removal was only a 72-hour suspension (Process 5 step 3). Each unlock
+ * retries the ones stored before it (see devices.ts).
+ */
+export const DEFERRED_SUBCARD_REVOCATIONS_STORAGE_KEY = 'deferred-subcard-revocations';
 
 export async function saveDeviceCredentialId(storage: StorageProvider, credentialId: Uint8Array): Promise<void> {
   await storage.set(DEVICE_CREDENTIAL_STORAGE_KEY, credentialId);
@@ -266,12 +272,25 @@ async function open(options: UnlockOptions): Promise<Opened> {
   }
 }
 
+/** Internal knobs of {@link withUnlockedWallet} (not part of the public unlock options). */
+export interface UnlockInternals {
+  /** Do not retry deferred sub-card revocations on this unlock (the caller settles one itself). */
+  skipDeferredSubCardRevocations?: boolean;
+}
+
 /**
  * Unlocks with fresh user verification, runs `fn`, then wipes every secret.
  * Throws {@link WalletMigrationRequiredError} for a v0.4 account.
+ *
+ * After `fn` succeeds, the sub-card revocations of removed devices that an
+ * earlier `removeDevice` deferred on this device are retried, best effort:
+ * revoked once the removal is final, dropped if the device was restored, kept
+ * on any failure. Only records stored before this unlock are retried, and no
+ * failure there reaches the caller.
  */
-export async function withUnlockedWallet<T>(options: UnlockOptions, fn: (wallet: UnlockedWallet) => Promise<T>): Promise<T> {
+export async function withUnlockedWallet<T>(options: UnlockOptions, fn: (wallet: UnlockedWallet) => Promise<T>, internals: UnlockInternals = {}): Promise<T> {
   const opened = await open(options);
+  const deferredBefore = internals.skipDeferredSubCardRevocations ? undefined : await options.storageProvider.get(DEFERRED_SUBCARD_REVOCATIONS_STORAGE_KEY);
   let decryptionKey: Uint8Array | undefined;
   let entries: KeyringEntry[] = [];
   try {
@@ -290,7 +309,7 @@ export async function withUnlockedWallet<T>(options: UnlockOptions, fn: (wallet:
       throw new DeviceAccessError('keyring_mismatch', 'The cached keyring does not decrypt under this wallet key.');
     }
     const primary = primaryOf(entries, options.cardHash);
-    return await fn({
+    const wallet: UnlockedWallet = {
       cardHash: options.cardHash,
       sessionToken: opened.login.sessionToken,
       sessionExpiresAt: opened.login.expiresAt,
@@ -303,7 +322,18 @@ export async function withUnlockedWallet<T>(options: UnlockOptions, fn: (wallet:
       entries,
       primarySecretKey: primary.secretKey,
       primaryPublicKey: primary.publicKey,
-    });
+    };
+    const result = await fn(wallet);
+    if (deferredBefore) {
+      try {
+        // Imported lazily: devices.ts depends on this module.
+        const { retryStoredSubCardRevocations } = await import('./devices.js');
+        await retryStoredSubCardRevocations(options.transport, options.storageProvider, wallet, deferredBefore);
+      } catch {
+        // best effort: the records stay for the next unlock
+      }
+    }
+    return result;
   } finally {
     for (const e of entries) e.privateKey.fill(0);
     wipe(decryptionKey, opened.devicePasskeyOutput, opened.serviceSecret, opened.deviceWrapper ?? undefined);
