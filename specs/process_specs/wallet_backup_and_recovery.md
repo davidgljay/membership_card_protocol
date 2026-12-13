@@ -6,6 +6,8 @@
 
 > **Terminology note.** This spec now uses "card" as the canonical term per the Naming Convention.
 
+**Changelog (2026-12-13, spec change 1.10, mailbox read proof and expected keyring):** Process 4: the transfer mailbox is no longer single-read. Before, anyone who photographed the QR code could read the mailbox once and so delete the hand-off; and a target that crashed after the read lost it. Now the source uploads a read key derived from `transfer_secret` with the hand-off (Step 8). Every read carries a proof of knowing `transfer_secret` (Step 10; exact bytes in §Byte Formats, Mailbox read proof), and failed proofs are rate-limited. The mailbox stays readable until the target registers (Step 11), or the add expires or is cancelled. A resumed target reads it again. The service never learns `transfer_secret`. Process 3 and §Byte Formats (Interrupted keyring flows): every keyring update names the keyring it replaces (`expected_keyring_id`, `wallet.md §7.3`), and the service refuses a stale one with 409 under a row lock. A recovery interrupted on one device and resumed after a newer recovery finished elsewhere is refused (`stale_pending_keyring`) and changes nothing: no rollback, and the holder decides whether to discard it.
+
 **Changelog (2026-12-13, David, step 1.10 security fixes, Checkpoint B):** A security review found that a thief holding one unlocked device could undo the v0.5 protections through two calls the spec allowed. Keyring replacement (Process 3, `wallet.md §7.3`): a `service_secret` rotation needs the `recovery_id` of a released or approved recovery, usable once; the whole request is signed; a device installs only its own wrapper; a removed device is never revived; every channel is notified. Backup registration (Process 1): after the wallet's first setup, adding a backup factor is a 72-hour delayed security action; a backup that started a pending recovery can't be removed until that recovery ends. Process 4: the word code is 24 words; signed-action bytes, KDF and MAC labels, the mailbox layout and the confirmation-code derivation are pinned (§Byte Formats). Process 5: a backup factor names its action (`reverse` or `restore`); a device added in the last 7 days can be reversed while suspended; a removed device's sub-card is revoked when the removal becomes final, not when it is suspended. `security-challenge` is limited per client IP. Device Security Trade-offs item 5 reworded.
 
 **Changelog (2026-12-13, David, step 1.10):** OQ-DEVICE-2, 3, 4 and 5 resolved. A recovery started with a YubiKey (Process 2b) can't be cancelled by the primary card key, only by a different backup factor. The delay is fixed at 72 hours in v1. A backup-factor restore of a removed device also suspends the device that issued the removal (Process 5). v0.4 accounts migrate on first unlock, with no period where the service supports both models.
@@ -432,6 +434,7 @@ After either recovery path, the holder re-establishes their wallet on a new prim
     - A new random `decryption_key` is generated, and the keyring blob is re-encrypted under it.
     - First call (`PUT /accounts/{card_hash}/keyring`, `rotate_service_secret: true`): carries the `recovery_id` of the recovery just released (or approved, Process 2d) and the new device's credential and public key, and is signed by the primary card key as a signed action over the whole body (purpose `keyring-update`, `wallet.md §6.1`). The service accepts a rotation only with a released or approved recovery of this account, and each `recovery_id` authorizes one rotation, so a thief holding one unlocked device cannot use this call to remove the holder's other devices. The service mints a new `service_secret`, invalidates every session token previously issued for this `card_hash`, keeps only the new device and marks every other device removed (a removed device is never revived, here or later), cancels pending device adds and removals, notifies every channel, and returns a session token for the new device.
     - Rotating `service_secret` invalidates every other device's wrapper, so the account now has exactly one device. The holder adds further devices again through Process 4.
+    - Both calls name the keyring they replace (`expected_keyring_id`, inside the signed body, `wallet.md §7.3`): the first call names the account's current keyring as `GET /recovery/{recovery_id}/release` reported it (`current_keyring_id`), and the second names the keyring the first call installed. The service checks it under a row lock in the same transaction and refuses a stale one with `409`, changing nothing. If two recoveries of the same card race, only the first to update the keyring wins. A client that saved an interrupted re-registration and resumes it after a newer one completed elsewhere is refused, and the newer keyring and its device stay intact. The client does not roll anything back: the holder chooses whether to discard the interrupted one (§Byte Formats, Interrupted keyring flows).
     - The client wraps `decryption_key` for the new device under its passkey and the new `service_secret` ("Keyring Key and Device Wrappers"). Second call: `PUT /accounts/{card_hash}/keyring` with `rotate_service_secret: false`, the new device's wrapper, and the session from the first call (a device installs only its own wrapper), again signed over the whole body. It installs the re-encrypted blob under a new `keyring_id` without triggering a further, uninvited rotation of the `service_secret` it was just encrypted under. This second call also broadcasts the new blob to every wallet service in the federation and instructs all federation members to delete their copy of the previous `keyring_id`.
 
 11. The holder registers new **device sub-cards** for their new device(s):
@@ -540,6 +543,7 @@ The protocol is the same in every direction (phone to phone, phone to desktop, d
    mailbox_blob = kem_ct || AES-256-GCM.Encrypt(k, payload, aad=transfer_id)
    ```
    (The exact layout is in §Byte Formats.)
+   With the blob, the source uploads `mailbox_read_key = HKDF-SHA3-256(transfer_secret, …)` (§Byte Formats, Mailbox read proof; `PUT /transfer/{transfer_id}/payload`, `wallet.md §7.12`). It lets the primary service check that a reader knows `transfer_secret` without the service ever learning it, and it cannot be turned back into `transfer_secret`.
    The source then clears the primary card key, `decryption_key`, `service_secret` and the keyring plaintext from memory. If `service_secret` is rotated before the target registers (a recovery completes in the meantime), Step 11 fails and the add must be started again. The primary service holds `mailbox_blob` and **does not release it before `releases_at`**. The primary service sees only ciphertext.
 
 **Waiting period (delayed path only):**
@@ -548,16 +552,19 @@ The protocol is the same in every direction (phone to phone, phone to desktop, d
    - any active device on the account (primary card key signature), or
    - any backup factor: the synced passkey or the YubiKey, by a WebAuthn assertion against the `cancel_credential` registered with the backup (Process 1 Steps 13–14).
 
-   Cancelling deletes `mailbox_blob` and notifies every channel. The target shows the pending state and the time remaining. If the target app is closed, it resumes at Step 10 the next time it opens after `releases_at`.
+   Cancelling deletes `mailbox_blob` and its read key, and notifies every channel. The target shows the pending state and the time remaining. If the target app is closed, it resumes at Step 10 the next time it opens after `releases_at`.
 
 **Target registration:**
 
-10. After `releases_at`, the target unlocks `target_kem_sk` with its passkey (biometric prompt), downloads `mailbox_blob` (deleted on first successful read), decapsulates and decrypts it, and destroys `target_kem_sk`.
+10. After `releases_at`, the target unlocks `target_kem_sk` with its passkey (biometric prompt), downloads `mailbox_blob`, decapsulates and decrypts it, and destroys `target_kem_sk` once it has registered (Step 11).
+    - Every download carries a proof that the reader knows `transfer_secret` (`Authorization: TransferRead …`, §Byte Formats). Someone who only photographed the QR code knows `transfer_id` but not `transfer_secret`, so they can neither read the mailbox nor delete it. Wrong proofs are counted per client IP and per transfer and, past the limit, refused with `429`. A correct proof is never refused by that count, so a stranger guessing cannot lock the holder out.
+    - A read does **not** delete the mailbox. It stays until the target registers (Step 11), or the add is cancelled or expires. If the target crashes, or the response to its read is lost, it reads the mailbox again when it resumes.
 
 11. The target registers itself as a device (`POST /accounts/{card_hash}/devices`, `wallet.md §7.12`):
     - It fetches `keyring_id`'s blob from any federation member, decrypts it with `decryption_key`, and reconstructs the primary card key.
     - Using `service_secret` from the payload, it computes its own wrapper `device_wrapper_target = AES-256-GCM.Encrypt(KDF(target_passkey_output, service_secret), decryption_key)`, and submits `{ transfer_id, webauthn_credential_id, webauthn_public_key, device_wrapper, device_description }` signed by the primary card key. The credential must match the one the source authorized in Step 7.
     - The keyring blob, `keyring_id`, `decryption_key` and every backup registration are **unchanged**. Nothing about the source device changes.
+    - On registration the primary service deletes `mailbox_blob` and its read key.
     - It fetches and decrypts the current holder details blob (`GET /details/{card_hash}`), as in Process 2a step 9a, so the new device shows the same details profiles.
 
 12. The target registers its own **device sub-card** exactly as in Process 3 Step 11 (keypair in the target's secure storage, primary-card-key-signed registration on Arbitrum One, UUID pool registration with the wallet service).
@@ -674,9 +681,26 @@ mailbox_blob  = kem_ct (1088 bytes) || nonce (12) || AES-256-GCM(k, payload, aad
 payload       = JSON { card_hash, decryption_key, service_secret, keyring_id }   (keys base64url)
 ```
 
+**Mailbox read proof (Step 10, 2026-12-13, spec change 1.10).**
+```
+read_key       = HKDF-SHA3-256(ikm=transfer_secret, salt=transfer_id as its base64url string (UTF-8), info="card-protocol-transfer-mailbox-read-v1", 32 bytes)
+message        = canonicalize({ purpose: "transfer-mailbox-read", transfer_id, issued_at })
+               = {"issued_at":<integer>,"purpose":"transfer-mailbox-read","transfer_id":"<base64url>"}   (RFC 8785 key order)
+mac            = HMAC-SHA3-256(read_key, message)
+Authorization: TransferRead <issued_at as a decimal integer, milliseconds since the epoch>.<base64url(mac)>
+```
+The source uploads `read_key` (base64url, 32 bytes) as `mailbox_read_key` with the blob in Step 8. The primary service recomputes `mac` from its stored `read_key` and compares it in constant time. It accepts `issued_at` within 5 minutes of its own clock either way. There is no server nonce, so there is no issuance endpoint a stranger could use up. A replayed proof yields only ciphertext that only the target can open, and only within those 5 minutes.
+
+Test vector: `transfer_secret` = bytes `00 01 … 0f` (16 bytes), `transfer_id` = `EBESExQVFhcYGRobHB0eHw` (bytes `10 11 … 1f`), `issued_at` = `1765584000000`:
+```
+read_key       = 6cfd1ac6625c5aecb8ee2c32ae8011b2c229d54d3f8f2e3c92fa7f45669ab077
+Authorization: TransferRead 1765584000000.eWlayqRU1KHLG5c6B4aV4zs2G4U3_FM7ZwZetHXZaOE
+```
+(Pinned in `wallet-sdk` `test/multiDevice/primitives.test.ts` and `wallet-service` `test/mailbox-keyring-spec-change.test.ts`.)
+
 **Target's saved state during a delayed add.** `target_kem_sk` and the transfer state are sealed under `HKDF-SHA3-256(ikm=passkey_output, salt=webauthn_credential_id as its base64url string, info="card-protocol-transfer-pending-v1", 32 bytes)`.
 
-**Interrupted keyring flows.** A client that has re-encrypted the keyring but not yet finished its keyring calls (setup, recovery, migration) keeps the new key sealed under `HKDF-SHA3-256(ikm=passkey_output, salt=webauthn_credential_id (raw bytes), info="card-protocol-pending-keyring-v1", 32 bytes)`, with AAD binding the flow, `card_hash`, credential, public key and, for a recovery, `recovery_id`.
+**Interrupted keyring flows.** A client that has re-encrypted the keyring but not yet finished its keyring calls (setup, recovery, migration) keeps the new key sealed under `HKDF-SHA3-256(ikm=passkey_output, salt=webauthn_credential_id (raw bytes), info="card-protocol-pending-keyring-v1", 32 bytes)`, with AAD binding the flow, `card_hash`, credential, public key, for a recovery `recovery_id`, and the keyring the flow replaces. The AAD is the UTF-8 JSON array `[v, flow, card_hash, credential_id, webauthn_public_key, recovery_id?, "replaces:" + replaces_keyring_id]` (absent optional entries left out). `replaces_keyring_id` is the account's keyring when the flow staged: for a recovery, `current_keyring_id` from `GET /recovery/{recovery_id}/release`; for setup, the provisional keyring; for a migration, the v0.4 keyring. The record also keeps, in the clear, the keyring that the next keyring call replaces (the flow's own provisional keyring, once its first call took effect). Every keyring call sends that id as `expected_keyring_id` (`wallet.md §7.3`). If the service answers `409 stale_keyring`, the resume stops with `stale_pending_keyring` and changes nothing, and the record stays until the holder discards it.
 
 ---
 
@@ -725,6 +749,8 @@ payload       = JSON { card_hash, decryption_key, service_secret, keyring_id }  
 | Lost YubiKey + lost device (no synced passkey) | No recovery path; synced passkey default prevents this for most users |
 | Adding a device requires the primary card key, not just possession of a device | The source must pass fresh user verification and reconstruct the primary card key to sign `DeviceAddAuthorization` (Process 4 Steps 6–7) |
 | Adding a device is slow and visible by default | 72-hour delay with notifications, cancellable from any device or backup factor, unless the holder opened a transfer window in settings (§The Device-Add Delay and the Transfer Window) |
+| The transfer mailbox cannot be read or destroyed with the QR code's `transfer_id` alone | Each read proves knowledge of `transfer_secret` by an HMAC under a key derived from it; the service holds only the derived key; reads do not delete; failed proofs are rate-limited |
+| A stale keyring update cannot overwrite a newer one | `expected_keyring_id` in the signed body, checked under a row lock (`wallet.md §7.3`) |
 | Transfer payload is readable only by the target | ML-KEM-768 encapsulation to an ephemeral key bound by MAC to the QR code; the primary service sees only ciphertext |
 | Removing a device takes effect at once | The device never stores `decryption_key`; deleting or suspending its wrapper stops it unlocking (Process 5) |
 | Alerts cannot be silenced quickly | Changing notification channels or removing a backup waits 72 hours and notifies the existing channels |
@@ -748,6 +774,9 @@ payload       = JSON { card_hash, decryption_key, service_secret, keyring_id }  
 | Cancellation window expires and holder did not intend recovery | Holder must immediately rotate all card sub-cards that may have been exposed; treat primary card keys as compromised; issue successor cards as needed |
 | Device-add notification received and the holder did not start it | During the 72-hour delay: cancel it from any device or with a backup factor (Process 4 Step 9). If it was immediate (transfer window) or has completed: reverse it with a backup factor within 7 days (Process 5) and treat the wallet as fully compromised, since that device may have copied the primary card key: request 910 revocations from each card's issuer (row below) and issuer-initiated recovery rotation (`key_rotation.md §2.6`). |
 | Transfer-window notification received and the holder did not open it | Same as above; the window lasts at most 15 minutes and allows one add. |
+| Target crashes after reading the mailbox, before registering | The mailbox is still there (Process 4 Step 10): the target reads it again when it resumes |
+| Someone else has the QR code (photographed it) | Without `transfer_secret` they cannot read or delete the mailbox; their failed proofs only use up the per-IP and per-transfer failure limits, which never refuse a correct proof |
+| An interrupted recovery is resumed after a newer recovery of the same card finished | The keyring update is refused (`409 stale_keyring`) and nothing changes; the newer keyring and device stay. The client reports `stale_pending_keyring`, and the holder discards the interrupted recovery |
 | Transfer mailbox expires (10 minutes) before pairing | Nothing has changed at the primary service except the closed mailbox; start again from Step 2 |
 | Target app closed during the delay | The target resumes at Process 4 Step 10 when reopened after `releases_at`; `target_kem_sk` is kept encrypted under its passkey |
 | Target has no PRF-capable authenticator | The target stops at Process 4 Step 2; use a security key as the target's device passkey |
