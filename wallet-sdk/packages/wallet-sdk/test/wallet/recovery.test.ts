@@ -16,7 +16,10 @@ import {
   DetailsProfileStore,
   type DetailsProfileSet,
 } from '../../src/details/index.js';
-import { deriveDecryptionKey, passkeyOutputFromPrf } from '../../src/wallet/kdf.js';
+import { passkeyOutputFromPrf } from '../../src/wallet/kdf.js';
+import { unwrapDeviceWrapper } from '../../src/wallet/deviceWrapper.js';
+import { coseKeyFromAttestationObject } from '../../src/wallet/webauthn.js';
+import { fakeAttestationObject } from '../helpers/webauthn.js';
 import type { NotificationChannels } from '../../src/wallet/backupRegistration.js';
 import {
   keccak256,
@@ -156,17 +159,20 @@ function makeFakePasskeyProvider(
         // CP-1 fix: prfOutput (reusing attestationObject's own bytes as the
         // fake's PRF output keeps every reconstruction below numerically
         // identical to before the rename — see setupWallet.test.ts's fake
-        // for the full explanation).
+        // for the full explanation). v0.5: the returned attestationObject is
+        // a well-formed one, since setupWallet/recoverWallet now extract the
+        // credential's COSE key from it.
         return {
           credentialId,
-          attestationObject,
+          attestationObject: fakeAttestationObject(credentialId),
           clientDataJSON: new TextEncoder().encode('fake-client-data'),
           prfOutput: attestationObject,
         };
       }
+      const syncedCredentialId = new TextEncoder().encode(`synced-credential-${registerCallCount}`);
       return {
-        credentialId: new TextEncoder().encode(`synced-credential-${registerCallCount}`),
-        attestationObject: new TextEncoder().encode(`synced-attestation-${registerCallCount}`),
+        credentialId: syncedCredentialId,
+        attestationObject: fakeAttestationObject(syncedCredentialId),
         clientDataJSON: new TextEncoder().encode('fake-client-data'),
         prfOutput: syncedPasskeyPrfOutput,
       };
@@ -186,7 +192,7 @@ function makeFakeNewDevicePasskeyProvider(attestationObject: Uint8Array, credent
   return {
     register: vi.fn(async () => ({
       credentialId,
-      attestationObject,
+      attestationObject: fakeAttestationObject(credentialId),
       clientDataJSON: new TextEncoder().encode('x'),
       prfOutput: attestationObject,
     })),
@@ -206,7 +212,11 @@ const NOTIFICATION_CHANNELS: NotificationChannels = { email: 'holder@example.com
  */
 function makeStubWalletService() {
   const state = {
-    accounts: new Map<string, { keyringId: string; serviceSecret: Uint8Array }>(),
+    accounts: new Map<
+      string,
+      { keyringId: string; serviceSecret: Uint8Array; deviceWrapper?: string; devices?: Array<{ credentialId: string; publicKey?: string }> }
+    >(),
+    keyringPutBodies: [] as Array<Record<string, unknown>>,
     keyringBlobsById: new Map<string, string>(),
     backups: new Map<
       string,
@@ -268,7 +278,11 @@ function makeStubWalletService() {
         const serviceSecret = crypto.getRandomValues(new Uint8Array(32));
         const keyringId = keccak256(base64UrlToBytes(body.encrypted_keyring_blob as string));
         state.keyringBlobsById.set(keyringId, body.encrypted_keyring_blob as string);
-        state.accounts.set(cardHash, { keyringId, serviceSecret });
+        state.accounts.set(cardHash, {
+          keyringId,
+          serviceSecret,
+          devices: [{ credentialId: body.webauthn_credential_id as string, publicKey: body.webauthn_public_key as string }],
+        });
         return jsonResponse(200, {
           service_secret: bytesToBase64Url(serviceSecret),
           account_id: 'account-1',
@@ -297,8 +311,24 @@ function makeStubWalletService() {
         const rotateServiceSecret = body.rotate_service_secret !== false;
         const existingAccount = state.accounts.get(cardHash);
         const serviceSecret = rotateServiceSecret ? crypto.getRandomValues(new Uint8Array(32)) : existingAccount!.serviceSecret;
+        state.keyringPutBodies.push(body);
+        // v0.5 (wallet-service keyring-put.ts): `device` installs this
+        // device's wrapper; with a rotation the account keeps only that device.
+        const device = body.device as { webauthn_credential_id: string; webauthn_public_key?: string; device_wrapper: string } | undefined;
+        let devices = existingAccount?.devices ?? [];
+        if (device) {
+          if (!rotateServiceSecret && !devices.some((d) => d.credentialId === device.webauthn_credential_id)) {
+            return jsonResponse(404, { error: 'No active device with that credential on this account.' });
+          }
+          if (rotateServiceSecret) devices = [{ credentialId: device.webauthn_credential_id, publicKey: device.webauthn_public_key! }];
+        }
         state.keyringBlobsById.set(newKeyringId, newBlob);
-        state.accounts.set(cardHash, { keyringId: newKeyringId, serviceSecret });
+        state.accounts.set(cardHash, {
+          keyringId: newKeyringId,
+          serviceSecret,
+          devices,
+          ...(device ? { deviceWrapper: device.device_wrapper } : rotateServiceSecret ? {} : { deviceWrapper: existingAccount?.deviceWrapper }),
+        });
         return jsonResponse(200, { service_secret: bytesToBase64Url(serviceSecret), keyring_id: newKeyringId });
       }
 
@@ -438,6 +468,11 @@ async function performSetup(overrides?: { yubiKeyProvider?: YubiKeyProvider; yub
   };
 }
 
+/** v0.5: this device's `decryption_key` is its wrapper opened with its passkey output and the current service_secret. */
+function decryptionKeyFor(account: { serviceSecret: Uint8Array; deviceWrapper?: string }, devicePrfSeed: Uint8Array): Uint8Array {
+  return unwrapDeviceWrapper(passkeyOutputFromPrf(devicePrfSeed), account.serviceSecret, base64UrlToBytes(account.deviceWrapper!));
+}
+
 describe('recovery', () => {
   it('cancellation aborts recovery: release then fails with 410 after a valid cancellation signature', async () => {
     const { result, transport, state } = await performSetup();
@@ -453,7 +488,7 @@ describe('recovery', () => {
     const attestationObject = new TextEncoder().encode('device-bound-attestation');
     const devicePasskeyOutput = passkeyOutputFromPrf(attestationObject);
     const account = state.accounts.get(result.cardHash)!;
-    const decryptionKey = deriveDecryptionKey(devicePasskeyOutput, account.serviceSecret);
+    const decryptionKey = unwrapDeviceWrapper(devicePasskeyOutput, account.serviceSecret, base64UrlToBytes(account.deviceWrapper!));
     const storedBlob = state.keyringBlobsById.get(account.keyringId)!;
     const entries = decryptKeyring(base64UrlToBytes(storedBlob), decryptionKey);
     const primarySecretKey = entries.find((e) => e.cardAddress === result.cardHash)!.privateKey;
@@ -522,10 +557,7 @@ describe('recovery', () => {
     const recoveredEntriesBeforeReEncryption = decryptKeyring(fetchedBlob, recoveredDecryptionKey);
 
     const originalAccount = state.accounts.get(cardHash)!;
-    const originalDecryptionKey = deriveDecryptionKey(
-      passkeyOutputFromPrf(new TextEncoder().encode('device-bound-attestation')),
-      originalAccount.serviceSecret
-    );
+    const originalDecryptionKey = decryptionKeyFor(originalAccount, new TextEncoder().encode('device-bound-attestation'));
     // Note: by this point in the real flow the original account's
     // serviceSecret has NOT changed yet (recovery/release never mutate
     // `accounts`), so this is still the correct comparison baseline.
@@ -571,10 +603,32 @@ describe('recovery', () => {
     // The new authoritative account state decrypts to the same entries the
     // pre-re-encryption snapshot above already confirmed matched bit-for-bit.
     const newAccount = state.accounts.get(cardHash)!;
-    const newDevicePasskeyOutput = passkeyOutputFromPrf(newDeviceAttestation);
-    const newDecryptionKey = deriveDecryptionKey(newDevicePasskeyOutput, newAccount.serviceSecret);
+    const newDecryptionKey = decryptionKeyFor(newAccount, newDeviceAttestation);
     const finalEntries = decryptKeyring(base64UrlToBytes(state.keyringBlobsById.get(newAccount.keyringId)!), newDecryptionKey);
     expect(finalEntries).toEqual(originalEntries);
+
+    // v0.5 Process 3 step 10: a NEW random decryption_key (the released one no
+    // longer opens the keyring), the new passkey registered as the account's
+    // only device by the rotating PUT (with its COSE key), then its real
+    // wrapper installed by the non-rotating one.
+    expect(newDecryptionKey).not.toEqual(recoveredDecryptionKey);
+    expect(() => decryptKeyring(base64UrlToBytes(state.keyringBlobsById.get(newAccount.keyringId)!), recoveredDecryptionKey)).toThrow();
+    const [provisionalPut, finalPut] = state.keyringPutBodies.slice(-2) as Array<{ rotate_service_secret?: boolean; device: Record<string, string> }>;
+    expect(provisionalPut!.rotate_service_secret).toBeUndefined();
+    expect(provisionalPut!.device.webauthn_credential_id).toBe(bytesToBase64Url(newDeviceCredentialId));
+    const newRegistration = (await (newDevicePasskeyProvider.register as ReturnType<typeof vi.fn>).mock.results[0]!.value) as { attestationObject: Uint8Array };
+    expect(provisionalPut!.device.webauthn_public_key).toBe(
+      bytesToBase64Url(coseKeyFromAttestationObject(newRegistration.attestationObject, newDeviceCredentialId))
+    );
+    expect(finalPut!.rotate_service_secret).toBe(false);
+    expect(finalPut!.device).toEqual({ webauthn_credential_id: bytesToBase64Url(newDeviceCredentialId), device_wrapper: newAccount.deviceWrapper });
+    expect(newAccount.devices).toEqual([{ credentialId: bytesToBase64Url(newDeviceCredentialId), publicKey: provisionalPut!.device.webauthn_public_key }]);
+    expect(recovered.backupsNeedReRegistration).toBe(true);
+    // Nothing sent to the service carries either keyring key in the clear.
+    for (const body of state.keyringPutBodies) {
+      expect(JSON.stringify(body)).not.toContain(bytesToBase64Url(newDecryptionKey));
+      expect(JSON.stringify(body)).not.toContain(bytesToBase64Url(recoveredDecryptionKey));
+    }
   });
 
   it('YubiKey recovery path: unwraps decryption_key using the provider-derived wrapping key', async () => {
@@ -582,7 +636,8 @@ describe('recovery', () => {
     const yubiKeyProvider: YubiKeyProvider = {
       deriveWrappingKey: vi.fn(async (pin: string) => {
         expect(pin).toBe('1234');
-        return fixedYubiKeyWrappingKey;
+        // A copy, like a real derivation: setupWallet wipes the key once it has wrapped with it.
+        return fixedYubiKeyWrappingKey.slice();
       }),
     };
 
@@ -601,7 +656,7 @@ describe('recovery', () => {
     const newDeviceAttestation = new TextEncoder().encode('yubikey-recovery-new-device-attestation');
     const newDeviceCredentialId = new TextEncoder().encode('yubikey-recovery-new-device-credential');
     const newDevicePasskeyProvider = makeFakeNewDevicePasskeyProvider(newDeviceAttestation, newDeviceCredentialId);
-    const recoveryYubiKeyProvider: YubiKeyProvider = { deriveWrappingKey: vi.fn(async () => fixedYubiKeyWrappingKey) };
+    const recoveryYubiKeyProvider: YubiKeyProvider = { deriveWrappingKey: vi.fn(async () => fixedYubiKeyWrappingKey.slice()) };
 
     const recovered = await recoverWallet({
       transport,
@@ -774,7 +829,7 @@ describe('recovery', () => {
       const setup = await performSetup();
       const { result, transport, state, forceExpire, cardVerifier } = setup;
       const account = state.accounts.get(result.cardHash)!;
-      const oldDecryptionKey = deriveDecryptionKey(passkeyOutputFromPrf(new TextEncoder().encode('device-bound-attestation')), account.serviceSecret);
+      const oldDecryptionKey = decryptionKeyFor(account, new TextEncoder().encode('device-bound-attestation'));
       if (opts.saveDetails !== false) {
         await uploadDetailsBackup({ transport, sessionToken: 'session-token-1', cardHash: result.cardHash, profiles: PROFILES(result.cardHash), decryptionKey: oldDecryptionKey });
       }
@@ -800,7 +855,7 @@ describe('recovery', () => {
           keyringId: released.keyringId,
           ...extra,
         });
-      const newKeyOf = () => deriveDecryptionKey(passkeyOutputFromPrf(newAttestation), state.accounts.get(result.cardHash)!.serviceSecret);
+      const newKeyOf = () => decryptionKeyFor(state.accounts.get(result.cardHash)!, newAttestation);
       return { ...setup, cardHash: result.cardHash, oldDecryptionKey, storageProvider, recover, newKeyOf };
     }
 

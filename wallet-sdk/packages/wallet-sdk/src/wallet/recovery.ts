@@ -5,7 +5,10 @@ import {
 } from '@membership-card-protocol/app-sdk';
 import { bytesToBase64Url, base64UrlToBytes } from '@membership-card-protocol/app-sdk';
 import { randomBytes } from '@noble/hashes/utils.js';
-import { deriveDecryptionKey, passkeyOutputFromPrf } from './kdf.js';
+import { passkeyOutputFromPrf } from './kdf.js';
+import { generateKeyringKey, wrapForDevice } from './deviceWrapper.js';
+import { coseKeyFromAttestationObject } from './webauthn.js';
+import { saveDeviceCredentialId } from './deviceSession.js';
 import { encryptKeyring, decryptKeyring, computeKeyringId } from './keyring.js';
 import { unwrapDecryptionKey } from './backupRegistration.js';
 import { requestJson } from './httpJson.js';
@@ -283,6 +286,14 @@ export interface RecoverWalletResult {
    */
   detailsRestore: RestoreDetailsOutcome['status'];
   /**
+   * Process 3 / §Keyring Key and Device Wrappers: recovery replaced
+   * `decryption_key`, so every backup registered before it (synced passkey,
+   * YubiKey, paper) now wraps a dead key. Register new ones with
+   * `addBackupsFromDevice` and prompt the holder for a new paper sheet. Always
+   * true; it is a field so the host cannot miss it.
+   */
+  backupsNeedReRegistration: true;
+  /**
    * Process 3: after re-encrypting the restored profiles under the new
    * `decryption_key`, 'uploaded' if they are already backed up again,
    * 'pending' if they wait locally for `flushPendingDetailsBackup` (no session
@@ -376,6 +387,7 @@ export async function recoverWallet(options: RecoverWalletOptions): Promise<Reco
     throw new Error('recoverWallet: recovered primary key does not match the expected card_hash.');
   }
 
+  let newDecryptionKey: Uint8Array | undefined;
   try {
     // --- Batch-deregister sub-cards active before the loss, signed by the
     // freshly recovered primary key — before re-registration, matching
@@ -417,8 +429,19 @@ export async function recoverWallet(options: RecoverWalletOptions): Promise<Reco
       );
     }
     const devicePasskeyOutput = passkeyOutputFromPrf(newPasskeyRegistration.prfOutput);
+    const newDevicePublicKey = coseKeyFromAttestationObject(
+      newPasskeyRegistration.attestationObject,
+      newPasskeyRegistration.credentialId
+    );
+    const newCredentialB64 = bytesToBase64Url(newPasskeyRegistration.credentialId);
 
-    const provisionalBlob = encryptKeyring(entries, devicePasskeyOutput);
+    // v0.5: the new keyring key is random (Process 3 step 10). The
+    // provisional PUT rotates service_secret and registers the new passkey as
+    // the account's only device (the service drops every other device, whose
+    // wrappers the rotation voided); its wrapper is a random placeholder,
+    // replaced by the final PUT once the new service_secret is known.
+    newDecryptionKey = generateKeyringKey();
+    const provisionalBlob = encryptKeyring(entries, newDecryptionKey);
     const provisionalChallenge = await requestJson<KeyringChallengeResponseBody>(
       transport,
       'POST',
@@ -434,11 +457,18 @@ export async function recoverWallet(options: RecoverWalletOptions): Promise<Reco
         challenge: provisionalChallenge.challenge,
         signature: bytesToBase64Url(provisionalSignature),
         new_encrypted_keyring_blob: bytesToBase64Url(provisionalBlob),
+        device: {
+          webauthn_credential_id: newCredentialB64,
+          webauthn_public_key: bytesToBase64Url(newDevicePublicKey),
+          device_wrapper: bytesToBase64Url(randomBytes(60)),
+        },
       }
     );
 
     const newServiceSecret = base64UrlToBytes(provisionalUpdate.service_secret);
-    const newDecryptionKey = deriveDecryptionKey(devicePasskeyOutput, newServiceSecret);
+    const deviceWrapper = wrapForDevice(newDecryptionKey, devicePasskeyOutput, newServiceSecret);
+    newServiceSecret.fill(0);
+    devicePasskeyOutput.fill(0);
 
     const finalBlob = encryptKeyring(entries, newDecryptionKey);
     const finalChallenge = await requestJson<KeyringChallengeResponseBody>(
@@ -458,6 +488,7 @@ export async function recoverWallet(options: RecoverWalletOptions): Promise<Reco
       // this same flag for the full rationale (found while building this
       // function).
       rotate_service_secret: false,
+      device: { webauthn_credential_id: newCredentialB64, device_wrapper: bytesToBase64Url(deviceWrapper) },
     });
 
     const expectedKeyringId = computeKeyringId(finalBlob);
@@ -468,6 +499,7 @@ export async function recoverWallet(options: RecoverWalletOptions): Promise<Reco
     }
 
     await storageProvider.set(storageKey, finalBlob);
+    await saveDeviceCredentialId(storageProvider, newPasskeyRegistration.credentialId);
 
     // --- Process 3 postcondition: the restored profiles are re-encrypted
     // under the NEW decryption_key and re-uploaded (the old blob was under the
@@ -513,11 +545,15 @@ export async function recoverWallet(options: RecoverWalletOptions): Promise<Reco
       ...(subCardDeregistrations ? { subCardDeregistrations } : {}),
       detailsRestore: detailsRestore.status,
       detailsBackup,
+      backupsNeedReRegistration: true,
     };
   } finally {
     if (primarySecretKey) {
       primarySecretKey.fill(0);
     }
     primarySecretKey = undefined;
+    for (const entry of entries) entry.privateKey.fill(0);
+    decryptionKey.fill(0);
+    newDecryptionKey?.fill(0);
   }
 }

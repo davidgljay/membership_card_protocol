@@ -55,6 +55,22 @@ export interface RegisterBackupOptions {
   notificationChannels: NotificationChannels;
   /** ML-DSA-44 primary public key — `wallet-service/src/routes/recovery/[recovery_id]/cancel.post.ts`'s doc confirms the cancellation credential is the primary card key (OQ-WS-6), not a separately generated keypair. */
   cancellationPubkey: Uint8Array;
+  /**
+   * v0.5 (`wallet_backup_and_recovery.md` Process 1 steps 13–14, §The
+   * Device-Add Delay and the Transfer Window): the backup factor's own WebAuthn
+   * credential, which lets it cancel and reverse device adds, restore a removed
+   * device and cancel a recovery started with a *different* backup. For the
+   * synced passkey it is that passkey; for a YubiKey, a FIDO2 credential on it.
+   * Omit only when the factor has none (the registration then cannot do any of
+   * those things).
+   */
+  cancelCredential?: CancelCredential;
+}
+
+/** A WebAuthn credential: its raw ID and its COSE public key (`coseKeyFromAttestationObject`). */
+export interface CancelCredential {
+  credentialId: Uint8Array;
+  publicKey: Uint8Array;
 }
 
 export interface BackupRegistrationResult {
@@ -95,6 +111,14 @@ export async function registerBackup(options: RegisterBackupOptions): Promise<Ba
           keyring_id: options.keyringId,
           notification_channels: options.notificationChannels,
           cancellation_pubkey: bytesToBase64Url(options.cancellationPubkey),
+          ...(options.cancelCredential
+            ? {
+                cancel_credential: {
+                  webauthn_credential_id: bytesToBase64Url(options.cancelCredential.credentialId),
+                  webauthn_public_key: bytesToBase64Url(options.cancelCredential.publicKey),
+                },
+              }
+            : {}),
         })
       ),
     }

@@ -1,0 +1,729 @@
+/**
+ * Step 1.10 (D23) end to end against the REAL wallet-service handlers,
+ * in-process, on Postgres (`source /tmp/wsenv.sh`; skipped without
+ * `DATABASE_URL`). Every request the SDK makes is routed exactly as production
+ * routes it (see `test/helpers/inProcessService.ts`), so these tests pin the
+ * wire formats: signed-action messages, the device-add authorization, the
+ * keyring PUT `device` object, WebAuthn assertions, the mailbox, and the
+ * security-challenge / recovery-cancel assertions.
+ *
+ * Custody invariants checked here (wallet_backup_and_recovery.md v0.5):
+ *  - no request the service receives carries the decryption_key, the primary
+ *    card key, a device passkey output / PRF output, the target's ML-KEM
+ *    private key or the transfer secret;
+ *  - a wrong confirmation code, or a target entry the service swapped, stops
+ *    the source before it unlocks anything;
+ *  - an expired or already-used transfer window, or none, means the 72-hour path;
+ *  - a suspended or removed device cannot unlock.
+ */
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { randomBytes } from 'node:crypto';
+import { hkdf } from '@noble/hashes/hkdf.js';
+import { sha3_256 } from '@noble/hashes/sha3.js';
+import { gcm } from '@noble/ciphers/aes.js';
+import { base64UrlToBytes, bytesToBase64Url } from '@membership-card-protocol/app-sdk';
+import { startInProcessService, type InProcessService } from '../helpers/inProcessService.js';
+import { FakeAuthenticator } from '../helpers/webauthn.js';
+import {
+  makeStorage,
+  makeSecureKeyProvider,
+  makeWalletAppCard,
+  makeRegisterSubCard,
+  makeTrustingCardVerifier,
+  recording,
+  textContainsSecret,
+} from '../helpers/walletFixtures.js';
+import { setupWallet } from '../../src/wallet/setupWallet.js';
+import { passkeyOutputFromPrf, deriveDecryptionKey } from '../../src/wallet/kdf.js';
+import { encryptKeyring, decryptKeyring, computeKeyringId } from '../../src/wallet/keyring.js';
+import {
+  passkeyLogin,
+  withUnlockedWallet,
+  keyringChallengeSignature,
+  DeviceAccessError,
+  WalletMigrationRequiredError,
+  loadDeviceCredentialId,
+} from '../../src/wallet/deviceSession.js';
+import {
+  beginDeviceAddAsTarget,
+  previewDeviceAdd,
+  openTransferWindow,
+  authorizeDeviceAdd,
+  completeDeviceAddAsTarget,
+  getPendingDeviceAdd,
+} from '../../src/wallet/transfer.js';
+import {
+  listDevices,
+  removeDevice,
+  cancelSecurityAction,
+  approveRecovery,
+  cancelRecoveryFromDevice,
+  cancelRecoveryWithBackupFactor,
+  addBackupsFromDevice,
+  migrateToDeviceWrappers,
+} from '../../src/wallet/devices.js';
+import { encryptDetailsProfiles, uploadEncryptedDetailsBlob, restoreDetailsBackup } from '../../src/details/backup.js';
+import { DetailsProfileStore, type DetailsProfileSet } from '../../src/details/profile.js';
+import type { KeyringEntry } from '../../src/wallet/keyring.js';
+
+const SERVICE_URL = 'http://localhost:3000';
+const NOTIFY = { email: 'holder@example.com' };
+const utf8 = (s: string) => new TextEncoder().encode(s);
+
+let svc: InProcessService;
+
+type Recorded = ReturnType<typeof recording>;
+
+interface Wallet {
+  transport: Recorded;
+  auth: FakeAuthenticator;
+  storage: ReturnType<typeof makeStorage>;
+  cardHash: string;
+  deviceCredentialId: Uint8Array;
+  syncedCredentialId: Uint8Array;
+  syncedBackupId: string;
+  unlock: { transport: Recorded; passkeyProvider: FakeAuthenticator; cardHash: string; storageProvider: ReturnType<typeof makeStorage> };
+}
+
+async function newWallet(): Promise<Wallet> {
+  const transport = recording(svc.transport);
+  const auth = new FakeAuthenticator();
+  const storage = makeStorage();
+  const r = await setupWallet({
+    passkeyProvider: auth,
+    storageProvider: storage,
+    transport,
+    secureKeyProvider: makeSecureKeyProvider(),
+    walletAppCard: makeWalletAppCard(),
+    registerSubCard: makeRegisterSubCard().fn,
+    cardVerifier: makeTrustingCardVerifier(),
+    capabilities: ['auth_response'],
+    notificationChannels: NOTIFY,
+  });
+  return {
+    transport,
+    auth,
+    storage,
+    cardHash: r.cardHash,
+    deviceCredentialId: r.passkeyCredentialId,
+    syncedCredentialId: auth.credentials[1]!.id,
+    syncedBackupId: r.syncedPasskeyBackupId,
+    unlock: { transport, passkeyProvider: auth, cardHash: r.cardHash, storageProvider: storage },
+  };
+}
+
+interface Target {
+  transport: Recorded;
+  auth: FakeAuthenticator;
+  storage: ReturnType<typeof makeStorage>;
+  secureKeyProvider: ReturnType<typeof makeSecureKeyProvider>;
+  registerSubCard: ReturnType<typeof makeRegisterSubCard>;
+}
+
+function newTarget(): Target {
+  return {
+    transport: recording(svc.transport),
+    auth: new FakeAuthenticator(),
+    storage: makeStorage(),
+    secureKeyProvider: makeSecureKeyProvider(),
+    registerSubCard: makeRegisterSubCard(),
+  };
+}
+
+const begin = (t: Target, description = 'Laptop (Chrome on Windows)') =>
+  beginDeviceAddAsTarget({
+    transport: t.transport,
+    passkeyProvider: t.auth,
+    storageProvider: t.storage,
+    serviceUrl: SERVICE_URL,
+    deviceDescription: description,
+    hardwareBackedKeyStorage: true,
+  });
+
+const complete = (t: Target) =>
+  completeDeviceAddAsTarget({
+    transport: t.transport,
+    passkeyProvider: t.auth,
+    storageProvider: t.storage,
+    secureKeyProvider: t.secureKeyProvider,
+    walletAppCard: makeWalletAppCard(),
+    registerSubCard: t.registerSubCard.fn,
+    cardVerifier: makeTrustingCardVerifier(),
+    capabilities: ['auth_response'],
+  });
+
+const targetUnlock = (t: Target, cardHash: string) => ({ transport: t.transport, passkeyProvider: t.auth, cardHash, storageProvider: t.storage });
+
+/** Copies of the wallet's secrets, through the SDK's own unlock (for the custody checks). */
+async function secretsOf(unlock: Wallet['unlock']) {
+  return withUnlockedWallet(unlock, async (w) => ({
+    decryptionKey: w.decryptionKey.slice(),
+    primarySecretKey: w.primarySecretKey.slice(),
+    serviceSecret: w.serviceSecret.slice(),
+    devicePasskeyOutput: w.devicePasskeyOutput.slice(),
+    keyringId: w.keyringId,
+  }));
+}
+
+/** Opens the target's pending state the way the SDK does (PRF-sealed), to get the KEM private key and transfer secret for the custody checks. */
+async function pendingSecrets(t: Target): Promise<{ kemSk: Uint8Array; transferSecret: Uint8Array }> {
+  const rec = JSON.parse(new TextDecoder().decode((await t.storage.get('device-add-pending'))!)) as { credential_id: string; sealed: string };
+  const prf = t.auth.prfFor(base64UrlToBytes(rec.credential_id));
+  const key = hkdf(sha3_256, passkeyOutputFromPrf(prf), utf8(rec.credential_id), utf8('card-protocol-transfer-pending-v1'), 32);
+  const sealed = base64UrlToBytes(rec.sealed);
+  const state = JSON.parse(new TextDecoder().decode(gcm(key, sealed.slice(0, 12), utf8(rec.credential_id)).decrypt(sealed.slice(12)))) as {
+    kem_sk: string;
+    transfer_secret: string;
+  };
+  return { kemSk: base64UrlToBytes(state.kem_sk), transferSecret: base64UrlToBytes(state.transfer_secret) };
+}
+
+function expectNoSecretsSent(transports: Recorded[], secrets: Record<string, Uint8Array>) {
+  for (const t of transports) {
+    for (const req of t.requests) {
+      for (const [name, secret] of Object.entries(secrets)) {
+        expect(textContainsSecret(req.bodyText + JSON.stringify(req.headers), secret), `${name} sent in ${req.method} ${req.path}`).toBe(false);
+      }
+    }
+  }
+}
+
+async function addTargetImmediately(w: Wallet, t: Target = newTarget()) {
+  const pairing = await begin(t);
+  const win = await openTransferWindow(w.unlock);
+  const auth = await authorizeDeviceAdd({
+    ...w.unlock,
+    pairing: pairing.qrPayload,
+    confirmationCode: pairing.confirmationCode,
+    transferWindowId: win.transferWindowId,
+    serviceUrl: SERVICE_URL,
+  });
+  expect(auth).toMatchObject({ ok: true, path: 'immediate' });
+  const done = await complete(t);
+  if (done.status !== 'completed') throw new Error(`device add did not complete: ${JSON.stringify(done)}`);
+  return { t, pairing, done };
+}
+
+describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the real wallet-service handlers (Step 1.10)', () => {
+  beforeAll(async () => {
+    svc = await startInProcessService();
+  });
+  afterAll(async () => {
+    await svc?.close();
+  });
+
+  it('setupWallet (v0.5): the service stores this device\'s wrapper, hands it back on GET service-secret, and it opens the cached keyring', async () => {
+    const w = await newWallet();
+    const s = await secretsOf(w.unlock);
+    expect(s.decryptionKey).toHaveLength(32);
+    // The v0.4 derivation is NOT the key: the wallet key is random, independent of the passkey and secret.
+    expect(Buffer.from(deriveDecryptionKey(s.devicePasskeyOutput, s.serviceSecret)).equals(Buffer.from(s.decryptionKey))).toBe(false);
+    const [row] = await svc.query<{ device_wrapper: string; webauthn_public_key: string }>(
+      'SELECT device_wrapper, webauthn_public_key FROM holder_devices WHERE webauthn_credential_id = $1',
+      [bytesToBase64Url(w.deviceCredentialId)]
+    );
+    expect(row!.device_wrapper).toBeTruthy();
+    expect(base64UrlToBytes(row!.webauthn_public_key)).toEqual(w.auth.coseFor(w.deviceCredentialId));
+    // The synced passkey backup carries its cancel credential (COSE key of the backup passkey).
+    const [backup] = await svc.query<{ cancel_credential: { webauthn_credential_id: string; webauthn_public_key: string } }>(
+      'SELECT cancel_credential FROM backup_registrations WHERE id = $1',
+      [w.syncedBackupId]
+    );
+    expect(backup!.cancel_credential.webauthn_credential_id).toBe(bytesToBase64Url(w.syncedCredentialId));
+    expect(base64UrlToBytes(backup!.cancel_credential.webauthn_public_key)).toEqual(w.auth.coseFor(w.syncedCredentialId));
+    expectNoSecretsSent([w.transport], { decryptionKey: s.decryptionKey, primarySecretKey: s.primarySecretKey, devicePasskeyOutput: s.devicePasskeyOutput });
+  });
+
+  it('Process 4, transfer window: QR pairing, matching codes, immediate add; the new device unlocks on its own and the service never sees a secret', async () => {
+    const w = await newWallet();
+    const before = await secretsOf(w.unlock);
+
+    // Holder details exist on the source and must follow the wallet to the new device.
+    const profiles: DetailsProfileSet = {
+      version: 1,
+      profiles: { home: { card: 'home', fields: { display_name: { value: 'Ada', share_default: 'ask' } }, updated_at: new Date().toISOString() } },
+    };
+    const session = await passkeyLogin(w.unlock);
+    await uploadEncryptedDetailsBlob({ transport: w.transport, sessionToken: session.sessionToken, cardHash: w.cardHash, blob: encryptDetailsProfiles(profiles, before.decryptionKey) });
+
+    const t = newTarget();
+    const pairing = await begin(t);
+    expect(pairing.words).toHaveLength(24);
+    expect(pairing.confirmationCode).toMatch(/^\d{6}$/);
+    const pending = await pendingSecrets(t);
+    expect(await getPendingDeviceAdd(t.storage)).toMatchObject({ transferId: pairing.transferId });
+
+    const preview = await previewDeviceAdd({ transport: w.transport, pairing: pairing.qrPayload, serviceUrl: SERVICE_URL });
+    expect(preview).toMatchObject({ ok: true, confirmationCode: pairing.confirmationCode, targetDescription: 'Laptop (Chrome on Windows)' });
+
+    const win = await openTransferWindow(w.unlock);
+    const authorized = await authorizeDeviceAdd({
+      ...w.unlock,
+      pairing: pairing.qrPayload,
+      confirmationCode: pairing.confirmationCode,
+      transferWindowId: win.transferWindowId,
+      serviceUrl: SERVICE_URL,
+    });
+    expect(authorized).toMatchObject({ ok: true, path: 'immediate' });
+    expect(authorized.ok && authorized.securityActionId).toBeFalsy();
+
+    // The window was consumed by this add.
+    const [winRow] = await svc.query<{ consumed_by: string }>('SELECT consumed_by FROM transfer_windows WHERE id = $1', [win.transferWindowId]);
+    expect(winRow!.consumed_by).toBe(pairing.transferId);
+
+    const done = await complete(t);
+    expect(done.status).toBe('completed');
+    if (done.status !== 'completed') return;
+    expect(done.cardHash).toBe(w.cardHash);
+    expect(done.detailsRestore).toBe('restored');
+    expect(await new DetailsProfileStore(t.storage).load()).toEqual(profiles);
+    expect(done.subCard.ok).toBe(true);
+    expect(t.registerSubCard.documents).toHaveLength(1);
+    expect(await getPendingDeviceAdd(t.storage)).toBeNull();
+    expect(await loadDeviceCredentialId(t.storage)).toEqual(pairing.credentialId);
+
+    // The mailbox is gone after the single read.
+    const [tr] = await svc.query<{ mailbox_blob: string | null; status: string }>('SELECT mailbox_blob, status FROM transfer_sessions WHERE transfer_id = $1', [
+      pairing.transferId,
+    ]);
+    expect(tr!.mailbox_blob).toBeNull();
+
+    // The new device unlocks by itself: same key and keyring, its own wrapper.
+    const after = await secretsOf(targetUnlock(t, w.cardHash));
+    expect(after.decryptionKey).toEqual(before.decryptionKey);
+    expect(after.primarySecretKey).toEqual(before.primarySecretKey);
+    expect(after.keyringId).toBe(before.keyringId);
+    expect(after.devicePasskeyOutput).not.toEqual(before.devicePasskeyOutput);
+    const wrappers = await svc.query<{ device_wrapper: string }>('SELECT device_wrapper FROM holder_devices WHERE webauthn_credential_id = ANY($1)', [
+      [bytesToBase64Url(w.deviceCredentialId), bytesToBase64Url(pairing.credentialId)],
+    ]);
+    expect(new Set(wrappers.map((r) => r.device_wrapper)).size).toBe(2);
+
+    const list = await listDevices({ transport: t.transport, cardHash: w.cardHash, sessionToken: done.sessionToken });
+    expect(list).toHaveLength(2);
+    expect(list.find((d) => d.isCurrent)).toMatchObject({ deviceId: done.deviceId, addedViaTransfer: true, status: 'active', description: 'Laptop (Chrome on Windows)' });
+    expect(list.find((d) => !d.isCurrent)).toMatchObject({ addedViaTransfer: false, status: 'active' });
+
+    expectNoSecretsSent([w.transport, t.transport], {
+      decryptionKey: before.decryptionKey,
+      primarySecretKey: before.primarySecretKey,
+      sourcePasskeyOutput: before.devicePasskeyOutput,
+      sourcePrf: w.auth.prfFor(w.deviceCredentialId),
+      targetPasskeyOutput: after.devicePasskeyOutput,
+      targetPrf: t.auth.prfFor(pairing.credentialId),
+      kemSecretKey: pending.kemSk,
+      transferSecret: pending.transferSecret,
+    });
+    // The target entry the service stored carries a MAC, not the secret.
+    expect(JSON.stringify((await svc.query('SELECT target_entry FROM transfer_sessions WHERE transfer_id = $1', [pairing.transferId]))[0])).not.toContain(
+      bytesToBase64Url(pending.transferSecret)
+    );
+  });
+
+  it('typed 24 words, no transfer window: the 72-hour path; the target waits (425) until the action executes, then completes', async () => {
+    const w = await newWallet();
+    const t = newTarget();
+    const pairing = await begin(t);
+    const authorized = await authorizeDeviceAdd({ ...w.unlock, pairing: pairing.words.join(' '), confirmationCode: pairing.confirmationCode });
+    expect(authorized).toMatchObject({ ok: true, path: 'delayed' });
+    if (!authorized.ok) return;
+    expect(new Date(authorized.releasesAt).getTime() - Date.now()).toBeGreaterThan(71 * 3_600_000);
+
+    const promptsBefore = t.auth.calls.length;
+    const waiting = await complete(t);
+    expect(waiting).toMatchObject({ status: 'waiting' });
+    expect((waiting as { retryAfterSeconds: number }).retryAfterSeconds).toBeGreaterThan(0);
+    expect(t.auth.calls.length).toBe(promptsBefore + 1); // unlocked the sealed KEM key, got 425, nothing consumed
+    expect(await getPendingDeviceAdd(t.storage)).not.toBeNull();
+
+    // 72 hours pass: the action executes and the mailbox's releases_at is reached.
+    await svc.elapseAndExecute(authorized.securityActionId!);
+    await svc.query(`UPDATE transfer_sessions SET releases_at = now() - interval '1 second' WHERE transfer_id = $1`, [pairing.transferId]);
+    const done = await complete(t);
+    expect(done.status).toBe('completed');
+    const s = await secretsOf(targetUnlock(t, w.cardHash));
+    expect(s.decryptionKey).toEqual((await secretsOf(w.unlock)).decryptionKey);
+  });
+
+  it('a delayed add cancelled from the source device leaves the target with "gone" and no pending state', async () => {
+    const w = await newWallet();
+    const t = newTarget();
+    const pairing = await begin(t);
+    const authorized = await authorizeDeviceAdd({ ...w.unlock, pairing: pairing.qrPayload, confirmationCode: pairing.confirmationCode });
+    expect(authorized).toMatchObject({ ok: true, path: 'delayed' });
+    if (!authorized.ok) return;
+
+    const cancelled = await cancelSecurityAction({
+      transport: w.transport,
+      cardHash: w.cardHash,
+      securityActionId: authorized.securityActionId!,
+      auth: { kind: 'device', passkeyProvider: w.auth, storageProvider: w.storage },
+    });
+    expect(cancelled).toEqual({ ok: true, securityActionId: authorized.securityActionId });
+
+    expect(await complete(t)).toMatchObject({ status: 'gone' });
+    expect(await getPendingDeviceAdd(t.storage)).toBeNull();
+    // Executing the (cancelled) action changes nothing.
+    await svc.elapseAndExecute(authorized.securityActionId!);
+    const session = await passkeyLogin(w.unlock);
+    expect(await listDevices({ transport: w.transport, cardHash: w.cardHash, sessionToken: session.sessionToken })).toHaveLength(1);
+  });
+
+  it('a transfer window already consumed, or expired, falls back to the 72-hour path', async () => {
+    const w = await newWallet();
+    const win = await openTransferWindow(w.unlock);
+    const t1 = newTarget();
+    const p1 = await begin(t1);
+    expect(
+      await authorizeDeviceAdd({ ...w.unlock, pairing: p1.qrPayload, confirmationCode: p1.confirmationCode, transferWindowId: win.transferWindowId })
+    ).toMatchObject({ ok: true, path: 'immediate' });
+
+    const t2 = newTarget();
+    const p2 = await begin(t2);
+    const second = await authorizeDeviceAdd({ ...w.unlock, pairing: p2.qrPayload, confirmationCode: p2.confirmationCode, transferWindowId: win.transferWindowId });
+    expect(second).toMatchObject({ ok: true, path: 'delayed' });
+    expect(second.ok && second.securityActionId).toBeTruthy();
+
+    const expired = await openTransferWindow(w.unlock);
+    await svc.query(`UPDATE transfer_windows SET expires_at = now() - interval '1 second' WHERE id = $1`, [expired.transferWindowId]);
+    const t3 = newTarget();
+    const p3 = await begin(t3);
+    expect(
+      await authorizeDeviceAdd({ ...w.unlock, pairing: p3.qrPayload, confirmationCode: p3.confirmationCode, transferWindowId: expired.transferWindowId })
+    ).toMatchObject({ ok: true, path: 'delayed' });
+  });
+
+  it('a wrong confirmation code stops the source before any unlock, signature or upload', async () => {
+    const w = await newWallet();
+    const t = newTarget();
+    const pairing = await begin(t);
+    const wrong = String((Number(pairing.confirmationCode) + 1) % 1_000_000).padStart(6, '0');
+    const prompts = w.auth.calls.length;
+    const requests = w.transport.requests.length;
+    expect(await authorizeDeviceAdd({ ...w.unlock, pairing: pairing.qrPayload, confirmationCode: wrong })).toEqual({ ok: false, reason: 'confirmation_mismatch' });
+    expect(await authorizeDeviceAdd({ ...w.unlock, pairing: pairing.qrPayload, confirmationCode: '' })).toEqual({ ok: false, reason: 'confirmation_mismatch' });
+    expect(w.auth.calls.length).toBe(prompts);
+    // Only the two target-entry reads.
+    expect(w.transport.requests.slice(requests).map((r) => `${r.method} ${r.path}`)).toEqual([
+      `GET /transfer/${pairing.transferId}/target`,
+      `GET /transfer/${pairing.transferId}/target`,
+    ]);
+    const [tr] = await svc.query<{ status: string }>('SELECT status FROM transfer_sessions WHERE transfer_id = $1', [pairing.transferId]);
+    expect(tr!.status).toBe('open');
+  });
+
+  it('a target entry swapped by the service (substituted KEM key, or another transfer\'s entry) fails the MAC check', async () => {
+    const w = await newWallet();
+    const t = newTarget();
+    const pairing = await begin(t);
+    const attacker = newTarget();
+    const attackerPairing = await begin(attacker);
+
+    // (a) The attacker's own entry, MAC'd under the attacker's secret.
+    const [attackerRow] = await svc.query<{ target_entry: unknown }>('SELECT target_entry FROM transfer_sessions WHERE transfer_id = $1', [attackerPairing.transferId]);
+    await svc.query('UPDATE transfer_sessions SET target_entry = $2 WHERE transfer_id = $1', [pairing.transferId, JSON.stringify(attackerRow!.target_entry)]);
+    expect(await previewDeviceAdd({ transport: w.transport, pairing: pairing.qrPayload })).toEqual({ ok: false, reason: 'mac_mismatch' });
+    // Even with the code the attacker's screen shows, the source refuses.
+    expect(await authorizeDeviceAdd({ ...w.unlock, pairing: pairing.qrPayload, confirmationCode: attackerPairing.confirmationCode })).toEqual({
+      ok: false,
+      reason: 'mac_mismatch',
+    });
+
+    // (b) A genuine entry with only kem_pk replaced by the attacker's (MAC left as it was).
+    const attackerKemPk = (attackerRow!.target_entry as { body: { kem_pk: string } }).body.kem_pk;
+    const t2 = newTarget();
+    const p2 = await begin(t2);
+    const [row2] = await svc.query<{ target_entry: { body: Record<string, unknown>; mac: string } }>('SELECT target_entry FROM transfer_sessions WHERE transfer_id = $1', [
+      p2.transferId,
+    ]);
+    const swapped = { ...row2!.target_entry, body: { ...row2!.target_entry.body, kem_pk: attackerKemPk } };
+    await svc.query('UPDATE transfer_sessions SET target_entry = $2 WHERE transfer_id = $1', [p2.transferId, JSON.stringify(swapped)]);
+    expect(await previewDeviceAdd({ transport: w.transport, pairing: p2.qrPayload })).toEqual({ ok: false, reason: 'mac_mismatch' });
+    expect(await authorizeDeviceAdd({ ...w.unlock, pairing: p2.qrPayload, confirmationCode: p2.confirmationCode })).toEqual({ ok: false, reason: 'mac_mismatch' });
+  });
+
+  it('refuses a pairing QR from another wallet service, and an already-authorized transfer', async () => {
+    const w = await newWallet();
+    const t = newTarget();
+    const pairing = await begin(t);
+    expect(await previewDeviceAdd({ transport: w.transport, pairing: pairing.qrPayload, serviceUrl: 'https://other.example' })).toEqual({
+      ok: false,
+      reason: 'wrong_service',
+    });
+    await authorizeDeviceAdd({ ...w.unlock, pairing: pairing.qrPayload, confirmationCode: pairing.confirmationCode });
+    expect(await previewDeviceAdd({ transport: w.transport, pairing: pairing.qrPayload })).toEqual({ ok: false, reason: 'already_authorized' });
+  });
+
+  it('a pending recovery blocks a device add (409 → recovery_pending)', async () => {
+    const w = await newWallet();
+    await svc.createRecoveryWindow(w.syncedBackupId);
+    const t = newTarget();
+    const pairing = await begin(t);
+    expect(await authorizeDeviceAdd({ ...w.unlock, pairing: pairing.qrPayload, confirmationCode: pairing.confirmationCode })).toMatchObject({
+      ok: false,
+      reason: 'recovery_pending',
+      status: 409,
+    });
+  });
+
+  it('Process 5: removing another device suspends it (it cannot unlock); a backup factor restores it and suspends the remover', async () => {
+    const w = await newWallet();
+    const { t, done } = await addTargetImmediately(w);
+
+    const removed = await removeDevice({
+      transport: w.transport,
+      cardHash: w.cardHash,
+      deviceId: done.deviceId,
+      reason: 'lost',
+      auth: { kind: 'device', passkeyProvider: w.auth, storageProvider: w.storage },
+    });
+    expect(removed).toMatchObject({ ok: true, status: 'suspended' });
+    if (!removed.ok) return;
+    expect(removed.securityActionId).toBeTruthy();
+    expect(new Date(removed.suspendedUntil!).getTime() - Date.now()).toBeGreaterThan(71 * 3_600_000);
+
+    // The suspended device cannot unlock (nor even log in). The service's login
+    // challenge only serves ACTIVE devices, so a suspended one is refused there
+    // with 404 and surfaces as 'not_found' (the 403 'suspended' answer is only
+    // reachable if the suspension lands between challenge and login).
+    await expect(secretsOf(targetUnlock(t, w.cardHash))).rejects.toMatchObject({ code: 'not_found' });
+    await expect(passkeyLogin(targetUnlock(t, w.cardHash))).rejects.toBeInstanceOf(DeviceAccessError);
+
+    // A device cannot cancel a removal: only a backup factor restores.
+    expect(
+      await cancelSecurityAction({
+        transport: w.transport,
+        cardHash: w.cardHash,
+        securityActionId: removed.securityActionId!,
+        auth: { kind: 'device', passkeyProvider: w.auth, storageProvider: w.storage },
+      })
+    ).toMatchObject({ ok: false, status: 403, reason: 'restore_needs_backup_factor' });
+
+    const restored = await removeDevice({
+      transport: w.transport,
+      cardHash: w.cardHash,
+      deviceId: done.deviceId,
+      auth: { kind: 'backup_factor', passkeyProvider: w.auth, credentialId: w.syncedCredentialId },
+    });
+    expect(restored).toMatchObject({ ok: true, status: 'active' });
+
+    // OQ-DEVICE-4: the device that removed it is now suspended; the restored one unlocks again.
+    await expect(secretsOf(w.unlock)).rejects.toMatchObject({ code: 'not_found' });
+    const s = await secretsOf(targetUnlock(t, w.cardHash));
+    expect(s.decryptionKey).toHaveLength(32);
+  });
+
+  it('cancelling a device removal with a backup factor restores the device', async () => {
+    const w = await newWallet();
+    const { t, done } = await addTargetImmediately(w);
+    const removed = await removeDevice({
+      transport: t.transport,
+      cardHash: w.cardHash,
+      deviceId: (await listDevices({ transport: t.transport, cardHash: w.cardHash, sessionToken: done.sessionToken })).find((d) => !d.isCurrent)!.deviceId,
+      reason: 'not_mine',
+      auth: { kind: 'device', passkeyProvider: t.auth, storageProvider: t.storage },
+    });
+    expect(removed).toMatchObject({ ok: true, status: 'suspended' });
+    if (!removed.ok) return;
+    await expect(secretsOf(w.unlock)).rejects.toMatchObject({ code: 'not_found' });
+    const cancel = await cancelSecurityAction({
+      transport: w.transport,
+      cardHash: w.cardHash,
+      securityActionId: removed.securityActionId!,
+      auth: { kind: 'backup_factor', passkeyProvider: w.auth, credentialId: w.syncedCredentialId },
+    });
+    expect(cancel).toEqual({ ok: true, securityActionId: removed.securityActionId });
+    expect((await secretsOf(w.unlock)).decryptionKey).toHaveLength(32);
+  });
+
+  it('retiring this device removes it at once, wipes its local wallet state, and it can no longer log in', async () => {
+    const w = await newWallet();
+    const { t, done } = await addTargetImmediately(w);
+    const subCardKeyId = done.status === 'completed' && done.subCard.ok ? done.subCard.subCardKeyId : 'device-sub-card';
+    const result = await removeDevice({
+      transport: t.transport,
+      cardHash: w.cardHash,
+      deviceId: done.deviceId,
+      reason: 'retired',
+      auth: { kind: 'device', passkeyProvider: t.auth, storageProvider: t.storage },
+      retire: { secureKeyProvider: t.secureKeyProvider, subCardKeyId },
+    });
+    expect(result).toMatchObject({ ok: true, status: 'removed', localStateWiped: true });
+    expect(await t.storage.get('keyring')).toBeUndefined();
+    expect(await loadDeviceCredentialId(t.storage)).toBeUndefined();
+    expect(await t.storage.get('holder-details-profiles')).toBeUndefined();
+    expect(t.secureKeyProvider.keys.has(subCardKeyId)).toBe(false);
+    await expect(passkeyLogin({ ...targetUnlock(t, w.cardHash), credentialId: done.credentialId })).rejects.toBeInstanceOf(DeviceAccessError);
+    // The source is unaffected.
+    expect((await secretsOf(w.unlock)).decryptionKey).toHaveLength(32);
+  });
+
+  it('a backup factor reverses a device add from the last 7 days', async () => {
+    const w = await newWallet();
+    const { t, done } = await addTargetImmediately(w);
+    const reversed = await removeDevice({
+      transport: w.transport,
+      cardHash: w.cardHash,
+      deviceId: done.deviceId,
+      auth: { kind: 'backup_factor', passkeyProvider: w.auth, credentialId: w.syncedCredentialId },
+    });
+    expect(reversed).toMatchObject({ ok: true, status: 'removed', subCardStillActive: true });
+    await expect(secretsOf(targetUnlock(t, w.cardHash))).rejects.toBeInstanceOf(DeviceAccessError);
+    // The original device was not added by transfer: a backup factor cannot remove it.
+    const session = await passkeyLogin(w.unlock);
+    const self = (await listDevices({ transport: w.transport, cardHash: w.cardHash, sessionToken: session.sessionToken })).find((d) => d.isCurrent)!;
+    expect(
+      await removeDevice({
+        transport: w.transport,
+        cardHash: w.cardHash,
+        deviceId: self.deviceId,
+        auth: { kind: 'backup_factor', passkeyProvider: w.auth, credentialId: w.syncedCredentialId },
+      })
+    ).toMatchObject({ ok: false, status: 403, reason: 'forbidden' });
+  });
+
+  it('Process 2d: early approval needs an open transfer window, consumes it, and cannot be repeated', async () => {
+    const w = await newWallet();
+    const recovery = await svc.createRecoveryWindow(w.syncedBackupId);
+    expect(
+      await approveRecovery({ ...w.unlock, recoveryId: recovery.id, transferWindowId: '00000000-0000-4000-8000-000000000000' })
+    ).toMatchObject({ ok: false, status: 403, reason: 'window_not_open' });
+
+    const win = await openTransferWindow(w.unlock);
+    const approved = await approveRecovery({ ...w.unlock, recoveryId: recovery.id, transferWindowId: win.transferWindowId });
+    expect(approved).toMatchObject({ ok: true });
+    const [row] = await svc.query<{ approved_at: string | null; approved_transfer_window_id: string }>(
+      'SELECT approved_at, approved_transfer_window_id FROM recovery_windows WHERE id = $1',
+      [recovery.id]
+    );
+    expect(row!.approved_at).not.toBeNull();
+    expect(row!.approved_transfer_window_id).toBe(win.transferWindowId);
+    const [winRow] = await svc.query<{ consumed_by: string }>('SELECT consumed_by FROM transfer_windows WHERE id = $1', [win.transferWindowId]);
+    expect(winRow!.consumed_by).toBe(`recovery:${recovery.id}`);
+
+    // An approved recovery is no longer cancellable.
+    expect(await cancelRecoveryFromDevice({ ...w.unlock, recoveryId: recovery.id })).toMatchObject({ ok: false, status: 410, reason: 'not_cancellable' });
+  });
+
+  it('recovery cancellation: from a device with the primary key; with a backup factor only if it is not the one that started it', async () => {
+    const w = await newWallet();
+    const r1 = await svc.createRecoveryWindow(w.syncedBackupId);
+    expect(await cancelRecoveryFromDevice({ ...w.unlock, recoveryId: r1.id })).toEqual({ ok: true });
+
+    // A second synced passkey backup (another credential), registered from the unlocked device.
+    const other = new FakeAuthenticator();
+    const added = await addBackupsFromDevice({ ...w.unlock, notificationChannels: NOTIFY, syncedPasskeyProvider: other });
+    expect(added.syncedPasskeyBackupId).toBeTruthy();
+
+    const r2 = await svc.createRecoveryWindow(w.syncedBackupId);
+    // The backup that started it cannot cancel it.
+    expect(await cancelRecoveryWithBackupFactor({ transport: w.transport, recoveryId: r2.id, passkeyProvider: w.auth, credentialId: w.syncedCredentialId })).toMatchObject({
+      ok: false,
+      status: 403,
+      reason: 'not_allowed',
+    });
+    // A different backup factor can; its assertion's challenge is the recovery id.
+    const cancelled = await cancelRecoveryWithBackupFactor({ transport: w.transport, recoveryId: r2.id, passkeyProvider: other });
+    expect(cancelled).toEqual({ ok: true });
+    expect(new TextDecoder().decode(other.calls.at(-1)!.challenge)).toBe(r2.id);
+    const [row] = await svc.query<{ status: string }>('SELECT status FROM recovery_windows WHERE id = $1', [r2.id]);
+    expect(row!.status).toBe('cancelled');
+  });
+
+  it('a YubiKey backup registered with its own cancel credential: OQ-DEVICE-2 cancellation rules hold end to end', async () => {
+    const transport = recording(svc.transport);
+    const auth = new FakeAuthenticator();
+    const securityKey = new FakeAuthenticator();
+    const storage = makeStorage();
+    const r = await setupWallet({
+      passkeyProvider: auth,
+      storageProvider: storage,
+      transport,
+      secureKeyProvider: makeSecureKeyProvider(),
+      walletAppCard: makeWalletAppCard(),
+      registerSubCard: makeRegisterSubCard().fn,
+      cardVerifier: makeTrustingCardVerifier(),
+      capabilities: ['auth_response'],
+      notificationChannels: NOTIFY,
+      yubiKeyProvider: { deriveWrappingKey: async () => new Uint8Array(randomBytes(32)) },
+      yubiKeyPin: '123456',
+      yubiKeyCancelCredentialProvider: securityKey,
+    });
+    expect(r.yubiKeyBackupId).toBeTruthy();
+    const [yk] = await svc.query<{ cancel_credential: { webauthn_credential_id: string; webauthn_public_key: string } }>(
+      'SELECT cancel_credential FROM backup_registrations WHERE id = $1',
+      [r.yubiKeyBackupId]
+    );
+    expect(yk!.cancel_credential.webauthn_credential_id).toBe(bytesToBase64Url(securityKey.credentials[0]!.id));
+    expect(base64UrlToBytes(yk!.cancel_credential.webauthn_public_key)).toEqual(securityKey.coseFor(securityKey.credentials[0]!.id));
+
+    const unlock = { transport, passkeyProvider: auth, cardHash: r.cardHash, storageProvider: storage };
+    // A recovery started with the YubiKey: the primary card key may NOT cancel it, the synced passkey may.
+    const byYubiKey = await svc.createRecoveryWindow(r.yubiKeyBackupId!);
+    expect(await cancelRecoveryFromDevice({ ...unlock, recoveryId: byYubiKey.id })).toMatchObject({ ok: false, status: 403, reason: 'not_allowed' });
+    expect(await cancelRecoveryWithBackupFactor({ transport, recoveryId: byYubiKey.id, passkeyProvider: securityKey })).toMatchObject({ ok: false, status: 403 });
+    expect(await cancelRecoveryWithBackupFactor({ transport, recoveryId: byYubiKey.id, passkeyProvider: auth, credentialId: auth.credentials[1]!.id })).toEqual({ ok: true });
+    // A recovery started with the synced passkey: the YubiKey's cancel credential cancels it.
+    const bySynced = await svc.createRecoveryWindow(r.syncedPasskeyBackupId);
+    expect(await cancelRecoveryWithBackupFactor({ transport, recoveryId: bySynced.id, passkeyProvider: securityKey })).toEqual({ ok: true });
+  });
+
+  it('v0.4 → v0.5 migration on first unlock: re-keys the keyring and details, installs the wrapper, new backups first, old ones scheduled for removal', async () => {
+    const w = await newWallet();
+    // Turn the account into a v0.4 one: keyring under KDF(passkey_output, service_secret), no device wrapper.
+    const s = await secretsOf(w.unlock);
+    const entries: KeyringEntry[] = await withUnlockedWallet(w.unlock, async (u) => u.entries.map((e) => ({ cardAddress: e.cardAddress, privateKey: e.privateKey.slice() })));
+    const legacyKey = deriveDecryptionKey(s.devicePasskeyOutput, s.serviceSecret);
+    const legacyBlob = encryptKeyring(entries, legacyKey);
+    const signed = await keyringChallengeSignature(w.transport, w.cardHash, s.primarySecretKey);
+    const put = await w.transport.request(
+      { kind: 'wallet_service' },
+      {
+        method: 'PUT',
+        path: `/accounts/${w.cardHash}/keyring`,
+        headers: { 'content-type': 'application/json' },
+        body: utf8(JSON.stringify({ ...signed, new_encrypted_keyring_blob: bytesToBase64Url(legacyBlob), rotate_service_secret: false })),
+      }
+    );
+    expect(put.status).toBe(200);
+    await svc.query('UPDATE holder_devices SET device_wrapper = NULL WHERE webauthn_credential_id = $1', [bytesToBase64Url(w.deviceCredentialId)]);
+    await w.storage.set('keyring', legacyBlob);
+    const profiles: DetailsProfileSet = { version: 1, profiles: {} };
+    const session = await passkeyLogin(w.unlock);
+    await uploadEncryptedDetailsBlob({ transport: w.transport, sessionToken: session.sessionToken, cardHash: w.cardHash, blob: encryptDetailsProfiles(profiles, legacyKey) });
+
+    await expect(openTransferWindow(w.unlock)).rejects.toBeInstanceOf(WalletMigrationRequiredError);
+
+    const newSynced = new FakeAuthenticator();
+    const migrated = await migrateToDeviceWrappers({
+      ...w.unlock,
+      notificationChannels: NOTIFY,
+      syncedPasskeyProvider: newSynced,
+      previousBackupIds: [w.syncedBackupId],
+    });
+    expect(migrated).toMatchObject({ details: 'migrated', paperBackupsVoided: true });
+    expect(migrated.syncedPasskeyBackupId).toBeTruthy();
+    expect(migrated.previousBackupRemovals).toHaveLength(1);
+    expect(migrated.previousBackupRemovals[0]!.securityActionId).toBeTruthy();
+
+    const blob = (await w.storage.get('keyring'))!;
+    expect(computeKeyringId(blob)).toBe(migrated.keyringId);
+    expect(() => decryptKeyring(blob, legacyKey)).toThrow();
+    const after = await secretsOf(w.unlock);
+    expect(after.decryptionKey).not.toEqual(legacyKey);
+    expect(after.primarySecretKey).toEqual(s.primarySecretKey);
+    expect(after.serviceSecret).toEqual(s.serviceSecret); // no rotation
+    expect(await restoreDetailsBackup({ transport: w.transport, cardHash: w.cardHash, decryptionKey: after.decryptionKey })).toMatchObject({ status: 'restored' });
+
+    // Backups were registered before the keyring was replaced.
+    const paths = w.transport.requests.map((r) => `${r.method} ${r.path}`);
+    const lastBackup = paths.lastIndexOf(`POST /accounts/${w.cardHash}/backups`);
+    const lastPut = paths.lastIndexOf(`PUT /accounts/${w.cardHash}/keyring`);
+    expect(lastBackup).toBeGreaterThan(-1);
+    expect(lastBackup).toBeLessThan(lastPut);
+    expectNoSecretsSent([w.transport], { newDecryptionKey: after.decryptionKey, legacyKey, primarySecretKey: s.primarySecretKey });
+
+    // Running it again is refused: the device already has a wrapper.
+    await expect(migrateToDeviceWrappers({ ...w.unlock, notificationChannels: NOTIFY, syncedPasskey: false })).rejects.toThrow(/already has a v0.5 device wrapper/);
+  });
+});
