@@ -70,7 +70,7 @@ function checkBase64urlCiphertext(
 
 export type DetailsPutOutcome =
   | { ok: true; details_blob_id: string }
-  | Fail<400 | 401 | 403 | 404 | 413>;
+  | Fail<400 | 401 | 403 | 404 | 409 | 413>;
 
 export async function handleDetailsPut(params: {
   pool: Pool;
@@ -98,6 +98,9 @@ export async function handleDetailsPut(params: {
 
   const id = keccak256OfBase64Url(encrypted);
   const superseded = await replaceDetailsBlob(pool, cardHash, id, encrypted);
+  if (superseded === null) {
+    return { ok: false, statusCode: 409, statusMessage: 'This blob is already stored for another account.' };
+  }
 
   const put = params.replicate?.put ?? replicateDetailsBlob;
   const del = params.replicate?.del ?? replicateDetailsDelete;

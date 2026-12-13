@@ -30,7 +30,9 @@ const DATABASE_URL =
 const noReplicate = { put: async () => {}, del: async () => {} };
 
 function b64(bytes: number, fill = 7): string {
-  return Buffer.alloc(bytes, fill).toString('base64url');
+  const b = Buffer.alloc(bytes, fill);
+  if (bytes >= 16) crypto.getRandomValues(b.subarray(0, 8)); // distinct ciphertext per call, like a real GCM nonce
+  return b.toString('base64url');
 }
 
 describe('holder details storage (wallet.md §5, §7.11)', () => {
@@ -107,6 +109,18 @@ describe('holder details storage (wallet.md §5, §7.11)', () => {
       expect(
         await handleDetailsPut({ pool, cardHash: ghost, authorizationHeader: ghostAuth, body: { encrypted_details_blob: b64(64) }, replicate: noReplicate })
       ).toMatchObject({ ok: false, statusCode: 404 });
+    });
+
+    it('identical ciphertext from another account is refused (409) and does not displace the owner', async () => {
+      const a = await makeAccount();
+      const b = await makeAccount();
+      const blob = b64(90, 3);
+      const put = (x: typeof a) =>
+        handleDetailsPut({ pool, cardHash: x.cardHash, authorizationHeader: x.auth, body: { encrypted_details_blob: blob }, replicate: noReplicate });
+      expect((await put(a)).ok).toBe(true);
+      expect(await put(b)).toMatchObject({ ok: false, statusCode: 409 });
+      expect(await handleDetailsGet({ pool, cardHash: b.cardHash })).toMatchObject({ ok: false, statusCode: 404 });
+      expect(await handleDetailsGet({ pool, cardHash: a.cardHash })).toMatchObject({ ok: true });
     });
 
     it('GET 404s for an unknown card_hash', async () => {
@@ -217,7 +231,7 @@ describe('holder details storage (wallet.md §5, §7.11)', () => {
 
       const noAuth = await dispatch({ path: `/accounts/${cardHash}/photos`, method: 'POST', body: enc({ encrypted_blob: b64(64) }) }, ctx);
       expect(noAuth.status).toBe(401);
-      const up = await dispatch({ path: `/accounts/${cardHash}/photos`, method: 'POST', headers: { authorization: auth }, body: enc({ encrypted_blob: b64(64, 5) }) }, ctx);
+      const up = await dispatch({ path: `/accounts/${cardHash}/photos`, method: 'POST', headers: { authorization: auth }, body: enc({ encrypted_blob: Buffer.alloc(64, 5).toString('base64url') }) }, ctx);
       expect(up.status).toBe(200);
       const { blob_id } = dec(up.body);
       const fetched = await dispatch({ path: `/photos/${blob_id}`, method: 'GET' }, ctx);
@@ -232,11 +246,12 @@ describe('holder details storage (wallet.md §5, §7.11)', () => {
   describe('federation replication', () => {
     it('a replicated blob is stored idempotently and is served as the account current blob', async () => {
       const cardHash = `peer-card-${crypto.randomUUID()}`;
-      await insertDetailsBlob(pool, 'id-1', cardHash, b64(40, 1));
-      await insertDetailsBlob(pool, 'id-1', cardHash, b64(40, 1));
+      const id1 = `id-${crypto.randomUUID()}`;
+      await insertDetailsBlob(pool, id1, cardHash, b64(40, 1));
+      await insertDetailsBlob(pool, id1, cardHash, b64(40, 1));
       const { rows } = await pool.query('SELECT 1 FROM details_blobs WHERE card_hash = $1', [cardHash]);
       expect(rows).toHaveLength(1);
-      expect((await findCurrentDetailsBlob(pool, cardHash))?.details_blob_id).toBe('id-1');
+      expect((await findCurrentDetailsBlob(pool, cardHash))?.details_blob_id).toBe(id1);
     });
 
     it('peer signature verifies, a tampered payload does not, and only configured peers are accepted', () => {

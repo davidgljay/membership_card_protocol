@@ -46,7 +46,9 @@ export async function deleteDetailsBlob(pool: Pool, detailsBlobId: string): Prom
 
 /**
  * Atomically makes `newId` the only blob for the account and returns the ids it
- * superseded (for federation delete instructions). Keeps "at most one current
+ * superseded (for federation delete instructions), or null if `newId` already
+ * belongs to a different account (identical ciphertext; the id is content-
+ * addressed, so it must never be re-pointed at another card_hash). Keeps "at most one current
  * blob per card_hash" without a window where a reader sees none.
  */
 export async function replaceDetailsBlob(
@@ -54,16 +56,26 @@ export async function replaceDetailsBlob(
   cardHash: string,
   newId: string,
   encryptedBlob: string
-): Promise<string[]> {
+): Promise<string[] | null> {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
     await client.query(
       `INSERT INTO details_blobs (details_blob_id, card_hash, encrypted_blob)
        VALUES ($1, $2, $3)
-       ON CONFLICT (details_blob_id) DO UPDATE SET received_at = now()`,
+       ON CONFLICT (details_blob_id) DO NOTHING`,
       [newId, cardHash, encryptedBlob]
     );
+    const owner = await client.query<{ card_hash: string }>(
+      'SELECT card_hash FROM details_blobs WHERE details_blob_id = $1',
+      [newId]
+    );
+    if (owner.rows[0]?.card_hash !== cardHash) {
+      await client.query('ROLLBACK');
+      return null;
+    }
+    // Re-PUTting the same blob: bump it so it stays the newest.
+    await client.query('UPDATE details_blobs SET received_at = now() WHERE details_blob_id = $1', [newId]);
     const { rows } = await client.query<{ details_blob_id: string }>(
       'DELETE FROM details_blobs WHERE card_hash = $1 AND details_blob_id <> $2 RETURNING details_blob_id',
       [cardHash, newId]
