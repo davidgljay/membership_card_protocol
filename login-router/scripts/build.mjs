@@ -11,6 +11,9 @@ import { resolve } from 'node:path';
 
 const outdir = process.env.ROUTER_OUTDIR ?? 'dist';
 const walletsPath = resolve(process.env.ROUTER_WALLETS ?? 'wallets.json');
+// ROUTER_DEFAULT_WALLET=<path> bakes in the default wallet entry (login_router.md
+// §5a, D8): one certified-entry-shaped object, or null for none.
+const defaultWalletPath = resolve(process.env.ROUTER_DEFAULT_WALLET ?? 'default-wallet.json');
 
 mkdirSync(outdir, { recursive: true });
 cpSync('public', outdir, { recursive: true, force: true });
@@ -27,7 +30,8 @@ await build({
     {
       name: 'wallet-list',
       setup(b) {
-        b.onResolve({ filter: /wallets\.json$/ }, () => ({ path: walletsPath }));
+        b.onResolve({ filter: /default-wallet\.json$/ }, () => ({ path: defaultWalletPath }));
+        b.onResolve({ filter: /(^|\/)wallets\.json$/ }, () => ({ path: walletsPath }));
       },
     },
   ],

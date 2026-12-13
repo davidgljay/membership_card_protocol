@@ -16,7 +16,12 @@ import {
   removeWallet,
   addressLookupUrl,
   walletsForPlatform,
+  listedWallets,
+  needsHandoff,
+  parseOfferFragment,
+  decideOffer,
   type CertifiedWallet,
+  type RouteOptions,
   type WalletRegistrationToken,
   type WalletRegistrationTokenBody,
 } from '../src/core.js';
@@ -92,6 +97,8 @@ describe('§4 /register — add-only', () => {
   });
 });
 
+const NO_DEFAULT: RouteOptions = { listed: certified, defaultWallet: null, platform: 'web' };
+
 describe('§3 /login — choosing a wallet', () => {
   const one = registerWallet(parseStorage(null), token(W1).token, NOW);
   const two = registerWallet(one, token(W2).token, NOW);
@@ -101,18 +108,18 @@ describe('§3 /login — choosing a wallet', () => {
     return p;
   };
   it('login_router §AC: one wallet → forward to handler_url#request_uri=…', () => {
-    const d = decideLogin(params(), one);
+    const d = decideLogin(params(), one, NO_DEFAULT);
     expect(d).toMatchObject({ kind: 'forward' });
     if (d.kind === 'forward') expect(new URLSearchParams(new URL(d.url).hash.slice(1)).get('request_uri')).toBe(REQ);
   });
   it('login_router §AC: two wallets → picker with the default first; wallet_hint bypasses it', () => {
-    const d = decideLogin(params(), setDefault(two, addr(W2)));
+    const d = decideLogin(params(), setDefault(two, addr(W2)), NO_DEFAULT);
     expect(d.kind === 'picker' && d.wallets.map((w) => w.app_card)).toEqual([addr(W2), addr(W1)]);
-    expect(decideLogin(params({ wallet_hint: addr(W1) }), two)).toMatchObject({ kind: 'forward', wallet: { app_card: addr(W1) } });
+    expect(decideLogin(params({ wallet_hint: addr(W1) }), two, NO_DEFAULT)).toMatchObject({ kind: 'forward', wallet: { app_card: addr(W1) } });
   });
-  it('login_router §AC: no wallet → recovery; "use my phone" only with fallback_uri', () => {
-    expect(decideLogin(params(), parseStorage(null))).toEqual({ kind: 'recovery', showUseMyPhone: false });
-    expect(decideLogin(params({ fallback_uri: 'https://forum.example.org/qr' }), parseStorage(null))).toEqual({ kind: 'recovery', showUseMyPhone: true });
+  it('login_router §AC: no wallet and no default wallet in the build → recovery; "use my phone" only with fallback_uri', () => {
+    expect(decideLogin(params(), parseStorage(null), NO_DEFAULT)).toEqual({ kind: 'recovery', showUseMyPhone: false });
+    expect(decideLogin(params({ fallback_uri: 'https://forum.example.org/qr' }), parseStorage(null), NO_DEFAULT)).toEqual({ kind: 'recovery', showUseMyPhone: true });
   });
   it('a missing or non-https request_uri is a broken link', () => {
     expect(parseLoginFragment('')).toEqual({ error: 'broken_link' });
@@ -150,5 +157,157 @@ describe('§6 recovery helpers', () => {
     ];
     expect(walletsForPlatform(list, 'android').map((w) => w.name)).toEqual(['Web']);
     expect(walletsForPlatform(list, 'ios').map((w) => w.name)).toEqual(['iOS only', 'Web']);
+  });
+});
+
+// ─── 2026-12-13 (step 1.8): default wallet (§5a, D8), choose=1, hand-off (§3b) ─
+
+const DEF_KP = kp(9);
+const DEFAULT_WALLET: CertifiedWallet = {
+  app_card: addr(DEF_KP), app_card_pubkey: b64(DEF_KP.publicKey), name: 'My Cards', handler_url: 'https://my.example.io/login', platforms: ['web', 'ios', 'android'],
+};
+const withDefault = (platform: RouteOptions['platform'] = 'web'): RouteOptions => ({
+  listed: listedWallets(certified, DEFAULT_WALLET), defaultWallet: DEFAULT_WALLET, platform,
+});
+const QR = 'https://forum.example.org/qr';
+
+describe('§5a default wallet', () => {
+  const lp = (extra: Record<string, string> = {}) => {
+    const p = parseLoginFragment('#' + new URLSearchParams({ request_uri: REQ, ...extra }).toString());
+    if ('error' in p) throw new Error('bad');
+    return p;
+  };
+  const one = registerWallet(parseStorage(null), token(W1).token, NOW);
+
+  it('login_router §AC: /login with no stored wallet forwards to the default wallet, passing fallback_uri', () => {
+    const d = decideLogin(lp({ fallback_uri: QR }), parseStorage(null), withDefault());
+    expect(d).toMatchObject({ kind: 'forward', wallet: { app_card: DEFAULT_WALLET.app_card }, handoff: false });
+    if (d.kind !== 'forward') throw new Error('expected forward');
+    expect(d.url.startsWith(DEFAULT_WALLET.handler_url + '#')).toBe(true);
+    const f = new URLSearchParams(new URL(d.url).hash.slice(1));
+    expect(f.get('request_uri')).toBe(REQ);
+    expect(f.get('fallback_uri')).toBe(QR);
+  });
+
+  it('omits fallback_uri when the site gave none, and drops a non-https one', () => {
+    for (const extra of [{}, { fallback_uri: 'http://forum.example.org/qr' }] as Record<string, string>[]) {
+      const d = decideLogin(lp(extra), parseStorage(null), withDefault());
+      if (d.kind !== 'forward') throw new Error('expected forward');
+      expect(new URLSearchParams(new URL(d.url).hash.slice(1)).has('fallback_uri')).toBe(false);
+    }
+  });
+
+  it('a stored wallet always wins over the default wallet, and never receives fallback_uri', () => {
+    const d = decideLogin(lp({ fallback_uri: QR }), one, withDefault());
+    expect(d).toMatchObject({ kind: 'forward', wallet: { app_card: addr(W1) } });
+    if (d.kind === 'forward') expect(new URLSearchParams(new URL(d.url).hash.slice(1)).has('fallback_uri')).toBe(false);
+  });
+
+  it('login_router §AC: choose=1 never forwards: recovery when none stored, picker when any is', () => {
+    expect(decideLogin(lp({ choose: '1', fallback_uri: QR }), parseStorage(null), withDefault())).toEqual({ kind: 'recovery', showUseMyPhone: true });
+    expect(decideLogin(lp({ choose: '1' }), one, withDefault())).toMatchObject({ kind: 'picker', wallets: [{ app_card: addr(W1) }] });
+    expect(decideLogin(lp({ choose: '1', wallet_hint: addr(W1) }), one, withDefault()).kind).toBe('picker');
+  });
+
+  it('login_router §AC: /register accepts a valid token from the default wallet, which is not in wallets.json', () => {
+    const t = token(DEF_KP);
+    expect(validateToken(t, certified, ROUTER, NOW).ok).toBe(false);
+    expect(validateToken(t, listedWallets(certified, DEFAULT_WALLET), ROUTER, NOW).ok).toBe(true);
+  });
+
+  it('a registered default wallet survives the delisting check; a forged pubkey for it is still rejected', () => {
+    const s = registerWallet(parseStorage(null), token(DEF_KP).token, NOW);
+    expect(withoutDelisted(s, listedWallets(certified, DEFAULT_WALLET)).wallets).toHaveLength(1);
+    expect(withoutDelisted(s, certified).wallets).toHaveLength(0);
+    const forged = token(DEF_KP, { app_card_pubkey: b64(ROGUE.publicKey) }, ROGUE);
+    expect(validateToken(forged, listedWallets(certified, DEFAULT_WALLET), ROUTER, NOW).ok).toBe(false);
+  });
+
+  it('registration stays add-only: registering the default wallet never replaces a stored default', () => {
+    const s = registerWallet(one, token(DEF_KP).token, NOW);
+    expect(s.default).toBe(addr(W1));
+  });
+
+  it('listedWallets puts the default wallet first, once, and a certified entry for it wins', () => {
+    expect(listedWallets(certified, DEFAULT_WALLET).map((w) => w.app_card)).toEqual([DEFAULT_WALLET.app_card, ...certified.map((c) => c.app_card)]);
+    expect(listedWallets(certified, null)).toBe(certified);
+    const certifiedDefault = { ...DEFAULT_WALLET, name: 'Certified name' };
+    expect(listedWallets([certifiedDefault], DEFAULT_WALLET)).toEqual([certifiedDefault]);
+  });
+});
+
+describe('§3a /offer', () => {
+  const frag = (extra: Record<string, string> = {}) => '#' + new URLSearchParams({ o: 'offer-123', p: 'https://press.example.org', ...extra }).toString();
+  const op = (extra: Record<string, string> = {}) => {
+    const p = parseOfferFragment(frag(extra));
+    if ('error' in p) throw new Error('bad');
+    return p;
+  };
+  const one = registerWallet(parseStorage(null), token(W1).token, NOW);
+  const two = registerWallet(one, token(W2).token, NOW);
+  const offerOf = (url: string) => new URLSearchParams(decodeURIComponent(new URL(url).hash.replace(/^#offer=/, '')));
+
+  it('a missing o or a non-https p is a broken link', () => {
+    expect(parseOfferFragment('#p=https%3A%2F%2Fpress.example.org')).toEqual({ error: 'broken_link' });
+    expect(parseOfferFragment('#o=x&p=http%3A%2F%2Fpress.example.org')).toEqual({ error: 'broken_link' });
+  });
+
+  it('login_router §AC: one stored wallet → forward with #offer=, even when wallet_hint names another', () => {
+    const d = decideOffer(op({ wallet_hint: certified[1]!.app_card }), one, withDefault());
+    expect(d).toMatchObject({ kind: 'forward', wallet: { app_card: addr(W1) } });
+    if (d.kind !== 'forward') throw new Error('expected forward');
+    expect(d.url.startsWith(`https://${addr(W1)}.example.net/login#offer=`)).toBe(true);
+    expect(offerOf(d.url).get('o')).toBe('offer-123');
+    expect(offerOf(d.url).get('p')).toBe('https://press.example.org');
+  });
+
+  it('two stored wallets → picker', () => {
+    expect(decideOffer(op(), two, withDefault()).kind).toBe('picker');
+  });
+
+  it('login_router §AC: none stored → a certified wallet_hint, else the default wallet, else recovery without "use my phone"', () => {
+    const hinted = decideOffer(op({ wallet_hint: certified[1]!.app_card }), parseStorage(null), withDefault());
+    expect(hinted).toMatchObject({ kind: 'forward', wallet: { app_card: certified[1]!.app_card } });
+    const unknownHint = decideOffer(op({ wallet_hint: 'nope' }), parseStorage(null), withDefault());
+    expect(unknownHint).toMatchObject({ kind: 'forward', wallet: { app_card: DEFAULT_WALLET.app_card } });
+    expect(decideOffer(op(), parseStorage(null), NO_DEFAULT)).toEqual({ kind: 'recovery', showUseMyPhone: false });
+  });
+
+  it('login_router §AC: choose=1 never forwards, and is stripped from the forwarded offer', () => {
+    expect(decideOffer(op({ choose: '1' }), parseStorage(null), withDefault())).toEqual({ kind: 'recovery', showUseMyPhone: false });
+    expect(decideOffer(op({ choose: '1' }), one, withDefault()).kind).toBe('picker');
+    const p = op({ choose: '1', w: 'https://wallet-service.example.org' });
+    expect(new URLSearchParams(p.fragment).has('choose')).toBe(false);
+    expect(new URLSearchParams(p.fragment).get('w')).toBe('https://wallet-service.example.org');
+  });
+});
+
+describe('§3b hand-off page', () => {
+  const lp = () => {
+    const p = parseLoginFragment('#' + new URLSearchParams({ request_uri: REQ }).toString());
+    if ('error' in p) throw new Error('bad');
+    return p;
+  };
+  const nativeOnly: CertifiedWallet = { ...certified[0]!, platforms: ['ios'] };
+  const opts = (platform: RouteOptions['platform'], listed = [nativeOnly, certified[1]!]): RouteOptions => ({ listed, defaultWallet: null, platform });
+  const one = registerWallet(parseStorage(null), token(W1).token, NOW);
+
+  it('login_router §AC: a wallet whose entry lists the current mobile platform gets the hand-off page', () => {
+    expect(decideLogin(lp(), one, opts('ios'))).toMatchObject({ kind: 'forward', handoff: true });
+  });
+
+  it('login_router §AC: a web-only wallet, or any wallet on desktop, still forwards silently', () => {
+    expect(decideLogin(lp(), one, opts('android'))).toMatchObject({ kind: 'forward', handoff: false });
+    expect(decideLogin(lp(), one, opts('web'))).toMatchObject({ kind: 'forward', handoff: false });
+    expect(decideLogin(lp(), one, opts('ios', certified))).toMatchObject({ kind: 'forward', handoff: false });
+  });
+
+  it('the default wallet gets the hand-off page on a platform its entry lists', () => {
+    expect(decideLogin(lp(), parseStorage(null), withDefault('ios'))).toMatchObject({ kind: 'forward', handoff: true });
+    expect(decideLogin(lp(), parseStorage(null), withDefault('web'))).toMatchObject({ kind: 'forward', handoff: false });
+  });
+
+  it('needsHandoff is false for a wallet with no listed entry', () => {
+    expect(needsHandoff({ app_card: 'unlisted' }, opts('ios'))).toBe(false);
   });
 });
