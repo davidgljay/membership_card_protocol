@@ -39,7 +39,7 @@ import { encryptKeyring, decryptKeyring, computeKeyringId } from '../../src/wall
 import {
   passkeyLogin,
   withUnlockedWallet,
-  keyringChallengeSignature,
+  signedRequestBody,
   DeviceAccessError,
   WalletMigrationRequiredError,
   loadDeviceCredentialId,
@@ -503,6 +503,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
       transport: w.transport,
       cardHash: w.cardHash,
       deviceId: done.deviceId,
+      backupFactorAction: 'restore',
       auth: { kind: 'backup_factor', passkeyProvider: w.auth, credentialId: w.syncedCredentialId },
     });
     expect(restored).toMatchObject({ ok: true, status: 'active' });
@@ -565,6 +566,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
       transport: w.transport,
       cardHash: w.cardHash,
       deviceId: done.deviceId,
+      backupFactorAction: 'reverse',
       auth: { kind: 'backup_factor', passkeyProvider: w.auth, credentialId: w.syncedCredentialId },
     });
     expect(reversed).toMatchObject({ ok: true, status: 'removed', subCardStillActive: true });
@@ -577,6 +579,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
         transport: w.transport,
         cardHash: w.cardHash,
         deviceId: self.deviceId,
+        backupFactorAction: 'reverse',
         auth: { kind: 'backup_factor', passkeyProvider: w.auth, credentialId: w.syncedCredentialId },
       })
     ).toMatchObject({ ok: false, status: 403, reason: 'forbidden' });
@@ -614,8 +617,13 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
     const other = new FakeAuthenticator();
     const added = await addBackupsFromDevice({ ...w.unlock, notificationChannels: NOTIFY, syncedPasskeyProvider: other });
     expect(added.syncedPasskeyBackupId).toBeTruthy();
+    // Step 1.10: after the first setup a backup is a delayed security action;
+    // it protects (and can cancel recoveries) only once its 72 hours pass.
+    expect(added.pendingBackups).toHaveLength(1);
 
     const r2 = await svc.createRecoveryWindow(w.syncedBackupId);
+    expect(await cancelRecoveryWithBackupFactor({ transport: w.transport, recoveryId: r2.id, passkeyProvider: other })).toMatchObject({ ok: false, status: 401 });
+    await svc.elapseAndExecute(added.pendingBackups[0]!.securityActionId);
     // The backup that started it cannot cancel it.
     expect(await cancelRecoveryWithBackupFactor({ transport: w.transport, recoveryId: r2.id, passkeyProvider: w.auth, credentialId: w.syncedCredentialId })).toMatchObject({
       ok: false,
@@ -675,14 +683,17 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
     const entries: KeyringEntry[] = await withUnlockedWallet(w.unlock, async (u) => u.entries.map((e) => ({ cardAddress: e.cardAddress, privateKey: e.privateKey.slice() })));
     const legacyKey = deriveDecryptionKey(s.devicePasskeyOutput, s.serviceSecret);
     const legacyBlob = encryptKeyring(entries, legacyKey);
-    const signed = await keyringChallengeSignature(w.transport, w.cardHash, s.primarySecretKey);
+    const signedBody = await signedRequestBody(w.transport, w.cardHash, s.primarySecretKey, 'keyring-update', {
+      new_encrypted_keyring_blob: bytesToBase64Url(legacyBlob),
+      rotate_service_secret: false,
+    });
     const put = await w.transport.request(
       { kind: 'wallet_service' },
       {
         method: 'PUT',
         path: `/accounts/${w.cardHash}/keyring`,
         headers: { 'content-type': 'application/json' },
-        body: utf8(JSON.stringify({ ...signed, new_encrypted_keyring_blob: bytesToBase64Url(legacyBlob), rotate_service_secret: false })),
+        body: utf8(JSON.stringify(signedBody)),
       }
     );
     expect(put.status).toBe(200);
@@ -703,6 +714,8 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
     });
     expect(migrated).toMatchObject({ details: 'migrated', paperBackupsVoided: true });
     expect(migrated.syncedPasskeyBackupId).toBeTruthy();
+    // Step 1.10: not the first setup, so the new backup is a delayed security action.
+    expect(migrated.pendingBackups).toMatchObject([{ type: 'synced_passkey', backupId: migrated.syncedPasskeyBackupId }]);
     expect(migrated.previousBackupRemovals).toHaveLength(1);
     expect(migrated.previousBackupRemovals[0]!.securityActionId).toBeTruthy();
 

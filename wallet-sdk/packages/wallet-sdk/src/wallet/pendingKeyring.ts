@@ -17,7 +17,7 @@ import { requestJson, requestOutcome, isOk } from './httpJson.js';
 import { serviceChallengeBytes } from './signingGuards.js';
 import {
   passkeyLoginInternal,
-  keyringChallengeSignature,
+  signedRequestBody,
   saveDeviceCredentialId,
   DeviceAccessError,
   type LoginInternal,
@@ -37,7 +37,9 @@ import { bytesEqual } from './webauthn.js';
  *  - `sealed`: the new `decryption_key`, AES-256-GCM under
  *    `HKDF-SHA3-256(ikm = device_passkey_output, salt = credential_id, info =
  *    "card-protocol-pending-keyring-v1")`, aad = UTF-8(JSON.stringify([1, flow,
- *    card_hash, credential_id, webauthn_public_key])) (base64url fields), so
+ *    card_hash, credential_id, webauthn_public_key])) (base64url fields), with
+ *    `recovery_id` appended to that array for a recovery (the rotation it
+ *    names, step 1.10), so
  *    none of the record's cleartext fields can be swapped (say, another
  *    public key for resume to register) without the record failing to open.
  *    `device_passkey_output` comes from this device passkey's PRF output, so
@@ -72,6 +74,8 @@ interface PendingKeyringRecord {
   credential_id: string;
   /** COSE public key of this device's passkey (setup and recovery register it again if the service never saw it). */
   webauthn_public_key: string | null;
+  /** Recovery flow: the released recovery its `service_secret` rotation names (wallet.md §7.3). */
+  recovery_id?: string;
   staged_blob: string;
   sealed: string;
   created_at: string;
@@ -91,8 +95,10 @@ function sealKey(devicePasskeyOutput: Uint8Array, credentialId: Uint8Array): Uin
 }
 
 /** Every cleartext field resume acts on, unambiguously (a JSON array of strings). */
-function sealAad(h: Pick<PendingKeyringRecord, 'v' | 'flow' | 'card_hash' | 'credential_id' | 'webauthn_public_key'>): Uint8Array {
-  return new TextEncoder().encode(JSON.stringify([h.v, h.flow, h.card_hash, h.credential_id, h.webauthn_public_key]));
+function sealAad(h: Pick<PendingKeyringRecord, 'v' | 'flow' | 'card_hash' | 'credential_id' | 'webauthn_public_key' | 'recovery_id'>): Uint8Array {
+  const fields: unknown[] = [h.v, h.flow, h.card_hash, h.credential_id, h.webauthn_public_key];
+  if (h.recovery_id !== undefined) fields.push(h.recovery_id);
+  return new TextEncoder().encode(JSON.stringify(fields));
 }
 
 async function load(storage: StorageProvider): Promise<PendingKeyringRecord | null> {
@@ -126,6 +132,8 @@ export async function savePendingKeyring(
     devicePasskeyOutput: Uint8Array;
     decryptionKey: Uint8Array;
     stagedBlob: Uint8Array;
+    /** Recovery flow only: the released recovery the rotation names. */
+    recoveryId?: string;
   }
 ): Promise<void> {
   const key = sealKey(p.devicePasskeyOutput, p.credentialId);
@@ -136,6 +144,7 @@ export async function savePendingKeyring(
       card_hash: p.cardHash,
       credential_id: bytesToBase64Url(p.credentialId),
       webauthn_public_key: p.webauthnPublicKey ? bytesToBase64Url(p.webauthnPublicKey) : null,
+      ...(p.recoveryId !== undefined ? { recovery_id: p.recoveryId } : {}),
     };
     const nonce = randomBytes(NONCE);
     const ct = gcm(key, nonce, sealAad(header)).encrypt(p.decryptionKey);
@@ -297,13 +306,21 @@ export async function resumePendingKeyring(options: ResumePendingKeyringOptions)
           encrypted_keyring_blob: rec.staged_blob,
         });
       } else {
-        // recovery: the provisional rotation again, registering this device as the only one.
-        const signed = await keyringChallengeSignature(transport, cardHash, primary.privateKey);
-        await requestJson(transport, 'PUT', `/accounts/${cardHash}/keyring`, {
-          ...signed,
+        // recovery: the provisional rotation again, registering this device as
+        // the only one. It names the same recovery: the service spends a
+        // recovery only on a rotation that happened, so if the first attempt
+        // never took effect this one is accepted, and if it did, login above
+        // would have found this device.
+        if (!rec.recovery_id) {
+          throw new PendingKeyringError('not_registered', 'The pending recovery names no recovery_id; start the recovery again.');
+        }
+        const body = await signedRequestBody(transport, cardHash, primary.privateKey, 'keyring-update', {
           new_encrypted_keyring_blob: rec.staged_blob,
+          rotate_service_secret: true,
+          recovery_id: rec.recovery_id,
           device: { webauthn_credential_id: rec.credential_id, webauthn_public_key: rec.webauthn_public_key, device_wrapper: bytesToBase64Url(randomBytes(60)) },
         });
+        await requestJson(transport, 'PUT', `/accounts/${cardHash}/keyring`, body);
       }
       session = await login();
       session.prfOutput?.fill(0);
@@ -341,12 +358,14 @@ export async function resumePendingKeyring(options: ResumePendingKeyringOptions)
       const blob = encryptKeyring(entries, decryptionKey);
       await stagePendingBlob(storageProvider, blob);
       const wrapper = wrapForDevice(decryptionKey, devicePasskeyOutput, serviceSecret, binding);
-      const signed = await keyringChallengeSignature(transport, cardHash, primary.privateKey);
-      const put = await requestJson<{ keyring_id: string }>(transport, 'PUT', `/accounts/${cardHash}/keyring`, {
-        ...signed,
+      const body = await signedRequestBody(transport, cardHash, primary.privateKey, 'keyring-update', {
         new_encrypted_keyring_blob: bytesToBase64Url(blob),
         rotate_service_secret: false,
         device: { webauthn_credential_id: rec.credential_id, device_wrapper: bytesToBase64Url(wrapper) },
+      });
+      // This device installs its own wrapper, from its own session.
+      const put = await requestJson<{ keyring_id: string }>(transport, 'PUT', `/accounts/${cardHash}/keyring`, body, {
+        authorization: `Bearer ${session.sessionToken}`,
       });
       if (put.keyring_id !== computeKeyringId(blob)) {
         throw new PendingKeyringError('finalize_failed', 'resumePendingKeyring: server keyring_id does not match keccak256(blob).');

@@ -15,7 +15,7 @@ import { makeStorage, makeSecureKeyProvider, makeWalletAppCard, makeRegisterSubC
 import { setupWallet } from '../../src/wallet/setupWallet.js';
 import { deriveDecryptionKey } from '../../src/wallet/kdf.js';
 import { encryptKeyring, computeKeyringId } from '../../src/wallet/keyring.js';
-import { withUnlockedWallet, keyringChallengeSignature } from '../../src/wallet/deviceSession.js';
+import { withUnlockedWallet, signedRequestBody } from '../../src/wallet/deviceSession.js';
 import { resumePendingKeyring, getPendingKeyring, PendingKeyringError } from '../../src/wallet/pendingKeyring.js';
 import { releaseRecoveryKey, recoverWallet } from '../../src/wallet/recovery.js';
 import { migrateToDeviceWrappers } from '../../src/wallet/devices.js';
@@ -201,6 +201,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('H3: interrupted keyring flows res
           method: 'synced_passkey',
           wrappedBlob: released.wrappedBlob,
           keyringId: released.keyringId,
+          recoveryId: initiation.id,
         });
       return { w, before, newAuth, storage, recover };
     }
@@ -251,14 +252,17 @@ describe.skipIf(!process.env['DATABASE_URL'])('H3: interrupted keyring flows res
       const entries: KeyringEntry[] = await withUnlockedWallet(w.unlock, async (u) => u.entries.map((e) => ({ cardAddress: e.cardAddress, privateKey: e.privateKey.slice() })));
       const legacyKey = deriveDecryptionKey(s.devicePasskeyOutput, s.serviceSecret);
       const legacyBlob = encryptKeyring(entries, legacyKey);
-      const signed = await keyringChallengeSignature(svc.transport, w.cardHash, s.primarySecretKey);
+      const signedBody = await signedRequestBody(svc.transport, w.cardHash, s.primarySecretKey, 'keyring-update', {
+        new_encrypted_keyring_blob: bytesToBase64Url(legacyBlob),
+        rotate_service_secret: false,
+      });
       const put = await svc.transport.request(
         { kind: 'wallet_service' },
         {
           method: 'PUT',
           path: `/accounts/${w.cardHash}/keyring`,
           headers: { 'content-type': 'application/json' },
-          body: utf8(JSON.stringify({ ...signed, new_encrypted_keyring_blob: bytesToBase64Url(legacyBlob), rotate_service_secret: false })),
+          body: utf8(JSON.stringify(signedBody)),
         }
       );
       expect(put.status).toBe(200);

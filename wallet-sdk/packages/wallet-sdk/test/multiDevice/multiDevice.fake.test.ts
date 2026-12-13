@@ -47,7 +47,7 @@ import {
   DeviceTransferError,
   TRANSFER_WINDOW_MAX_MS,
 } from '../../src/wallet/transfer.js';
-import { removeDevice, revocationCodeFor, approveRecovery, listDevices } from '../../src/wallet/devices.js';
+import { removeDevice, revocationCodeFor, revokeRemovedDeviceSubCard, approveRecovery, listDevices } from '../../src/wallet/devices.js';
 
 async function seedWallet(svc: FakeWalletService) {
   const auth = new FakeAuthenticator();
@@ -434,15 +434,34 @@ describe('Process 5: sub-card revocation codes and the card update flow', () => 
         return svc.transport.request(dest, options);
       },
     };
-    const out = await removeDevice({
+    const subCardRevocation = { pressBaseUrl: 'https://press.example', targetSubCard: 'sub-card-ptr', targetSubCardPublicKey: 'sub-pk', primaryCardPointer: w.cardHash };
+    const removed = await removeDevice({
       transport,
       cardHash: w.cardHash,
       deviceId: done.deviceId,
       reason,
       ...(lostKeyCompromise ? { lostKeyCompromise } : {}),
       auth: { kind: 'device', passkeyProvider: w.auth, storageProvider: w.storage },
-      subCardRevocation: { pressBaseUrl: 'https://press.example', targetSubCard: 'sub-card-ptr', targetSubCardPublicKey: 'sub-pk', primaryCardPointer: w.cardHash },
+      subCardRevocation,
     });
+    // Step 1.10 (Process 5 step 3): a suspension can still be undone by a
+    // backup factor, so nothing irreversible reaches the press yet.
+    expect(removed).toMatchObject({ ok: true, status: 'suspended', subCardRevocationDeferred: true });
+    expect(removed).not.toHaveProperty('revocation');
+    expect(pressCalls).toHaveLength(0);
+    const revokeOptions = {
+      ...w.unlock,
+      transport,
+      deviceId: done.deviceId,
+      reason,
+      ...(lostKeyCompromise ? { lostKeyCompromise } : {}),
+      subCardRevocation,
+    };
+    expect(await revokeRemovedDeviceSubCard(revokeOptions)).toEqual({ ok: false, reason: 'removal_not_final', status: 'suspended' });
+    expect(pressCalls).toHaveLength(0);
+    // The 72 hours pass with no restore: the service makes the removal final.
+    svc.accounts.get(w.cardHash)!.devices.find((d) => d.id === done.deviceId)!.status = 'removed';
+    const out = await revokeRemovedDeviceSubCard(revokeOptions);
     return { out, pressCalls, w };
   }
 
@@ -450,9 +469,9 @@ describe('Process 5: sub-card revocation codes and the card update flow', () => 
     ['lost', undefined, 810],
     ['lost', 'not_suspected', 811],
     ['not_mine', undefined, 810],
-  ] as const)('removing another device (%s, %s) suspends it and revokes its sub-card with %i, signed by the primary card key', async (reason, compromise, code) => {
+  ] as const)('removing another device (%s, %s) suspends it and, once the removal is final, revokes its sub-card with %i, signed by the primary card key', async (reason, compromise, code) => {
     const { out, pressCalls, w } = await removalWithRevocation(reason, 200, compromise);
-    expect(out).toMatchObject({ ok: true, status: 'suspended', revocation: { code, ok: true, logEntryCid: 'cid-1' } });
+    expect(out).toMatchObject({ ok: true, revocation: { code, ok: true, logEntryCid: 'cid-1' } });
     expect(pressCalls).toHaveLength(1);
     const intent = pressCalls[0]!['update_intent'] as Record<string, unknown>;
     expect(intent).toMatchObject({ target_card: 'sub-card-ptr', updater_card: w.cardHash, code });
@@ -462,7 +481,7 @@ describe('Process 5: sub-card revocation codes and the card update flow', () => 
 
   it('a press failure is reported but does not undo the removal', async () => {
     const { out } = await removalWithRevocation('not_mine', 500);
-    expect(out).toMatchObject({ ok: true, status: 'suspended', revocation: { code: 810, ok: false } });
+    expect(out).toMatchObject({ ok: true, revocation: { code: 810, ok: false } });
   });
 
   it('the device path needs a reason', async () => {

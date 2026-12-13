@@ -353,7 +353,9 @@ export type SignedActionPurpose =
   | 'device-removal'
   | 'security-action-cancel'
   | 'notification-channels-change'
-  | 'backup-removal';
+  | 'backup-removal'
+  | 'backup-add'
+  | 'keyring-update';
 
 /**
  * One ML-DSA-44 signature over `canonicalize({ purpose, challenge, payload })`,
@@ -375,11 +377,33 @@ export async function signAction(
 }
 
 /**
- * `PUT /accounts/{card_hash}/keyring` signs the raw challenge bytes
- * (`keyring-put.ts`), not a signed-action message. Raw bytes chosen by the
- * service would make the primary key a signing oracle, so only a challenge of
- * exactly the shape the service issues (32 random bytes, canonical base64url)
- * is ever signed; anything else throws before signing.
+ * A request body signed WHOLE as a signed action (wallet.md §7.3, §7.4; step
+ * 1.10): `keyring-update` for `PUT /accounts/{card_hash}/keyring`, `backup-add`
+ * for `POST /accounts/{card_hash}/backups` after first setup. The payload is
+ * the body itself; the service re-derives it as "the body minus `challenge`
+ * and `signature`", so every other field is covered and none can be changed,
+ * added or dropped in transit. Returns the body to send.
+ */
+export async function signedRequestBody(
+  transport: ObliviousProtocolTransport,
+  cardHash: string,
+  primarySecretKey: Uint8Array,
+  purpose: 'keyring-update' | 'backup-add',
+  body: Record<string, unknown>
+): Promise<Record<string, unknown>> {
+  const payload = JSON.parse(JSON.stringify(body)) as Record<string, unknown>;
+  if ('challenge' in payload || 'signature' in payload) throw new Error('signedRequestBody: the body must not carry challenge or signature.');
+  return { ...payload, ...(await signAction(transport, cardHash, primarySecretKey, purpose, payload)) };
+}
+
+/**
+ * Signs the raw bytes of a fresh keyring challenge. No flow of this package
+ * uses it since step 1.10 (`PUT keyring` now signs its whole body,
+ * {@link signedRequestBody}); it is kept, with its guard, for callers of the
+ * old export. Raw bytes chosen by the service would make the primary key a
+ * signing oracle, so only a challenge of exactly the shape the service issues
+ * (32 random bytes, canonical base64url) is ever signed; anything else throws
+ * before signing.
  */
 export async function keyringChallengeSignature(
   transport: ObliviousProtocolTransport,

@@ -45,8 +45,17 @@ export function unwrapDecryptionKey(blob: Uint8Array, wrappingKey: Uint8Array): 
 
 export interface RegisterBackupOptions {
   transport: ObliviousProtocolTransport;
-  /** Bearer session token from `setupWallet`'s `POST /accounts` call. */
+  /** Bearer session token: `setupWallet`'s `POST /accounts` session (initial setup), or any active device's session. */
   sessionToken: string;
+  /**
+   * After the wallet's first setup (any session other than the one `POST
+   * /accounts` issued, or once a second device has existed), registering a
+   * backup factor is a 72-hour delayed security action that the primary card
+   * key authorizes (wallet.md §7.4, step 1.10): this signs the request body as
+   * the signed action `backup-add` (see `signedRequestBody`). Omit it only
+   * during initial setup.
+   */
+  signBody?: (body: Record<string, unknown>) => Promise<Record<string, unknown>>;
   cardHash: string;
   type: BackupType;
   decryptionKey: Uint8Array;
@@ -73,12 +82,21 @@ export interface CancelCredential {
   publicKey: Uint8Array;
 }
 
-export interface BackupRegistrationResult {
-  backupId: string;
-}
+export type BackupRegistrationResult =
+  /** Registered at once (initial setup). */
+  | { backupId: string; status: 'active' }
+  /**
+   * A delayed security action: the backup exists, under `backupId`, only from
+   * `executeAt` (72 hours), and every existing channel was told. Any active
+   * device or backup factor can cancel it with `cancelSecurityAction`.
+   */
+  | { backupId: string; status: 'pending'; securityActionId: string; executeAt: string };
 
 interface BackupRegistrationResponseBody {
   backup_id: string;
+  status?: 'active' | 'pending';
+  security_action_id?: string;
+  execute_at?: string;
 }
 
 /**
@@ -94,6 +112,22 @@ interface BackupRegistrationResponseBody {
  */
 export async function registerBackup(options: RegisterBackupOptions): Promise<BackupRegistrationResult> {
   const wrappedBlob = wrapDecryptionKey(options.decryptionKey, options.wrappingKey);
+  const unsigned: Record<string, unknown> = {
+    type: options.type,
+    wrapped_blob: bytesToBase64Url(wrappedBlob),
+    keyring_id: options.keyringId,
+    notification_channels: options.notificationChannels,
+    cancellation_pubkey: bytesToBase64Url(options.cancellationPubkey),
+    ...(options.cancelCredential
+      ? {
+          cancel_credential: {
+            webauthn_credential_id: bytesToBase64Url(options.cancelCredential.credentialId),
+            webauthn_public_key: bytesToBase64Url(options.cancelCredential.publicKey),
+          },
+        }
+      : {}),
+  };
+  const requestBody = options.signBody ? await options.signBody(unsigned) : unsigned;
 
   const response = await options.transport.request(
     { kind: 'wallet_service' },
@@ -104,23 +138,7 @@ export async function registerBackup(options: RegisterBackupOptions): Promise<Ba
         'content-type': 'application/json',
         authorization: `Bearer ${options.sessionToken}`,
       },
-      body: new TextEncoder().encode(
-        JSON.stringify({
-          type: options.type,
-          wrapped_blob: bytesToBase64Url(wrappedBlob),
-          keyring_id: options.keyringId,
-          notification_channels: options.notificationChannels,
-          cancellation_pubkey: bytesToBase64Url(options.cancellationPubkey),
-          ...(options.cancelCredential
-            ? {
-                cancel_credential: {
-                  webauthn_credential_id: bytesToBase64Url(options.cancelCredential.credentialId),
-                  webauthn_public_key: bytesToBase64Url(options.cancelCredential.publicKey),
-                },
-              }
-            : {}),
-        })
-      ),
+      body: new TextEncoder().encode(JSON.stringify(requestBody)),
     }
   );
 
@@ -131,5 +149,11 @@ export async function registerBackup(options: RegisterBackupOptions): Promise<Ba
   }
 
   const body = JSON.parse(new TextDecoder().decode(response.body)) as BackupRegistrationResponseBody;
-  return { backupId: body.backup_id };
+  if (body.status === 'pending') {
+    if (typeof body.security_action_id !== 'string' || typeof body.execute_at !== 'string') {
+      throw new Error('registerBackup: a pending registration came back without its security action.');
+    }
+    return { backupId: body.backup_id, status: 'pending', securityActionId: body.security_action_id, executeAt: body.execute_at };
+  }
+  return { backupId: body.backup_id, status: 'active' };
 }

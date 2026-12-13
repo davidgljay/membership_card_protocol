@@ -61,14 +61,13 @@ import { DetailsProfileStore } from '../details/profile.js';
  * signed authorization: never `decryption_key`, the primary card key,
  * `transfer_secret` or a KEM private key.
  *
- * Byte formats this module pins (the spec names inputs, not encodings):
+ * Byte formats (pinned in `wallet_backup_and_recovery.md §Byte Formats`):
  *  - QR: `mcard-transfer:v1:` + base64url(canonical JSON `{ v, transfer_id,
  *    service_url, transfer_secret }`); `transfer_secret` base64url.
  *  - Word code: 24 BIP-39 words of `transfer_id (16 bytes) || transfer_secret
- *    (16 bytes)`. The spec says 12 words, which cannot carry both 128-bit
- *    values (reported as a spec gap). No `service_url`: the source uses its
- *    own primary service, which is where the target must have opened the
- *    mailbox anyway.
+ *    (16 bytes)` (Process 4 Step 3; 12 words cannot carry both 128-bit
+ *    values). No `service_url`: the source uses its own primary service,
+ *    which is where the target must have opened the mailbox anyway.
  *  - Entry MAC: HMAC-SHA3-256 under HKDF-SHA3-256(transfer_secret,
  *    info "card-protocol-transfer-entry-mac-v1") over canonical(body).
  *  - Confirmation code: the spec's HKDF (salt = UTF-8 of the transfer_id string),

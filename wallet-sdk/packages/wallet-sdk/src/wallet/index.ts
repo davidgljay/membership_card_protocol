@@ -58,6 +58,7 @@ export {
   type PasskeyLoginOptions,
   type PasskeyLoginResult,
   type UnlockOptions,
+  signedRequestBody,
 } from './deviceSession.js';
 export {
   beginDeviceAddAsTarget,
@@ -100,6 +101,10 @@ export {
   addBackupsFromDevice,
   migrateToDeviceWrappers,
   registerDeviceSubCardFromDevice,
+  revokeRemovedDeviceSubCard,
+  type RevokeRemovedDeviceSubCardOutcome,
+  type RegisteredBackups,
+  type BackupFactorDeviceAction,
   type DeviceSummary,
   type DeviceAuth,
   type BackupFactorAuth,

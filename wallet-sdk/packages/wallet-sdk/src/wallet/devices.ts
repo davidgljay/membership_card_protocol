@@ -19,7 +19,7 @@ import { randomBytes } from '@noble/hashes/utils.js';
 import { passkeyOutputFromPrf } from './kdf.js';
 import { encryptKeyring, computeKeyringId } from './keyring.js';
 import { generateKeyringKey, wrapForDevice } from './deviceWrapper.js';
-import { registerBackup, type NotificationChannels, type CancelCredential } from './backupRegistration.js';
+import { registerBackup, type NotificationChannels, type CancelCredential, type BackupRegistrationResult } from './backupRegistration.js';
 import { registerCancelCredential } from './setupWallet.js';
 import { registerDeviceSubCard } from './deviceSubCard.js';
 import { assertionToJson, coseKeyFromAttestationObject } from './webauthn.js';
@@ -28,7 +28,7 @@ import {
   withUnlockedWallet,
   withLegacyUnlockedWallet,
   signAction,
-  keyringChallengeSignature,
+  signedRequestBody,
   DEVICE_CREDENTIAL_STORAGE_KEY,
   type UnlockOptions,
 } from './deviceSession.js';
@@ -121,17 +121,21 @@ export interface DeviceAuth extends Omit<UnlockOptions, 'transport' | 'cardHash'
   kind: 'device';
 }
 
+/** What a backup factor does to a device (Process 5): it names the action, and the service binds it to the challenge. */
+export type BackupFactorDeviceAction = 'reverse' | 'restore';
+
 /**
  * `POST /accounts/{card_hash}/security-challenge` for ONE action, then an
- * assertion over it. The service binds the challenge to `{ kind, target_id }`
- * and only that action accepts it (M4): an assertion obtained to restore one
- * device can never cancel a security action or touch another device.
+ * assertion over it. The service binds the challenge to `{ kind, target_id,
+ * action }` and only that action accepts it (M4, step 1.10): an assertion
+ * obtained to restore one device can never reverse it, cancel a security
+ * action or touch another device.
  */
 async function securityChallengeAssertion(
   transport: ObliviousProtocolTransport,
   cardHash: string,
   auth: BackupFactorAuth,
-  binding: { kind: 'device' | 'security_action'; target_id: string }
+  binding: { kind: 'device'; target_id: string; action: BackupFactorDeviceAction } | { kind: 'security_action'; target_id: string }
 ) {
   const c = await requestJson<{ challenge: string; allowed_credentials: string[] }>(transport, 'POST', `/accounts/${cardHash}/security-challenge`, binding);
   const pinned =
@@ -163,6 +167,13 @@ export interface RemoveDeviceOptions {
   reason?: DeviceRemovalReason;
   auth: DeviceAuth | BackupFactorAuth;
   /**
+   * Required for a backup factor, which names what it is doing (step 1.10):
+   * 'reverse' removes a device added through a transfer in the last 7 days
+   * (active or suspended); 'restore' brings back a suspended device (and
+   * suspends the device that removed it, OQ-DEVICE-4). Ignored for the device path.
+   */
+  backupFactorAction?: BackupFactorDeviceAction;
+  /**
    * reason 'lost': whether the sub-card key may have been extracted. Defaults
    * to 'suspected' (code 810), as Process 3 step 12 advises for a lost device;
    * 'not_suspected' uses 811.
@@ -172,6 +183,12 @@ export interface RemoveDeviceOptions {
    * The removed device's wallet sub-card, revoked through the card update flow
    * (Process 5 step 3) with the primary card key: 811 retired, 810/811 lost,
    * 810 not_mine. Device path only; a backup factor holds no key to sign it.
+   *
+   * Revoked here only when the removal is final at once (retiring this
+   * device). Removing another device only suspends it for 72 hours, and a
+   * suspension can be undone while a revocation cannot: the result then says
+   * `subCardRevocationDeferred`, and {@link revokeRemovedDeviceSubCard} revokes
+   * it once the removal is final.
    */
   subCardRevocation?: SubCardRevocationTarget;
   /**
@@ -199,6 +216,8 @@ export type RemoveDeviceOutcome =
       revocation?: { code: SubCardRevocationCode; ok: true; logEntryCid: string } | { code: SubCardRevocationCode; ok: false; error: string };
       /** Backup-factor reversal: the device's sub-card is still valid, and only an active device can revoke it. */
       subCardStillActive?: boolean;
+      /** Another device was suspended: its sub-card is revoked only when the removal becomes final ({@link revokeRemovedDeviceSubCard}). */
+      subCardRevocationDeferred?: true;
       uuidPoolDeregistered?: boolean;
       localStateWiped?: boolean;
     }
@@ -239,8 +258,12 @@ export async function removeDevice(options: RemoveDeviceOptions): Promise<Remove
   const path = `/accounts/${cardHash}/devices/${encodeURIComponent(deviceId)}`;
 
   if (auth.kind === 'backup_factor') {
-    const { challenge, assertion } = await securityChallengeAssertion(transport, cardHash, auth, { kind: 'device', target_id: deviceId });
-    const res = await requestOutcome<DeleteWire>(transport, 'DELETE', path, { challenge, assertion });
+    const action = options.backupFactorAction;
+    if (action !== 'reverse' && action !== 'restore') {
+      throw new Error("removeDevice: a backup factor must name its action: backupFactorAction 'reverse' or 'restore'.");
+    }
+    const { challenge, assertion } = await securityChallengeAssertion(transport, cardHash, auth, { kind: 'device', target_id: deviceId, action });
+    const res = await requestOutcome<DeleteWire>(transport, 'DELETE', path, { challenge, assertion, action });
     if (!isOk(res.status)) return failureFor(res.status, res.body.error ?? '');
     return {
       ok: true,
@@ -270,25 +293,15 @@ export async function removeDevice(options: RemoveDeviceOptions): Promise<Remove
       ...(res.body.security_action_id ? { securityActionId: res.body.security_action_id } : {}),
     };
 
+    // Process 5 step 3 (step 1.10): revoke only a removal that is already
+    // final. A suspension can still be undone by a backup factor; a sub-card
+    // revocation cannot.
     if (options.subCardRevocation) {
-      const code = revocationCodeFor(reason, options.lostKeyCompromise);
-      const r = options.subCardRevocation;
-      try {
-        const done = await revokeSubCard({
-          transport,
-          pressBaseUrl: r.pressBaseUrl,
-          targetSubCard: r.targetSubCard,
-          targetSubCardPublicKey: r.targetSubCardPublicKey,
-          code,
-          updater: {
-            cardPointer: r.primaryCardPointer,
-            publicKey: bytesToBase64Url(w.primaryPublicKey),
-            sign: (message) => mlDsa44Sign(w.primarySecretKey, message),
-          },
-        });
-        outcome.revocation = { code, ok: true, logEntryCid: done.logEntryCid };
-      } catch (err) {
-        outcome.revocation = { code, ok: false, error: err instanceof Error ? err.message : String(err) };
+      if (res.body.status === 'removed') {
+        const code = revocationCodeFor(reason, options.lostKeyCompromise);
+        outcome.revocation = await revokeWithPrimaryKey(transport, options.subCardRevocation, code, w.primaryPublicKey, w.primarySecretKey);
+      } else {
+        outcome.subCardRevocationDeferred = true;
       }
     }
 
@@ -311,6 +324,63 @@ export async function removeDevice(options: RemoveDeviceOptions): Promise<Remove
       outcome.localStateWiped = true;
     }
     return outcome;
+  });
+}
+
+async function revokeWithPrimaryKey(
+  transport: ObliviousProtocolTransport,
+  r: SubCardRevocationTarget,
+  code: SubCardRevocationCode,
+  primaryPublicKey: Uint8Array,
+  primarySecretKey: Uint8Array
+): Promise<NonNullable<Extract<RemoveDeviceOutcome, { ok: true }>['revocation']>> {
+  try {
+    const done = await revokeSubCard({
+      transport,
+      pressBaseUrl: r.pressBaseUrl,
+      targetSubCard: r.targetSubCard,
+      targetSubCardPublicKey: r.targetSubCardPublicKey,
+      code,
+      updater: {
+        cardPointer: r.primaryCardPointer,
+        publicKey: bytesToBase64Url(primaryPublicKey),
+        sign: (message) => mlDsa44Sign(primarySecretKey, message),
+      },
+    });
+    return { code, ok: true, logEntryCid: done.logEntryCid };
+  } catch (err) {
+    return { code, ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+export type RevokeRemovedDeviceSubCardOutcome =
+  | { ok: true; revocation: NonNullable<Extract<RemoveDeviceOutcome, { ok: true }>['revocation']> }
+  | { ok: false; reason: 'removal_not_final'; status: 'active' | 'suspended' };
+
+/**
+ * Process 5 step 3, after a removal of another device became final (72 hours
+ * after `removeDevice` suspended it, if no backup factor restored it): revokes
+ * that device's wallet sub-card with the primary card key, from a fresh
+ * unlock. Refuses (`removal_not_final`) while the service still lists the
+ * device as active or suspended. The service lists only devices that are not
+ * removed, so "not listed" is "removed": pass the `deviceId` that
+ * `removeDevice` acted on.
+ */
+export async function revokeRemovedDeviceSubCard(
+  options: UnlockOptions & {
+    deviceId: string;
+    reason: DeviceRemovalReason;
+    lostKeyCompromise?: 'suspected' | 'not_suspected';
+    subCardRevocation: SubCardRevocationTarget;
+  }
+): Promise<RevokeRemovedDeviceSubCardOutcome> {
+  const { transport, cardHash } = options;
+  return withUnlockedWallet(options, async (w) => {
+    const listed = await listDevices({ transport, cardHash, sessionToken: w.sessionToken });
+    const still = listed.find((d) => d.deviceId === options.deviceId);
+    if (still && still.status !== 'removed') return { ok: false, reason: 'removal_not_final', status: still.status };
+    const code = revocationCodeFor(options.reason, options.lostKeyCompromise);
+    return { ok: true, revocation: await revokeWithPrimaryKey(transport, options.subCardRevocation, code, w.primaryPublicKey, w.primarySecretKey) };
   });
 }
 
@@ -503,6 +573,20 @@ async function prepareFactors(defaultProvider: PasskeyProvider, input: BackupFac
   return out;
 }
 
+/** Backups registered from an unlocked device (not initial setup). */
+export interface RegisteredBackups {
+  syncedPasskeyBackupId?: string;
+  yubiKeyBackupId?: string;
+  /**
+   * Registrations that are delayed security actions (wallet.md §7.4, step
+   * 1.10): each backup exists only from `executeAt` (72 hours), every existing
+   * channel was told, and any active device or backup factor can cancel it
+   * (`cancelSecurityAction` with `securityActionId`). Until then it cannot
+   * recover the wallet.
+   */
+  pendingBackups: Array<{ type: 'synced_passkey' | 'yubikey'; backupId: string; securityActionId: string; executeAt: string }>;
+}
+
 async function registerPrepared(params: {
   transport: ObliviousProtocolTransport;
   sessionToken: string;
@@ -510,34 +594,43 @@ async function registerPrepared(params: {
   decryptionKey: Uint8Array;
   keyringId: string;
   primaryPublicKey: Uint8Array;
+  /** Signs each registration as the signed action `backup-add` (required after first setup). */
+  primarySecretKey: Uint8Array;
   notificationChannels: NotificationChannels;
   factors: PreparedFactors;
-}): Promise<{ syncedPasskeyBackupId?: string; yubiKeyBackupId?: string }> {
-  const { factors } = params;
+}): Promise<RegisteredBackups> {
+  const { factors, transport, cardHash, primarySecretKey } = params;
   const common = {
-    transport: params.transport,
+    transport,
     sessionToken: params.sessionToken,
-    cardHash: params.cardHash,
+    cardHash,
     decryptionKey: params.decryptionKey,
     keyringId: params.keyringId,
     notificationChannels: params.notificationChannels,
     cancellationPubkey: params.primaryPublicKey,
+    signBody: (body: Record<string, unknown>) => signedRequestBody(transport, cardHash, primarySecretKey, 'backup-add', body),
   };
-  const out: { syncedPasskeyBackupId?: string; yubiKeyBackupId?: string } = {};
+  const out: RegisteredBackups = { pendingBackups: [] };
+  const note = (type: 'synced_passkey' | 'yubikey', r: BackupRegistrationResult) => {
+    if (r.status === 'pending') out.pendingBackups.push({ type, backupId: r.backupId, securityActionId: r.securityActionId, executeAt: r.executeAt });
+    return r.backupId;
+  };
   if (factors.synced) {
-    out.syncedPasskeyBackupId = (
+    out.syncedPasskeyBackupId = note(
+      'synced_passkey',
       await registerBackup({ ...common, type: 'synced_passkey', wrappingKey: factors.synced.wrappingKey, cancelCredential: factors.synced.cancelCredential })
-    ).backupId;
+    );
   }
   if (factors.yubiKey) {
-    out.yubiKeyBackupId = (
+    out.yubiKeyBackupId = note(
+      'yubikey',
       await registerBackup({
         ...common,
         type: 'yubikey',
         wrappingKey: factors.yubiKey.wrappingKey,
         ...(factors.yubiKey.cancelCredential ? { cancelCredential: factors.yubiKey.cancelCredential } : {}),
       })
-    ).backupId;
+    );
   }
   return out;
 }
@@ -551,10 +644,14 @@ function wipeFactors(f: PreparedFactors): void {
  * Registers new backups wrapping this wallet's current `decryption_key`, with
  * their cancel credentials. Needed after `recoverWallet` (which replaces the
  * key, voiding every earlier backup) and to add a YubiKey later.
+ *
+ * After the wallet's first setup each registration is a delayed security
+ * action (step 1.10): the primary card key signs it, it takes effect after 72
+ * hours, every existing channel is told, and it can be cancelled like a device
+ * add. The result lists those in `pendingBackups`; tell the holder when they
+ * will start to protect the wallet.
  */
-export async function addBackupsFromDevice(
-  options: UnlockOptions & BackupFactorsInput
-): Promise<{ syncedPasskeyBackupId?: string; yubiKeyBackupId?: string }> {
+export async function addBackupsFromDevice(options: UnlockOptions & BackupFactorsInput): Promise<RegisteredBackups> {
   const factors = await prepareFactors(options.passkeyProvider, options);
   try {
     return await withUnlockedWallet(options, (w) =>
@@ -565,6 +662,7 @@ export async function addBackupsFromDevice(
         decryptionKey: w.decryptionKey,
         keyringId: w.keyringId,
         primaryPublicKey: w.primaryPublicKey,
+        primarySecretKey: w.primarySecretKey,
         notificationChannels: options.notificationChannels,
         factors,
       })
@@ -589,6 +687,8 @@ export interface MigrateResult {
   keyringId: string;
   syncedPasskeyBackupId?: string;
   yubiKeyBackupId?: string;
+  /** New backups that wait 72 hours before they exist (a migration is not initial setup; see `addBackupsFromDevice`). */
+  pendingBackups: RegisteredBackups['pendingBackups'];
   details: 'migrated' | 'pending' | 'none' | 'unreadable';
   previousBackupRemovals: Array<{ backupId: string; securityActionId?: string; error?: string }>;
   /** Paper backups wrapped the old key and are void: prompt the holder to print a new sheet. */
@@ -644,17 +744,21 @@ export async function migrateToDeviceWrappers(options: MigrateOptions): Promise<
           decryptionKey: newKey,
           keyringId: newKeyringId,
           primaryPublicKey: w.primaryPublicKey,
+          primarySecretKey: w.primarySecretKey,
           notificationChannels: options.notificationChannels,
           factors,
         });
 
-        const signed = await keyringChallengeSignature(transport, w.cardHash, w.primarySecretKey);
         await stagePendingBlob(storageProvider, newBlob);
-        const put = await requestJson<{ keyring_id: string }>(transport, 'PUT', `/accounts/${w.cardHash}/keyring`, {
-          ...signed,
+        // Step 1.10: the whole body is a `keyring-update` signed action, sent
+        // from this device's own session (a device installs only its own wrapper).
+        const putBody = await signedRequestBody(transport, w.cardHash, w.primarySecretKey, 'keyring-update', {
           new_encrypted_keyring_blob: bytesToBase64Url(newBlob),
           rotate_service_secret: false,
           device: { webauthn_credential_id: bytesToBase64Url(w.credentialId), device_wrapper: bytesToBase64Url(wrapper) },
+        });
+        const put = await requestJson<{ keyring_id: string }>(transport, 'PUT', `/accounts/${w.cardHash}/keyring`, putBody, {
+          authorization: `Bearer ${w.sessionToken}`,
         });
         if (put.keyring_id !== newKeyringId) throw new Error('migrateToDeviceWrappers: server keyring_id does not match keccak256(blob).');
         await storageProvider.set(options.storageKey ?? 'keyring', newBlob);

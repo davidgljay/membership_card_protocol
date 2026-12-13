@@ -8,11 +8,11 @@ import { randomBytes } from '@noble/hashes/utils.js';
 import { passkeyOutputFromPrf } from './kdf.js';
 import { generateKeyringKey, wrapForDevice } from './deviceWrapper.js';
 import { coseKeyFromAttestationObject } from './webauthn.js';
-import { saveDeviceCredentialId } from './deviceSession.js';
+import { saveDeviceCredentialId, signedRequestBody } from './deviceSession.js';
 import { encryptKeyring, decryptKeyring, computeKeyringId } from './keyring.js';
 import { unwrapDecryptionKey } from './backupRegistration.js';
 import { requestJson } from './httpJson.js';
-import { serviceChallengeBytes, assertCanonicalRecoveryId } from './signingGuards.js';
+import { assertCanonicalRecoveryId } from './signingGuards.js';
 import { assertNoPendingKeyring, savePendingKeyring, stagePendingBlob, clearPendingKeyring } from './pendingKeyring.js';
 import { registerDeviceSubCard } from './deviceSubCard.js';
 import {
@@ -221,14 +221,11 @@ export async function fetchKeyringBlob(transport: ObliviousProtocolTransport, ke
   return base64UrlToBytes(response.encrypted_blob);
 }
 
-interface KeyringChallengeResponseBody {
-  challenge: string;
-  expires_at: string;
-}
-
 interface KeyringUpdateResponseBody {
   service_secret: string;
   keyring_id: string;
+  /** A rotation that registered a device returns that device's session (wallet.md §7.3). */
+  session_token?: string;
 }
 
 export interface RecoverWalletOptions {
@@ -247,6 +244,12 @@ export interface RecoverWalletOptions {
   /** From `releaseRecoveryKey`'s `'released'` outcome. */
   wrappedBlob: Uint8Array;
   keyringId: string;
+  /**
+   * The released (or early-approved) recovery this re-registration completes.
+   * The `service_secret` rotation names it, and the service accepts each
+   * recovery for one rotation only (wallet.md §7.3, step 1.10).
+   */
+  recoveryId: string;
   /** Required when `method === 'yubikey'`. */
   yubiKeyProvider?: YubiKeyProvider;
   yubiKeyPin?: string;
@@ -330,11 +333,13 @@ export async function recoverWallet(options: RecoverWalletOptions): Promise<Reco
     method,
     wrappedBlob,
     keyringId,
+    recoveryId,
     yubiKeyProvider,
     yubiKeyPin,
     previouslyActiveSubCards,
   } = options;
   const storageKey = options.storageKey ?? 'keyring';
+  assertCanonicalRecoveryId(recoveryId, 'recoverWallet');
   // An unfinished setup / recovery / migration on this device holds the only
   // copy of its key: never overwrite it (H3).
   await assertNoPendingKeyring(storageProvider, 'recoverWallet');
@@ -430,6 +435,7 @@ export async function recoverWallet(options: RecoverWalletOptions): Promise<Reco
       devicePasskeyOutput,
       decryptionKey: newDecryptionKey,
       stagedBlob: provisionalBlob,
+      recoveryId,
     });
 
     // --- Process 3 postcondition: the restored profiles re-encrypted under
@@ -475,56 +481,47 @@ export async function recoverWallet(options: RecoverWalletOptions): Promise<Reco
     // service keeps the pre-rotation keyring on the federation until that
     // final call (wallet-service keyring-put.ts), so stopping in between still
     // leaves the backup usable. ---
-    const provisionalChallenge = await requestJson<KeyringChallengeResponseBody>(
-      transport,
-      'POST',
-      `/accounts/${cardHash}/keyring/challenge`
-    );
-    const provisionalChallengeBytes = serviceChallengeBytes(provisionalChallenge.challenge, 'recoverWallet');
-    const provisionalSignature = mlDsa44Sign(primarySecretKey, provisionalChallengeBytes);
-    const provisionalUpdate = await requestJson<KeyringUpdateResponseBody>(
-      transport,
-      'PUT',
-      `/accounts/${cardHash}/keyring`,
-      {
-        challenge: provisionalChallenge.challenge,
-        signature: bytesToBase64Url(provisionalSignature),
-        new_encrypted_keyring_blob: bytesToBase64Url(provisionalBlob),
-        device: {
-          webauthn_credential_id: newCredentialB64,
-          webauthn_public_key: bytesToBase64Url(newDevicePublicKey),
-          device_wrapper: bytesToBase64Url(randomBytes(60)),
-        },
-      }
-    );
+    // Step 1.10 (wallet.md §7.3): the rotation names this released recovery
+    // (single use), and the whole body is a `keyring-update` signed action.
+    const provisionalBody = await signedRequestBody(transport, cardHash, primarySecretKey, 'keyring-update', {
+      new_encrypted_keyring_blob: bytesToBase64Url(provisionalBlob),
+      rotate_service_secret: true,
+      recovery_id: recoveryId,
+      device: {
+        webauthn_credential_id: newCredentialB64,
+        webauthn_public_key: bytesToBase64Url(newDevicePublicKey),
+        device_wrapper: bytesToBase64Url(randomBytes(60)),
+      },
+    });
+    const provisionalUpdate = await requestJson<KeyringUpdateResponseBody>(transport, 'PUT', `/accounts/${cardHash}/keyring`, provisionalBody);
+    if (!provisionalUpdate.session_token) {
+      throw new Error('recoverWallet: the rotation did not return a session for this device; it cannot install its wrapper.');
+    }
 
     const newServiceSecret = base64UrlToBytes(provisionalUpdate.service_secret);
-    const deviceWrapper = wrapForDevice(newDecryptionKey, devicePasskeyOutput, newServiceSecret, {
-      cardHash,
-      credentialId: newPasskeyRegistration.credentialId,
-    });
-    newServiceSecret.fill(0);
+    let deviceWrapper: Uint8Array;
+    try {
+      deviceWrapper = wrapForDevice(newDecryptionKey, devicePasskeyOutput, newServiceSecret, {
+        cardHash,
+        credentialId: newPasskeyRegistration.credentialId,
+      });
+    } finally {
+      newServiceSecret.fill(0);
+    }
 
     const finalBlob = encryptKeyring(entries, newDecryptionKey);
-    const finalChallenge = await requestJson<KeyringChallengeResponseBody>(
-      transport,
-      'POST',
-      `/accounts/${cardHash}/keyring/challenge`
-    );
-    const finalChallengeBytes = serviceChallengeBytes(finalChallenge.challenge, 'recoverWallet');
-    const finalSignature = mlDsa44Sign(primarySecretKey, finalChallengeBytes);
     await stagePendingBlob(storageProvider, finalBlob);
-    const finalUpdate = await requestJson<KeyringUpdateResponseBody>(transport, 'PUT', `/accounts/${cardHash}/keyring`, {
-      challenge: finalChallenge.challenge,
-      signature: bytesToBase64Url(finalSignature),
+    // Install the blob already encrypted under the provisional call's
+    // `service_secret` without the server minting another, mismatched one
+    // (`rotate_service_secret: false`), from this device's own session (the
+    // one the rotation just returned): a device installs only its own wrapper.
+    const finalBody = await signedRequestBody(transport, cardHash, primarySecretKey, 'keyring-update', {
       new_encrypted_keyring_blob: bytesToBase64Url(finalBlob),
-      // Install the blob already encrypted under `newServiceSecret` (the
-      // provisional call's own result) without the server minting yet
-      // another, mismatched one — see `setupWallet.ts`'s doc comment on
-      // this same flag for the full rationale (found while building this
-      // function).
       rotate_service_secret: false,
       device: { webauthn_credential_id: newCredentialB64, device_wrapper: bytesToBase64Url(deviceWrapper) },
+    });
+    const finalUpdate = await requestJson<KeyringUpdateResponseBody>(transport, 'PUT', `/accounts/${cardHash}/keyring`, finalBody, {
+      authorization: `Bearer ${provisionalUpdate.session_token}`,
     });
 
     const expectedKeyringId = computeKeyringId(finalBlob);

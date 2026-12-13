@@ -235,6 +235,7 @@ function makeStubWalletService() {
     detailsPutAuth: [] as Array<string | undefined>,
     backupIdCounter: 0,
     recoveryIdCounter: 0,
+    recoveriesUsedForRotation: new Set<string>(),
     challengeCounter: 0,
     subCardDeregistrations: [] as Array<{ baseUrl: string; body: Record<string, unknown> }>,
   };
@@ -309,6 +310,15 @@ function makeStubWalletService() {
         // `wallet/recovery.ts`/`setupWallet.ts`'s doc comments and
         // `wallet-service`'s `keyring.put.ts` for why.
         const rotateServiceSecret = body.rotate_service_secret !== false;
+        // v1.10 (wallet.md §7.3): a rotation must name a released recovery of
+        // this account, once.
+        if (rotateServiceSecret) {
+          const window = state.recoveryWindows.get(body.recovery_id as string);
+          if (!window || window.status !== 'released' || state.recoveriesUsedForRotation.has(body.recovery_id as string)) {
+            return jsonResponse(403, { error: 'rotation needs a released recovery' });
+          }
+          state.recoveriesUsedForRotation.add(body.recovery_id as string);
+        }
         const existingAccount = state.accounts.get(cardHash);
         const serviceSecret = rotateServiceSecret ? crypto.getRandomValues(new Uint8Array(32)) : existingAccount!.serviceSecret;
         state.keyringPutBodies.push(body);
@@ -333,7 +343,13 @@ function makeStubWalletService() {
               ? {}
               : { deviceWrapper: existingAccount?.deviceWrapper, deviceCredentialId: existingAccount?.deviceCredentialId }),
         });
-        return jsonResponse(200, { service_secret: bytesToBase64Url(serviceSecret), keyring_id: newKeyringId });
+        // v1.10 (wallet.md §7.3): a rotation answers with a session for the
+        // kept device, from which the final (non-rotating) PUT is sent.
+        return jsonResponse(200, {
+          service_secret: bytesToBase64Url(serviceSecret),
+          keyring_id: newKeyringId,
+          ...(rotateServiceSecret && device ? { session_token: `rotation-session-${state.keyringUpdateCalls}` } : {}),
+        });
       }
 
       const backupsMatch = path.match(/^\/accounts\/([^/]+)\/backups$/);
@@ -587,6 +603,7 @@ describe('recovery', () => {
       method: 'synced_passkey',
       wrappedBlob: released.wrappedBlob,
       keyringId: released.keyringId,
+      recoveryId: initiation.recoveryId,
     });
 
     expect(recovered.cardHash).toBe(cardHash);
@@ -620,7 +637,9 @@ describe('recovery', () => {
     expect(newDecryptionKey).not.toEqual(recoveredDecryptionKey);
     expect(() => decryptKeyring(base64UrlToBytes(state.keyringBlobsById.get(newAccount.keyringId)!), recoveredDecryptionKey)).toThrow();
     const [provisionalPut, finalPut] = state.keyringPutBodies.slice(-2) as Array<{ rotate_service_secret?: boolean; device: Record<string, string> }>;
-    expect(provisionalPut!.rotate_service_secret).toBeUndefined();
+    // v1.10 (wallet.md §7.3): the rotation is explicit and names the released recovery.
+    expect(provisionalPut!.rotate_service_secret).toBe(true);
+    expect((provisionalPut as unknown as { recovery_id: string }).recovery_id).toBe(initiation.recoveryId);
     expect(provisionalPut!.device.webauthn_credential_id).toBe(bytesToBase64Url(newDeviceCredentialId));
     const newRegistration = (await (newDevicePasskeyProvider.register as ReturnType<typeof vi.fn>).mock.results[0]!.value) as { attestationObject: Uint8Array };
     expect(provisionalPut!.device.webauthn_public_key).toBe(
@@ -677,6 +696,7 @@ describe('recovery', () => {
       method: 'yubikey',
       wrappedBlob: released.wrappedBlob,
       keyringId: released.keyringId,
+      recoveryId: initiation.recoveryId,
       yubiKeyProvider: recoveryYubiKeyProvider,
       yubiKeyPin: '1234',
     });
@@ -688,7 +708,7 @@ describe('recovery', () => {
 
   it('throws if the recovered keyring has no entry for the given card_hash', async () => {
     const { result: originalSetup, transport, cardVerifier } = await performSetup();
-    await initiateRecovery(transport, originalSetup.cardHash, originalSetup.syncedPasskeyBackupId);
+    const initiation = await initiateRecovery(transport, originalSetup.cardHash, originalSetup.syncedPasskeyBackupId);
 
     // Force a mismatched card_hash to exercise the sanity check.
     const wrongCardHash = 'ff'.repeat(20);
@@ -710,6 +730,7 @@ describe('recovery', () => {
         method: 'synced_passkey',
         wrappedBlob: new Uint8Array(0),
         keyringId: 'nonexistent-keyring-id',
+        recoveryId: initiation.recoveryId,
       })
     ).rejects.toThrow();
   });
@@ -750,6 +771,7 @@ describe('recovery', () => {
         method: 'synced_passkey',
         wrappedBlob: released.wrappedBlob,
         keyringId: released.keyringId,
+        recoveryId: initiation.recoveryId,
         previouslyActiveSubCards: [
           { subCardPublicKey: appASubCard.publicKey, press: { baseUrl: 'https://press-a.example' } },
           { subCardPublicKey: appBSubCard.publicKey, press: { baseUrl: 'https://press-b.example' } },
@@ -801,6 +823,7 @@ describe('recovery', () => {
         method: 'synced_passkey',
         wrappedBlob: released.wrappedBlob,
         keyringId: released.keyringId,
+        recoveryId: initiation.recoveryId,
       });
 
       expect(recovered.subCardDeregistrations).toBeUndefined();
@@ -859,6 +882,7 @@ describe('recovery', () => {
           method: 'synced_passkey',
           wrappedBlob: released.wrappedBlob,
           keyringId: released.keyringId,
+          recoveryId: initiation.recoveryId,
           ...extra,
         });
       const newKeyOf = () => decryptionKeyFor(state.accounts.get(result.cardHash)!, newAttestation, result.cardHash);

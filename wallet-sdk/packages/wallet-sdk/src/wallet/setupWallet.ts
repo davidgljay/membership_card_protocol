@@ -11,7 +11,7 @@ import { generateKeyringKey, wrapForDevice } from './deviceWrapper.js';
 import { serviceChallengeBytes } from './signingGuards.js';
 import { assertNoPendingKeyring, savePendingKeyring, stagePendingBlob, clearPendingKeyring } from './pendingKeyring.js';
 import { coseKeyFromAttestationObject } from './webauthn.js';
-import { saveDeviceCredentialId } from './deviceSession.js';
+import { saveDeviceCredentialId, signedRequestBody } from './deviceSession.js';
 import { requestJson } from './httpJson.js';
 import { registerDeviceSubCard } from './deviceSubCard.js';
 import { registerBackup, type NotificationChannels } from './backupRegistration.js';
@@ -201,10 +201,6 @@ interface AccountsCreateResponseBody {
   expires_at: string;
 }
 
-interface KeyringChallengeResponseBody {
-  challenge: string;
-  expires_at: string;
-}
 
 interface KeyringUpdateResponseBody {
   service_secret: string;
@@ -349,29 +345,24 @@ export async function setupWallet<T = void>(options: WalletSetupOptions<T>): Pro
       decryptionKey
     );
 
-    const keyringChallenge = await requestJson<KeyringChallengeResponseBody>(
-      transport,
-      'POST',
-      `/accounts/${cardHash}/keyring/challenge`
-    );
-    const keyringChallengeBytes = serviceChallengeBytes(keyringChallenge.challenge, 'setupWallet');
-    const keyringSignature = mlDsa44Sign(primarySecretKey, keyringChallengeBytes);
+    // Step 1.10 (wallet.md §7.3): the whole PUT body is a `keyring-update`
+    // signed action, and installing this device's wrapper needs this device's
+    // own session: the one `POST /accounts` just issued.
     await stagePendingBlob(storageProvider, finalKeyringBlob);
-
+    const keyringUpdateBody = await signedRequestBody(transport, cardHash, primarySecretKey, 'keyring-update', {
+      new_encrypted_keyring_blob: bytesToBase64Url(finalKeyringBlob),
+      rotate_service_secret: false,
+      device: {
+        webauthn_credential_id: bytesToBase64Url(registration.credentialId),
+        device_wrapper: bytesToBase64Url(deviceWrapper),
+      },
+    });
     const keyringUpdateResponse = await requestJson<KeyringUpdateResponseBody>(
       transport,
       'PUT',
       `/accounts/${cardHash}/keyring`,
-      {
-        challenge: keyringChallenge.challenge,
-        signature: bytesToBase64Url(keyringSignature),
-        new_encrypted_keyring_blob: bytesToBase64Url(finalKeyringBlob),
-        rotate_service_secret: false,
-        device: {
-          webauthn_credential_id: bytesToBase64Url(registration.credentialId),
-          device_wrapper: bytesToBase64Url(deviceWrapper),
-        },
-      }
+      keyringUpdateBody,
+      { authorization: `Bearer ${accountsCreateResponse.session_token}` }
     );
 
     // Sanity check: the blob we just submitted server-side is the blob
