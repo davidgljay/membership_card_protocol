@@ -13,8 +13,11 @@
  *
  * PasskeyProvider is the one real behavioral divergence from 2.2: no
  * browser CDP virtual authenticator and no real device exist here, so
- * `MockPasskeyProvider` stands in — see that file's doc for exactly what
- * it fakes and why that's sufficient for this scenario.
+ * app-sdk's software authenticator (`FakeAuthenticator`, from
+ * `@membership-card-protocol/app-sdk/testing`) stands in. It holds real
+ * P-256 keys and returns a valid attestationObject, signed assertions and a
+ * stable per-credential PRF output, which wallet-sdk (since v0.5) parses
+ * and the wallet service verifies.
  */
 
 import { CardVerifier } from '@membership-card-protocol/verifier';
@@ -30,6 +33,7 @@ import {
   createPressSubCardRegistrar,
   type SignedTargetedOffer,
 } from '@membership-card-protocol/app-sdk';
+import { FakeAuthenticator } from '@membership-card-protocol/app-sdk/testing';
 import {
   setupWallet,
   reviewTargetedOffer,
@@ -37,7 +41,6 @@ import {
   registerDeviceSubCard,
 } from '@membership-card-protocol/wallet-sdk';
 import { createViemRegistryContract } from './registryContract.js';
-import { MockPasskeyProvider } from './mockPasskeyProvider.js';
 import type { HarnessConfig } from './prepare.js';
 
 export interface ScenarioResult {
@@ -73,7 +76,10 @@ export async function runScenario(config: HarnessConfig): Promise<ScenarioResult
     const runId = `harness-${Date.now()}`;
     const storageProvider = new AsyncStorageProvider(runId);
     const secureKeyProvider = new SecureEnclaveKeyProvider();
-    const passkeyProvider = new MockPasskeyProvider();
+    // rpId/origin: the stack's wallet-service WEBAUTHN_RP_ID/WEBAUTHN_ORIGIN
+    // (integration_tests/env/wallet-service/.dev.vars), which it checks
+    // every assertion against.
+    const passkeyProvider = new FakeAuthenticator({ rpId: 'localhost', origin: 'http://localhost:3002' });
     const transport = new HpkeObliviousProtocolTransport({
       relayBaseUrl: config.relayBaseUrl,
       walletServiceBaseUrl: config.walletServiceBaseUrl,

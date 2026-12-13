@@ -31,11 +31,12 @@
  * mismatch).
  *
  * `PasskeyProvider` (WebAuthn) has no real authenticator available in a
- * headless Node test — this suite supplies a minimal, deterministic
- * in-memory fake (`FakePasskeyProvider` below) satisfying the interface's
- * contract: `register()` returns a fresh credential with a fresh PRF
- * output; `assert()` without a `credentialId` resolves to the most
- * recently registered credential (mirroring "the synced passkey is the
+ * headless Node test — this suite uses app-sdk's software authenticator
+ * (`FakeAuthenticator` from `@membership-card-protocol/app-sdk/testing`):
+ * real P-256 credentials, a valid attestationObject (wallet-sdk extracts the
+ * COSE key from it), signed assertions the service verifies, and a stable
+ * per-credential PRF output. `assert()` without a `credentialId` resolves to
+ * the most recently registered credential (mirroring "the synced passkey is the
  * only credential registered for this purpose at this origin", per
  * `recovery.ts`'s own doc comment on `PasskeyProvider.assert()`), which is
  * correct for this suite's flow since `setupWallet` registers the device
@@ -130,13 +131,13 @@ import {
   base64UrlToBytes,
   canonicalize,
   createCardVerifier,
-  type PasskeyProvider,
   type StorageProvider,
   type WalletAppCardIdentity,
   type RegisterSubCardFn,
   type CardVerifier,
   type RpcProvider,
 } from '@membership-card-protocol/app-sdk';
+import { FakeAuthenticator } from '@membership-card-protocol/app-sdk/testing';
 import { InMemorySecureKeyProvider } from '@membership-card-protocol/integration-fixtures';
 import { PRESS_BASE_URL } from '../support/liveCard.js';
 
@@ -146,58 +147,11 @@ const RELAY_BASE_URL = (process.env.SUITE_RELAY_URL ?? 'http://localhost:3000').
 // --- Test doubles for wallet-sdk's injectable provider interfaces. ---
 
 /**
- * Minimal in-memory `PasskeyProvider`: no real WebAuthn authenticator is
- * available in a headless Node test. Each `register()` call mints a fresh
- * credential with a fresh, random PRF output (deterministic *within* a
- * credential, since the same stored value is returned every time that
- * credential is asserted against — the property `recovery.ts` actually
- * depends on for the synced-passkey path). `assert()` without a
- * `credentialId` resolves to the most recently registered credential.
+ * The stack's wallet-service checks every passkey assertion against its
+ * WEBAUTHN_RP_ID/WEBAUTHN_ORIGIN (integration_tests/env/wallet-service/
+ * .dev.vars), so the fake authenticator must claim the same ones.
  */
-class FakePasskeyProvider implements PasskeyProvider {
-  private credentials: Array<{ credentialId: Uint8Array; prfOutput: Uint8Array }> = [];
-
-  /** Registration order: index 0 is `setupWallet`'s device-bound passkey (Step 2), index 1 is its synced-passkey backup credential (Step 11). */
-  credentialAt(index: number): { credentialId: Uint8Array; prfOutput: Uint8Array } {
-    const cred = this.credentials[index];
-    if (!cred) throw new Error(`FakePasskeyProvider.credentialAt: no credential registered at index ${index}.`);
-    return cred;
-  }
-
-  async register(_challenge: Uint8Array) {
-    const credentialId = crypto.getRandomValues(new Uint8Array(16));
-    const prfOutput = crypto.getRandomValues(new Uint8Array(32));
-    this.credentials.push({ credentialId, prfOutput });
-    return {
-      credentialId,
-      attestationObject: crypto.getRandomValues(new Uint8Array(64)),
-      clientDataJSON: crypto.getRandomValues(new Uint8Array(32)),
-      prfOutput,
-    };
-  }
-
-  async assert(_challenge: Uint8Array, credentialId?: Uint8Array) {
-    const cred = credentialId
-      ? this.credentials.find((c) => bytesEqual(c.credentialId, credentialId))
-      : this.credentials[this.credentials.length - 1];
-    if (!cred) {
-      throw new Error('FakePasskeyProvider.assert: no matching credential registered.');
-    }
-    return {
-      credentialId: cred.credentialId,
-      authenticatorData: crypto.getRandomValues(new Uint8Array(37)),
-      clientDataJSON: crypto.getRandomValues(new Uint8Array(32)),
-      signature: crypto.getRandomValues(new Uint8Array(64)),
-      prfOutput: cred.prfOutput,
-    };
-  }
-}
-
-function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
-  return true;
-}
+const newPasskeyProvider = () => new FakeAuthenticator({ rpId: 'localhost', origin: 'http://localhost:3002' });
 
 /** Minimal in-memory `StorageProvider`. */
 class InMemoryStorageProvider implements StorageProvider {
@@ -300,7 +254,7 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
   // Shared across (almost) every test in this file — see the rate-limit
   // note in the file-level doc comment for why this suite deliberately
   // creates exactly one account rather than one per test.
-  let sharedPasskeyProvider: FakePasskeyProvider;
+  let sharedPasskeyProvider: FakeAuthenticator;
   let sharedSetup: WalletSetupResult<void>;
   /** The original device's storage (its keyring cache and credential id): Process 2d approves from that device. */
   let sharedStorage: InMemoryStorageProvider;
@@ -309,7 +263,7 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
     const health = await fetch(`${WALLET_SERVICE_BASE_URL}/ohttp/key-config`);
     expect(health.status).toBe(200);
 
-    sharedPasskeyProvider = new FakePasskeyProvider();
+    sharedPasskeyProvider = newPasskeyProvider();
     sharedStorage = new InMemoryStorageProvider();
     sharedSetup = await setupWallet({
       passkeyProvider: sharedPasskeyProvider,

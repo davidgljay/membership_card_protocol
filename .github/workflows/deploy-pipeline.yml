@@ -169,6 +169,8 @@ jobs:
           DEV_PRESS_URL: ${{ vars.DEV_PRESS_URL }}
           DEV_WALLET_SERVICE_URL: ${{ vars.DEV_WALLET_SERVICE_URL }}
           DEV_RELAY_URL: ${{ vars.DEV_RELAY_URL }}
+          DEV_WEBAUTHN_RP_ID: ${{ vars.WEBAUTHN_RP_ID }}
+          DEV_WEBAUTHN_ORIGIN: ${{ vars.WEBAUTHN_ORIGIN }}
           # See ARBITRUM_RPC_URL's identical comment above.
           DEV_ARBITRUM_RPC_URL: ${{ secrets.DEV_ARBITRUM_RPC_URL }}
           DEV_REGISTRY_CONTRACT_ADDRESS: ${{ vars.REGISTRY_CONTRACT_ADDRESS_STORAGE }}
@@ -204,6 +206,8 @@ jobs:
             echo "export DEV_PRESS_URL=\"$DEV_PRESS_URL\""
             echo "export DEV_WALLET_SERVICE_URL=\"$DEV_WALLET_SERVICE_URL\""
             echo "export DEV_RELAY_URL=\"$DEV_RELAY_URL\""
+            echo "export DEV_WEBAUTHN_RP_ID=\"$DEV_WEBAUTHN_RP_ID\""
+            echo "export DEV_WEBAUTHN_ORIGIN=\"$DEV_WEBAUTHN_ORIGIN\""
             echo "export DEV_ARBITRUM_RPC_URL=\"$DEV_ARBITRUM_RPC_URL\""
             echo "export DEV_REGISTRY_CONTRACT_ADDRESS=\"$DEV_REGISTRY_CONTRACT_ADDRESS\""
             echo "export DEV_LOGIC_CONTRACT_ADDRESS=\"$DEV_LOGIC_CONTRACT_ADDRESS\""
