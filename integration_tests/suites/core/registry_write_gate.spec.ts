@@ -59,6 +59,8 @@ const E49 = sel('PayloadCalldataMismatch()');
 const E47 = sel('InvalidAdminCardSignature()');
 const E_STALE_HEAD = sel('StaleRegistrationLogHead()');
 const E_FORWARD_SET = sel('ForwardAlreadySet()');
+const E_EXPIRED = sel('PayloadExpired()');
+const E_INVALID_PAYLOAD = sel('InvalidPayload()');
 const E_SUB_NOT_FOUND = sel('SubCardNotFound()');
 const utf8 = (s: string) => Array.from(enc.encode(s));
 const ZERO32 = `0x${'00'.repeat(32)}` as Hex;
@@ -350,7 +352,7 @@ describe('registry write gate step 8 (E-49) on the devnode', () => {
     // The holder payload (§4.13): the press co-signs it; it carries no sequence or press_address.
     const payload = Array.from(enc.encode(canonicalize({
       op: 'register_address_forward', old_address: b64h(oldCard.card), new_address: b64h(newCard.card), ...deployment(),
-      nonce: b64(randomBytes(32)), deadline_block: 999_999_999,
+      nonce: b64(randomBytes(32)), valid_until: 4_000_000_000,
     })));
     const sig = Array.from(p256.sign(keccak_256(Uint8Array.from(payload)), pressKey, { lowS: true, prehash: false }).toCompactRawBytes());
     const holderSig = [1, 2, 3]; // ML-DSA-44: press-side only
@@ -365,6 +367,41 @@ describe('registry write gate step 8 (E-49) on the devnode', () => {
     expect(entry.forward_to.toLowerCase()).toBe(newCard.card.toLowerCase());
     // A forward is set once: replaying the signed payload is refused.
     expect(await tryCall('registerAddressForward', args(oldCard.card, newCard.card))).toBe(E_FORWARD_SET);
+  }, 240_000);
+
+  // ── Payload expiry and forward limits (audit 2026-12-13, D2 and D4) ────────
+
+  it('valid_until: a signed press write is refused after its expiry, and a malformed expiry is refused', async () => {
+    const card = bytes32();
+    const genesis = cid('expiry');
+    const fields = { card_address: b64h(card), initial_log_cid: b64(genesis), policy_address: b64h(policy) };
+    const args = (p: number[], g: number[]) => [card, Array.from(genesis), policy, press, p, g] as const;
+    const seq = await nextSequence();
+    const past = await sign('register_card', fields, { valid_until: 1 });
+    expect(await tryCall('registerCard', args(past.payload, past.sig))).toBe(E_EXPIRED);
+    const bad = await sign('register_card', fields, { valid_until: 'soon' });
+    expect(await tryCall('registerCard', args(bad.payload, bad.sig))).toBe(E_INVALID_PAYLOAD);
+    expect(await nextSequence()).toBe(seq);
+    const future = await sign('register_card', fields, { valid_until: 4_000_000_000 });
+    await send('registerCard', args(future.payload, future.sig));
+    expect(await nextSequence()).toBe(seq + 1);
+  }, 240_000);
+
+  it('RegisterAddressForward: needs a nonce and a live valid_until, and refuses a self-forward', async () => {
+    const [oldCard, newCard] = [await registerFresh('fwd-exp-old'), await registerFresh('fwd-exp-new')];
+    const forward = (o: Hex, n: Hex, extra: Record<string, unknown>) => {
+      const body: Record<string, unknown> = { op: 'register_address_forward', old_address: b64h(o), new_address: b64h(n), ...deployment(), ...extra };
+      for (const k of Object.keys(body)) if (body[k] === undefined) delete body[k];
+      const payload = Uint8Array.from(enc.encode(canonicalize(body)));
+      const sig = Array.from(p256.sign(keccak_256(payload), pressKey, { lowS: true, prehash: false }).toCompactRawBytes());
+      return [o, n, press, Array.from(payload), [1, 2, 3], sig] as const;
+    };
+    const good = { nonce: b64(randomBytes(32)), valid_until: 4_000_000_000 };
+    expect(await tryCall('registerAddressForward', forward(oldCard.card, newCard.card, { ...good, valid_until: 1 }))).toBe(E_EXPIRED);
+    expect(await tryCall('registerAddressForward', forward(oldCard.card, newCard.card, { ...good, valid_until: undefined }))).toBe(E_INVALID_PAYLOAD);
+    expect(await tryCall('registerAddressForward', forward(oldCard.card, newCard.card, { ...good, nonce: undefined }))).toBe(E_INVALID_PAYLOAD);
+    expect(await tryCall('registerAddressForward', forward(oldCard.card, oldCard.card, good))).toBe(E_INVALID_PAYLOAD);
+    expect(await tryCall('registerAddressForward', forward(oldCard.card, newCard.card, good))).toBeUndefined();
   }, 240_000);
 
   // ── Chain and registry binding (registry_contract.md §6.0) ─────────────────
@@ -445,7 +482,7 @@ describe('registry write gate step 8 (E-49) on the devnode', () => {
     const forward = (bind: Record<string, unknown>) => {
       const body: Record<string, unknown> = {
         op: 'register_address_forward', old_address: b64h(oldCard.card), new_address: b64h(newCard.card), ...deployment(), ...bind,
-        nonce: b64(randomBytes(32)), deadline_block: 999_999_999,
+        nonce: b64(randomBytes(32)), valid_until: 4_000_000_000,
       };
       for (const k of Object.keys(body)) if (body[k] === undefined) delete body[k];
       const payload = Uint8Array.from(enc.encode(canonicalize(body)));

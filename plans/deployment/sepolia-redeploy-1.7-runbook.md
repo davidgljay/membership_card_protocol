@@ -20,6 +20,8 @@ Every signed payload now names the chain and the storage contract. Old Sepolia s
   ```
 - The deployer address has some Sepolia ETH (the 2026-08-08 deploy used well under 0.05 ETH).
 
+Initialize authorisation (audit D1): `deploy.sh` compiles the signing account's address into the storage and logic contracts (`PROTOCOL_INITIALIZER`), and only that account can call `initialize`. Run `deploy.sh` with the same key or keystore that will send the two initialize transactions, and don't build the contracts separately and deploy them by hand.
+
 ## 1. Keep the old record
 
 ```bash

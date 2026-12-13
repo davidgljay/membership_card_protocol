@@ -437,6 +437,10 @@ pub mod errors {
     pub const INVALID_ADMIN_CARD_SIGNATURE: &[u8] = b"InvalidAdminCardSignature()";
     /// E-49 (§6.1 step 8): a signed write payload's fields don't equal the calldata.
     pub const PAYLOAD_CALLDATA_MISMATCH: &[u8] = b"PayloadCalldataMismatch()";
+    /// A signed payload carried `valid_until` and the block time is past it (audit D2).
+    pub const PAYLOAD_EXPIRED: &[u8] = b"PayloadExpired()";
+    /// RegisterAddressForward: the new card is under a different policy than the old one (audit D4).
+    pub const FORWARD_POLICY_MISMATCH: &[u8] = b"ForwardPolicyMismatch()";
 
     /// Build a revert payload from an error name string.
     /// Uses keccak256 of the error signature as the selector (4 bytes).
@@ -546,6 +550,10 @@ impl LogicContract {
         storage_address: Address,
         verifier_address: Address,
     ) -> Result<(), Vec<u8>> {
+        // Audit D1: only the deployer compiled into this build may initialise.
+        if !protocol_types::is_initializer(msg::sender().as_slice()) {
+            return Err(errors::make_error(b"NotInitializer()"));
+        }
         // Prevent re-initialization.
         if self.storage_contract.get() != Address::ZERO {
             return Err(errors::make_error(b"AlreadyInitialized()"));

@@ -1009,7 +1009,7 @@ Press-side error codes (not on-chain reverts). Returned in the HTTP response bod
 
 ## 8. Key Rotation
 
-**secp256r1 key rotation:** If the press's on-chain authorization key is compromised or requires routine rotation, the Press Registry Governance Body calls `AuthorizePress` with the press's `press_address` and a new `press_pubkey`. The press is redeployed with the new `PRESS_SECP256R1_PRIVATE_KEY`. No KV store changes are required; the `next_sequence` is reset on-chain.
+**secp256r1 key rotation:** If the press's on-chain authorization key is compromised or requires routine rotation, the Press Registry Governance Body calls `AuthorizePress` with the press's `press_address` and a new `press_pubkey`. The press is redeployed with the new `PRESS_SECP256R1_PRIVATE_KEY`. No KV store changes are required; the `next_sequence` is kept on-chain (it is never reset).
 
 **ML-DSA-44 key rotation:** Rotating the press's IPFS identity key requires issuing a new press card with the new public key, updating the policy's `approved_presses` list, registering the new press card on-chain via `AuthorizePress`, and redeploying with updated `PRESS_MLDSA44_PRIVATE_KEY` and `PRESS_CARD_CID`. Cards previously issued under the old press card remain valid; their `press_card` pointer is immutable.
 

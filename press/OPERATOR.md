@@ -133,7 +133,7 @@ Rotate when: key is compromised or during routine rotation.
 2. Compute the corresponding public key (64-byte uncompressed x||y).
 3. Ask the Press Registry Governance Body to call `AuthorizePress` with your press address and the new public key.
 4. Wait for the transaction to confirm.
-5. Redeploy the press with the new `PRESS_SECP256R1_PRIVATE_KEY`. `next_sequence` resets to 0 on-chain automatically.
+5. Redeploy the press with the new `PRESS_SECP256R1_PRIVATE_KEY`. `next_sequence` is kept on-chain, so the press carries on from where it was.
 6. Verify the new key is active: `GET /press` should show the press address unchanged; on-chain writes should succeed.
 
 ### ML-DSA-44 (IPFS identity key)

@@ -150,7 +150,7 @@ The registry-level forward and on-chain event are the resilient fallbacks if the
 
 A party who holds the new public key and needs to read historical content can use the `past_keys` entries to derive the content keys for earlier log entries. A party who holds only an old public key can still decrypt historical content directly; they can follow the registry-level `forward_to` to discover the new address but cannot read the new card's content without the new public key.
 
-**Ordering constraint.** The address forward (step 4a below) must be registered on-chain **before** the old card is revoked (step 5). Writing the forward requires the old secp256r1 key; once the old card's registry entry is revoked, the key is still valid for this one operation during the rotation window. Revoke first, then forward — is not permitted.
+**Ordering constraint.** The address forward (step 4a below) must be registered on-chain **before** the old card is revoked (step 5). The holder-signed request is made with the old key, so it must exist before the old card is revoked. Revoke first, then forward — is not permitted.
 
 ---
 
@@ -186,7 +186,7 @@ A party who holds the new public key and needs to read historical content can us
    - Include the rotation statement CID in the update's `updater_message` field.
    - Sign with the old primary card key (or an active sub-card, depending on the update policy).
 
-4a. **Register address forward on-chain.** For each old card, call `RegisterAddressForward` on the registry contract (see `registry_contract.md §4.13`), providing `old_address` and `new_address`. This stores `forward_to` in the old `CardEntry` and emits an `AddressTransition` event. Must be signed with the old secp256r1 key and must be submitted **before** the old card is revoked (step 5). This step is required; failure to complete it before revocation leaves the old address without a registry-level forward.
+4a. **Register address forward on-chain.** For each old card, call `RegisterAddressForward` on the registry contract (see `registry_contract.md §4.13`), providing `old_address` and `new_address`. This stores `forward_to` in the old `CardEntry` and emits an `AddressTransition` event. The holder signs the request with the old ML-DSA-44 key (the press checks it off chain), the press co-signs it with its registered on-chain secp256r1 key, and the payload carries a `nonce` and a `valid_until`. The contract checks only the press's signature, so a verifier must check the old card's signed `successor` statement before trusting a forward. It must be submitted **before** the old card is revoked (step 5). This step is required; failure to complete it before revocation leaves the old address without a registry-level forward.
 
 5. **Revoke old cards.** After all successor links (step 4) and address forwards (step 4a) are posted, revoke each old card with code **801** (voluntary surrender), with an `effective_date` set to the current time.
 

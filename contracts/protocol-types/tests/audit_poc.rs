@@ -39,3 +39,23 @@ fn escaped_keys_are_rejected() {
     let p = br#"{"op":"register_card","sequence":1}"#;
     assert_eq!(pp::extract_op(p), Some(&b"register_card"[..]));
 }
+
+/// Audit D2: `valid_until` is optional, but when present it is enforced, and it
+/// can't be hidden by a duplicate, a string or a malformed payload. The offer's
+/// own `expires_at` field is a different member and must not be read as expiry.
+#[test]
+fn valid_until_is_enforced_when_present() {
+    use pp::{check_expiry, ExpiryError};
+    let now = 1_000;
+    assert_eq!(check_expiry(br#"{"op":"x"}"#, now, false), Ok(()));
+    assert_eq!(check_expiry(br#"{"op":"x"}"#, now, true), Err(ExpiryError::Malformed));
+    assert_eq!(check_expiry(br#"{"valid_until":1000}"#, now, true), Ok(()));
+    assert_eq!(check_expiry(br#"{"valid_until":999}"#, now, false), Err(ExpiryError::Expired));
+    assert_eq!(check_expiry(br#"{"valid_until":"2000"}"#, now, false), Err(ExpiryError::Malformed));
+    assert_eq!(check_expiry(br#"{"valid_until":null}"#, now, false), Err(ExpiryError::Malformed));
+    assert_eq!(check_expiry(br#"{"valid_until":01}"#, now, false), Err(ExpiryError::Malformed));
+    assert_eq!(check_expiry(br#"{"valid_until":5000,"valid_until":1}"#, now, false), Err(ExpiryError::Malformed));
+    assert_eq!(check_expiry(b"not json", now, false), Err(ExpiryError::Malformed));
+    // An open offer's own expiry (null or a time) is not the payload's.
+    assert_eq!(check_expiry(br#"{"expires_at":null,"max_acceptances":10}"#, now, false), Ok(()));
+}
