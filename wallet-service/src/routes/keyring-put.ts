@@ -22,6 +22,12 @@
  *  - A removed device is never revived: a rotation naming a removed
  *    credential is refused.
  *  - Every rotation notifies every channel.
+ *  - The body names the keyring it replaces (`expected_keyring_id`, covered
+ *    by the signature). It is compared with the account's current
+ *    `keyring_id` inside the update's transaction, under a row lock on the
+ *    account: a stale update (a resumed flow, a cache behind another device,
+ *    the loser of two concurrent PUTs) is refused with 409 `stale_keyring`
+ *    and changes nothing.
  *
  * A rotation that registers a `device` also returns a session token for that
  * device (the rotation voided every earlier session), which the client uses
@@ -102,10 +108,25 @@ export interface KeyringUpdateBody {
   rotate_service_secret?: boolean;
   /** Required with `rotate_service_secret: true`: a released or approved recovery of this account, unused. */
   recovery_id?: string;
+  /** Required: the account's current `keyring_id`, the keyring this update replaces. */
+  expected_keyring_id?: string;
   device?: KeyringDeviceBody;
 }
 
 const SERVICE_SECRET_BYTES = 32;
+/** Prefix of the 409 message for a stale `expected_keyring_id` (clients match on it). */
+export const STALE_KEYRING = 'stale_keyring';
+const staleKeyring = () => ({
+  ok: false as const,
+  statusCode: 409 as const,
+  statusMessage: `${STALE_KEYRING}: expected_keyring_id is not the current keyring_id; another update replaced it.`,
+});
+
+/** Locks the account row for the rest of the transaction and returns its current keyring_id. */
+async function lockCurrentKeyringId(client: Pick<Pool, 'query'>, holderId: string): Promise<string | null> {
+  const { rows } = await client.query<{ keyring_id: string }>('SELECT keyring_id FROM holder_accounts WHERE id = $1 FOR UPDATE', [holderId]);
+  return rows[0]?.keyring_id ?? null;
+}
 
 export type KeyringUpdateOutcome =
   | {
@@ -133,12 +154,25 @@ export async function handleKeyringUpdate(params: {
     return { ok: false, statusCode: 400, statusMessage: 'A JSON body is required.' };
   }
 
-  const { challenge, signature, new_encrypted_keyring_blob: newEncryptedKeyringBlob, recovery_id: recoveryId } = body;
+  const {
+    challenge,
+    signature,
+    new_encrypted_keyring_blob: newEncryptedKeyringBlob,
+    recovery_id: recoveryId,
+    expected_keyring_id: expectedKeyringId,
+  } = body;
   if (!isSafeString(challenge, 512) || !isSafeString(signature, 8192) || !isBase64url(newEncryptedKeyringBlob, 1 << 20)) {
     return {
       ok: false,
       statusCode: 400,
       statusMessage: 'challenge, signature, and new_encrypted_keyring_blob are all required.',
+    };
+  }
+  if (!isSafeString(expectedKeyringId, 128)) {
+    return {
+      ok: false,
+      statusCode: 400,
+      statusMessage: 'expected_keyring_id is required: the current keyring_id this update replaces.',
     };
   }
   if (body.rotate_service_secret !== undefined && typeof body.rotate_service_secret !== 'boolean') {
@@ -209,7 +243,9 @@ export async function handleKeyringUpdate(params: {
   }
 
   const newKeyringId = keccak256OfBase64Url(newEncryptedKeyringBlob);
-  const previousKeyringId = account.keyring_id;
+  // Checked again under the row lock below; this early refusal just avoids work.
+  if (account.keyring_id !== expectedKeyringId) return staleKeyring();
+  const previousKeyringId = expectedKeyringId;
   const secretsService = getSecretsService();
 
   let responseServiceSecretPlain: Uint8Array | undefined;
@@ -232,6 +268,10 @@ export async function handleKeyringUpdate(params: {
       const client = await pool.connect();
       try {
         await client.query('BEGIN');
+        if ((await lockCurrentKeyringId(client, account.id)) !== expectedKeyringId) {
+          await client.query('ROLLBACK');
+          return staleKeyring();
+        }
         const recovery = await consumeRecoveryForRotation(client, recoveryId!, account.id);
         if (!recovery) {
           await client.query('ROLLBACK');
@@ -294,9 +334,23 @@ export async function handleKeyringUpdate(params: {
       }
       auditLog('info', 'service_secret_created', { card_hash: cardHash });
     } else {
-      await insertKeyringBlob(pool, newKeyringId, cardHash, newEncryptedKeyringBlob);
-      await updateKeyringOnly(pool, cardHash, newKeyringId);
-      if (devicePlan && deviceTarget) await setDeviceWrapper(pool, deviceTarget.id, devicePlan.deviceWrapper);
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        if ((await lockCurrentKeyringId(client, account.id)) !== expectedKeyringId) {
+          await client.query('ROLLBACK');
+          return staleKeyring();
+        }
+        await insertKeyringBlob(client, newKeyringId, cardHash, newEncryptedKeyringBlob);
+        await updateKeyringOnly(client, cardHash, newKeyringId);
+        if (devicePlan && deviceTarget) await setDeviceWrapper(client, deviceTarget.id, devicePlan.deviceWrapper);
+        await client.query('COMMIT');
+      } catch (err) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw err;
+      } finally {
+        client.release();
+      }
       let plaintext: Buffer;
       try {
         plaintext = await secretsService.decryptSecret(account.service_secret_enc, account.service_secret_dek_enc);

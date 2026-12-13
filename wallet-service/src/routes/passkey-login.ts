@@ -55,7 +55,7 @@ export async function handleLoginChallenge(params: {
 }
 
 export type LoginOutcome =
-  | { ok: true; session_token: string; expires_at: string }
+  | { ok: true; session_token: string; expires_at: string; keyring_id: string }
   | Fail<400 | 401 | 403 | 404>;
 
 export async function handleLogin(params: {
@@ -91,5 +91,6 @@ export async function handleLogin(params: {
 
   await recordDeviceLogin(pool, device.id, result.newCounter);
   const { token, payload } = issueSessionToken(cardHash, config.SESSION_TOKEN_SECRET, device.id);
-  return { ok: true, session_token: token, expires_at: new Date(payload.expires_at).toISOString() };
+  // keyring_id: the account's current keyring, which a keyring PUT names as expected_keyring_id (wallet.md §7.3).
+  return { ok: true, session_token: token, expires_at: new Date(payload.expires_at).toISOString(), keyring_id: account.keyring_id };
 }

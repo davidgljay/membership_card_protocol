@@ -21,7 +21,7 @@ import { findBackupRegistrationById } from '../server/db/backups.js';
 import { createRecoveryWindow, findRecoveryWindowById } from '../server/db/recovery.js';
 import { findTransferSession } from '../server/db/transfers.js';
 import { issueChallenge } from '../server/db/challenges.js';
-import { DATABASE_URL, FakeAuthenticator, makeHolder, iso, elapseAction, mlSign, forDevice, forAction, type Holder } from './helpers/multi-device.js';
+import { DATABASE_URL, FakeAuthenticator, makeHolder, iso, elapseAction, mlSign, forDevice, forAction, TEST_READ_KEY, readProof, type Holder } from './helpers/multi-device.js';
 
 const HOUR = 3_600_000;
 let pool: Pool;
@@ -232,10 +232,10 @@ describe('Process 5: reversal by a backup factor (within 7 days of the add)', ()
     const signed = await h.sign('device-add', authorization);
     const auth = await handleTransferAuthorize({ pool, cardHash: h.cardHash, authorizationHeader: h.bearer(0), body: { ...signed, authorization } });
     if (!auth.ok) throw new Error(auth.statusMessage);
-    await handleTransferPayloadPut({ pool, transferId: created.transfer_id, authorizationHeader: h.bearer(0), body: { mailbox_blob: randomBytes(50).toString('base64url') } });
+    await handleTransferPayloadPut({ pool, transferId: created.transfer_id, authorizationHeader: h.bearer(0), body: { mailbox_blob: randomBytes(50).toString('base64url'), mailbox_read_key: TEST_READ_KEY } });
     await elapseAction(pool, auth.security_action_id!);
     await pool.query(`UPDATE transfer_sessions SET releases_at = now() - interval '1 second' WHERE transfer_id = $1`, [created.transfer_id]);
-    await handleTransferPayloadGet({ pool, transferId: created.transfer_id });
+    await handleTransferPayloadGet({ pool, transferId: created.transfer_id, authorizationHeader: readProof(created.transfer_id) });
     const payload = { card_hash: h.cardHash, transfer_id: created.transfer_id, webauthn_credential_id: target.credentialId, webauthn_public_key: target.publicKeyCose, device_wrapper: randomBytes(40).toString('base64url'), description: 'New phone' };
     const s2 = await h.sign('device-register', payload);
     const reg = await handleDeviceRegister({ pool, cardHash: h.cardHash, body: { ...s2, ...payload } });
@@ -325,7 +325,7 @@ describe('POST /security-actions/{id}/cancel', () => {
     const signed = await h.sign('device-add', authorization);
     const auth = await handleTransferAuthorize({ pool, cardHash: h.cardHash, authorizationHeader: h.bearer(0), body: { ...signed, authorization } });
     if (!auth.ok) throw new Error(auth.statusMessage);
-    await handleTransferPayloadPut({ pool, transferId: created.transfer_id, authorizationHeader: h.bearer(0), body: { mailbox_blob: randomBytes(50).toString('base64url') } });
+    await handleTransferPayloadPut({ pool, transferId: created.transfer_id, authorizationHeader: h.bearer(0), body: { mailbox_blob: randomBytes(50).toString('base64url'), mailbox_read_key: TEST_READ_KEY } });
     return { transferId: created.transfer_id, actionId: auth.security_action_id! };
   }
   const cancelWithKey = async (h: Holder, id: string) => handleSecurityActionCancel({ pool, actionId: id, body: await h.sign('security-action-cancel', { security_action_id: id }) });
@@ -336,7 +336,7 @@ describe('POST /security-actions/{id}/cancel', () => {
     expect(await cancelWithKey(h, actionId)).toMatchObject({ ok: true, status: 'cancelled' });
     const s = (await findTransferSession(pool, transferId))!;
     expect([s.status, s.mailbox_blob]).toEqual(['cancelled', null]);
-    expect(await handleTransferPayloadGet({ pool, transferId })).toMatchObject({ ok: false, statusCode: 410 });
+    expect(await handleTransferPayloadGet({ pool, transferId, authorizationHeader: readProof(transferId) })).toMatchObject({ ok: false, statusCode: 410 });
     expect((await findSecurityAction(pool, actionId))!.cancelled_by).toBe('primary_card_key');
     expect((await h.jobs('device_add_cancelled')).map((j) => j.channel).sort()).toEqual(['email', 'sms']);
   });

@@ -51,7 +51,7 @@ import { findPendingActionForRef } from '../server/db/security-actions.js';
 import { issueChallenge } from '../server/db/challenges.js';
 import { executeDueActions } from '../src/security/execute.js';
 import { securityNoticeContent } from '../src/notifications/templates.js';
-import { DATABASE_URL, FakeAuthenticator, makeHolder, mlSign, iso, forDevice, forAction, type Holder } from './helpers/multi-device.js';
+import { DATABASE_URL, FakeAuthenticator, makeHolder, mlSign, iso, forDevice, forAction, currentKeyringId, TEST_READ_KEY, readProof, type Holder } from './helpers/multi-device.js';
 
 const MIN = 60_000;
 const HOUR = 3_600_000;
@@ -160,7 +160,7 @@ async function keyringPut(h: Holder, body: Record<string, unknown>, signWith = h
   return handleKeyringUpdate({
     pool,
     cardHash: h.cardHash,
-    body: { challenge, signature, new_encrypted_keyring_blob: randomBytes(96).toString('base64url'), ...body } as never,
+    body: { challenge, signature, new_encrypted_keyring_blob: randomBytes(96).toString('base64url'), expected_keyring_id: await currentKeyringId(h), ...body } as never,
   });
 }
 
@@ -245,9 +245,9 @@ describe('A. nothing a client sends shortens the 72-hour device-add delay', () =
     expect(action).not.toBeNull();
     expect(action!.execute_at.getTime() - Date.now()).toBeGreaterThan(72 * HOUR - MIN);
     // upload then read: still 425
-    const up = await handleTransferPayloadPut({ pool, transferId: t.transferId, authorizationHeader: h.bearer(0), body: { mailbox_blob: randomBytes(100).toString('base64url') } });
+    const up = await handleTransferPayloadPut({ pool, transferId: t.transferId, authorizationHeader: h.bearer(0), body: { mailbox_blob: randomBytes(100).toString('base64url'), mailbox_read_key: TEST_READ_KEY } });
     expect(up.ok).toBe(true);
-    expect(await handleTransferPayloadGet({ pool, transferId: t.transferId })).toMatchObject({ ok: false, statusCode: 425 });
+    expect(await handleTransferPayloadGet({ pool, transferId: t.transferId, authorizationHeader: readProof(t.transferId) })).toMatchObject({ ok: false, statusCode: 425 });
   });
 
   it('client clock skew: authorized_at within +-5 minutes still gets a server-timed 72 hours; outside it, or in another unit, is refused', async () => {
@@ -793,7 +793,7 @@ describe('D. a suspended or removed device with an outstanding session token', (
       backupRemoval: await handleBackupRemove({ pool, cardHash: h.cardHash, backupId, authorizationHeader: token, body: bkSigned }),
       channelChange: await handleNotificationChannelsChange({ pool, cardHash: h.cardHash, backupId, authorizationHeader: token, body: { ...chSigned, notification_channels: { email: 'evil@example.com' } } }),
       newBackup: await handleCreateBackup({ pool, cardHash: h.cardHash, authorizationHeader: token, body: { type: 'yubikey', wrapped_blob: 'b', keyring_id: 'k', notification_channels: { email: 'a@example.com' }, cancellation_pubkey: h.pk } }),
-      payloadPut: await handleTransferPayloadPut({ pool, transferId: t.transferId, authorizationHeader: token, body: { mailbox_blob: randomBytes(50).toString('base64url') } }),
+      payloadPut: await handleTransferPayloadPut({ pool, transferId: t.transferId, authorizationHeader: token, body: { mailbox_blob: randomBytes(50).toString('base64url'), mailbox_read_key: TEST_READ_KEY } }),
     };
   }
 
@@ -1015,8 +1015,8 @@ describe('F. replay and double submission of signed actions', () => {
     const windowId = await openWindow(h);
     const a = await authorize(h, t.transferId, t.target, { windowId });
     expect(a.ok).toBe(true);
-    expect((await handleTransferPayloadPut({ pool, transferId: t.transferId, authorizationHeader: h.bearer(0), body: { mailbox_blob: randomBytes(100).toString('base64url') } })).ok).toBe(true);
-    expect((await handleTransferPayloadGet({ pool, transferId: t.transferId })).ok).toBe(true);
+    expect((await handleTransferPayloadPut({ pool, transferId: t.transferId, authorizationHeader: h.bearer(0), body: { mailbox_blob: randomBytes(100).toString('base64url'), mailbox_read_key: TEST_READ_KEY } })).ok).toBe(true);
+    expect((await handleTransferPayloadGet({ pool, transferId: t.transferId, authorizationHeader: readProof(t.transferId) })).ok).toBe(true);
     const reg = async () => {
       const payload = { card_hash: h.cardHash, transfer_id: t.transferId, webauthn_credential_id: t.target.credentialId, webauthn_public_key: t.target.publicKeyCose, device_wrapper: randomBytes(48).toString('base64url'), description: 'x' };
       const signed = await h.sign('device-register', payload);
@@ -1028,18 +1028,23 @@ describe('F. replay and double submission of signed actions', () => {
     expect(n.rows[0].n).toBe(1);
   });
 
-  it('the mailbox is single-read under 10 concurrent readers, and the reader gets exactly the uploaded bytes', async () => {
+  // Spec change (2026-12-13, after step 1.10): the mailbox is no longer single-read. Every
+  // reader that proves transfer_secret gets the same bytes; the blob stays until the target
+  // registers; a reader without the proof gets nothing and burns nothing.
+  it('10 concurrent proven readers all get exactly the uploaded bytes, an unproven reader gets nothing, and the blob stays until registration', async () => {
     const h = await makeHolder(pool, { backups: [{ channels }] });
     const t = await newTransfer();
     const windowId = await openWindow(h);
     expect((await authorize(h, t.transferId, t.target, { windowId })).ok).toBe(true);
     const blob = randomBytes(300).toString('base64url');
-    expect((await handleTransferPayloadPut({ pool, transferId: t.transferId, authorizationHeader: h.bearer(0), body: { mailbox_blob: blob } })).ok).toBe(true);
-    const reads = await Promise.all(Array.from({ length: 10 }, () => handleTransferPayloadGet({ pool, transferId: t.transferId })));
+    expect((await handleTransferPayloadPut({ pool, transferId: t.transferId, authorizationHeader: h.bearer(0), body: { mailbox_blob: blob, mailbox_read_key: TEST_READ_KEY } })).ok).toBe(true);
+    const reads = await Promise.all(Array.from({ length: 10 }, () => handleTransferPayloadGet({ pool, transferId: t.transferId, authorizationHeader: readProof(t.transferId) })));
     const wins = reads.filter((r) => r.ok);
-    expect(wins.length).toBe(1);
-    expect(wins[0]!.ok && wins[0]!.mailbox_blob).toBe(blob);
-    expect((await pool.query('SELECT mailbox_blob FROM transfer_sessions WHERE transfer_id = $1', [t.transferId])).rows[0].mailbox_blob).toBeNull();
+    expect(wins.length).toBe(10);
+    for (const w of wins) expect(w.ok && w.mailbox_blob).toBe(blob);
+    expect(await handleTransferPayloadGet({ pool, transferId: t.transferId })).toMatchObject({ ok: false, statusCode: 401 });
+    expect(await handleTransferPayloadGet({ pool, transferId: t.transferId, authorizationHeader: readProof(t.transferId, Buffer.alloc(32, 9).toString('base64url')) })).toMatchObject({ ok: false, statusCode: 401 });
+    expect((await pool.query('SELECT mailbox_blob FROM transfer_sessions WHERE transfer_id = $1', [t.transferId])).rows[0].mailbox_blob).toBe(blob);
   });
 
   it('the mailbox of a CANCELLED delayed add, of a recovery-rotated one and of an expired one never serves, even when re-uploaded', async () => {
@@ -1048,14 +1053,14 @@ describe('F. replay and double submission of signed actions', () => {
     const a = await authorize(h, t.transferId, t.target);
     if (!a.ok) throw new Error(a.statusMessage);
     const blob = randomBytes(80).toString('base64url');
-    expect((await handleTransferPayloadPut({ pool, transferId: t.transferId, authorizationHeader: h.bearer(0), body: { mailbox_blob: blob } })).ok).toBe(true);
+    expect((await handleTransferPayloadPut({ pool, transferId: t.transferId, authorizationHeader: h.bearer(0), body: { mailbox_blob: blob, mailbox_read_key: TEST_READ_KEY } })).ok).toBe(true);
     const cancel = await handleSecurityActionCancel({ pool, actionId: a.security_action_id!, body: await h.sign('security-action-cancel', { security_action_id: a.security_action_id }) });
     expect(cancel.ok).toBe(true);
     expect((await pool.query('SELECT mailbox_blob FROM transfer_sessions WHERE transfer_id = $1', [t.transferId])).rows[0].mailbox_blob).toBeNull();
     // time passes: release moment arrives; uploads and reads stay dead
     await pool.query(`UPDATE transfer_sessions SET releases_at = now() - interval '1 hour' WHERE transfer_id = $1`, [t.transferId]);
-    expect((await handleTransferPayloadPut({ pool, transferId: t.transferId, authorizationHeader: h.bearer(1), body: { mailbox_blob: blob } })).ok).toBe(false);
-    expect((await handleTransferPayloadGet({ pool, transferId: t.transferId })).ok).toBe(false);
+    expect((await handleTransferPayloadPut({ pool, transferId: t.transferId, authorizationHeader: h.bearer(1), body: { mailbox_blob: blob, mailbox_read_key: TEST_READ_KEY } })).ok).toBe(false);
+    expect((await handleTransferPayloadGet({ pool, transferId: t.transferId, authorizationHeader: readProof(t.transferId) })).ok).toBe(false);
     const row = await findTransferSession(pool, t.transferId);
     expect(row!.status).toBe('cancelled');
     expect(row!.mailbox_blob).toBeNull();
@@ -1069,11 +1074,11 @@ describe('F. replay and double submission of signed actions', () => {
     await pool.query(`UPDATE pending_security_actions SET execute_at = now() - interval '1 second' WHERE id = $1`, [a.security_action_id]);
     await pool.query(`UPDATE transfer_sessions SET releases_at = now() - interval '1 second' WHERE transfer_id = $1`, [t.transferId]);
     const blob = randomBytes(80).toString('base64url');
-    await pool.query(`UPDATE transfer_sessions SET mailbox_blob = $2 WHERE transfer_id = $1`, [t.transferId, blob]);
+    await pool.query(`UPDATE transfer_sessions SET mailbox_blob = $2, mailbox_read_key = $3 WHERE transfer_id = $1`, [t.transferId, blob, TEST_READ_KEY]);
     expect(await handleSecurityActionCancel({ pool, actionId: a.security_action_id!, body: await h.sign('security-action-cancel', { security_action_id: a.security_action_id }) })).toMatchObject({ ok: false, statusCode: 410 });
     const { challenge, assertion } = await h.backupAssertion(0, forAction(a.security_action_id!));
     expect(await handleSecurityActionCancel({ pool, actionId: a.security_action_id!, body: { challenge, assertion } })).toMatchObject({ ok: false, statusCode: 410 });
-    expect(await handleTransferPayloadGet({ pool, transferId: t.transferId })).toMatchObject({ ok: true, mailbox_blob: blob });
+    expect(await handleTransferPayloadGet({ pool, transferId: t.transferId, authorizationHeader: readProof(t.transferId) })).toMatchObject({ ok: true, mailbox_blob: blob });
   });
 });
 
@@ -1128,7 +1133,7 @@ describe('G. malformed input fails closed (4xx, never an exception, never succes
   it('unauthenticated transfer endpoints: ids and bodies', async () => {
     for (const v of hostile) {
       await assertFailsClosed(`transferTargetGet(${JSON.stringify(v)?.slice(0, 40)})`, () => handleTransferTargetGet({ pool, transferId: v as never }));
-      await assertFailsClosed(`payloadGet(${JSON.stringify(v)?.slice(0, 40)})`, () => handleTransferPayloadGet({ pool, transferId: v as never }));
+      await assertFailsClosed(`payloadGet(${JSON.stringify(v)?.slice(0, 40)})`, () => handleTransferPayloadGet({ pool, transferId: v as never, authorizationHeader: readProof(v) }));
     }
     noThrows();
   });
@@ -1151,7 +1156,7 @@ describe('G. malformed input fails closed (4xx, never an exception, never succes
     const token = h.bearer(0);
     for (const v of hostile) {
       const tag = JSON.stringify(v)?.slice(0, 40);
-      await assertFailsClosed(`payloadPut(${tag})`, () => handleTransferPayloadPut({ pool, transferId: v as never, authorizationHeader: token, body: { mailbox_blob: 'abcd' } }));
+      await assertFailsClosed(`payloadPut(${tag})`, () => handleTransferPayloadPut({ pool, transferId: v as never, authorizationHeader: token, body: { mailbox_blob: 'abcd', mailbox_read_key: TEST_READ_KEY } }));
       await assertFailsClosed(`deviceDelete id ${tag}`, () => handleDeviceDelete({ pool, cardHash: h.cardHash, deviceId: v as never, authorizationHeader: token, body: {} as never }));
       await assertFailsClosed(`securityCancel id ${tag}`, () => handleSecurityActionCancel({ pool, actionId: v as never, body: {} as never }));
       await assertFailsClosed(`backupRemove id ${tag}`, () => handleBackupRemove({ pool, cardHash: h.cardHash, backupId: v as never, authorizationHeader: token, body: {} as never }));

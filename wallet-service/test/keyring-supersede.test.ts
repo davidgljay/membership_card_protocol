@@ -23,7 +23,7 @@ const { issueChallenge } = await import('../server/db/challenges.js');
 const { findAccountByCardHash } = await import('../server/db/accounts.js');
 const { keccak256OfBase64Url } = await import('../src/crypto.js');
 const { signedActionMessage } = await import('../src/auth/signed-action.js');
-const { DATABASE_URL, FakeAuthenticator, makeHolder, mlSign, releasedRecovery } = await import('./helpers/multi-device.js');
+const { DATABASE_URL, FakeAuthenticator, makeHolder, mlSign, releasedRecovery, currentKeyringId } = await import('./helpers/multi-device.js');
 type Holder = Awaited<ReturnType<typeof makeHolder>>;
 
 let pool: Pool;
@@ -44,7 +44,12 @@ async function put(h: Holder, body: Record<string, unknown>, auth?: string) {
   const { challenge } = await issueChallenge(pool, 'keyring_rotation', h.cardHash);
   const blob = randomBytes(96).toString('base64url');
   const rotate = body['rotate_service_secret'] !== false;
-  const full = { new_encrypted_keyring_blob: blob, ...(rotate ? { recovery_id: await releasedRecovery(pool, h) } : {}), ...body };
+  const full = {
+    new_encrypted_keyring_blob: blob,
+    expected_keyring_id: await currentKeyringId(h),
+    ...(rotate ? { recovery_id: await releasedRecovery(pool, h) } : {}),
+    ...body,
+  };
   const r = await handleKeyringUpdate({
     pool,
     cardHash: h.cardHash,

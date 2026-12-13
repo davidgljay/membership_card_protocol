@@ -11,5 +11,5 @@ import { handleLogin } from '../../../../src/routes/passkey-login.js';
 export default defineEventHandler(async (event) => {
   const outcome = await handleLogin({ pool: getPool(), body: await readBody(event) });
   if (!outcome.ok) throw createError({ statusCode: outcome.statusCode, statusMessage: outcome.statusMessage });
-  return { session_token: outcome.session_token, expires_at: outcome.expires_at };
+  return { session_token: outcome.session_token, expires_at: outcome.expires_at, keyring_id: outcome.keyring_id };
 });

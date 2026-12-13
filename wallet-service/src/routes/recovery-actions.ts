@@ -218,7 +218,7 @@ export async function handleRecoveryApprove(params: {
 // ----------------------------------------------------------------- release
 
 export type RecoveryReleaseOutcome =
-  | { ok: true; wrapped_blob: string; keyring_id: string }
+  | { ok: true; wrapped_blob: string; keyring_id: string; current_keyring_id: string }
   | Fail<400 | 404 | 410 | 425>;
 
 /** GET /recovery/{id}/release: 425 until the 72 hours elapse, or at once if approved early (Process 2d). */
@@ -233,7 +233,16 @@ export async function handleRecoveryRelease(params: {
   const backup = await findBackupRegistrationById(pool, recovery.backup_reg_id);
   if (!backup) return fail(404, 'No backup registration found.');
 
-  const blob = { ok: true as const, wrapped_blob: backup.wrapped_blob, keyring_id: backup.keyring_id };
+  // current_keyring_id: the account's keyring now (it may be newer than the
+  // backup's), which the re-registration PUT names as expected_keyring_id (§7.3).
+  const account = await findAccountByHolderId(pool, backup.holder_id);
+  if (!account) return fail(404, 'No account found for this recovery.');
+  const blob = {
+    ok: true as const,
+    wrapped_blob: backup.wrapped_blob,
+    keyring_id: backup.keyring_id,
+    current_keyring_id: account.keyring_id,
+  };
   if (recovery.status === 'released') return blob;
   if (recovery.status === 'cancelled') return fail(410, 'Recovery was cancelled.');
 

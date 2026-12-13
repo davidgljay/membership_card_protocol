@@ -30,6 +30,7 @@ import {
   forAction,
   releasedRecovery,
   signedKeyringBody,
+  currentKeyringId,
   type Holder,
 } from './helpers/multi-device.js';
 
@@ -108,9 +109,9 @@ describe('PUT keyring: a service_secret rotation needs a released or approved re
       expect(await handleKeyringUpdate({ pool, cardHash: h.cardHash, body: body as never })).toMatchObject({ ok: false, statusCode: 401 });
     }
     const { challenge } = await issueChallenge(pool, 'keyring_rotation', h.cardHash);
-    const old = { new_encrypted_keyring_blob: blob(), recovery_id: rid, device: d, challenge, signature: mlSign(h.sk, new Uint8Array(Buffer.from(challenge, 'base64url'))) };
+    const old = { new_encrypted_keyring_blob: blob(), expected_keyring_id: await currentKeyringId(h), recovery_id: rid, device: d, challenge, signature: mlSign(h.sk, new Uint8Array(Buffer.from(challenge, 'base64url'))) };
     expect(await handleKeyringUpdate({ pool, cardHash: h.cardHash, body: old as never })).toMatchObject({ ok: false, statusCode: 401 });
-    const asOther = { new_encrypted_keyring_blob: blob(), recovery_id: rid, device: d };
+    const asOther = { new_encrypted_keyring_blob: blob(), expected_keyring_id: await currentKeyringId(h), recovery_id: rid, device: d };
     const other = await h.sign('device-add', asOther);
     expect(await handleKeyringUpdate({ pool, cardHash: h.cardHash, body: { ...asOther, ...other } as never })).toMatchObject({ ok: false, statusCode: 401 });
     // the recovery was never spent by any of those

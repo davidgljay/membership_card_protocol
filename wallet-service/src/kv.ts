@@ -31,6 +31,10 @@ export const kvKeys = {
   bindingAnnounceRate: (walletServiceId: string) => `wallet:rate:binding-announce:${walletServiceId}`,
   /** wallet.md §7.12: POST /transfer — 5 per hashed IP per hour. */
   transferCreateRate: (hashedIp: string) => `wallet:rate:transfer-create:${hashedIp}`,
+  /** wallet.md §7.12: GET /transfer/{id}/payload — failed read proofs per hashed IP per hour. */
+  mailboxReadFailureIpRate: (hashedIp: string) => `wallet:rate:mailbox-read-fail-ip:${hashedIp}`,
+  /** wallet.md §7.12: GET /transfer/{id}/payload — failed read proofs per transfer per hour. */
+  mailboxReadFailureTransferRate: (transferId: string) => `wallet:rate:mailbox-read-fail-transfer:${transferId}`,
   /** wallet.md §7.12: POST /accounts/{card_hash}/security-challenge — the per-card ceiling (100 per card_hash per hour). */
   securityChallengeRate: (cardHash: string) => `wallet:rate:security-challenge:${cardHash}`,
   /** wallet.md §7.12: POST /accounts/{card_hash}/security-challenge — 10 per hashed IP per hour. */

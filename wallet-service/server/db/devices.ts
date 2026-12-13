@@ -94,7 +94,7 @@ export async function recordDeviceLogin(pool: Pool, id: string, newCounter: numb
   );
 }
 
-export async function setDeviceWrapper(pool: Pool, id: string, deviceWrapper: string): Promise<void> {
+export async function setDeviceWrapper(pool: Pick<Pool, 'query'>, id: string, deviceWrapper: string): Promise<void> {
   await pool.query('UPDATE holder_devices SET device_wrapper = $2 WHERE id = $1', [id, deviceWrapper]);
 }
 

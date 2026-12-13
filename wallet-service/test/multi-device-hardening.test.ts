@@ -28,13 +28,13 @@ import { handleRecoveryApprove, handleRecoveryCancel, recoveryApprovalMessage } 
 import { handleLogin, handleLoginChallenge } from '../src/routes/passkey-login.js';
 import { createRecoveryWindow, findRecoveryWindowById, holderHasPendingRecovery } from '../server/db/recovery.js';
 import { findDeviceById } from '../server/db/devices.js';
-import { findTransferSession, releaseMailbox } from '../server/db/transfers.js';
+import { findTransferSession, readMailbox } from '../server/db/transfers.js';
 import { findSecurityAction } from '../server/db/security-actions.js';
 import { issueSessionToken } from '../src/auth/session-token.js';
 import { loadConfig } from '../src/config.js';
 import { canonicalize } from '../src/canonicalize.js';
 import { isSafeString, isStorableJson, sanitizeDescription, cleanDescription, isTransferId } from '../src/routes/outcome.js';
-import { DATABASE_URL, FakeAuthenticator, makeHolder, mlSign, iso, forDevice, forAction, type Holder } from './helpers/multi-device.js';
+import { DATABASE_URL, FakeAuthenticator, makeHolder, mlSign, iso, forDevice, forAction, TEST_READ_KEY, readProof, type Holder } from './helpers/multi-device.js';
 
 const MIN = 60_000;
 const ip = () => `10.${Math.floor(Math.random() * 255)}.${Math.floor(Math.random() * 255)}.${Math.floor(Math.random() * 255)}`;
@@ -77,7 +77,7 @@ async function pendingAdd(h: Holder) {
   const t = await newTransfer();
   const a = await authorize(h, t.transferId, t.target);
   if (!a.ok || !a.security_action_id) throw new Error('expected a delayed add');
-  await handleTransferPayloadPut({ pool, transferId: t.transferId, authorizationHeader: h.bearer(0), body: { mailbox_blob: randomBytes(64).toString('base64url') } });
+  await handleTransferPayloadPut({ pool, transferId: t.transferId, authorizationHeader: h.bearer(0), body: { mailbox_blob: randomBytes(64).toString('base64url'), mailbox_read_key: TEST_READ_KEY } });
   return { ...t, actionId: a.security_action_id };
 }
 
@@ -116,8 +116,8 @@ describe('shared input validator', () => {
     const t = await newTransfer();
     for (const id of [`${t.transferId}\u0000`, 'a\u0000b', '\ud800', 7, {}, ['x']]) {
       expect(await handleTransferTargetGet({ pool, transferId: id as never })).toMatchObject({ ok: false, statusCode: 400 });
-      expect(await handleTransferPayloadGet({ pool, transferId: id as never })).toMatchObject({ ok: false, statusCode: 400 });
-      expect(await handleTransferPayloadPut({ pool, transferId: id as never, authorizationHeader: h.bearer(0), body: { mailbox_blob: 'abcd' } })).toMatchObject({ ok: false, statusCode: 400 });
+      expect(await handleTransferPayloadGet({ pool, transferId: id as never, authorizationHeader: readProof(id) })).toMatchObject({ ok: false, statusCode: 400 });
+      expect(await handleTransferPayloadPut({ pool, transferId: id as never, authorizationHeader: h.bearer(0), body: { mailbox_blob: 'abcd', mailbox_read_key: TEST_READ_KEY } })).toMatchObject({ ok: false, statusCode: 400 });
       expect(await handleDeviceRegister({ pool, cardHash: h.cardHash, body: { transfer_id: id, webauthn_credential_id: 'abcd', webauthn_public_key: 'abcd', device_wrapper: 'abcd', challenge: 'c', signature: 's' } })).toMatchObject({ ok: false, statusCode: 400 });
     }
     for (const entry of ['\u0000', { k: 'a\u0000b' }, { ['\u0000']: 1 }, '\ud800']) {
@@ -185,14 +185,14 @@ describe('device descriptions in notifications', () => {
 // ===========================================================================
 
 describe('M2: cancelling a pending add vs reading its mailbox', () => {
-  it('releaseMailbox refuses a session whose security action is cancelled, whatever the session status says', async () => {
+  it('readMailbox refuses a session whose security action is cancelled, whatever the session status says', async () => {
     const h = await makeHolder(pool, { backups: [{ channels }] });
     const p = await pendingAdd(h);
     // the state the old two-step cancel could leave behind: action cancelled, session still authorized and due
     await pool.query(`UPDATE pending_security_actions SET status = 'cancelled', cancelled_at = now() WHERE id = $1`, [p.actionId]);
     await pool.query(`UPDATE transfer_sessions SET releases_at = now() - interval '1 second' WHERE transfer_id = $1`, [p.transferId]);
-    expect(await releaseMailbox(pool, p.transferId)).toBeNull();
-    expect(await handleTransferPayloadGet({ pool, transferId: p.transferId })).toMatchObject({ ok: false });
+    expect(await readMailbox(pool, p.transferId)).toBeNull();
+    expect(await handleTransferPayloadGet({ pool, transferId: p.transferId, authorizationHeader: readProof(p.transferId) })).toMatchObject({ ok: false });
   });
 
   it('a cancel commits the action and the session together (one transaction): both cancelled, blob gone', async () => {
@@ -210,7 +210,7 @@ describe('M2: cancelling a pending add vs reading its mailbox', () => {
     const p = await pendingAdd(h);
     // releases_at reached but the action not yet executed (a cancel request racing the release moment)
     await pool.query(`UPDATE transfer_sessions SET releases_at = now() - interval '1 second' WHERE transfer_id = $1`, [p.transferId]);
-    expect((await handleTransferPayloadGet({ pool, transferId: p.transferId })).ok).toBe(true);
+    expect((await handleTransferPayloadGet({ pool, transferId: p.transferId, authorizationHeader: readProof(p.transferId) })).ok).toBe(true);
     expect(await handleSecurityActionCancel({ pool, actionId: p.actionId, body: await keyCancelAction(h, p.actionId) })).toMatchObject({ ok: false, statusCode: 410 });
     expect((await findSecurityAction(pool, p.actionId))!.status).toBe('pending');
   });
@@ -226,11 +226,12 @@ describe('M2: cancelling a pending add vs reading its mailbox', () => {
       const body = await keyCancelAction(h, p.actionId);
       const [cancel, read1, read2] = await Promise.all([
         handleSecurityActionCancel({ pool, actionId: p.actionId, body }),
-        handleTransferPayloadGet({ pool, transferId: p.transferId }),
-        handleTransferPayloadGet({ pool, transferId: p.transferId }),
+        handleTransferPayloadGet({ pool, transferId: p.transferId, authorizationHeader: readProof(p.transferId) }),
+        handleTransferPayloadGet({ pool, transferId: p.transferId, authorizationHeader: readProof(p.transferId) }),
       ]);
       const reads = [read1, read2].filter((r) => r.ok).length;
-      expect(reads).toBeLessThanOrEqual(1);
+      // Two reads may both succeed now (the mailbox is not single-read, spec change 2026-12-13);
+      // what must never happen is a read AND a cancel both succeeding.
       expect(cancel.ok && reads > 0, `iteration ${i}: the add was reported cancelled AND the hand-off was released`).toBe(false);
       const action = (await findSecurityAction(pool, p.actionId))!;
       const session = (await findTransferSession(pool, p.transferId))!;

@@ -19,6 +19,7 @@ import { signedActionMessage, type SignedActionPurpose } from '../../src/auth/si
 import { loadConfig } from '../../src/config.js';
 import { getSecretsService } from '../../server/utils/secrets.js';
 import { handleSecurityChallenge } from '../../src/routes/devices.js';
+import { canonicalize as canonicalizeForTest } from '../../src/canonicalize.js';
 
 export const DATABASE_URL =
   process.env['DATABASE_URL'] ?? 'postgres://wallet_service:wallet_service@localhost:5433/wallet_service';
@@ -256,9 +257,34 @@ export async function releasedRecovery(pool: Pool, h: Holder, backupIdx = 0): Pr
   return rows[0]!.id;
 }
 
-/** A PUT keyring body signed the way the service requires: the whole body as a `keyring-update` signed action. */
+/** The account's current keyring_id (what a keyring PUT names as `expected_keyring_id`). */
+export async function currentKeyringId(h: Holder): Promise<string> {
+  const { rows } = await h.pool.query<{ keyring_id: string }>('SELECT keyring_id FROM holder_accounts WHERE id = $1', [h.holderId]);
+  return rows[0]!.keyring_id;
+}
+
+/**
+ * A PUT keyring body signed the way the service requires: the whole body as a
+ * `keyring-update` signed action. Names the account's current keyring as
+ * `expected_keyring_id` unless the body already has that key.
+ */
 export async function signedKeyringBody(h: Holder, body: Record<string, unknown>): Promise<Record<string, unknown>> {
-  return { ...body, ...(await h.sign('keyring-update', body)) };
+  const full = 'expected_keyring_id' in body ? body : { ...body, expected_keyring_id: await currentKeyringId(h) };
+  return { ...full, ...(await h.sign('keyring-update', full)) };
 }
 
 export const iso = (msFromNow = 0) => new Date(Date.now() + msFromNow).toISOString();
+
+/**
+ * Transfer mailbox read proof (wallet.md §7.12): tests upload every hand-off
+ * with this verifier key and read it with {@link readProof}. The service never
+ * sees transfer_secret, only this key, so tests need no real secret.
+ */
+export const TEST_READ_KEY = Buffer.alloc(32, 7).toString('base64url');
+
+/** `Authorization: TransferRead <issued_at>.<mac>` for a mailbox read; undefined for a non-string id (fuzz cases). */
+export function readProof(transferId: unknown, key: string = TEST_READ_KEY, issuedAt = Date.now()): string | undefined {
+  if (typeof transferId !== 'string') return undefined;
+  const msg = canonicalizeForTest({ purpose: 'transfer-mailbox-read', transfer_id: transferId, issued_at: issuedAt });
+  return `TransferRead ${issuedAt}.${createHmac('sha3-256', Buffer.from(key, 'base64url')).update(msg).digest('base64url')}`;
+}

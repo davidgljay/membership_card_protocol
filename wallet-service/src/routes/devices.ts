@@ -81,7 +81,7 @@ const REASONS = new Set(['retired', 'lost', 'not_mine']);
 // ------------------------------------------------ GET service-secret + wrapper
 
 export type ServiceSecretOutcome =
-  | { ok: true; service_secret: string; device_wrapper: string | null }
+  | { ok: true; service_secret: string; device_wrapper: string | null; keyring_id: string }
   | Fail<400 | 401 | 403 | 404>;
 
 /**
@@ -110,7 +110,13 @@ export async function handleServiceSecretGet(params: {
     card_hash: cardHash,
     session_token_id: sessionTokenId((authorizationHeader ?? '').slice('Bearer '.length)),
   });
-  return { ok: true, service_secret: plaintext.toString('base64url'), device_wrapper: session.device.device_wrapper };
+  return {
+    ok: true,
+    service_secret: plaintext.toString('base64url'),
+    device_wrapper: session.device.device_wrapper,
+    // The account's current keyring (wallet.md §7.3: a keyring PUT names it as expected_keyring_id).
+    keyring_id: session.account.keyring_id,
+  };
 }
 
 // ------------------------------------------------------- GET devices (list)
@@ -515,9 +521,9 @@ export async function handleSecurityActionCancel(params: {
 
 /**
  * Cancels a pending device add and its transfer session as one transaction
- * (M2). The session row is locked first, the same lock `releaseMailbox` takes,
+ * (M2). The session row is locked first, the same lock `readMailbox` takes,
  * so a cancel and a mailbox read are strictly ordered: either the hand-off was
- * already read (status `released`, the cancel is refused as too late and the
+ * already read at least once (status `released`, the cancel is refused as too late and the
  * action stays pending) or the action and the session are cancelled together
  * and the blob deleted, and no later read can release it.
  */

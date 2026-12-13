@@ -369,7 +369,7 @@ export async function dispatch(
       return o.ok ? ok(200, { ok: true }) : failOutcome(o);
     }
     if (m === 'GET' && seg.length === 3 && seg[2] === 'payload') {
-      const o = await handleTransferPayloadGet({ pool, transferId: seg[1] });
+      const o = await handleTransferPayloadGet({ pool, transferId: seg[1], authorizationHeader: authz, ip });
       return o.ok ? okBody(o) : failOutcome(o);
     }
   }

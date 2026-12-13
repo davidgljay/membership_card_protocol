@@ -7,7 +7,7 @@ import { findAccountByCardHash } from '../server/db/accounts.js';
 import { findDeviceById, findDeviceByCredentialId, listDevicesForHolder } from '../server/db/devices.js';
 import { issueChallenge } from '../server/db/challenges.js';
 import { signedActionMessage } from '../src/auth/signed-action.js';
-import { DATABASE_URL, FakeAuthenticator, makeHolder, mlSign, releasedRecovery, type Holder } from './helpers/multi-device.js';
+import { DATABASE_URL, FakeAuthenticator, makeHolder, mlSign, releasedRecovery, currentKeyringId, type Holder } from './helpers/multi-device.js';
 
 let pool: Pool;
 beforeAll(() => {
@@ -22,7 +22,7 @@ const wrapper = () => randomBytes(60).toString('base64url');
 
 /** PUT keyring with the whole body signed as a `keyring-update` signed action (step 1.10). */
 async function put(h: Holder, body: Record<string, unknown>, opts: { signWith?: Uint8Array; auth?: string } = {}) {
-  const full = { new_encrypted_keyring_blob: blob(), ...body };
+  const full = { new_encrypted_keyring_blob: blob(), expected_keyring_id: await currentKeyringId(h), ...body };
   const { challenge } = await issueChallenge(pool, 'keyring_rotation', h.cardHash);
   const signature = mlSign(opts.signWith ?? h.sk, signedActionMessage('keyring-update', challenge, full));
   return handleKeyringUpdate({ pool, cardHash: h.cardHash, authorizationHeader: opts.auth, body: { ...full, challenge, signature } as never });

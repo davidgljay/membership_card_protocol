@@ -101,7 +101,7 @@ export async function updateServiceSecretAndKeyring(
  * account's stored blob permanently undecryptable via any secret the
  * server would later hand back.
  */
-export async function updateKeyringOnly(pool: Pool, cardHash: string, keyringId: string): Promise<void> {
+export async function updateKeyringOnly(pool: Pick<Pool, 'query'>, cardHash: string, keyringId: string): Promise<void> {
   await pool.query('UPDATE holder_accounts SET keyring_id = $1 WHERE card_hash = $2', [keyringId, cardHash]);
 }
 

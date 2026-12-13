@@ -31,6 +31,8 @@ import {
   mlSign,
   iso,
   elapseAction,
+  TEST_READ_KEY,
+  readProof,
   type Holder,
 } from './helpers/multi-device.js';
 
@@ -107,7 +109,7 @@ const mailbox = () => randomBytes(200).toString('base64url');
 
 /** Source uploads a mailbox blob for an authorized transfer. */
 async function upload(h: Holder, transferId: string, blob = mailbox()) {
-  const out = await handleTransferPayloadPut({ pool, transferId, authorizationHeader: h.bearer(0), body: { mailbox_blob: blob } });
+  const out = await handleTransferPayloadPut({ pool, transferId, authorizationHeader: h.bearer(0), body: { mailbox_blob: blob, mailbox_read_key: TEST_READ_KEY } });
   return { out, blob };
 }
 
@@ -334,7 +336,7 @@ describe('transfer mailbox: create and read the target entry', () => {
     await pool.query(`UPDATE transfer_sessions SET expires_at = now() - interval '1 second' WHERE transfer_id = $1`, [transferId]);
     expect(await handleTransferTargetGet({ pool, transferId })).toMatchObject({ ok: false, statusCode: 410 });
     expect(await authorize(h, transferId, target)).toMatchObject({ ok: false, statusCode: 410 });
-    expect(await handleTransferPayloadGet({ pool, transferId })).toMatchObject({ ok: false, statusCode: 410 });
+    expect(await handleTransferPayloadGet({ pool, transferId, authorizationHeader: readProof(transferId) })).toMatchObject({ ok: false, statusCode: 410 });
   });
 });
 
@@ -353,7 +355,7 @@ describe('device add authorization (POST /accounts/{card_hash}/transfer)', () =>
     expect((await h.jobs('device_add_authorized')).map((j) => j.channel).sort()).toEqual(['email', 'sms']);
 
     expect((await upload(h, transferId)).out.ok).toBe(true);
-    const early = await handleTransferPayloadGet({ pool, transferId });
+    const early = await handleTransferPayloadGet({ pool, transferId, authorizationHeader: readProof(transferId) });
     expect(early).toMatchObject({ ok: false, statusCode: 425 });
     expect((early as { retryAfterSeconds?: number }).retryAfterSeconds).toBeGreaterThan(71 * 3600);
   });
@@ -460,7 +462,7 @@ describe('device add authorization (POST /accounts/{card_hash}/transfer)', () =>
 });
 
 describe('mailbox payload and device registration', () => {
-  it('immediate add end to end: upload, one read (then gone), register, session works, keyring and service_secret untouched', async () => {
+  it('immediate add end to end: upload, reads with a proof (kept until registration), register (then gone), session works, keyring and service_secret untouched', async () => {
     const h = await makeHolder(pool, { backups: [{ channels: twoChannels }] });
     const before = (await findAccountByCardHash(pool, h.cardHash))!;
     const w = await openWindow(h);
@@ -468,19 +470,24 @@ describe('mailbox payload and device registration', () => {
     const t = await newTransfer();
     expect((await authorize(h, t.transferId, t.target, { windowId: w.transfer_window_id })).ok).toBe(true);
 
-    expect(await handleTransferPayloadGet({ pool, transferId: t.transferId })).toMatchObject({ ok: false, statusCode: 425 }); // nothing uploaded yet
+    expect(await handleTransferPayloadGet({ pool, transferId: t.transferId, authorizationHeader: readProof(t.transferId) })).toMatchObject({ ok: false, statusCode: 425 }); // nothing uploaded yet
     const { out, blob } = await upload(h, t.transferId);
     expect(out.ok).toBe(true);
     expect((await upload(h, t.transferId, blob)).out.ok).toBe(true); // a retried identical upload is fine
     expect((await upload(h, t.transferId)).out).toMatchObject({ ok: false, statusCode: 409 }); // a different one is not
 
-    const read = await handleTransferPayloadGet({ pool, transferId: t.transferId });
+    const read = await handleTransferPayloadGet({ pool, transferId: t.transferId, authorizationHeader: readProof(t.transferId) });
     expect(read).toMatchObject({ ok: true, mailbox_blob: blob });
-    expect(await handleTransferPayloadGet({ pool, transferId: t.transferId })).toMatchObject({ ok: false, statusCode: 410 });
-    expect((await findTransferSession(pool, t.transferId))!.mailbox_blob).toBeNull();
+    // Not single-read any more (spec change 2026-12-13): a lost answer can be read again.
+    expect(await handleTransferPayloadGet({ pool, transferId: t.transferId, authorizationHeader: readProof(t.transferId) })).toMatchObject({ ok: true, mailbox_blob: blob });
+    expect((await findTransferSession(pool, t.transferId))!.mailbox_blob).toBe(blob);
 
     const reg = await register(h, t.target.credentialId ? t.transferId : '', t.target);
     if (!reg.ok) throw new Error(reg.statusMessage);
+    // Registration deletes the mailbox.
+    expect(await handleTransferPayloadGet({ pool, transferId: t.transferId, authorizationHeader: readProof(t.transferId) })).toMatchObject({ ok: false, statusCode: 410 });
+    const done = (await findTransferSession(pool, t.transferId))!;
+    expect([done.mailbox_blob, done.mailbox_read_key]).toEqual([null, null]);
     // the new device logs in and fetches its own wrapper
     const got = await handleServiceSecretGet({ pool, cardHash: h.cardHash, authorizationHeader: `Bearer ${reg.session_token}` });
     expect(got.ok && got.device_wrapper).toBeTruthy();
@@ -504,12 +511,12 @@ describe('mailbox payload and device registration', () => {
     const r = await authorize(h, t.transferId, t.target);
     if (!r.ok) throw new Error(r.statusMessage);
     const { blob } = await upload(h, t.transferId);
-    expect(await handleTransferPayloadGet({ pool, transferId: t.transferId })).toMatchObject({ ok: false, statusCode: 425 });
+    expect(await handleTransferPayloadGet({ pool, transferId: t.transferId, authorizationHeader: readProof(t.transferId) })).toMatchObject({ ok: false, statusCode: 425 });
     expect(await register(h, t.transferId, t.target)).toMatchObject({ ok: false, statusCode: 409 }); // not released
 
     await elapseAction(pool, r.security_action_id!);
     await pool.query(`UPDATE transfer_sessions SET releases_at = now() - interval '1 second' WHERE transfer_id = $1`, [t.transferId]);
-    expect(await handleTransferPayloadGet({ pool, transferId: t.transferId })).toMatchObject({ ok: true, mailbox_blob: blob });
+    expect(await handleTransferPayloadGet({ pool, transferId: t.transferId, authorizationHeader: readProof(t.transferId) })).toMatchObject({ ok: true, mailbox_blob: blob });
     expect((await register(h, t.transferId, t.target)).ok).toBe(true);
   });
 
@@ -519,10 +526,10 @@ describe('mailbox payload and device registration', () => {
     expect((await authorize(h, t.transferId, t.target)).ok).toBe(true);
     await upload(h, t.transferId);
     for (const id of [t.transferId, t.transferId.toUpperCase(), `${t.transferId}/`]) {
-      const r = await handleTransferPayloadGet({ pool, transferId: id });
+      const r = await handleTransferPayloadGet({ pool, transferId: id, authorizationHeader: readProof(id) });
       expect(r.ok, id).toBe(false);
     }
-    const res = await dispatch({ method: 'GET', path: `/transfer/${t.transferId}/payload` } as never, { pool, ip: ip() });
+    const res = await dispatch({ method: 'GET', path: `/transfer/${t.transferId}/payload`, headers: { authorization: readProof(t.transferId) } } as never, { pool, ip: ip() });
     expect(res.status).toBe(425);
     expect(Number(res.headers?.['retry-after'])).toBeGreaterThan(71 * 3600);
   });
@@ -536,7 +543,7 @@ describe('mailbox payload and device registration', () => {
     await authorize(h, t.transferId, t.target, { windowId: w.transfer_window_id });
     await upload(h, t.transferId);
     expect(await register(h, t.transferId, t.target)).toMatchObject({ statusCode: 409 }); // authorized, not yet read
-    await handleTransferPayloadGet({ pool, transferId: t.transferId });
+    await handleTransferPayloadGet({ pool, transferId: t.transferId, authorizationHeader: readProof(t.transferId) });
 
     const imposter = new FakeAuthenticator();
     expect(await register(h, t.transferId, imposter)).toMatchObject({ ok: false, statusCode: 403 });
@@ -559,15 +566,15 @@ describe('mailbox payload and device registration', () => {
     const h = await makeHolder(pool, { extraDevices: 1 });
     const other = await makeHolder(pool);
     const t = await newTransfer();
-    expect(await handleTransferPayloadPut({ pool, transferId: t.transferId, authorizationHeader: h.bearer(0), body: { mailbox_blob: mailbox() } })).toMatchObject({ ok: false, statusCode: 409 });
+    expect(await handleTransferPayloadPut({ pool, transferId: t.transferId, authorizationHeader: h.bearer(0), body: { mailbox_blob: mailbox(), mailbox_read_key: TEST_READ_KEY } })).toMatchObject({ ok: false, statusCode: 409 });
     await authorize(h, t.transferId, t.target);
-    expect(await handleTransferPayloadPut({ pool, transferId: t.transferId, authorizationHeader: other.bearer(0), body: { mailbox_blob: mailbox() } })).toMatchObject({ ok: false, statusCode: 403 });
-    expect(await handleTransferPayloadPut({ pool, transferId: t.transferId, authorizationHeader: undefined, body: { mailbox_blob: mailbox() } })).toMatchObject({ ok: false, statusCode: 401 });
-    expect(await handleTransferPayloadPut({ pool, transferId: t.transferId, authorizationHeader: h.bearer(0), body: { mailbox_blob: 'not base64url!!' } })).toMatchObject({ ok: false, statusCode: 400 });
-    expect(await handleTransferPayloadPut({ pool, transferId: t.transferId, authorizationHeader: h.bearer(0), body: { mailbox_blob: randomBytes(70 * 1024).toString('base64url') } })).toMatchObject({ ok: false, statusCode: 413 });
+    expect(await handleTransferPayloadPut({ pool, transferId: t.transferId, authorizationHeader: other.bearer(0), body: { mailbox_blob: mailbox(), mailbox_read_key: TEST_READ_KEY } })).toMatchObject({ ok: false, statusCode: 403 });
+    expect(await handleTransferPayloadPut({ pool, transferId: t.transferId, authorizationHeader: undefined, body: { mailbox_blob: mailbox(), mailbox_read_key: TEST_READ_KEY } })).toMatchObject({ ok: false, statusCode: 401 });
+    expect(await handleTransferPayloadPut({ pool, transferId: t.transferId, authorizationHeader: h.bearer(0), body: { mailbox_blob: 'not base64url!!', mailbox_read_key: TEST_READ_KEY } })).toMatchObject({ ok: false, statusCode: 400 });
+    expect(await handleTransferPayloadPut({ pool, transferId: t.transferId, authorizationHeader: h.bearer(0), body: { mailbox_blob: randomBytes(70 * 1024).toString('base64url'), mailbox_read_key: TEST_READ_KEY } })).toMatchObject({ ok: false, statusCode: 413 });
     await suspendDevice(pool, h.devices[1]!.id, 72, null);
-    expect(await handleTransferPayloadPut({ pool, transferId: t.transferId, authorizationHeader: h.bearer(1), body: { mailbox_blob: mailbox() } })).toMatchObject({ ok: false, statusCode: 403 });
-    expect(await handleTransferPayloadPut({ pool, transferId: 'missing', authorizationHeader: h.bearer(0), body: { mailbox_blob: mailbox() } })).toMatchObject({ ok: false, statusCode: 404 });
+    expect(await handleTransferPayloadPut({ pool, transferId: t.transferId, authorizationHeader: h.bearer(1), body: { mailbox_blob: mailbox(), mailbox_read_key: TEST_READ_KEY } })).toMatchObject({ ok: false, statusCode: 403 });
+    expect(await handleTransferPayloadPut({ pool, transferId: 'missing', authorizationHeader: h.bearer(0), body: { mailbox_blob: mailbox(), mailbox_read_key: TEST_READ_KEY } })).toMatchObject({ ok: false, statusCode: 404 });
   });
 
   it('a service_secret rotation (recovery re-registration) cancels pending adds, whose mailbox payload carried the old secret', async () => {

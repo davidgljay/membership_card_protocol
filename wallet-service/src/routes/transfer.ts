@@ -15,7 +15,7 @@ import {
   findTransferSession,
   authorizeTransferSession,
   putMailboxBlob,
-  releaseMailbox,
+  readMailbox,
   completeTransferSession,
   createTransferWindow,
   consumeTransferWindow,
@@ -27,6 +27,7 @@ import { findDeviceByCredentialId, insertDevice } from '../../server/db/devices.
 import { holderHasPendingRecovery } from '../../server/db/recovery.js';
 import { requireDeviceSession, FRESH_SESSION_MS } from '../auth/device-session.js';
 import { verifySignedAction, parseTimestamp, withinSkew } from '../auth/signed-action.js';
+import { verifyMailboxReadProof, MAILBOX_READ_KEY_BYTES } from '../auth/mailbox-read-proof.js';
 import { issueSessionToken } from '../auth/session-token.js';
 import { loadConfig } from '../config.js';
 import { hashIp } from '../crypto.js';
@@ -44,6 +45,10 @@ const MAX_TARGET_ENTRY_BYTES = 8 * 1024;
 const MAX_MAILBOX_BLOB_BYTES = 64 * 1024;
 const TRANSFER_CREATE_LIMIT = 5;
 const TRANSFER_CREATE_WINDOW_SECONDS = 60 * 60;
+/** Failed mailbox read proofs: per hashed client IP and per transfer, per hour (wallet.md §7.12). */
+export const MAILBOX_READ_FAILURES_PER_IP = 20;
+export const MAILBOX_READ_FAILURES_PER_TRANSFER = 20;
+const MAILBOX_READ_FAILURE_WINDOW_SECONDS = 60 * 60;
 
 function isStr(v: unknown): v is string {
   return isSafeString(v, 512);
@@ -287,7 +292,7 @@ export async function handleTransferPayloadPut(params: {
   pool: Pool;
   transferId: string | undefined;
   authorizationHeader: string | undefined;
-  body: { mailbox_blob?: unknown } | undefined;
+  body: { mailbox_blob?: unknown; mailbox_read_key?: unknown } | undefined;
 }): Promise<MailboxPutOutcome> {
   const { pool, transferId, authorizationHeader, body } = params;
   if (!isTransferId(transferId)) return fail(400, 'transfer_id is malformed.');
@@ -308,21 +313,40 @@ export async function handleTransferPayloadPut(params: {
   if (Math.ceil((blob.length * 3) / 4) > MAX_MAILBOX_BLOB_BYTES) {
     return fail(413, `mailbox_blob exceeds ${MAX_MAILBOX_BLOB_BYTES} bytes.`);
   }
-  if (await putMailboxBlob(pool, transferId, blob)) return { ok: true };
-  // Same blob again (a retried upload): fine. A different one: refuse.
+  // The verifier for every later read (HKDF of transfer_secret, never the secret itself).
+  const readKey = body?.mailbox_read_key;
+  if (typeof readKey !== 'string' || !BASE64URL.test(readKey) || Buffer.from(readKey, 'base64url').length !== MAILBOX_READ_KEY_BYTES) {
+    return fail(400, `mailbox_read_key must be ${MAILBOX_READ_KEY_BYTES} bytes, base64url.`);
+  }
+  if (await putMailboxBlob(pool, transferId, blob, readKey)) return { ok: true };
+  // Same blob and key again (a retried upload): fine. Anything else: refuse.
   const current = await findTransferSession(pool, transferId);
-  if (current?.mailbox_blob === blob) return { ok: true };
+  if (current?.mailbox_blob === blob && current.mailbox_read_key === readKey) return { ok: true };
   return fail(current && terminalFor(current) ? 410 : 409, 'The mailbox already holds a payload.');
 }
 
 // ------------------------------------------------- GET /transfer/{id}/payload
 
-export type MailboxGetOutcome = { ok: true; mailbox_blob: string } | Fail<400 | 404 | 410 | 425>;
+export type MailboxGetOutcome = { ok: true; mailbox_blob: string } | Fail<400 | 401 | 404 | 410 | 425 | 429>;
 
-/** No auth: possession of the 128-bit transfer_id is the capability, and the blob is ciphertext to the target's KEM key. */
+/**
+ * Every read carries a proof of knowing `transfer_secret` (`Authorization:
+ * TransferRead ...`, `src/auth/mailbox-read-proof.ts`), checked against the
+ * verifier key the source uploaded with the blob. A read never deletes the
+ * blob: it stays until the target registers (`POST /accounts/{c}/devices`), or
+ * the transfer expires or is cancelled. So someone who only knows
+ * `transfer_id` can neither read the ciphertext nor burn the hand-off, and a
+ * target whose response was lost reads it again.
+ *
+ * Failed proofs are counted per hashed client IP and per transfer; past
+ * either limit a failed proof is answered 429 instead of 401. A valid proof is
+ * never refused by these counters, so they cannot be used to deny the holder.
+ */
 export async function handleTransferPayloadGet(params: {
   pool: Pool;
   transferId: string | undefined;
+  authorizationHeader?: string | undefined;
+  ip?: string;
 }): Promise<MailboxGetOutcome> {
   const { pool, transferId } = params;
   if (!isTransferId(transferId)) return fail(400, 'transfer_id is malformed.');
@@ -331,13 +355,33 @@ export async function handleTransferPayloadGet(params: {
   if (!row) return fail(404, 'No such transfer.');
   const gone = terminalFor(row);
   if (gone) return gone;
-  if (row.status === 'released' || row.status === 'completed') return fail(410, 'The payload was already read.');
+  if (row.status === 'completed') return fail(410, 'The device was registered: the mailbox was deleted.');
   if (row.status === 'open') return fail(425, 'Not authorized yet.', 5);
+  // Nothing to protect yet (and no verifier to check against).
+  if (!row.mailbox_blob || !row.mailbox_read_key) return fail(425, 'The source has not uploaded the payload yet.', 5);
+
+  const proof = verifyMailboxReadProof({
+    authorizationHeader: params.authorizationHeader,
+    transferId,
+    readKeyB64: row.mailbox_read_key,
+  });
+  if (!proof.ok) {
+    const kv = createKvStore();
+    const [perIp, perTransfer] = await Promise.all([
+      checkSlidingWindow(kv, kvKeys.mailboxReadFailureIpRate(hashIp(params.ip ?? 'unknown')), MAILBOX_READ_FAILURES_PER_IP, MAILBOX_READ_FAILURE_WINDOW_SECONDS),
+      checkSlidingWindow(kv, kvKeys.mailboxReadFailureTransferRate(transferId), MAILBOX_READ_FAILURES_PER_TRANSFER, MAILBOX_READ_FAILURE_WINDOW_SECONDS),
+    ]);
+    auditLog('warn', 'transfer_mailbox_read_proof_failed', { reason: proof.reason });
+    if (!perIp.allowed || !perTransfer.allowed) {
+      return fail(429, 'Too many failed mailbox read proofs.', Math.max(perIp.allowed ? 0 : perIp.retryAfterSeconds, perTransfer.allowed ? 0 : perTransfer.retryAfterSeconds));
+    }
+    return fail(401, proof.reason === 'stale' ? 'The mailbox read proof is too old or from the future.' : 'A valid mailbox read proof is required.');
+  }
+
   const wait = row.releases_at ? Math.ceil((row.releases_at.getTime() - Date.now()) / 1000) : 0;
   if (wait > 0) return fail(425, 'Too early: the add has not been released yet.', wait);
-  if (!row.mailbox_blob) return fail(425, 'The source has not uploaded the payload yet.', 5);
-  const blob = await releaseMailbox(pool, transferId);
-  if (!blob) return fail(410, 'The payload was already read or the transfer was cancelled.');
+  const blob = await readMailbox(pool, transferId);
+  if (!blob) return fail(410, 'The transfer was cancelled or has ended.');
   return { ok: true, mailbox_blob: blob };
 }
 

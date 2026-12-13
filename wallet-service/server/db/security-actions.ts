@@ -111,8 +111,8 @@ export async function cancelPendingDeviceAdds(pool: Queryable, holderId: string,
     [holderId]
   );
   await pool.query(
-    `UPDATE transfer_sessions SET status = 'cancelled', mailbox_blob = NULL, terminal_at = now()
-     WHERE card_hash = $1 AND status IN ('open', 'authorized')`,
+    `UPDATE transfer_sessions SET status = 'cancelled', mailbox_blob = NULL, mailbox_read_key = NULL, terminal_at = now()
+     WHERE card_hash = $1 AND status IN ('open', 'authorized', 'released')`,
     [cardHash]
   );
 }
