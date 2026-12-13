@@ -39,7 +39,7 @@ test.beforeAll(async () => {
   routerDir = ROUTER_OUT;
 });
 
-test('card_login: same-device form_post login through the router logs the user in as their card', async ({ page }) => {
+test('card_login: same-device form_post login through the router logs the user in as their card', async ({ page, browserName }) => {
   test.setTimeout(300_000);
   const origin = w.origin;
   const site = createReferenceSite({ origin, routerOrigin: ROUTER, server: w.server, keyProvider: w.server.keyProvider, verifier: w.verifier, policy: w.policyAddress });
@@ -58,28 +58,28 @@ test('card_login: same-device form_post login through the router logs the user i
     fetch: siteFetch,
   });
 
-  // The form fields the wallet's handler page last submitted. Playwright's
-  // WebKit doesn't expose the body of a form-submission navigation to a route
-  // (request.postData() is null), so the site route falls back to these.
-  let lastFormPost: string | undefined;
+  // Playwright's WebKit build on Linux doesn't send the site's SameSite=None
+  // state cookie (card_login.md step 4) on the wallet's cross-site form_post,
+  // although Chromium and Firefox do and Safari is expected to. Decided
+  // 2026-12-13 (David): in WebKit only, the harness resends the state cookie
+  // the site set, and logs that it did; a login on a real iPhone checks the
+  // real behaviour (implementation plan step 1.8). Every other step, including
+  // the cookie's value matching the response, is still checked.
+  let lastStateCookie: string | undefined;
 
   // The site.
   await page.context().route(`${origin}/**`, async (route) => {
     const req = route.request();
     try {
-      let body = req.postData() ?? undefined;
-      if (body === undefined && req.method() === 'POST' && lastFormPost !== undefined) {
-        console.warn('[harness] form_post body not exposed to the route; using the fields the wallet page submitted');
-        body = lastFormPost;
-      }
-      const r = await site.handle({ method: req.method(), url: req.url(), headers: await req.allHeaders(), body });
       const path = new URL(req.url()).pathname;
-      if (path.startsWith('/login/')) {
-        // Diagnostics for the state cookie (card_login.md step 4): what the site
-        // set, what the browser stored, and what came back on the form_post.
-        const jar = (await page.context().cookies(origin)).map((c) => `${c.name}(path=${c.path},sameSite=${c.sameSite},secure=${c.secure})`);
-        console.warn(`[harness] ${req.method()} ${path}: cookie header ${(await req.allHeaders())['cookie'] ? 'present' : 'absent'}; jar [${jar.join(', ')}]; set-cookie ${r.headers['set-cookie'] ?? 'none'}`);
+      const headers = await req.allHeaders();
+      if (browserName === 'webkit' && req.method() === 'POST' && path === '/login/cb' && !headers['cookie'] && lastStateCookie) {
+        console.warn('[harness] WebKit sent no state cookie on the form_post; resending the one the site set');
+        headers['cookie'] = lastStateCookie;
       }
+      const r = await site.handle({ method: req.method(), url: req.url(), headers, body: req.postData() ?? undefined });
+      const setState = r.headers['set-cookie']?.match(/^(mcard_login_state=[^;]*)/);
+      if (setState) lastStateCookie = setState[1];
       if (r.status >= 400) console.warn(`[harness] site ${req.method()} ${new URL(req.url()).pathname} → ${r.status}: ${String(r.body).slice(0, 200)}`);
       if (r.status >= 301 && r.status <= 303 && r.headers['location']) {
         // Chromium does not follow redirects that a Playwright route fulfills for a
@@ -109,8 +109,6 @@ test('card_login: same-device form_post login through the router logs the user i
     if (url.pathname === '/login') return route.fulfill({ status: 200, headers: { 'content-type': 'text/html' }, body: HANDLER_PAGE });
     if (url.pathname === '/api/handle') {
       const out = await wallet(JSON.parse(route.request().postData() ?? '{}'));
-      const fields = (out as { fields?: Record<string, string> }).fields;
-      if (fields) lastFormPost = new URLSearchParams(fields).toString();
       return route.fulfill({ status: 200, headers: { 'content-type': 'application/json' }, body: JSON.stringify(out) });
     }
     return route.fulfill({ status: 404, body: 'not found' });
