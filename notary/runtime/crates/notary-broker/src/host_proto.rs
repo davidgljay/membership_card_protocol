@@ -56,6 +56,9 @@ pub struct Broker {
     pub(crate) derive: BTreeMap<(String, String), crate::derive::Book>,
     /// The registry's protocol version, read once through the host (`fetch protocol_version`).
     pub(crate) protocol_version: Option<String>,
+    /// The registry deployment every signed registry payload names (registry_contract §6.0): the chain ID and the storage
+    /// contract's address (base64url), read once through the host (`fetch deployment`).
+    pub(crate) deployment: Option<(u64, String)>,
 }
 
 pub fn error(req_id: &str, code: &str, message: impl Into<String>) -> Value {
@@ -92,6 +95,7 @@ impl Broker {
             stopped: false,
             derive: BTreeMap::new(),
             protocol_version: None,
+            deployment: None,
         }
     }
 

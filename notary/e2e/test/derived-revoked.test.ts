@@ -91,6 +91,17 @@ describe("the simulated registry's write gate for BatchUpdateCardHeads (registry
     ];
     for (const [what, m] of tries) expect(chain.submitTx(m as never), what).toEqual({ failed: "PAYLOAD_CALLDATA_MISMATCH" });
     expect(chain.submitTx({ ...b, signature: b64uEncode(new Uint8Array(64).fill(1)) } as never)).toEqual({ failed: "PRESS_SIGNATURE_INVALID" });
+    // §6.0: a payload that names another chain or another registry (the gate is the sim's own chain and storage contract)
+    for (const [what, payload] of [
+      ["another chain", { ...b.payload, chain_id: 42161 }],
+      ["chain_id as a string", { ...b.payload, chain_id: String(b.payload["chain_id"]) }],
+      ["another registry", { ...b.payload, registry: b64uEncode(new Uint8Array(20).fill(0x11)) }],
+      ["no chain_id", Object.fromEntries(Object.entries(b.payload).filter(([k]) => k !== "chain_id"))],
+      ["no registry", Object.fromEntries(Object.entries(b.payload).filter(([k]) => k !== "registry"))],
+    ] as [string, Record<string, unknown>][]) {
+      expect(chain.submitTx({ ...b, payload } as never), what).toEqual({ failed: "PAYLOAD_CALLDATA_MISMATCH" });
+    }
+    expect(b.payload["chain_id"]).toBe(421614);
     expect(chain.pressAuth(T_ADDR, fx.notary_card)!.next_sequence).toBe(next);
     expect(chain.submitTx(b as never)).toHaveProperty("tx_hash");
     expect(chain.submitTx(b as never)).toEqual({ failed: "SEQUENCE_MISMATCH" });

@@ -40,6 +40,7 @@ export function simChain(baseUrl: string) {
     async cardHead(address) { const c = (await get(`/registry/card/${address}`)) as Json | null; return c ? canonicalNotary({ events: c["events"], head_cid: c["head_cid"] }) : null; },
     pressAuth: (policy, press) => get(`/registry/press/${policy}/${press}`),
     protocolVersion: async () => { const r = (await get("/registry/protocol-version")) as Json | null; return r ? String(r["version"]) : null; },
+    deployment: async () => { const r = (await get("/registry/deployment")) as Json | null; return r ? { chain_id: Number(r["chain_id"]), registry: String(r["registry"]) } : null; },
     subcard: (address) => get(`/registry/subcard/${address}`),
     events: async () => null,
   };

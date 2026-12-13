@@ -46,10 +46,12 @@ describe('notary host: production chain clients on the devnode', () => {
   const press = bytes32();
   const pressKey = p256.utils.randomPrivateKey();
   let client: ReturnType<typeof rpcChain>;
+  // §6.0: every signed payload names the chain (via eth_chainId) and the storage contract.
+  let binding: { chain_id: number; registry: string };
 
   const sign = async (op: string, fields: Record<string, unknown>) => {
     const seq = Number(((await client.chain.pressAuth(hexOf(policy), hexOf(press))) as { next_sequence: number }).next_sequence);
-    const payload = { op, ...fields, press_address: b64h(press), sequence: seq, timestamp: new Date().toISOString() };
+    const payload = { op, ...fields, ...binding, press_address: b64h(press), sequence: seq, timestamp: new Date().toISOString() };
     const digest = keccak_256(canonicalNotary(payload as never));
     return { payload, signature: b64(p256.sign(digest, pressKey, { lowS: true, prehash: false }).toCompactRawBytes()) };
   };
@@ -71,6 +73,7 @@ describe('notary host: production chain clients on the devnode', () => {
     });
     client = rpcChain({ rpcUrl: ARBITRUM_RPC_URL, logicContract: deployment.contracts.logic_contract, storageContract: deployment.contracts.storage_contract, gasWalletKey: gasKey });
     expect(client.account).toBe(privateKeyToAccount(gasKey).address);
+    binding = { chain_id: Number(await client.chainId()), registry: b64h(deployment.contracts.storage_contract) };
   }, 300_000);
 
   const cardA = bytes32();

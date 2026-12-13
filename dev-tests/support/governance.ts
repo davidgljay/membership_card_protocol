@@ -112,6 +112,18 @@ export async function getGovernanceVersion(body: GovernanceBody): Promise<number
 }
 
 /**
+ * registry_contract.md §6.0: every governance payload names the chain
+ * (`--chain-id`, read from the RPC's eth_chainId) and the registry
+ * (`--registry`, the STORAGE contract: REGISTRY_CONTRACT_ADDRESS in dev-tests'
+ * naming). Without both the contract reverts with E-49.
+ */
+export async function payloadBindingArgs(): Promise<string[]> {
+  const client = createPublicClient({ transport: http(ARBITRUM_RPC_URL) });
+  const chainId = await client.getChainId();
+  return ['--chain-id', String(chainId), '--registry', REGISTRY_CONTRACT_ADDRESS];
+}
+
+/**
  * Convenience: builds a payload for `op` against the given body's current
  * version, signs it with dev-tests' own 2-of-3 quorum, and returns both the
  * payload string and its signatures -- ready to pass directly as the
@@ -122,7 +134,7 @@ export async function buildAndSignGovernanceOp(
   opArgs: string[],
 ): Promise<{ payload: string; signatures: string[] }> {
   const version = await getGovernanceVersion(body);
-  const payload = buildGovernancePayload(['--version', String(version), ...opArgs]);
+  const payload = buildGovernancePayload(['--version', String(version), ...(await payloadBindingArgs()), ...opArgs]);
   const signatures = signGovernancePayloadQuorum(body, payload);
   return { payload, signatures };
 }

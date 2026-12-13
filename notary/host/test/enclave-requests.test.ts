@@ -141,5 +141,8 @@ describe("relaying, replicas, alerts, fetches", () => {
     await h.ctx.snapshots.put("pol", { policy_address: "pol", entries: [] });
     await ask(h, { kind: "fetch", req_id: "3", what: "policy_snapshot:pol" });
     expect(reply(h, "fetch_result").at(-1)).toMatchObject({ req_id: "3", bytes: b64uEncode(canonicalNotary({ policy_address: "pol", entries: [] })) });
+    // registry_contract §6.0: the deployment every signed registry payload names (chain ID and storage contract)
+    await ask(h, { kind: "fetch", req_id: "4", what: "deployment" });
+    expect(reply(h, "fetch_result").at(-1)).toMatchObject({ req_id: "4", bytes: b64uEncode(canonicalNotary({ chain_id: 412346, registry: "eHh4eHh4eHh4eHh4eHh4eHh4eHg" })) });
   });
 });

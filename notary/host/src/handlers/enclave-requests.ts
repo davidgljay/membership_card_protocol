@@ -57,6 +57,7 @@ async function fetchRequest(ctx: HostContext, session: EnclaveSession, m: Msg): 
   else if (kind === "policy_snapshot") { const s = await ctx.snapshots.get(arg); bytes = s ? canonicalNotary(s) : null; }
   else if (kind === "card_head") bytes = await ctx.chain.cardHead(arg);
   else if (kind === "protocol_version") { const v = await ctx.chain.protocolVersion(); bytes = v ? new TextEncoder().encode(v) : null; }
+  else if (kind === "deployment") { const d = await ctx.chain.deployment(); bytes = d ? canonicalNotary(d as never) : null; }
   else if (kind === "press_auth" || kind === "subcard" || kind === "events") {
     const v = kind === "press_auth" ? await ctx.chain.pressAuth(...(arg.split(",") as [string, string])) : kind === "subcard" ? await ctx.chain.subcard(arg) : await ctx.chain.events(arg);
     bytes = v ? canonicalNotary(v) : null;

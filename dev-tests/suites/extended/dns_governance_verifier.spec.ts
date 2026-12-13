@@ -45,7 +45,7 @@ import { privateKeyToAccount } from 'viem/accounts';
 import { arbitrumSepolia } from 'viem/chains';
 import { p256 } from '@noble/curves/p256.js';
 import { keccak_256 } from '@noble/hashes/sha3.js';
-import { mintLiveCard, ensureLiveGovernance, ARBITRUM_RPC_URL, LOGIC_CONTRACT_ADDRESS, PRESS_BASE_URL, DEV_TESTS_GAS_WALLET_PRIVATE_KEY } from '../../support/liveCard.js';
+import { mintLiveCard, ensureLiveGovernance, ARBITRUM_RPC_URL, LOGIC_CONTRACT_ADDRESS, REGISTRY_CONTRACT_ADDRESS, PRESS_BASE_URL, DEV_TESTS_GAS_WALLET_PRIVATE_KEY } from '../../support/liveCard.js';
 import { buildAndSignGovernanceOp, submitGovernanceTx, payloadToUint8Array, sigToUint8Array } from '../../support/governance.js';
 
 // ── Ground-truth ABI (verified against `cargo stylus export-abi` for the
@@ -240,10 +240,21 @@ describe('dns_governance_verifier.md (live dev deployment)', () => {
       args: [dnsPolicyAddress, pressAddress],
     })) as { next_sequence: bigint };
 
+    // SetPolicyAddressPayload (registry_contract.md §4.19, §6.0): every written value is signed and
+    // checked against the calldata (E-49), and so are the chain and the STORAGE contract
+    // (REGISTRY_CONTRACT_ADDRESS is dev-tests' name for it). bytes32 values are unpadded base64url.
+    const zero32 = ('0x' + '00'.repeat(32)) as Hex;
+    const b64 = (h: string) => Buffer.from(h.replace(/^0x/, ''), 'hex').toString('base64url');
     const pressPayload = {
       op: 'set_policy_address',
       domain,
       path,
+      policy_card_address: b64(policyCardAddress),
+      admin_card_address: b64(adminCardAddress),
+      sub_card_address: b64(zero32),
+      press_address: b64(pressAddress),
+      chain_id: await publicClient.getChainId(),
+      registry: b64(REGISTRY_CONTRACT_ADDRESS),
       sequence: Number(nextSequence),
       timestamp: new Date().toISOString(),
     };
@@ -251,7 +262,6 @@ describe('dns_governance_verifier.md (live dev deployment)', () => {
     const msgHash = keccak_256(payloadBytes);
     const pressSignature = secp256r1SignRaw(pressSecp256r1PrivateKey, msgHash);
 
-    const zero32 = ('0x' + '00'.repeat(32)) as Hex;
     const setPolicyHash = await gasWalletClient.writeContract({
       address: LOGIC_CONTRACT_ADDRESS as Hex,
       abi: LOGIC_ABI,

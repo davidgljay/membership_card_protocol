@@ -37,6 +37,12 @@ export interface ChainReader {
   pressAuth(policy: string, press: string): Promise<unknown | null>;
   /** The registry's `getProtocolVersion()`, which a derived card carries (protocol-objects §1). */
   protocolVersion(): Promise<string | null>;
+  /**
+   * The registry deployment every signed registry payload names (registry_contract.md §6.0): the chain ID
+   * (checked against the RPC) and the storage contract's address as unpadded base64url. The enclave puts both in
+   * each `register_card` / `batch_update_card_heads` payload it signs.
+   */
+  deployment(): Promise<{ chain_id: number; registry: string } | null>;
   subcard(address: string): Promise<unknown | null>;
   events(filter: string): Promise<unknown | null>;
 }

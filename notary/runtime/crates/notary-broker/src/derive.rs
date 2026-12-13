@@ -742,8 +742,27 @@ impl Broker {
             }
         };
         let policy_address = formats::card_pointer(&self.oracle.policy_public_key(template)?);
+        self.deployment(io)?;
         let sequence = self.next_sequence(io, &policy_address, card)?;
         Some((version, sequence, policy_address))
+    }
+
+    /// The registry deployment the signed payloads name (registry_contract §6.0): `(chain_id, registry)`, the storage
+    /// contract's 20-byte address as unpadded base64url. Read once through the host (an untrusted read: a wrong value makes
+    /// the contract refuse the payload with E-49, but a host that names another deployment could have a payload signed for
+    /// it, so the broker takes only a plausible answer: a number and 20 bytes).
+    pub(crate) fn deployment(&mut self, io: &mut dyn HostIo) -> Option<(u64, String)> {
+        if let Some(d) = &self.deployment {
+            return Some(d.clone());
+        }
+        let v: Value = serde_json::from_slice(&io.fetch("deployment")?).ok()?;
+        let chain_id = v.get("chain_id")?.as_u64().filter(|n| *n > 0)?;
+        let registry = v.get("registry")?.as_str()?.to_string();
+        if b64u::decode(&registry).ok()?.len() != 20 {
+            return None;
+        }
+        self.deployment = Some((chain_id, registry.clone()));
+        Some((chain_id, registry))
     }
 
     /// `PressAuthorizations[policy][press].next_sequence`, read through the host (an untrusted read: a wrong number only
@@ -811,13 +830,15 @@ impl Broker {
     /// the payload names. Every field is unpadded base64url, which is what the write gate compares (§6.1 step 8).
     fn submit_registration(&mut self, io: &mut dyn HostIo, key: &(String, String), reg: Reg, policy_address: &str, sequence: u64, now: i64) {
         let card = &key.0;
+        let Some((chain_id, registry)) = self.deployment(io) else { return };
         let Some(ident) = self.keys.identity(card) else { return };
         let Ok(policy_bytes) = hex_to_32(policy_address) else { return };
         let Ok(press_bytes) = hex_to_32(card) else { return };
         let b = |x: &[u8]| b64u::encode(x);
         let payload = json!({
-            "card_address": b(&reg.card_address), "initial_log_cid": b(reg.cid.as_bytes()), "op": "register_card", "policy_address": b(&policy_bytes),
-            "press_address": b(&press_bytes), "sequence": sequence, "timestamp": formats::format_timestamp(now),
+            "card_address": b(&reg.card_address), "chain_id": chain_id, "initial_log_cid": b(reg.cid.as_bytes()), "op": "register_card",
+            "policy_address": b(&policy_bytes), "press_address": b(&press_bytes), "registry": registry, "sequence": sequence,
+            "timestamp": formats::format_timestamp(now),
         });
         let Ok(bytes) = jcs::canonical(&payload) else { return };
         let Ok(sig) = ident.chain.sign_digest(&notary_crypto::keccak256(&bytes)) else { return };
@@ -845,6 +866,9 @@ impl Broker {
             return;
         }
         let Some(policy_address) = self.oracle.policy_public_key(&key.1).map(|k| formats::card_pointer(&k)) else { return };
+        if self.deployment(io).is_none() {
+            return;
+        }
         let Some(sequence) = self.next_sequence(io, &policy_address, &key.0) else { return };
         let Ok(now) = self.attested_now_ms() else { return };
         self.submit_registration(io, &key, Reg { tries: reg.tries + 1, ..reg }, &policy_address, sequence, now);

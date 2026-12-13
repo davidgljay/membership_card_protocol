@@ -134,6 +134,12 @@ pub fn register_sub_card(
         ) {
             return Err(errors::make_error(errors::INVALID_ADMIN_CARD_SIGNATURE));
         }
+        // §6.0: the admin payload names this chain and this registry (E-47,
+        // like every other admin-payload mismatch).
+        let registry = contract.storage_contract.get();
+        if !protocol_types::calldata_binding::deployment(&admin_secp_payload, crate::current_chain_id(), registry.as_slice()) {
+            return Err(errors::make_error(errors::INVALID_ADMIN_CARD_SIGNATURE));
+        }
 
         // Verify the secp256r1 signature on-chain via RIP-7212.
         let msg_hash = keccak256(&admin_secp_payload);

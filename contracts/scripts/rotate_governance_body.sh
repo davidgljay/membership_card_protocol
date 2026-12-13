@@ -79,6 +79,10 @@ command -v cargo >/dev/null || { echo "ERROR: cargo not found. Install Rust." >&
 
 source "$SCRIPT_DIR/contract_helpers.sh"
 
+# §6.0: payloads bind the chain and the STORAGE contract.
+STORAGE_ADDR="${STORAGE_ADDRESS:-$(python3 -c "import json; print(json.load(open('$CONTRACTS_DIR/deployments/sepolia.json'))['contracts']['storage_contract'])")}"
+payload_binding_env "$RPC" "$STORAGE_ADDR"
+
 build_gov_payload() {
   cargo run --manifest-path "$CARGO_MANIFEST" --bin build_governance_payload --quiet -- "$@"
 }

@@ -266,6 +266,22 @@ export function createDnsGovRegistryClient(config: GovScriptConfig): DnsGovRegis
     return p256.sign(messageHash, privKeyBytes, { lowS: true, prehash: false });
   }
 
+  /**
+   * registry_contract.md §6.0: every governance payload names the chain
+   * (`chain_id`, read from the RPC's eth_chainId, never hardcoded) and the
+   * registry (`registry`, the storage contract's 20-byte address as base64url).
+   * `config.registryAddress` is the storage contract; accept a 20-byte address
+   * or a bytes32 left-padded one.
+   */
+  let cachedChainId: number | undefined;
+  async function deploymentFields(): Promise<{ chain_id: number; registry: string }> {
+    const chainId = cachedChainId ?? (cachedChainId = await publicClient.getChainId());
+    const raw = hexToBytes(config.registryAddress);
+    const addr = raw.length === 32 ? raw.slice(12) : raw;
+    if (addr.length !== 20) throw new Error('REGISTRY_ADDRESS must be a 20-byte (or left-padded 32-byte) address');
+    return { chain_id: chainId, registry: toBase64url(addr) };
+  }
+
   async function buildGovPayload(
     op: string,
     fields: Record<string, unknown>,
@@ -275,6 +291,7 @@ export function createDnsGovRegistryClient(config: GovScriptConfig): DnsGovRegis
     const payload: Record<string, unknown> = {
       op,
       ...fields,
+      ...(await deploymentFields()),
       governance_version: version,
       nonce,
       timestamp: new Date().toISOString(),
@@ -504,6 +521,7 @@ export function createDnsGovRegistryClient(config: GovScriptConfig): DnsGovRegis
     const payload: Record<string, unknown> = {
       op: operation.replace(/([A-Z])/g, '_$1').toLowerCase().slice(1),
       ...fields,
+      ...(await deploymentFields()),
       governance_version: version,
       nonce,
       timestamp: new Date().toISOString(),

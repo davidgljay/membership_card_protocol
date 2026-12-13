@@ -27,6 +27,7 @@ CARGO_MANIFEST="$SCRIPT_DIR/Cargo.toml"
 STATE_FILE="$CONTRACTS_DIR/.keys/dev-state.json"
 
 LOGIC=0xc6bf998e1c8dd989b296405af9c5d07cc833f938
+STORAGE=0x9272a5123a3a773d67d909f774fb88e4b260ce82
 CARDS_TO_PUBLISH="${CARDS_TO_PUBLISH:-3}"
 
 # ── Validation ───────────────────────────────────────────────────────────────
@@ -52,6 +53,10 @@ fi
 
 POLICY_ADDR=$(python3 -c "import json,sys; d=json.load(open('$STATE_FILE')); print(d['policy_address'])")
 PRESS_ADDR=$(python3 -c "import json,sys; d=json.load(open('$STATE_FILE')); print(d['press_address'])")
+
+# §6.0: every signed payload names the chain and the STORAGE contract (E-49).
+CHAIN_ID=$(cast chain-id --rpc-url "$ARBITRUM_SEPOLIA_RPC")
+REGISTRY_B64=$(echo -n "${STORAGE#0x}" | xxd -r -p | base64 | tr '+/' '-_' | tr -d '=\n')
 
 echo "=== Card Protocol Publish Cards ==="
 echo "Policy: $POLICY_ADDR"
@@ -134,7 +139,7 @@ for i in $(seq 0 $((CARDS_TO_PUBLISH - 1))); do
             "$CARD_ADDR" --rpc-url "$ARBITRUM_SEPOLIA_RPC" 2>/dev/null | awk 'NR==1{print $1}')
         CID="${STORED_CID:-$CID}"
     else
-        PAYLOAD="{\"op\":\"register_card\",\"sequence\":$SEQ}"
+        PAYLOAD="{\"chain_id\":$CHAIN_ID,\"op\":\"register_card\",\"registry\":\"$REGISTRY_B64\",\"sequence\":$SEQ}"
         SIG=$(sign_press "$PAYLOAD")
         PAYLOAD_HEX="0x$(hex_encode "$PAYLOAD")"
 
@@ -170,7 +175,7 @@ echo ""
 echo "Updating head of card[0]: $FIRST_CARD_ADDR (seq=$SEQ)"
 
 NEW_CID=$(make_cid "dev_card_content_0_v2")
-PAYLOAD="{\"op\":\"update_card_head\",\"sequence\":$SEQ}"
+PAYLOAD="{\"chain_id\":$CHAIN_ID,\"op\":\"update_card_head\",\"registry\":\"$REGISTRY_B64\",\"sequence\":$SEQ}"
 SIG=$(sign_press "$PAYLOAD")
 PAYLOAD_HEX="0x$(hex_encode "$PAYLOAD")"
 
@@ -206,7 +211,7 @@ SUB_DOC_CID=$(make_cid "dev_sub_card_doc_v1")
 PRIMARY_CID=$(cast call $LOGIC "get_card_entry(bytes32)(bytes,bytes32,bytes32,bytes32,bool)" \
     "$FIRST_CARD_ADDR" --rpc-url "$ARBITRUM_SEPOLIA_RPC" 2>/dev/null | awk 'NR==1{print $1}')
 
-PAYLOAD="{\"op\":\"register_sub_card\",\"sequence\":$SEQ}"
+PAYLOAD="{\"chain_id\":$CHAIN_ID,\"op\":\"register_sub_card\",\"registry\":\"$REGISTRY_B64\",\"sequence\":$SEQ}"
 SIG=$(sign_press "$PAYLOAD")
 PAYLOAD_HEX="0x$(hex_encode "$PAYLOAD")"
 

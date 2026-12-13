@@ -1,0 +1,86 @@
+# Sepolia redeploy for step 1.7 (write integrity, §6.0 binding)
+
+**Who:** David runs every step that uses a key. Claude updates the records and runs the checks afterwards.
+**Approved:** the contract diff (Checkpoint C, PR 43) and abandoning the current Sepolia dev state. David chose this on 2026-12-12.
+**Why a full redeploy:** the deployed Sepolia logic contract predates calldata binding (6.4a/6.4b), the zero-signature quorum fix (H1) and the chain and registry binding (§6.0). A logic upgrade would keep the old storage, but it has a 7-day timelock. Dev state is disposable, so this follows the 2026-08-08 precedent and redeploys all three contracts.
+
+Every signed payload now names the chain and the storage contract. Old Sepolia signatures can't replay on the new deployment, even if a key is reused. Fresh keys are still the better habit, and step 2 makes them optional.
+
+## 0. Before you start
+
+- PR 43 is merged, and your checkout is on the latest `main`.
+- Tools: `rustup` with the pinned toolchain (`contracts/rust-toolchain.toml`), `cargo install cargo-stylus`, and Foundry (`cast`).
+- `contracts/.env` exists (it is gitignored) and contains:
+  ```bash
+  export ARBITRUM_SEPOLIA_RPC=https://sepolia-rollup.arbitrum.io/rpc   # or your provider
+  export KEYSTORE_PATH=~/.foundry/keystores/sepolia-deployer          # preferred; or PRIVATE_KEY=0x...
+  export PRIVATE_KEY=0x...            # setup_dev.sh / setup_dns.sh still read this for gas
+  export DEPLOYER_SECP256R1_PUBKEY=0x<128 hex: x||y>   # bootstrap governance key for bodies 0, 1, 2
+  export SECP256R1_PRIVKEY=0x<64 hex>                  # its private scalar, used by setup_dev.sh
+  ```
+- The deployer address has some Sepolia ETH (the 2026-08-08 deploy used well under 0.05 ETH).
+
+## 1. Keep the old record
+
+```bash
+cd contracts
+cp deployments/sepolia.json deployments/sepolia-2026-08-08-superseded.json
+```
+
+## 2. (Recommended) a fresh bootstrap governance key
+
+```bash
+cargo run --quiet --manifest-path scripts/Cargo.toml --bin gen_keypair
+```
+
+Put the printed public key in `DEPLOYER_SECP256R1_PUBKEY` and the private scalar in `SECP256R1_PRIVKEY` in `contracts/.env`. Keep the private scalar off the repo and out of any chat.
+
+## 3. Deploy and wire
+
+```bash
+source .env
+./scripts/deploy.sh sepolia
+```
+
+This deploys the verifier module, the storage contract and the logic contract, then calls `storage.initialize(logic, DEPLOYER_SECP256R1_PUBKEY)` and `logic.initialize(storage, verifier)`. It writes `deployments/sepolia.json`.
+
+Check the wiring:
+
+```bash
+S=$(jq -r .contracts.storage_contract deployments/sepolia.json)
+L=$(jq -r .contracts.logic_contract deployments/sepolia.json)
+cast call $S "getLogicContract()(address)" --rpc-url $ARBITRUM_SEPOLIA_RPC     # = $L
+cast call $L "getStorageContract()(address)" --rpc-url $ARBITRUM_SEPOLIA_RPC   # = $S
+cast chain-id --rpc-url $ARBITRUM_SEPOLIA_RPC                                  # 421614
+```
+
+## 4. Re-bootstrap dev state
+
+```bash
+./scripts/setup_dev.sh                      # dev policy and dev press; reads the new addresses from sepolia.json
+LOGIC_ADDRESS=$L ./scripts/setup_dns.sh     # DNS governance policy
+```
+
+Both scripts prompt before each transaction, and both sign the new `chain_id` and `registry` fields themselves. If you want the dev-tests governance keys rotated in (bodies 0 and 2), follow `dev-governance-rotation-runbook.md` §2 onward, with the new `LOGIC_ADDRESS`.
+
+## 5. Point the dev services at the new contracts
+
+In GitHub, open **Settings → Secrets and variables → Actions → Variables** and set:
+- `REGISTRY_CONTRACT_ADDRESS_STORAGE` to the new storage address;
+- `REGISTRY_CONTRACT_ADDRESS_LOGIC` to the new logic address.
+
+Then re-run the **Deploy Pipeline** workflow on `main` (Actions → Deploy Pipeline → Run workflow), so the dev press restarts with the new addresses. It signs with `EXPECTED_CHAIN_ID` = 421614 and `STORAGE_CONTRACT_ADDRESS`, and both must match the new deployment. If the dev press's press key changed, re-run `authorize_dev_press.sh`.
+
+In your local `dev-tests/.env`, set `DEV_REGISTRY_CONTRACT_ADDRESS` (storage) and `DEV_LOGIC_CONTRACT_ADDRESS`.
+
+## 6. Tell Claude
+
+Post "Sepolia redeployed" in the thread. Claude will then:
+- add a `notes` entry to `deployments/sepolia.json` (what changed and why, the superseded file, what was re-bootstrapped);
+- fix the runbook's stale `LOGIC_ADDRESS` (review Info item);
+- run the read-only checks (`run_sepolia_tests.sh`) and then `dev-tests`. dev-tests need your `dev-tests/.env`, so if they can't run in Claude's environment, you run `cd dev-tests && ./run.sh` and paste the summary.
+
+## If something fails
+
+- **`deploy.sh` stops part-way:** nothing points at the half-deployed contracts yet. Restore the old record with `cp deployments/sepolia-2026-08-08-superseded.json deployments/sepolia.json` and re-run step 3.
+- **E-49 on a setup transaction:** the signer's `chain_id` or `registry` doesn't match. `registry` must be the **storage** address, not the logic one. `setup_dev.sh` reads both from `sepolia.json`.

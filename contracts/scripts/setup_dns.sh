@@ -54,6 +54,10 @@ fi
 
 source "$SCRIPT_DIR/contract_helpers.sh"
 
+# §6.0: payloads bind the chain and the STORAGE contract.
+STORAGE_ADDR="${STORAGE_ADDRESS:-$(python3 -c "import json; print(json.load(open('$CONTRACTS_DIR/deployments/${NETWORK:-sepolia}.json'))['contracts']['storage_contract'])")}"
+payload_binding_env "$RPC" "$STORAGE_ADDR"
+
 sign_gov_payload() {
     local payload="$1"
     cargo run --manifest-path "$CARGO_MANIFEST" --bin sign_payload --quiet -- \

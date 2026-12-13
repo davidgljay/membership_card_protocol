@@ -62,6 +62,8 @@ hex_encode() { echo -n "$1" | xxd -p | tr -d '\n'; }
 to_uint8_array() { hex_to_uint8_array "$1"; }
 
 STORAGE_ADDR="${STORAGE_ADDRESS:-$(python3 -c "import json; print(json.load(open('$CONTRACTS_DIR/deployments/${NETWORK}.json'))['contracts']['storage_contract'])")}"
+# §6.0: governance payloads bind the chain and the STORAGE contract.
+payload_binding_env "$RPC" "$STORAGE_ADDR"
 
 # Press's on-chain identity: keccak256(secp256r1 pubkey), same derivation
 # test_03_create_card.sh and setup_dns.sh use.

@@ -53,6 +53,7 @@ type Fn = Exclude<(typeof LOGIC_ABI)[number]['name'], 'lookupPolicyAddress'>;
 const sel = (sig: string) => viemKeccak(toHex(sig)).slice(0, 10);
 const E49 = sel('PayloadCalldataMismatch()');
 const E43 = sel('InvalidDnsParameter()');
+const E_INVALID_PAYLOAD = sel('InvalidPayload()');
 const ROOT = 0, PRESS_REGISTRY = 1, DNS = 2;
 
 const enc = new TextEncoder();
@@ -102,11 +103,20 @@ describe('governance payload binding (§6.2 step 0), W4 limits and the W6 path r
   const policy = bytes32();
   const press = bytes32();
   const pressKey = p256.utils.randomPrivateKey();
+  // §6.0: every signed payload names the chain (the devnode's own id, via eth_chainId) and the
+  // registry (the STORAGE contract, base64url). Set in beforeAll.
+  let chainId: number;
+  const deployment = () => ({ chain_id: chainId, registry: b64h(storage) });
 
-  /** A governance payload for `body`, signed by the dev governance key (quorum 1). */
-  async function gov(body: number, op: string, fields: Record<string, unknown>) {
+  /**
+   * A governance payload for `body`, signed by the dev governance key (quorum 1).
+   * `bind` overrides chain_id / registry (`undefined` drops one).
+   */
+  async function gov(body: number, op: string, fields: Record<string, unknown>, bind: Record<string, unknown> = {}) {
     const r = (await publicClient.readContract({ address: storage, abi: STORAGE_ABI, functionName: 'getGovernanceKeyset', args: [body] })) as { version: number };
-    const payload = enc.encode(canonicalize({ op, ...fields, governance_version: r.version, nonce: b64(randomBytes(32)), timestamp: new Date().toISOString() }));
+    const doc: Record<string, unknown> = { op, ...fields, ...deployment(), ...bind, governance_version: r.version, nonce: b64(randomBytes(32)), timestamp: new Date().toISOString() };
+    for (const k of Object.keys(doc)) if (doc[k] === undefined) delete doc[k];
+    const payload = enc.encode(canonicalize(doc));
     const sig = p256.sign(keccak_256(payload), govKey, { lowS: true, prehash: false }).toCompactRawBytes();
     return { payload: Array.from(payload), sigs: [Array.from(sig)] };
   }
@@ -116,8 +126,10 @@ describe('governance payload binding (§6.2 step 0), W4 limits and the W6 path r
     return Number(r.next_sequence);
   }
 
-  async function pressSign(op: string, fields: Record<string, unknown>) {
-    const payload = enc.encode(canonicalize({ op, ...fields, press_address: b64h(press), sequence: await nextSequence(), timestamp: new Date().toISOString() }));
+  async function pressSign(op: string, fields: Record<string, unknown>, bind: Record<string, unknown> = {}) {
+    const body = { op, ...fields, ...deployment(), ...bind, press_address: b64h(press), sequence: await nextSequence(), timestamp: new Date().toISOString() };
+    for (const k of Object.keys(body)) if ((body as Record<string, unknown>)[k] === undefined) delete (body as Record<string, unknown>)[k];
+    const payload = enc.encode(canonicalize(body));
     const sig = p256.sign(keccak_256(payload), pressKey, { lowS: true, prehash: false }).toCompactRawBytes();
     return { payload: Array.from(payload), sig: Array.from(sig) };
   }
@@ -144,13 +156,14 @@ describe('governance payload binding (§6.2 step 0), W4 limits and the W6 path r
   }
 
   beforeAll(async () => {
-    const deployment = JSON.parse(readFileSync(join(REPO_ROOT, 'contracts/deployments/local.json'), 'utf-8')) as {
+    const local = JSON.parse(readFileSync(join(REPO_ROOT, 'contracts/deployments/local.json'), 'utf-8')) as {
       contracts: { logic_contract: Hex; storage_contract: Hex };
       dev_governance_keypair: GovernanceKeypair;
     };
-    logic = deployment.contracts.logic_contract;
-    storage = deployment.contracts.storage_contract;
-    govKeypair = deployment.dev_governance_keypair;
+    logic = local.contracts.logic_contract;
+    storage = local.contracts.storage_contract;
+    govKeypair = local.dev_governance_keypair;
+    chainId = await publicClient.getChainId();
     govKey = Buffer.from(govKeypair.private_key.replace(/^0x/, ''), 'hex');
     const vars = parseDevVars(join(REPO_ROOT, 'integration_tests/env/press/.dev.vars'));
     const rawGas = vars.PRESS_GAS_WALLET_PRIVATE_KEY!;
@@ -210,12 +223,67 @@ describe('governance payload binding (§6.2 step 0), W4 limits and the W6 path r
     expect(await tryCall('rotateGovernanceKeys', [DNS, flat, 3, 2, payload, sigs])).toBeUndefined(); // the signed call would succeed
   }, 120_000);
 
+  it('RotateGovernanceKeys: an unsigned payload for a body that does not exist is refused, so it cannot burn a nonce (step 1.7, H1)', async () => {
+    // Storage returns an all-zero keyset (quorum 0) for any body_id above 2.
+    // Before the fix, zero signatures met quorum 0: anyone could write a
+    // phantom keyset and mark any governance nonce used.
+    const keys = [0, 1, 2].map(() => p256.getPublicKey(p256.utils.randomPrivateKey(), false).slice(1));
+    const flat = Array.from(Buffer.concat(keys));
+    // Each payload names its own body, so it passes step 0 and reaches the quorum check.
+    const unsigned = (body: number) =>
+      Array.from(
+        enc.encode(canonicalize({ op: 'rotate_governance_keys', body_id: body, new_keys: keys.map(b64), new_quorum: 2, ...deployment(), governance_version: 0, nonce: b64(randomBytes(32)), timestamp: new Date().toISOString() }))
+      );
+    for (const phantom of [3, 7, 255]) {
+      expect(await tryCall('rotateGovernanceKeys', [phantom, flat, 3, 2, unsigned(phantom), []])).toBe(E_INVALID_PAYLOAD);
+    }
+  }, 120_000);
+
   it('ProposeLogicUpgrade: a signed proposal cannot be redirected to another contract (simulated)', async () => {
     const target = toHex(randomBytes(20));
     const { payload, sigs } = await gov(ROOT, 'propose_logic_upgrade', { new_logic_address: b64h(target) });
     expect(await tryCall('proposeLogicUpgrade', [toHex(randomBytes(20)), payload, sigs])).toBe(E49);
     expect(await tryCall('proposeLogicUpgrade', [target, payload, sigs])).toBeUndefined();
   }, 120_000);
+
+  it('§6.0: a quorum-signed payload for another chain or another registry is refused with E-49, whatever the operation', async () => {
+    // Each payload is otherwise honest and fully signed; only chain_id / registry differ. The logic
+    // contract's address is not the registry (the storage contract's address is).
+    const wrong: Record<string, unknown>[] = [
+      { chain_id: chainId + 1 },
+      { chain_id: chainId - 1 },
+      { chain_id: 421614 === chainId ? 42161 : 421614 }, // Arbitrum Sepolia / One
+      { chain_id: String(chainId) },
+      { chain_id: undefined },
+      { registry: b64h(logic) },
+      { registry: b64h(bytes32()) },
+      { registry: storage },
+      { registry: undefined },
+    ];
+    const otherPress = bytes32();
+    const key = p256.getPublicKey(p256.utils.randomPrivateKey(), false).slice(1);
+    const hash = bytes32();
+    const fields = { policy_address: b64h(policy), press_address: b64h(otherPress), press_pubkey: b64(key), mldsa44_key_hash: b64h(hash) };
+    for (const bind of wrong) {
+      const bad = await gov(PRESS_REGISTRY, 'authorize_press', fields, bind);
+      expect(await tryCall('authorizePress', [policy, otherPress, Array.from(key), hash, bad.payload, bad.sigs]), JSON.stringify(bind)).toBe(E49);
+    }
+    // Other governance operations: the same refusal, simulated (nothing is written).
+    const target = toHex(randomBytes(20));
+    const keys = [0, 1, 2].map(() => p256.getPublicKey(p256.utils.randomPrivateKey(), false).slice(1));
+    for (const bind of [{ chain_id: chainId + 1 }, { registry: b64h(logic) }]) {
+      const up = await gov(ROOT, 'propose_logic_upgrade', { new_logic_address: b64h(target) }, bind);
+      expect(await tryCall('proposeLogicUpgrade', [target, up.payload, up.sigs])).toBe(E49);
+      const rot = await gov(DNS, 'rotate_governance_keys', { body_id: DNS, new_keys: keys.map(b64), new_quorum: 2 }, bind);
+      expect(await tryCall('rotateGovernanceKeys', [DNS, Array.from(Buffer.concat(keys)), 3, 2, rot.payload, rot.sigs])).toBe(E49);
+      // The suite's own press, which exists, so the existence check passes and only the binding refuses.
+      const rev = await gov(PRESS_REGISTRY, 'revoke_press', { policy_address: b64h(policy), press_address: b64h(press) }, bind);
+      expect(await tryCall('revokePress', [policy, press, rev.payload, rev.sigs])).toBe(E49);
+    }
+    // The honest binding passes the same call (so the refusals above are the binding's).
+    const honest = await gov(PRESS_REGISTRY, 'authorize_press', fields);
+    expect(await tryCall('authorizePress', [policy, otherPress, Array.from(key), hash, honest.payload, honest.sigs])).toBeUndefined();
+  }, 240_000);
 
   it('ClaimOpenOffer (W4): the signed limits bind the calldata; null stands only for "no limit"', async () => {
     const UINT64_MAX = 18446744073709551615n;

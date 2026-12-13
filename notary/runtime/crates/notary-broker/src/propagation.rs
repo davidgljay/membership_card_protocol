@@ -372,6 +372,9 @@ impl Broker {
         let known = self.oracle.policy_public_key(&key.1);
         let Some(policy_address) = known.or_else(|| self.oracle.learn_policy_key(io, &key.1)).map(|k| formats::card_pointer(&k)) else { return false };
         // the press's next sequence under T, read through the host; without it the batch waits for the next boundary
+        if self.deployment(io).is_none() {
+            return false;
+        }
         let Some(mut sequence) = self.press_sequence(io, &policy_address, &key.0) else { return false };
         self.derive.get_mut(key).expect("book").last_rev_boundary_ms = boundary;
         let mut released = eligible;
@@ -440,11 +443,12 @@ impl Broker {
     /// `PropagationBatch` (protocol-objects §32) to submit with the calldata the payload names (§6.1 step 8).
     fn submit_revocations(&mut self, io: &mut dyn HostIo, key: &(String, String), sub: RevSubmission, policy_address: &str, sequence: u64, now: i64) {
         let (card, template) = key;
+        let Some((chain_id, registry)) = self.deployment(io) else { return };
         let Some(ident) = self.keys.identity(card) else { return };
         let (Ok(policy_bytes), Ok(press_bytes)) = (crate::derive::hex_to_32(policy_address), crate::derive::hex_to_32(card)) else { return };
         let payload = json!({
-            "op": "batch_update_card_heads", "policy_address": b64u::encode(&policy_bytes), "press_address": b64u::encode(&press_bytes),
-            "sequence": sequence, "timestamp": formats::format_timestamp(now), "updates": sub.updates,
+            "chain_id": chain_id, "op": "batch_update_card_heads", "policy_address": b64u::encode(&policy_bytes), "press_address": b64u::encode(&press_bytes),
+            "registry": registry, "sequence": sequence, "timestamp": formats::format_timestamp(now), "updates": sub.updates,
         });
         let Ok(bytes) = jcs::canonical(&payload) else { return };
         let Ok(sig) = ident.chain.sign_digest(&notary_crypto::keccak256(&bytes)) else { return };
@@ -482,6 +486,9 @@ impl Broker {
             return true;
         }
         let Some(policy_address) = self.oracle.policy_public_key(&key.1).map(|k| formats::card_pointer(&k)) else { return true };
+        if self.deployment(io).is_none() {
+            return true;
+        }
         let Some(sequence) = self.press_sequence(io, &policy_address, &key.0) else { return true };
         let Ok(now) = self.attested_now_ms() else { return true };
         self.submit_revocations(io, &key, RevSubmission { tries: sub.tries + 1, ..sub }, &policy_address, sequence, now);
