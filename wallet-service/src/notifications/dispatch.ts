@@ -22,7 +22,7 @@ export interface NotificationJobPayload {
   kind: NotificationKind;
   /** Recovery fields: present for recovery notices; absent for pure security notices. */
   recovery_id?: string;
-  method?: 'synced_passkey' | 'yubikey';
+  method?: 'synced_passkey' | 'yubikey' | 'paper';
   initiated_at?: string;
   cancellation_code?: string;
   /** Security notices (v0.5): what happened. */

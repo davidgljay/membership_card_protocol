@@ -84,6 +84,7 @@ export async function executeDueActions(pool: Pool, holderId: string | null): Pr
             notificationChannels: reg.notification_channels,
             cancellationPubkey: reg.cancellation_pubkey,
             cancelCredential: reg.cancel_credential,
+            paperVerifier: reg.paper_verifier ?? null,
           });
           before.push(reg.notification_channels);
           break;

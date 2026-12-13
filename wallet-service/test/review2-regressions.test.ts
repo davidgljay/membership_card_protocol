@@ -81,6 +81,11 @@ async function removeOther(h: Holder, by: number, target: number) {
   });
 }
 
+/** A backup factor's own credential: a synced passkey or YubiKey backup must have one (review 3). */
+const cancelCred = () => {
+  const a = new FakeAuthenticator();
+  return { webauthn_credential_id: a.credentialId, webauthn_public_key: a.publicKeyCose };
+};
 const statusOf = async (id: string) => (await findSecurityAction(pool, id))!.status;
 
 // ===========================================================================
@@ -120,30 +125,37 @@ describe('H1: a recovery is bound to the device that started it', () => {
     expect(await rotate(h, { recovery_id: rid, device: deviceBody(new FakeAuthenticator()) })).toMatchObject({ ok: false, statusCode: 403 });
   });
 
-  it('POST recovery requires and records the recovering credential; the same credential gets the same window back, another gets 409', async () => {
+  it('POST recovery requires and records the recovering credential; the same credential gets the same window back; another device, with a fresh proof, replaces it (review 3)', async () => {
     const h = await makeHolder(pool, { backups: [{ type: 'yubikey', channels }] });
     const dev = new FakeAuthenticator();
-    const body = { backup_id: h.backups[0]!.id, webauthn_credential_id: dev.credentialId, webauthn_public_key: dev.publicKeyCose };
-    expect(await handleRecoveryInitiate({ pool, cardHash: h.cardHash, body: { backup_id: h.backups[0]!.id } })).toMatchObject({ ok: false, statusCode: 400 });
-    const first = await handleRecoveryInitiate({ pool, cardHash: h.cardHash, body });
+    expect(
+      await handleRecoveryInitiate({ pool, cardHash: h.cardHash, body: { backup_id: h.backups[0]!.id, ...(await h.recoveryProof(0, dev)) } })
+    ).toMatchObject({ ok: false, statusCode: 400 });
+    const first = await handleRecoveryInitiate({ pool, cardHash: h.cardHash, body: await h.recoveryBody(0, dev) });
     if (!first.ok) throw new Error(first.statusMessage);
     const row = (await findRecoveryWindowById(pool, first.recovery_id))!;
     expect([row.recovering_credential_id, row.recovering_public_key]).toEqual([dev.credentialId, dev.publicKeyCose]);
-    expect(await handleRecoveryInitiate({ pool, cardHash: h.cardHash, body })).toMatchObject({ ok: true, recovery_id: first.recovery_id });
-    const other = new FakeAuthenticator();
-    const clash = await handleRecoveryInitiate({
-      pool,
-      cardHash: h.cardHash,
-      body: { ...body, webauthn_credential_id: other.credentialId, webauthn_public_key: other.publicKeyCose },
+    expect(await handleRecoveryInitiate({ pool, cardHash: h.cardHash, body: await h.recoveryBody(0, dev) })).toMatchObject({
+      ok: true,
+      recovery_id: first.recovery_id,
     });
-    expect(clash).toMatchObject({ ok: false, statusCode: 409, extra: { recovery_id: first.recovery_id } });
+    // Review 3 (part 3): before, another device got 409 here. Now a fresh proof of
+    // the backup factor replaces the pending window: it is cancelled, and the new
+    // one is bound to the new device.
+    const other = new FakeAuthenticator();
+    const replaced = await handleRecoveryInitiate({ pool, cardHash: h.cardHash, body: await h.recoveryBody(0, other) });
+    if (!replaced.ok) throw new Error(replaced.statusMessage);
+    expect(replaced.recovery_id).not.toBe(first.recovery_id);
+    expect(replaced.replaced_recovery_ids).toEqual([first.recovery_id]);
+    expect((await findRecoveryWindowById(pool, first.recovery_id))!.status).toBe('cancelled');
+    expect((await findRecoveryWindowById(pool, replaced.recovery_id))!.recovering_credential_id).toBe(other.credentialId);
   });
 
   it('POST recovery refuses at once a credential the rotation could never keep (another account\'s, a removed one)', async () => {
     const h = await makeHolder(pool, { extraDevices: 1, backups: [{ type: 'yubikey', channels }] });
     const o = await makeHolder(pool);
-    const start = (a: { credentialId: string; publicKeyCose: string }) =>
-      handleRecoveryInitiate({ pool, cardHash: h.cardHash, body: { backup_id: h.backups[0]!.id, webauthn_credential_id: a.credentialId, webauthn_public_key: a.publicKeyCose } });
+    const start = async (a: { credentialId: string; publicKeyCose: string }) =>
+      handleRecoveryInitiate({ pool, cardHash: h.cardHash, body: await h.recoveryBody(0, a) });
     expect(await start(o.devices[0]!.auth)).toMatchObject({ ok: false, statusCode: 409 });
     await pool.query(`UPDATE holder_devices SET status = 'removed' WHERE id = $1`, [h.devices[1]!.id]);
     expect(await start(h.devices[1]!.auth)).toMatchObject({ ok: false, statusCode: 409 });
@@ -153,7 +165,7 @@ describe('H1: a recovery is bound to the device that started it', () => {
     const h = await makeHolder(pool, { backups: [{ type: 'yubikey', channels }] });
     const dev = new FakeAuthenticator();
     const res = await dispatch(
-      { method: 'POST', path: `/accounts/${h.cardHash}/recovery`, body: enc({ backup_id: h.backups[0]!.id, webauthn_credential_id: dev.credentialId, webauthn_public_key: dev.publicKeyCose }) } as never,
+      { method: 'POST', path: `/accounts/${h.cardHash}/recovery`, body: enc(await h.recoveryBody(0, dev)) } as never,
       { pool, ip: '192.0.2.1' }
     );
     expect(res.status).toBe(200);
@@ -167,7 +179,7 @@ describe('H1: a recovery is bound to the device that started it', () => {
 describe('H2: a rotation cancels every pending security action and keeps only its device', () => {
   it('C (exploit): a thief-planted pending backup_add does not survive the holder\'s recovery', async () => {
     const h = await makeHolder(pool, { extraDevices: 1, backups: [{ type: 'yubikey', channels }] });
-    const body = { type: 'yubikey' as const, wrapped_blob: 'w', keyring_id: 'kr', notification_channels: { email: 'thief@example.com' }, cancellation_pubkey: h.pk };
+    const body = { type: 'yubikey' as const, wrapped_blob: 'w', keyring_id: 'kr', notification_channels: { email: 'thief@example.com' }, cancellation_pubkey: h.pk, cancel_credential: cancelCred() };
     const add = await handleCreateBackup({ pool, cardHash: h.cardHash, authorizationHeader: h.bearer(0), body: { ...body, ...(await h.sign('backup-add', body)) } as never });
     if (!add.ok || add.status !== 'pending') throw new Error('expected a pending backup_add');
 
@@ -201,7 +213,7 @@ describe('H2: a rotation cancels every pending security action and keeps only it
       body: await h.sign('backup-removal', { card_hash: h.cardHash, backup_id: h.backups[1]!.id }),
     });
     const susp = await removeOther(h, 0, 2);
-    const addBody = { type: 'synced_passkey' as const, wrapped_blob: 'w', keyring_id: 'kr', notification_channels: { email: 'x@example.com' }, cancellation_pubkey: h.pk };
+    const addBody = { type: 'synced_passkey' as const, wrapped_blob: 'w', keyring_id: 'kr', notification_channels: { email: 'x@example.com' }, cancellation_pubkey: h.pk, cancel_credential: cancelCred() };
     const badd = await handleCreateBackup({ pool, cardHash: h.cardHash, authorizationHeader: h.bearer(0), body: { ...addBody, ...(await h.sign('backup-add', addBody)) } as never });
     const dadd = await createSecurityAction(pool, { holderId: h.holderId, kind: 'device_add', ref: 'transfer-ref' });
     if (!ch.ok || !rm.ok || !susp.ok || !susp.security_action_id || !badd.ok || badd.status !== 'pending') throw new Error('setup failed');
@@ -271,7 +283,7 @@ describe('H4: replacing only the keyring', () => {
     const referenced = (await findAccountByCardHash(pool, h.cardHash))!.keyring_id; // makeHolder's backup unwraps to it
     expect(await planKeyringDeletes(pool, h.cardHash, { rotate: false, previousKeyringId: referenced, newKeyringId: 'kr-new' })).toEqual([]);
     expect(await planKeyringDeletes(pool, h.cardHash, { rotate: false, previousKeyringId: 'kr-unreferenced', newKeyringId: 'kr-new' })).toEqual(['kr-unreferenced']);
-    const body = { type: 'yubikey' as const, wrapped_blob: 'w', keyring_id: 'kr-pending', notification_channels: { email: 'n@example.com' }, cancellation_pubkey: h.pk };
+    const body = { type: 'yubikey' as const, wrapped_blob: 'w', keyring_id: 'kr-pending', notification_channels: { email: 'n@example.com' }, cancellation_pubkey: h.pk, cancel_credential: cancelCred() };
     const add = await handleCreateBackup({ pool, cardHash: h.cardHash, authorizationHeader: h.bearer(0), body: { ...body, ...(await h.sign('backup-add', body)) } as never });
     expect(add).toMatchObject({ ok: true, status: 'pending' });
     expect(await planKeyringDeletes(pool, h.cardHash, { rotate: false, previousKeyringId: 'kr-pending', newKeyringId: 'kr-new' })).toEqual([]);

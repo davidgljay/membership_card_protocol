@@ -88,6 +88,8 @@ export interface TestBackup {
   id: string;
   auth: FakeAuthenticator | null;
   channels: NotificationChannels;
+  /** Paper backups: the `recovery_mac_key` registered as `paper_verifier` (what the holder's device derives from the paper secret). */
+  paperKey?: Buffer;
 }
 
 export interface Holder {
@@ -106,6 +108,14 @@ export interface Holder {
   sign(purpose: SignedActionPurpose, payload: unknown): Promise<{ challenge: string; signature: string }>;
   /** A security challenge bound to `bind` (the one action it may authorize), answered by backup `i`'s cancel credential. */
   backupAssertion(i: number, bind: ChallengeBinding): Promise<{ challenge: string; assertion: AuthenticationResponseJSON }>;
+  /**
+   * Review 3: proof of backup `i` for a recovery initiated by `recovering`: a
+   * `kind: 'recovery'` security challenge, answered by the backup's own
+   * credential (synced passkey, YubiKey) or MACed with its paper key.
+   */
+  recoveryProof(i: number, recovering: { credentialId: string }): Promise<RecoveryProof>;
+  /** The full POST /recovery body for backup `i`, recovering device `recovering`, with a valid proof. */
+  recoveryBody(i: number, recovering: { credentialId: string; publicKeyCose: string }): Promise<Record<string, unknown>>;
   /** notification_jobs of this holder by payload kind. */
   jobs(kind?: string): Promise<Array<{ channel: string; kind: string; to: string | null }>>;
 }
@@ -119,7 +129,7 @@ export async function makeHolder(
   pool: Pool,
   opts: {
     extraDevices?: number;
-    backups?: Array<{ type?: 'synced_passkey' | 'yubikey'; channels?: NotificationChannels; cancel?: boolean }>;
+    backups?: Array<{ type?: 'synced_passkey' | 'yubikey' | 'paper'; channels?: NotificationChannels; cancel?: boolean }>;
   } = {}
 ): Promise<Holder> {
   const suffix = crypto.randomUUID();
@@ -156,7 +166,9 @@ export async function makeHolder(
   const backups: TestBackup[] = [];
   for (const spec of opts.backups ?? []) {
     const channels = spec.channels ?? { email: `h-${suffix}@example.com`, sms: '+15550000000' };
-    const auth = spec.cancel === false ? null : new FakeAuthenticator();
+    const isPaper = spec.type === 'paper';
+    const auth = spec.cancel === false || isPaper ? null : new FakeAuthenticator();
+    const paperKey = isPaper ? randomBytes(32) : undefined;
     const row = await createBackupRegistration(pool, {
       holderId: account.id,
       type: spec.type ?? 'synced_passkey',
@@ -165,8 +177,9 @@ export async function makeHolder(
       notificationChannels: channels,
       cancellationPubkey: pk,
       cancelCredential: auth ? { webauthn_credential_id: auth.credentialId, webauthn_public_key: auth.publicKeyCose } : null,
+      ...(paperKey ? { paperVerifier: paperKey.toString('base64url') } : {}),
     });
-    backups.push({ id: row.id, auth, channels });
+    backups.push({ id: row.id, auth, channels, ...(paperKey ? { paperKey } : {}) });
   }
 
   const cardHash = account.card_hash;
@@ -201,6 +214,26 @@ export async function makeHolder(
       if (!auth) throw new Error('backup has no cancel credential');
       return { challenge: c.challenge, assertion: auth.assert(c.challenge) };
     },
+    async recoveryProof(i, recovering) {
+      const b = backups[i]!;
+      const c = await handleSecurityChallenge({
+        pool,
+        cardHash,
+        body: { kind: 'recovery', target_id: b.id, webauthn_credential_id: recovering.credentialId },
+      });
+      if (!c.ok) throw new Error(`security challenge failed: ${c.statusMessage}`);
+      if (b.paperKey) return { challenge: c.challenge, paper_proof: paperProof(b.paperKey, cardHash, b.id, recovering.credentialId, c.challenge) };
+      if (!b.auth) throw new Error('backup has no credential');
+      return { challenge: c.challenge, assertion: b.auth.assert(c.challenge) };
+    },
+    async recoveryBody(i, recovering) {
+      return {
+        backup_id: backups[i]!.id,
+        webauthn_credential_id: recovering.credentialId,
+        webauthn_public_key: recovering.publicKeyCose,
+        ...(await holder.recoveryProof(i, recovering)),
+      };
+    },
     async jobs(kind) {
       const { rows } = await pool.query(
         `SELECT channel, payload->>'kind' AS kind, payload->>'to' AS "to" FROM notification_jobs
@@ -211,6 +244,20 @@ export async function makeHolder(
     },
   };
   return holder;
+}
+
+export type RecoveryProof = { challenge: string; assertion: AuthenticationResponseJSON } | { challenge: string; paper_proof: string };
+
+/**
+ * A paper backup's recovery proof (wallet_backup_and_recovery.md §Byte Formats,
+ * Paper recovery proof): HMAC-SHA3-256 under the paper key over the canonical
+ * JSON of `{ purpose: 'paper-recovery', card_hash, backup_id,
+ * webauthn_credential_id, challenge }`. Computed here independently of the
+ * service's own code.
+ */
+export function paperProof(key: Buffer, cardHash: string, backupId: string, credentialId: string, challenge: string): string {
+  const msg = canonicalizeForTest({ purpose: 'paper-recovery', card_hash: cardHash, backup_id: backupId, webauthn_credential_id: credentialId, challenge });
+  return createHmac('sha3-256', key).update(msg).digest('base64url');
 }
 
 export const hoursFromNow = (ms: number) => ms / 3_600_000;

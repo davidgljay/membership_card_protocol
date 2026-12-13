@@ -8,7 +8,7 @@
 
 import type { Pool } from 'pg';
 
-export type BackupType = 'synced_passkey' | 'yubikey';
+export type BackupType = 'synced_passkey' | 'yubikey' | 'paper';
 
 /** A backup factor's WebAuthn credential for cancelling and reversing (v0.5 §The Device-Add Delay and the Transfer Window). */
 export interface CancelCredential {
@@ -33,6 +33,12 @@ export interface BackupRegistrationRow {
   cancellation_pubkey: string;
   cancel_credential: CancelCredential | null;
   cancel_sign_count: string; // bigint
+  /**
+   * Paper backups only (review 3): the `recovery_mac_key` the holder's device
+   * derived from the paper secret, base64url, 32 bytes. A recovery initiation
+   * MACs its challenge with it (`src/auth/recovery-proof.ts`). Null otherwise.
+   */
+  paper_verifier: string | null;
   removed_at: Date | null;
   created_at: Date;
 }
@@ -47,6 +53,8 @@ export interface CreateBackupRegistrationInput {
   notificationChannels: NotificationChannels;
   cancellationPubkey: string;
   cancelCredential?: CancelCredential | null;
+  /** Required for type 'paper', refused for the others. */
+  paperVerifier?: string | null;
 }
 
 export async function createBackupRegistration(
@@ -55,9 +63,9 @@ export async function createBackupRegistration(
 ): Promise<BackupRegistrationRow> {
   const { rows } = await pool.query<BackupRegistrationRow>(
     `INSERT INTO backup_registrations (
-       id, holder_id, type, wrapped_blob, keyring_id, notification_channels, cancellation_pubkey, cancel_credential
+       id, holder_id, type, wrapped_blob, keyring_id, notification_channels, cancellation_pubkey, cancel_credential, paper_verifier
      )
-     VALUES (COALESCE($8::uuid, gen_random_uuid()), $1, $2, $3, $4, $5, $6, $7)
+     VALUES (COALESCE($8::uuid, gen_random_uuid()), $1, $2, $3, $4, $5, $6, $7, $9)
      RETURNING *`,
     [
       input.holderId,
@@ -68,6 +76,7 @@ export async function createBackupRegistration(
       input.cancellationPubkey,
       input.cancelCredential ? JSON.stringify(input.cancelCredential) : null,
       input.id ?? null,
+      input.paperVerifier ?? null,
     ]
   );
   const row = rows[0];
@@ -122,12 +131,12 @@ export async function softRemoveBackupRegistration(db: Pick<Pool, 'query'>, back
   );
   await db.query(
     `UPDATE backup_registrations
-     SET removed_at = now(), wrapped_blob = '', cancel_credential = NULL
+     SET removed_at = now(), wrapped_blob = '', cancel_credential = NULL, paper_verifier = NULL
      WHERE id = $1 AND removed_at IS NULL`,
     [backupId]
   );
 }
 
-export async function updateCancelSignCount(pool: Pool, backupId: string, counter: number): Promise<void> {
+export async function updateCancelSignCount(pool: Pick<Pool, 'query'>, backupId: string, counter: number): Promise<void> {
   await pool.query('UPDATE backup_registrations SET cancel_sign_count = $2 WHERE id = $1', [backupId, counter]);
 }

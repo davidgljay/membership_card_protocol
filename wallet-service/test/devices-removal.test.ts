@@ -526,9 +526,13 @@ describe('backup registration carries cancel_credential (Process 1 steps 13-14)'
     expect(c.ok && c.allowed_credentials).toEqual([auth.credentialId]);
   });
 
-  it('accepts none (a backup that cannot cancel, like paper) and rejects malformed ones', async () => {
+  it('requires one for a synced passkey or YubiKey (review 3: it proves the backup at recovery), none for paper, and rejects malformed ones', async () => {
     const h = await makeHolder(pool);
-    const ok = await register(h, {});
+    // Before review 3 a synced passkey without one was accepted. It could never
+    // start a recovery now, so it is refused.
+    expect(await register(h, {})).toMatchObject({ ok: false, statusCode: 400 });
+    expect(await register(h, { type: 'yubikey' })).toMatchObject({ ok: false, statusCode: 400 });
+    const ok = await register(h, { type: 'paper', paper_verifier: Buffer.alloc(32, 3).toString('base64url') });
     if (!ok.ok) throw new Error(ok.statusMessage);
     expect((await findBackupRegistrationById(pool, ok.backup_id))!.cancel_credential).toBeNull();
     expect(await register(h, { cancel_credential: { webauthn_credential_id: 'has space' , webauthn_public_key: 'abc' } })).toMatchObject({ ok: false, statusCode: 400 });

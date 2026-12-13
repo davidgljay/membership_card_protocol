@@ -22,7 +22,9 @@ export type SecurityNotificationKind =
   | 'security_action_cancelled'
   | 'security_action_executed'
   | 'service_secret_rotated'
-  | 'keyring_replaced';
+  | 'keyring_replaced'
+  | 'recovery_replaced'
+  | 'recovery_cancelled';
 
 export type NotificationKind = 'recovery_initiated' | 'cancellation_confirmed' | SecurityNotificationKind;
 
@@ -65,6 +67,8 @@ const SECURITY_HEADLINES: Record<SecurityNotificationKind, string> = {
   security_action_executed: 'A security change took effect',
   service_secret_rotated: 'Your wallet was re-registered after a recovery',
   keyring_replaced: "Your wallet's encrypted keyring was replaced",
+  recovery_replaced: 'A pending wallet recovery was replaced by a new one',
+  recovery_cancelled: 'A pending wallet recovery was cancelled because your wallet was re-registered',
 };
 
 /**
@@ -105,6 +109,16 @@ export function securityNoticeContent(
     case 'service_secret_rotated':
       holder.push('Every other device was removed and can no longer unlock the wallet, and every pending security change (device adds and removals, backup additions and removals, notification-channel changes) was cancelled. If this was not you, your wallet is compromised: follow the compromise steps for your primary card.');
       break;
+    case 'recovery_replaced':
+      holder.push(
+        `The backup factor was presented again, so the earlier recovery${d.recovery_id ? ` (${d.recovery_id})` : ''} was cancelled and a new one started on the device that presented it; its 72 hours start again. If this was not you, someone holds that backup factor: cancel the new recovery with a different backup factor and replace this one.`
+      );
+      break;
+    case 'recovery_cancelled':
+      holder.push(
+        `${d.recovery_id ? `Recovery ${d.recovery_id}` : 'The recovery'} can no longer complete. If you started it, start a new recovery. If you did not just re-register your wallet, your wallet is compromised: follow the compromise steps for your primary card.`
+      );
+      break;
     case 'keyring_replaced':
       holder.push('A device on your wallet uploaded a new encrypted keyring. Your devices and backups are unchanged. If you did not just change your wallet, treat that device as compromised: remove it and follow the compromise steps for your primary card.');
       break;
@@ -117,13 +131,19 @@ export function securityNoticeContent(
 
 export interface NotificationContext {
   recoveryId: string;
-  method: 'synced_passkey' | 'yubikey';
+  method: 'synced_passkey' | 'yubikey' | 'paper';
   initiatedAt: Date;
   cancellationCode: string; // recovery_id, base64url — same value used as the cancel challenge (Step 3.4)
 }
 
+const METHOD_LABEL: Record<NotificationContext['method'], string> = {
+  synced_passkey: 'synced passkey',
+  yubikey: 'YubiKey',
+  paper: 'paper recovery code',
+};
+
 export function emailContent(kind: NotificationKind, ctx: NotificationContext): { subject: string; body: string } {
-  const methodLabel = ctx.method === 'synced_passkey' ? 'synced passkey' : 'YubiKey';
+  const methodLabel = METHOD_LABEL[ctx.method];
   if (kind === 'recovery_initiated') {
     return {
       subject: 'Wallet recovery initiated — action required if this was not you',
@@ -165,7 +185,7 @@ export function secondaryContactContent(
   contactName: string,
   ctx: NotificationContext
 ): { subject: string; body: string } {
-  const methodLabel = ctx.method === 'synced_passkey' ? 'synced passkey' : 'YubiKey';
+  const methodLabel = METHOD_LABEL[ctx.method];
   if (kind === 'recovery_initiated') {
     return {
       subject: 'Wallet recovery alert',

@@ -41,6 +41,11 @@
  *    channel. It keeps every device's wrapper (`decryption_key` is unchanged,
  *    so they still open). The service never tells peers to delete a keyring
  *    that a live backup registration still references.
+ *
+ * Review 3 (spec-change-1.10-review3.md, part 4, approved by David as
+ * drafted, 2026-12-13): a rotation also cancels every other pending recovery
+ * window of the account, in its own transaction, and notifies every channel
+ * of each (`recovery_cancelled`).
  *  - The body names the keyring it replaces (`expected_keyring_id`, covered
  *    by the signature). It is compared with the account's current
  *    `keyring_id` inside the update's transaction, under a row lock on the
@@ -56,7 +61,7 @@
 import type { Pool } from 'pg';
 import { findAccountByCardHash, updateServiceSecretAndKeyring, updateKeyringOnly } from '../../server/db/accounts.js';
 import { insertKeyringBlob } from '../../server/db/keyrings.js';
-import { consumeRecoveryForRotation } from '../../server/db/recovery.js';
+import { consumeRecoveryForRotation, cancelOtherPendingRecoveriesOfHolder } from '../../server/db/recovery.js';
 import { verifySignedAction, signedBodyPayload } from '../auth/signed-action.js';
 import { requireDeviceSession } from '../auth/device-session.js';
 import { invalidateSessionsForCard, issueSessionToken } from '../auth/session-token.js';
@@ -391,6 +396,14 @@ export async function handleKeyringUpdate(params: {
         notices = await enqueueHolderChannelNotifications(client, account.id, 'service_secret_rotated', {
           ...(devicePlan ? { device_description: devicePlan.description } : {}),
         });
+        // Review 3 (part 4): the rotation closes every other pending recovery
+        // window of the account (running, approved early, or past its 72 hours
+        // and never released), and each closed window is announced on every
+        // channel. Before, one could stay open after the holder recovered.
+        const closedRecoveries = await cancelOtherPendingRecoveriesOfHolder(client, account.id, recovery.id);
+        for (const closed of closedRecoveries) {
+          notices.push(...(await enqueueHolderChannelNotifications(client, account.id, 'recovery_cancelled', { recovery_id: closed.id })));
+        }
         await client.query('COMMIT');
       } catch (err) {
         await client.query('ROLLBACK').catch(() => {});

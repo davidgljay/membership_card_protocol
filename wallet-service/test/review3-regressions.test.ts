@@ -1,7 +1,8 @@
 /**
  * Regression tests for the third 1.10 review's code-only findings:
  *  1. a same-device repeat of POST /recovery must match the recorded
- *     credential AND public key, or it is another device (409);
+ *     credential AND public key, or it is another device (review 3: which,
+ *     with a fresh backup proof, replaces the window);
  *  2. spent security challenges are pruned by the app clock (with a margin),
  *     never the database's, so a challenge cannot be replayed because of skew;
  *  3. the `service_secret_rotated` / `keyring_replaced` notices of
@@ -39,21 +40,33 @@ const channels = { email: 'holder@example.com', sms: '+15550002222', webhook: 'h
 // ===========================================================================
 
 describe('1: a same-device recovery retry must match credential and key', () => {
-  it('the recorded credential with another public key is another device: 409 with the window, not 200', async () => {
+  it('the recorded credential with another public key is another device: never 200 with the window (review 3: with a fresh proof it replaces it)', async () => {
     const h = await makeHolder(pool, { backups: [{ type: 'yubikey', channels }] });
     const dev = new FakeAuthenticator();
-    const body = { backup_id: h.backups[0]!.id, webauthn_credential_id: dev.credentialId, webauthn_public_key: dev.publicKeyCose };
-    const first = await handleRecoveryInitiate({ pool, cardHash: h.cardHash, body });
+    const first = await handleRecoveryInitiate({ pool, cardHash: h.cardHash, body: await h.recoveryBody(0, dev) });
     if (!first.ok) throw new Error(first.statusMessage);
 
-    // The same credential id (it is not secret) with the attacker's own key.
-    const other = new FakeAuthenticator();
-    const spoof = await handleRecoveryInitiate({ pool, cardHash: h.cardHash, body: { ...body, webauthn_public_key: other.publicKeyCose } });
-    expect(spoof).toMatchObject({ ok: false, statusCode: 409, extra: { recovery_id: first.recovery_id } });
-
-    // The genuine retry still gets its window back, and the window still records the original key.
-    expect(await handleRecoveryInitiate({ pool, cardHash: h.cardHash, body })).toMatchObject({ ok: true, recovery_id: first.recovery_id });
+    // The genuine retry gets its window back, and the window records the original key.
+    expect(await handleRecoveryInitiate({ pool, cardHash: h.cardHash, body: await h.recoveryBody(0, dev) })).toMatchObject({
+      ok: true,
+      recovery_id: first.recovery_id,
+    });
     expect((await findRecoveryWindowById(pool, first.recovery_id))!.recovering_public_key).toBe(dev.publicKeyCose);
+
+    // The same credential id (it is not secret) with another key. Before review
+    // 3 this was a 409 with the window; now it needs the backup factor's proof,
+    // and with one it is another device that REPLACES the window: it never gets
+    // the original window, which is cancelled.
+    const other = new FakeAuthenticator();
+    const spoof = await handleRecoveryInitiate({
+      pool,
+      cardHash: h.cardHash,
+      body: { ...(await h.recoveryBody(0, dev)), webauthn_public_key: other.publicKeyCose },
+    });
+    if (!spoof.ok) throw new Error(spoof.statusMessage);
+    expect(spoof.recovery_id).not.toBe(first.recovery_id);
+    expect((await findRecoveryWindowById(pool, first.recovery_id))!.status).toBe('cancelled');
+    expect((await findRecoveryWindowById(pool, spoof.recovery_id))!.recovering_public_key).toBe(other.publicKeyCose);
   });
 });
 

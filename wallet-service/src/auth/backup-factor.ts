@@ -74,8 +74,8 @@ export async function verifyBackupFactorAssertion(params: {
 }
 
 /** What a security challenge is issued for: one action on one object. */
-export type SecurityChallengeKind = 'device' | 'security_action';
-export const SECURITY_CHALLENGE_KINDS: ReadonlySet<string> = new Set<SecurityChallengeKind>(['device', 'security_action']);
+export type SecurityChallengeKind = 'device' | 'security_action' | 'recovery';
+export const SECURITY_CHALLENGE_KINDS: ReadonlySet<string> = new Set<SecurityChallengeKind>(['device', 'security_action', 'recovery']);
 
 /** What a backup factor does to a device (Process 5): named by the factor and bound to its challenge. */
 export type DeviceBackupAction = 'reverse' | 'restore';
@@ -85,15 +85,29 @@ export type SecurityChallengeBinding =
   /** DELETE /accounts/{c}/devices/{target_id} with `action`: reverse a recent add, or restore a suspended device. */
   | { kind: 'device'; targetId: string; action: DeviceBackupAction }
   /** POST /security-actions/{target_id}/cancel. */
-  | { kind: 'security_action'; targetId: string };
+  | { kind: 'security_action'; targetId: string }
+  /**
+   * POST /accounts/{c}/recovery (review 3): start a recovery of backup
+   * `targetId` for the recovering device `credentialId`. The backup factor's
+   * proof over this challenge is what starts the recovery.
+   */
+  | { kind: 'recovery'; targetId: string; credentialId: string };
 
 /**
  * The canonical form of a binding, MACed into a security challenge
- * (`security-challenge.ts`): `device:<action>:<id>` or `security_action:<id>`.
- * Ids are UUIDs, compared lowercase.
+ * (`security-challenge.ts`): `device:<action>:<id>`, `security_action:<id>`
+ * or `recovery:<backup_id>:<webauthn_credential_id>`. Ids are UUIDs, compared
+ * lowercase; a credential id is base64url and compared exactly.
  */
 export function securityChallengeBinding(b: SecurityChallengeBinding): string {
-  return b.kind === 'device' ? `device:${b.action}:${b.targetId.toLowerCase()}` : `security_action:${b.targetId.toLowerCase()}`;
+  switch (b.kind) {
+    case 'device':
+      return `device:${b.action}:${b.targetId.toLowerCase()}`;
+    case 'security_action':
+      return `security_action:${b.targetId.toLowerCase()}`;
+    case 'recovery':
+      return `recovery:${b.targetId.toLowerCase()}:${b.credentialId}`;
+  }
 }
 
 /** Failed backup-factor assertions per card per hour before a failure is answered 429 instead of 401 (H3, review 2). */

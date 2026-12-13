@@ -42,15 +42,63 @@ export interface RecoveringDevice {
 
 const RECOVERY_WINDOW_HOURS = 72;
 
+/**
+ * The running recovery of a backup: pending and inside its 72 hours.
+ *
+ * Review 3 (part 3): a window whose 72 hours passed without a release counts
+ * as ended here as everywhere else (`holderHasPendingRecovery`,
+ * `findPendingRecoveryForBackup`), so a stuck window never blocks a new
+ * initiation. It can still be released by its own device, until a new
+ * initiation of that backup or a rotation cancels it.
+ */
 export async function findActiveRecoveryWindow(
-  pool: Pool,
+  pool: Pick<Pool, 'query'>,
   backupRegId: string
 ): Promise<RecoveryWindowRow | null> {
   const { rows } = await pool.query<RecoveryWindowRow>(
-    `SELECT * FROM recovery_windows WHERE backup_reg_id = $1 AND status = 'pending'`,
+    `SELECT * FROM recovery_windows WHERE backup_reg_id = $1 AND status = 'pending' AND expires_at > now()
+     ORDER BY initiated_at DESC LIMIT 1`,
     [backupRegId]
   );
   return rows[0] ?? null;
+}
+
+/**
+ * Review 3 (part 3): a new initiation with a fresh backup proof replaces every
+ * pending window of the backup, running or past its 72 hours, so at most one
+ * recovery of a backup is ever open. Cancels them and returns them.
+ */
+export async function cancelPendingRecoveriesOfBackup(
+  db: Pick<Pool, 'query'>,
+  backupRegId: string
+): Promise<RecoveryWindowRow[]> {
+  const { rows } = await db.query<RecoveryWindowRow>(
+    `UPDATE recovery_windows SET status = 'cancelled', cancelled_at = now()
+     WHERE backup_reg_id = $1 AND status = 'pending'
+     RETURNING *`,
+    [backupRegId]
+  );
+  return rows;
+}
+
+/**
+ * Review 3 (part 4): a `service_secret` rotation cancels every other pending
+ * recovery window of the account (running, approved early, or past its 72
+ * hours and never released), in the rotation's own transaction.
+ */
+export async function cancelOtherPendingRecoveriesOfHolder(
+  db: Pick<Pool, 'query'>,
+  holderId: string,
+  exceptRecoveryId: string
+): Promise<RecoveryWindowRow[]> {
+  const { rows } = await db.query<RecoveryWindowRow>(
+    `UPDATE recovery_windows r SET status = 'cancelled', cancelled_at = now()
+     FROM backup_registrations b
+     WHERE b.id = r.backup_reg_id AND b.holder_id = $1 AND r.status = 'pending' AND r.id <> $2
+     RETURNING r.*`,
+    [holderId, exceptRecoveryId]
+  );
+  return rows;
 }
 
 /**
@@ -59,7 +107,7 @@ export async function findActiveRecoveryWindow(
  * which never rotate) opens a window no rotation can spend.
  */
 export async function createRecoveryWindow(
-  pool: Pool,
+  pool: Pick<Pool, 'query'>,
   backupRegId: string,
   device?: RecoveringDevice
 ): Promise<RecoveryWindowRow> {

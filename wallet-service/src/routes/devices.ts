@@ -59,7 +59,7 @@ import { executeDueActions } from '../security/execute.js';
 import { getSecretsService } from '../../server/utils/secrets.js';
 import { notifyHolderChannels } from '../../server/utils/security-notifications.js';
 import { auditLog } from '../../server/utils/audit-log.js';
-import { fail, UUID_RE, isSafeString, type Fail } from './outcome.js';
+import { fail, UUID_RE, isSafeString, isBase64url, type Fail } from './outcome.js';
 
 export const REVERSAL_DAYS = 7;
 const REASONS = new Set(['retired', 'lost', 'not_mine']);
@@ -386,22 +386,32 @@ export type SecurityChallengeOutcome =
 export async function handleSecurityChallenge(params: {
   pool: Pool;
   cardHash: string | undefined;
-  body?: { kind?: unknown; target_id?: unknown; action?: unknown } | undefined;
+  body?: { kind?: unknown; target_id?: unknown; action?: unknown; webauthn_credential_id?: unknown } | undefined;
 }): Promise<SecurityChallengeOutcome> {
   const { pool, cardHash, body } = params;
   if (!isSafeString(cardHash)) return fail(400, 'card_hash is required.');
   const kind = body?.kind;
   const targetId = body?.target_id;
   const action = body?.action;
+  const credentialId = body?.webauthn_credential_id;
   if (typeof kind !== 'string' || !SECURITY_CHALLENGE_KINDS.has(kind) || typeof targetId !== 'string' || !UUID_RE.test(targetId)) {
-    return fail(400, "kind ('device' | 'security_action') and target_id (a uuid) are required.");
+    return fail(400, "kind ('device' | 'security_action' | 'recovery') and target_id (a uuid) are required.");
   }
+  if (kind !== 'recovery' && credentialId !== undefined) return fail(400, 'webauthn_credential_id is only accepted with kind recovery.');
   let binding: SecurityChallengeBinding;
   if (kind === 'device') {
     if (typeof action !== 'string' || !DEVICE_BACKUP_ACTIONS.has(action)) {
       return fail(400, "A device challenge must name its action: 'reverse' or 'restore'.");
     }
     binding = { kind: 'device', targetId, action: action as DeviceBackupAction };
+  } else if (kind === 'recovery') {
+    // Review 3: the proof that starts a recovery of backup `target_id` for the
+    // recovering device `webauthn_credential_id`.
+    if (action !== undefined) return fail(400, 'action is only accepted with kind device.');
+    if (!isBase64url(credentialId, 1024)) {
+      return fail(400, 'A recovery challenge names the recovering device: webauthn_credential_id (base64url).');
+    }
+    binding = { kind: 'recovery', targetId, credentialId };
   } else {
     if (action !== undefined) return fail(400, 'action is only accepted with kind device.');
     binding = { kind: 'security_action', targetId };
@@ -410,10 +420,13 @@ export async function handleSecurityChallenge(params: {
   if (!account) return fail(404, 'No account found for this card_hash.');
   const backups = await listBackupRegistrationsForHolder(pool, account.id);
   const { challenge, expiresAt } = issueSecurityChallenge(cardHash, securityChallengeBinding(binding));
+  // A recovery is proved by the named backup's own credential only (none for a
+  // paper backup, or for an id that is not a live backup of this account).
+  const offered = binding.kind === 'recovery' ? backups.filter((b) => b.id === binding.targetId.toLowerCase()) : backups;
   return {
     ok: true,
     challenge,
-    allowed_credentials: backups.flatMap((b) => (b.cancel_credential ? [b.cancel_credential.webauthn_credential_id] : [])),
+    allowed_credentials: offered.flatMap((b) => (b.cancel_credential ? [b.cancel_credential.webauthn_credential_id] : [])),
     expires_at: expiresAt.toISOString(),
   };
 }
