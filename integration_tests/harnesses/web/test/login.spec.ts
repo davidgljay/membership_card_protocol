@@ -23,10 +23,7 @@ const ROUTER_OUT = join(HERE, '../test-results/login-router-dist');
 const ROUTER = 'https://router.test';
 const WALLET = 'https://wallet.test';
 
-// This harness pins an older Playwright than the browsers installed for the
-// login router; reuse an installed Chromium when the pinned one is missing.
-const INSTALLED_CHROMIUM = join(process.env.HOME ?? '', 'Library/Caches/ms-playwright/chromium_headless_shell-1254/chrome-headless-shell-mac-arm64/chrome-headless-shell');
-if (existsSync(INSTALLED_CHROMIUM)) test.use({ launchOptions: { executablePath: INSTALLED_CHROMIUM } });
+// The installed-Chromium fallback for local runs lives in playwright.config.ts (chromium project only).
 
 let w: LoginWorld;
 let routerDir: string;

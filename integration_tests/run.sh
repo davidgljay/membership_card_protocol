@@ -314,7 +314,7 @@ run_integration() {
     # .../chromium_headless_shell...").
     # login.spec.ts builds login-router (esbuild) from source, so its
     # dependencies must be installed even under --integration-only.
-    step "harness: web (playwright)" bash -c "(cd '$ROOT/login-router' && npm ci) && npm ci && npx playwright install --with-deps chromium && npm test"
+    step "harness: web (playwright)" bash -c "(cd '$ROOT/login-router' && npm ci) && npm ci && npx playwright install --with-deps chromium firefox webkit && npm test"
 
     cd "$INTEGRATION_DIR/harnesses/rn"
     step "harness: rn (jest)" bash -c "npm ci && npm test"
