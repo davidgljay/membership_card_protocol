@@ -111,6 +111,31 @@ export class FakeAuthenticator implements PasskeyProvider {
     return this.find(id)!.cose;
   }
 
+  /**
+   * Models passkey sync (iCloud Keychain, Google Password Manager): `other`
+   * gets credential `id` (default: the last registered one), the same key and
+   * the same counter state, and offers it as its discoverable credential. A
+   * new device's authenticator then answers a recovery's assertion for the
+   * synced backup passkey, as a real synced passkey would (review 3: starting a
+   * recovery needs that assertion).
+   */
+  syncTo(other: FakeAuthenticator, id?: Uint8Array): void {
+    const cred = id ? this.find(id) : this.credentials.at(-1);
+    if (!cred) throw new Error('syncTo: unknown credential');
+    if (!other.find(cred.id)) other.credentials.push(cred);
+    other.discoverable = cred.id;
+  }
+
+  /**
+   * A forged credential for adversarial tests: it claims credential id `id`
+   * (another authenticator's, which is public) but signs with a key of its
+   * own, so a verifier holding the real public key must refuse it.
+   */
+  impersonate(id: Uint8Array): void {
+    const { privateKey, cose } = makeP256CoseKey();
+    this.credentials.push({ id: new Uint8Array(id), privateKey, cose, counter: 1000, prfSeed: randomBytes(32) });
+  }
+
   async register(challenge: Uint8Array) {
     this.calls.push({ op: 'register', challenge });
     const { privateKey, cose } = makeP256CoseKey();

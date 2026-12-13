@@ -2,10 +2,15 @@ import { gcm } from '@noble/ciphers/aes.js';
 import { randomBytes } from '@noble/hashes/utils.js';
 import { bytesToBase64Url } from '@membership-card-protocol/app-sdk';
 import type { ObliviousProtocolTransport } from '@membership-card-protocol/app-sdk';
+import { derivePaperWrapKey, paperVerifier as derivePaperVerifier } from './paperRecovery.js';
 
 const GCM_NONCE_LENGTH = 12;
 
-export type BackupType = 'synced_passkey' | 'yubikey';
+/**
+ * `paper` (review 3): a recovery code; it proves itself with a MAC under
+ * `paper_verifier` instead of a WebAuthn credential (`paperRecovery.ts`).
+ */
+export type BackupType = 'synced_passkey' | 'yubikey' | 'paper';
 
 export interface NotificationChannels {
   email?: string;
@@ -74,6 +79,12 @@ export interface RegisterBackupOptions {
    * those things).
    */
   cancelCredential?: CancelCredential;
+  /**
+   * Paper only (review 3): `recovery_mac_key` as base64url, what the service
+   * checks a paper recovery's MAC with. Prefer `registerPaperBackup`, which
+   * derives it (and the wrap key) from the paper secret and wipes them.
+   */
+  paperVerifier?: string;
 }
 
 /** A WebAuthn credential: its raw ID and its COSE public key (`coseKeyFromAttestationObject`). */
@@ -111,6 +122,17 @@ interface BackupRegistrationResponseBody {
  * only `wrapDecryptionKey`'s output, opaque AES-GCM ciphertext.
  */
 export async function registerBackup(options: RegisterBackupOptions): Promise<BackupRegistrationResult> {
+  // Review 3: a backup proves itself when it starts a recovery, so one that
+  // could not is refused here, before anything is sent (the service refuses it too).
+  if (options.type === 'paper') {
+    if (!options.paperVerifier) throw new Error('registerBackup: a paper backup needs paperVerifier (use registerPaperBackup).');
+    if (options.cancelCredential) throw new Error('registerBackup: a paper backup has no cancelCredential.');
+  } else {
+    if (!options.cancelCredential) {
+      throw new Error(`registerBackup: a ${options.type} backup needs cancelCredential, its own WebAuthn credential: it proves the backup when a recovery starts.`);
+    }
+    if (options.paperVerifier) throw new Error('registerBackup: paperVerifier is only for a paper backup.');
+  }
   const wrappedBlob = wrapDecryptionKey(options.decryptionKey, options.wrappingKey);
   const unsigned: Record<string, unknown> = {
     type: options.type,
@@ -126,6 +148,7 @@ export async function registerBackup(options: RegisterBackupOptions): Promise<Ba
           },
         }
       : {}),
+    ...(options.paperVerifier ? { paper_verifier: options.paperVerifier } : {}),
   };
   const requestBody = options.signBody ? await options.signBody(unsigned) : unsigned;
 
@@ -156,4 +179,24 @@ export async function registerBackup(options: RegisterBackupOptions): Promise<Ba
     return { backupId: body.backup_id, status: 'pending', securityActionId: body.security_action_id, executeAt: body.execute_at };
   }
   return { backupId: body.backup_id, status: 'active' };
+}
+
+/**
+ * Registers a paper backup from its secret (`wallet_backup_and_recovery.md`
+ * Process 1 step 14b, review 3): derives `wrap_key` and `recovery_mac_key`
+ * from `paperSecret`, wraps `decryptionKey` under `wrap_key`, and registers
+ * `recovery_mac_key` as `paper_verifier`. The service never sees the secret or
+ * `wrap_key`; `wrap_key` is wiped before this returns. The caller owns
+ * `paperSecret` (it shows the words, then wipes it).
+ */
+export async function registerPaperBackup(
+  options: Omit<RegisterBackupOptions, 'type' | 'wrappingKey' | 'cancelCredential' | 'paperVerifier'> & { paperSecret: Uint8Array }
+): Promise<BackupRegistrationResult> {
+  const { paperSecret, ...rest } = options;
+  const wrappingKey = derivePaperWrapKey(paperSecret);
+  try {
+    return await registerBackup({ ...rest, type: 'paper', wrappingKey, paperVerifier: derivePaperVerifier(paperSecret) });
+  } finally {
+    wrappingKey.fill(0);
+  }
 }

@@ -15,6 +15,7 @@ export {
   wrapDecryptionKey,
   unwrapDecryptionKey,
   registerBackup,
+  registerPaperBackup,
   type BackupType,
   type NotificationChannels,
   type RegisterBackupOptions,
@@ -27,6 +28,9 @@ export {
   releaseRecoveryKey,
   fetchKeyringBlob,
   recoverWallet,
+  RecoveryInitiationError,
+  type RecoveryInitiationErrorCode,
+  type RecoveryFactorProof,
   type RecoveryMethod,
   type InitiateRecoveryResult,
   type RecoveringDeviceOptions,
@@ -35,6 +39,16 @@ export {
   type RecoverWalletOptions,
   type RecoverWalletResult,
 } from './recovery.js';
+// Paper recovery code (wallet_backup_and_recovery.md §Recovery Code, §Byte Formats "Recovery proof"; review 3)
+export {
+  generatePaperSecret,
+  paperSecretToWords,
+  wordsToPaperSecret,
+  paperVerifier,
+  paperRecoveryProof,
+  paperRecoveryProofMessage,
+  type PaperRecoveryProofInput,
+} from './paperRecovery.js';
 // v0.5 multi-device wallets (wallet_backup_and_recovery.md Processes 2d, 4, 5; wallet_sdk.md §5.8)
 // M6: generateKeyringKey, deriveDeviceWrapKey and unwrapDeviceWrapper stay module-internal (a host never needs a
 // raw keyring key, a wrap key or an unwrapped decryption_key); tests import them from './deviceWrapper.js'.

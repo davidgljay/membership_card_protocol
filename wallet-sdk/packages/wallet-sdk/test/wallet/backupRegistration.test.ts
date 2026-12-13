@@ -4,8 +4,10 @@ import {
   wrapDecryptionKey,
   unwrapDecryptionKey,
   registerBackup,
+  registerPaperBackup,
   type NotificationChannels,
 } from '../../src/wallet/backupRegistration.js';
+import { derivePaperWrapKey } from '../../src/wallet/paperRecovery.js';
 import { bytesToBase64Url, base64UrlToBytes } from '@membership-card-protocol/app-sdk';
 import type {
   ObliviousProtocolTransport,
@@ -99,6 +101,7 @@ describe('registerBackup', () => {
       keyringId: 'keyring-id-1',
       notificationChannels,
       cancellationPubkey,
+      cancelCredential: CANCEL_CREDENTIAL,
     });
 
     expect(result.backupId).toBe('backup-abc');
@@ -115,6 +118,11 @@ describe('registerBackup', () => {
     expect(body.keyring_id).toBe('keyring-id-1');
     expect(body.notification_channels).toEqual(notificationChannels);
     expect(body.cancellation_pubkey).toBe(bytesToBase64Url(cancellationPubkey));
+    expect(body.cancel_credential).toEqual({
+      webauthn_credential_id: bytesToBase64Url(CANCEL_CREDENTIAL.credentialId),
+      webauthn_public_key: bytesToBase64Url(CANCEL_CREDENTIAL.publicKey),
+    });
+    expect(body.paper_verifier).toBeUndefined();
 
     // wrapped_blob is opaque ciphertext that unwraps back to decryptionKey
     // under the wrapping key — the wallet service is never handed
@@ -140,7 +148,35 @@ describe('registerBackup', () => {
         keyringId: 'keyring-id-1',
         notificationChannels,
         cancellationPubkey,
+        cancelCredential: CANCEL_CREDENTIAL,
       })
     ).rejects.toThrow(/returned status 400/);
   });
+
+  it('review 3: refuses, before sending, a synced passkey or YubiKey without its credential and a paper backup without its verifier', async () => {
+    const { transport, calls } = makeStubTransport();
+    const base = { transport, sessionToken: 's', cardHash: 'deadbeef', decryptionKey: DECRYPTION_KEY, wrappingKey: WRAPPING_KEY, keyringId: 'k', notificationChannels, cancellationPubkey };
+    await expect(registerBackup({ ...base, type: 'synced_passkey' })).rejects.toThrow(/needs cancelCredential/);
+    await expect(registerBackup({ ...base, type: 'yubikey' })).rejects.toThrow(/needs cancelCredential/);
+    await expect(registerBackup({ ...base, type: 'paper' })).rejects.toThrow(/needs paperVerifier/);
+    await expect(registerBackup({ ...base, type: 'paper', paperVerifier: 'v', cancelCredential: CANCEL_CREDENTIAL })).rejects.toThrow(/no cancelCredential/);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('review 3: registerPaperBackup sends the paper verifier and a blob wrapped under wrap_key, never the secret or wrap_key', async () => {
+    const { transport, calls } = makeStubTransport();
+    const paperSecret = Uint8Array.from({ length: 16 }, (_, i) => i);
+    await registerPaperBackup({ transport, sessionToken: 's', cardHash: 'deadbeef', decryptionKey: DECRYPTION_KEY, keyringId: 'k', notificationChannels, cancellationPubkey, paperSecret });
+    const body = readJsonBody(calls[0]!.options);
+    expect(body.type).toBe('paper');
+    expect(body.paper_verifier).toBe('gBVIsguA3fVrq6XgZE4b_z9ShnuLhSjQuLxQiNmDMM0'); // §Byte Formats test vector
+    expect(body.cancel_credential).toBeUndefined();
+    const wrapKey = derivePaperWrapKey(paperSecret);
+    expect(unwrapDecryptionKey(base64UrlToBytes(body.wrapped_blob as string), wrapKey)).toEqual(DECRYPTION_KEY);
+    const sent = JSON.stringify(body);
+    expect(sent).not.toContain(bytesToBase64Url(paperSecret));
+    expect(sent).not.toContain(bytesToBase64Url(wrapKey));
+  });
 });
+
+const CANCEL_CREDENTIAL = { credentialId: new Uint8Array([1, 2, 3, 4]), publicKey: new Uint8Array([5, 6, 7, 8]) };

@@ -177,25 +177,56 @@ describe.skipIf(!process.env['DATABASE_URL'])('H3: interrupted keyring flows res
   describe('recoverWallet', () => {
     /** initiateRecovery from the recovering device, then let the 72 hours pass. */
     async function startedRecovery(cardHash: string, backupId: string, passkeyProvider: FakeAuthenticator, storageProvider: ReturnType<typeof makeStorage>) {
-      const started = await initiateRecovery(svc.transport, cardHash, backupId, { passkeyProvider, storageProvider });
+      // Review 3: the new device holds the synced passkey (it synced), and its assertion proves the backup.
+      const started = await initiateRecovery(svc.transport, cardHash, backupId, { passkeyProvider, storageProvider }, { kind: 'webauthn', passkeyProvider });
       await svc.query(`UPDATE recovery_windows SET expires_at = now() - interval '1 minute' WHERE id = $1`, [started.recoveryId]);
       return { id: started.recoveryId };
     }
 
-    // Review 2 (H1), against the real handlers: one window per backup, bound to one device.
-    it('initiating again from the same device returns the same window; another device is refused with 409 while it is pending', async () => {
+    // Review 2 (H1) and review 3, against the real handlers: one window per backup, bound to one device,
+    // and only the backup factor starts it.
+    it('initiating again from the same device returns the same window; another device holding the synced passkey replaces it', async () => {
       const w = await newWallet();
       const auth = new FakeAuthenticator();
+      w.auth.syncTo(auth, w.auth.credentials[1]!.id);
       const storage = makeStorage();
-      const first = await initiateRecovery(svc.transport, w.cardHash, w.r.syncedPasskeyBackupId, { passkeyProvider: auth, storageProvider: storage });
-      const again = await initiateRecovery(svc.transport, w.cardHash, w.r.syncedPasskeyBackupId, { passkeyProvider: auth, storageProvider: storage });
+      const proof = { kind: 'webauthn' as const, passkeyProvider: auth };
+      const first = await initiateRecovery(svc.transport, w.cardHash, w.r.syncedPasskeyBackupId, { passkeyProvider: auth, storageProvider: storage }, proof);
+      const again = await initiateRecovery(svc.transport, w.cardHash, w.r.syncedPasskeyBackupId, { passkeyProvider: auth, storageProvider: storage }, proof);
       expect(again.recoveryId).toBe(first.recoveryId);
-      expect(auth.credentials).toHaveLength(1);
+      expect(auth.credentials).toHaveLength(2); // the synced passkey and one device passkey
       const [row] = await svc.query<{ recovering_credential_id: string }>('SELECT recovering_credential_id FROM recovery_windows WHERE id = $1', [first.recoveryId]);
-      expect(row!.recovering_credential_id).toBe(bytesToBase64Url(auth.credentials[0]!.id));
+      expect(row!.recovering_credential_id).toBe(bytesToBase64Url(auth.credentials[1]!.id));
+      // Before review 3 another device got 409 here. Now, holding the synced passkey, it replaces the window.
+      const other = new FakeAuthenticator();
+      w.auth.syncTo(other, w.auth.credentials[1]!.id);
+      const replaced = await initiateRecovery(svc.transport, w.cardHash, w.r.syncedPasskeyBackupId, { passkeyProvider: other, storageProvider: makeStorage() }, { kind: 'webauthn', passkeyProvider: other });
+      expect(replaced.recoveryId).not.toBe(first.recoveryId);
+      expect(replaced.replacedRecoveryIds).toEqual([first.recoveryId]);
+      const [old] = await svc.query<{ status: string }>('SELECT status FROM recovery_windows WHERE id = $1', [first.recoveryId]);
+      expect(old!.status).toBe('cancelled');
+    });
+
+    it('review 3: without the synced passkey nothing starts: no credential, a forged one, or the device\'s own passkey', async () => {
+      const w = await newWallet();
+      const windows = async () =>
+        (await svc.query<{ n: string }>('SELECT count(*) AS n FROM recovery_windows r JOIN backup_registrations b ON b.id = r.backup_reg_id JOIN holder_accounts a ON a.id = b.holder_id WHERE a.card_hash = $1', [w.cardHash]))[0]!.n;
+      // A device that does not hold the synced passkey: the platform has nothing to offer.
+      const bare = new FakeAuthenticator();
       await expect(
-        initiateRecovery(svc.transport, w.cardHash, w.r.syncedPasskeyBackupId, { passkeyProvider: new FakeAuthenticator(), storageProvider: makeStorage() })
-      ).rejects.toThrow(/409/);
+        initiateRecovery(svc.transport, w.cardHash, w.r.syncedPasskeyBackupId, { passkeyProvider: bare, storageProvider: makeStorage() }, { kind: 'webauthn', passkeyProvider: bare })
+      ).rejects.toThrow(/NotAllowedError/);
+      // A forged credential claiming the synced passkey's (public) id: the service checks the real key.
+      const forger = new FakeAuthenticator();
+      forger.impersonate(w.auth.credentials[1]!.id);
+      await expect(
+        initiateRecovery(svc.transport, w.cardHash, w.r.syncedPasskeyBackupId, { passkeyProvider: forger, storageProvider: makeStorage() }, { kind: 'webauthn', passkeyProvider: forger })
+      ).rejects.toMatchObject({ name: 'RecoveryInitiationError', code: 'backup_proof_rejected', status: 401 });
+      // A paper proof for a passkey backup is refused before anything is sent.
+      await expect(
+        initiateRecovery(svc.transport, w.cardHash, w.r.syncedPasskeyBackupId, { passkeyProvider: new FakeAuthenticator(), storageProvider: makeStorage() }, { kind: 'paper', paperSecret: new Uint8Array(16) })
+      ).rejects.toMatchObject({ code: 'wrong_factor' });
+      expect(await windows()).toBe('0');
     });
 
     async function lostDevice() {

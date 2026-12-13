@@ -6,8 +6,10 @@ import {
   releaseRecoveryKey,
   fetchKeyringBlob,
   recoverWallet,
+  RecoveryInitiationError,
   RECOVERING_DEVICE_STORAGE_PREFIX,
 } from '../../src/wallet/recovery.js';
+import { registerPaperBackup } from '../../src/wallet/backupRegistration.js';
 import { decryptKeyring } from '../../src/wallet/keyring.js';
 import {
   uploadDetailsBackup,
@@ -20,7 +22,7 @@ import {
 import { passkeyOutputFromPrf } from '../../src/wallet/kdf.js';
 import { unwrapDeviceWrapper } from '../../src/wallet/deviceWrapper.js';
 import { coseKeyFromAttestationObject } from '../../src/wallet/webauthn.js';
-import { fakeAttestationObject } from '../helpers/webauthn.js';
+import { fakeAttestationObject, FakeAuthenticator } from '../helpers/webauthn.js';
 import type { NotificationChannels } from '../../src/wallet/backupRegistration.js';
 import {
   keccak256,
@@ -30,7 +32,8 @@ import {
   canonicalize,
   createCardVerifier,
 } from '@membership-card-protocol/app-sdk';
-import { bytesToBase64Url, base64UrlToBytes } from '@membership-card-protocol/app-sdk';
+import { bytesToBase64Url, base64UrlToBytes, canonicalize } from '@membership-card-protocol/app-sdk';
+import { createHmac } from 'node:crypto';
 import type {
   WalletAppCardIdentity,
   RegisterSubCardFn,
@@ -184,7 +187,9 @@ function makeFakePasskeyProvider(
     assert: vi.fn(async (_challenge: Uint8Array, wanted?: Uint8Array) => {
       const own = wanted !== undefined && Buffer.from(wanted).equals(Buffer.from(credentialId));
       return {
-        credentialId: own ? credentialId : SYNCED_CREDENTIAL_ID,
+        // Asked for a credential, a real authenticator answers with that one
+        // (review 3: the recovery proof pins the backup's own credential).
+        credentialId: own ? credentialId : (wanted ?? SYNCED_CREDENTIAL_ID),
         authenticatorData: new TextEncoder().encode('fake-authenticator-data'),
         clientDataJSON: new TextEncoder().encode('fake-client-data'),
         signature: new TextEncoder().encode('fake-signature'),
@@ -217,6 +222,18 @@ function makeFakeNewDevicePasskeyProvider(attestationObject: Uint8Array, credent
       };
     }),
   };
+}
+
+/**
+ * Review 3: the proof that starts a synced-passkey recovery. The new device's
+ * platform authenticator holds the synced passkey (it syncs), so the same
+ * provider asserts it.
+ */
+function viaSynced(d: { passkeyProvider: PasskeyProvider }) {
+  return { kind: 'webauthn' as const, passkeyProvider: d.passkeyProvider };
+}
+function startArgs<D extends { passkeyProvider: PasskeyProvider; storageProvider: StorageProvider }>(d: D) {
+  return [d, viaSynced(d)] as const;
 }
 
 /** The recovering (new) device: its passkey provider and its own storage, shared by initiateRecovery and recoverWallet. */
@@ -258,8 +275,13 @@ function makeStubWalletService() {
         keyringId: string;
         notificationChannels: NotificationChannels;
         cancellationPubkey: string;
+        /** Review 3: the backup's own credential (synced passkey, YubiKey) or its paper verifier. */
+        cancelCredentialId?: string;
+        paperVerifier?: string;
       }
     >(),
+    /** Review 3: issued `kind: 'recovery'` challenges and what each is bound to; deleted when spent. */
+    recoveryChallenges: new Map<string, { cardHash: string; backupId: string; credentialId: string }>(),
     recoveryWindows: new Map<string, { backupId: string; status: 'pending' | 'cancelled' | 'released'; releasable: boolean; credentialId: string; publicKey: string }>(),
     keyringUpdateCalls: 0,
     detailsByCard: new Map<string, { id: string; blob: string }>(),
@@ -268,6 +290,8 @@ function makeStubWalletService() {
     recoveryIdCounter: 0,
     recoveriesUsedForRotation: new Set<string>(),
     challengeCounter: 0,
+    /** Review 3: recovering credentials the stub answers 409 for (another account's). */
+    conflictingCredentials: new Set<string>(),
     subCardDeregistrations: [] as Array<{ baseUrl: string; body: Record<string, unknown> }>,
   };
 
@@ -407,8 +431,21 @@ function makeStubWalletService() {
           keyringId: body.keyring_id as string,
           notificationChannels: body.notification_channels as NotificationChannels,
           cancellationPubkey: body.cancellation_pubkey as string,
+          ...(body.cancel_credential ? { cancelCredentialId: (body.cancel_credential as { webauthn_credential_id: string }).webauthn_credential_id } : {}),
+          ...(typeof body.paper_verifier === 'string' ? { paperVerifier: body.paper_verifier } : {}),
         });
         return jsonResponse(200, { backup_id: backupId });
+      }
+
+      // Review 3: a recovery challenge, bound to the card, the backup and the recovering credential.
+      const securityChallengeMatch = path.match(/^\/accounts\/([^/]+)\/security-challenge$/);
+      if (method === 'POST' && securityChallengeMatch) {
+        const body = readJsonBody(requestOptions);
+        const backup = state.backups.get(body.target_id as string);
+        if (body.kind !== 'recovery' || typeof body.webauthn_credential_id !== 'string') return jsonResponse(400, { error: 'bad challenge request' });
+        const challenge = nextChallenge();
+        state.recoveryChallenges.set(challenge, { cardHash: securityChallengeMatch[1]!, backupId: body.target_id as string, credentialId: body.webauthn_credential_id });
+        return jsonResponse(200, { challenge, allowed_credentials: backup?.cancelCredentialId ? [backup.cancelCredentialId] : [], expires_at: new Date(Date.now() + 300_000).toISOString() });
       }
 
       const recoveryInitiateMatch = path.match(/^\/accounts\/([^/]+)\/recovery$/);
@@ -418,6 +455,28 @@ function makeStubWalletService() {
         // Review 2 (H1): the recovering device's credential is recorded.
         if (typeof body.webauthn_credential_id !== 'string' || typeof body.webauthn_public_key !== 'string') {
           return jsonResponse(400, { error: 'the recovering device is required' });
+        }
+        // Review 3: the proof of the backup factor, over a single-use challenge
+        // bound to this card, backup and credential. (The stub cannot check a
+        // fake WebAuthn signature: it checks the asserting credential. The
+        // in-process and integration suites verify real ones.)
+        const cardHashOfRequest = recoveryInitiateMatch[1]!;
+        const bound = state.recoveryChallenges.get(body.challenge as string);
+        state.recoveryChallenges.delete(body.challenge as string);
+        const backup = state.backups.get(backupId);
+        const proofOk = (() => {
+          if (!bound || !backup || bound.cardHash !== cardHashOfRequest || bound.backupId !== backupId || bound.credentialId !== body.webauthn_credential_id) return false;
+          if (backup.paperVerifier) {
+            const expected = createHmac('sha3-256', Buffer.from(backup.paperVerifier, 'base64url'))
+              .update(canonicalize({ purpose: 'paper-recovery', card_hash: cardHashOfRequest, backup_id: backupId, webauthn_credential_id: body.webauthn_credential_id, challenge: body.challenge }))
+              .digest('base64url');
+            return body.paper_proof === expected;
+          }
+          return !!backup.cancelCredentialId && (body.assertion as { id?: string } | undefined)?.id === backup.cancelCredentialId;
+        })();
+        if (!proofOk) return jsonResponse(401, { error: 'backup_proof_rejected: no valid proof of the backup factor' });
+        if (state.conflictingCredentials.has(body.webauthn_credential_id)) {
+          return jsonResponse(409, { error: 'recovering_credential_conflict: that credential belongs elsewhere' });
         }
         state.recoveryIdCounter += 1;
         const recoveryId = `00000000-0000-4000-8000-${String(state.recoveryIdCounter).padStart(12, '0')}`;
@@ -500,7 +559,7 @@ function makeStubWalletService() {
   return { transport, state, forceExpire };
 }
 
-async function performSetup(overrides?: { yubiKeyProvider?: YubiKeyProvider; yubiKeyPin?: string }) {
+async function performSetup(overrides?: { yubiKeyProvider?: YubiKeyProvider; yubiKeyPin?: string; yubiKeyCancelCredentialProvider?: PasskeyProvider }) {
   const attestationObject = new TextEncoder().encode('device-bound-attestation');
   const credentialId = new TextEncoder().encode('device-bound-credential');
   const syncedPasskeyPrfOutput = new TextEncoder().encode('fixed-synced-prf-output');
@@ -552,7 +611,7 @@ describe('recovery', () => {
   it('cancellation aborts recovery: release then fails with 410 after a valid cancellation signature', async () => {
     const { result, transport, state } = await performSetup();
 
-    const initiation = await initiateRecovery(transport, result.cardHash, result.syncedPasskeyBackupId, makeNewDevice());
+    const initiation = await initiateRecovery(transport, result.cardHash, result.syncedPasskeyBackupId, ...startArgs(makeNewDevice()));
     expect(initiation.recoveryId).toBeTruthy();
     expect(initiation.notifiedChannels).toEqual(['email']);
 
@@ -576,7 +635,7 @@ describe('recovery', () => {
 
   it('release reports "too_early" before the window has been force-expired, and "released" after', async () => {
     const { result, transport } = await performSetup();
-    const initiation = await initiateRecovery(transport, result.cardHash, result.syncedPasskeyBackupId, makeNewDevice());
+    const initiation = await initiateRecovery(transport, result.cardHash, result.syncedPasskeyBackupId, ...startArgs(makeNewDevice()));
 
     const tooEarly = await releaseRecoveryKey(transport, initiation.recoveryId);
     expect(tooEarly).toEqual({ status: 'too_early', retryAfterSeconds: 259200 });
@@ -595,7 +654,7 @@ describe('recovery', () => {
     // The new device starts the recovery: its device-bound passkey is created
     // now and bound to the recovery (review 2, H1).
     const newDevice = makeNewDevice();
-    const initiation = await initiateRecovery(transport, cardHash, syncedPasskeyBackupId, newDevice);
+    const initiation = await initiateRecovery(transport, cardHash, syncedPasskeyBackupId, newDevice, viaSynced(newDevice));
     expect(initiation.credentialId).toEqual(newDevice.credentialId);
     forceExpire(initiation.recoveryId);
 
@@ -718,9 +777,12 @@ describe('recovery', () => {
       }),
     };
 
+    // Review 3: the YubiKey as a FIDO2 authenticator; its credential proves it when the recovery starts.
+    const yubiKeyFido = new FakeAuthenticator();
     const { result: originalSetup, transport, state, forceExpire, cardVerifier } = await performSetup({
       yubiKeyProvider,
       yubiKeyPin: '1234',
+      yubiKeyCancelCredentialProvider: yubiKeyFido,
     });
     expect(originalSetup.yubiKeyBackupId).toBeTruthy();
 
@@ -729,10 +791,15 @@ describe('recovery', () => {
     const newDevicePasskeyProvider = makeFakeNewDevicePasskeyProvider(newDeviceAttestation, newDeviceCredentialId);
     const newDeviceStorage = makeFakeStorageProvider();
 
-    const initiation = await initiateRecovery(transport, originalSetup.cardHash, originalSetup.yubiKeyBackupId!, {
-      passkeyProvider: newDevicePasskeyProvider,
-      storageProvider: newDeviceStorage,
-    });
+    const initiation = await initiateRecovery(
+      transport,
+      originalSetup.cardHash,
+      originalSetup.yubiKeyBackupId!,
+      { passkeyProvider: newDevicePasskeyProvider, storageProvider: newDeviceStorage },
+      { kind: 'webauthn', passkeyProvider: yubiKeyFido }
+    );
+    // The assertion was asked of the YubiKey's own credential.
+    expect(yubiKeyFido.calls.filter((c) => c.op === 'assert')).toHaveLength(1);
     forceExpire(initiation.recoveryId);
     const released = await releaseRecoveryKey(transport, initiation.recoveryId);
     expect(released.status).toBe('released');
@@ -768,8 +835,8 @@ describe('recovery', () => {
     it('initiating again from the same device reuses its one passkey, so the recovery it started stays completable', async () => {
       const { result, transport, state, forceExpire, cardVerifier } = await performSetup();
       const device = makeNewDevice();
-      const first = await initiateRecovery(transport, result.cardHash, result.syncedPasskeyBackupId, device);
-      const second = await initiateRecovery(transport, result.cardHash, result.syncedPasskeyBackupId, device);
+      const first = await initiateRecovery(transport, result.cardHash, result.syncedPasskeyBackupId, device, viaSynced(device));
+      const second = await initiateRecovery(transport, result.cardHash, result.syncedPasskeyBackupId, device, viaSynced(device));
       expect(device.passkeyProvider.register).toHaveBeenCalledTimes(1);
       expect(second.credentialId).toEqual(first.credentialId);
       expect(state.recoveryWindows.get(first.recoveryId)!.credentialId).toBe(bytesToBase64Url(device.credentialId));
@@ -807,7 +874,7 @@ describe('recovery', () => {
     it('recoverWallet on a device that did not start the recovery throws before any keyring change', async () => {
       const { result, transport, state, forceExpire, cardVerifier } = await performSetup();
       const starter = makeNewDevice();
-      const initiation = await initiateRecovery(transport, result.cardHash, result.syncedPasskeyBackupId, starter);
+      const initiation = await initiateRecovery(transport, result.cardHash, result.syncedPasskeyBackupId, starter, viaSynced(starter));
       forceExpire(initiation.recoveryId);
       const released = await releaseRecoveryKey(transport, initiation.recoveryId);
       if (released.status !== 'released') throw new Error('unreachable');
@@ -838,7 +905,7 @@ describe('recovery', () => {
   it('throws if the recovered keyring has no entry for the given card_hash', async () => {
     const { result: originalSetup, transport, cardVerifier } = await performSetup();
     const newDevice = makeNewDevice('x', 'y');
-    const initiation = await initiateRecovery(transport, originalSetup.cardHash, originalSetup.syncedPasskeyBackupId, newDevice);
+    const initiation = await initiateRecovery(transport, originalSetup.cardHash, originalSetup.syncedPasskeyBackupId, newDevice, viaSynced(newDevice));
 
     // Force a mismatched card_hash to exercise the sanity check.
     const wrongCardHash = 'ff'.repeat(20);
@@ -867,7 +934,7 @@ describe('recovery', () => {
       const { cardHash, syncedPasskeyBackupId } = originalSetup;
 
       const newDevice = makeNewDevice('step25-new-device-attestation', 'step25-new-device-credential');
-      const initiation = await initiateRecovery(transport, cardHash, syncedPasskeyBackupId, newDevice);
+      const initiation = await initiateRecovery(transport, cardHash, syncedPasskeyBackupId, newDevice, viaSynced(newDevice));
       forceExpire(initiation.recoveryId);
       const released = await releaseRecoveryKey(transport, initiation.recoveryId);
       if (released.status !== 'released') throw new Error('unreachable');
@@ -924,7 +991,7 @@ describe('recovery', () => {
     it('omits subCardDeregistrations entirely when no previously-active sub-cards are supplied', async () => {
       const { result: originalSetup, transport, forceExpire, cardVerifier } = await performSetup();
       const newDevice = makeNewDevice('no-subcards-new-device-attestation', 'no-subcards-new-device-credential');
-      const initiation = await initiateRecovery(transport, originalSetup.cardHash, originalSetup.syncedPasskeyBackupId, newDevice);
+      const initiation = await initiateRecovery(transport, originalSetup.cardHash, originalSetup.syncedPasskeyBackupId, newDevice, viaSynced(newDevice));
       forceExpire(initiation.recoveryId);
       const released = await releaseRecoveryKey(transport, initiation.recoveryId);
       if (released.status !== 'released') throw new Error('unreachable');
@@ -982,7 +1049,7 @@ describe('recovery', () => {
         await uploadDetailsBackup({ transport, sessionToken: 'session-token-1', cardHash: result.cardHash, profiles: PROFILES(result.cardHash), decryptionKey: oldDecryptionKey });
       }
       const newDevice = makeNewDevice();
-      const initiation = await initiateRecovery(transport, result.cardHash, result.syncedPasskeyBackupId, newDevice);
+      const initiation = await initiateRecovery(transport, result.cardHash, result.syncedPasskeyBackupId, newDevice, viaSynced(newDevice));
       forceExpire(initiation.recoveryId);
       const released = await releaseRecoveryKey(transport, initiation.recoveryId);
       if (released.status !== 'released') throw new Error('unreachable');
@@ -1072,5 +1139,121 @@ describe('recovery', () => {
       expect(recovered.detailsBackup).toBe('pending');
       expect(await hasPendingDetailsBackup(t.storageProvider)).toBe(true);
     });
+  });
+});
+
+describe('review 3: initiateRecovery proves the backup factor', () => {
+  it('sends a recovery challenge bound to the backup and this device, answered by the backup\'s own credential', async () => {
+    const { result, transport } = await performSetup();
+    const dev = makeNewDevice();
+    const initiation = await initiateRecovery(transport, result.cardHash, result.syncedPasskeyBackupId, dev, viaSynced(dev));
+    const calls = vi.mocked(transport.request).mock.calls.map((c) => c[1]);
+    const challengeCall = calls.find((o) => o.path.endsWith('/security-challenge'))!;
+    const sent = JSON.parse(new TextDecoder().decode(challengeCall.body));
+    expect(sent).toEqual({ kind: 'recovery', target_id: result.syncedPasskeyBackupId, webauthn_credential_id: bytesToBase64Url(initiation.credentialId) });
+    const recoveryCall = calls.find((o) => o.path.endsWith('/recovery'))!;
+    const body = JSON.parse(new TextDecoder().decode(recoveryCall.body));
+    expect(typeof body.challenge).toBe('string');
+    expect(body.assertion.id).not.toBe(bytesToBase64Url(initiation.credentialId));
+    expect(body.paper_proof).toBeUndefined();
+  });
+
+  it('a refused proof is a RecoveryInitiationError backup_proof_rejected (401), and no recovery is recorded', async () => {
+    const { result, transport, state } = await performSetup();
+    // A provider that asserts some other credential than the one asked for.
+    const liar: PasskeyProvider = {
+      register: vi.fn(),
+      assert: vi.fn(async () => ({ credentialId: new Uint8Array([9, 9, 9]), authenticatorData: new Uint8Array(1), clientDataJSON: new Uint8Array(1), signature: new Uint8Array(1) })),
+    };
+    const dev = makeNewDevice();
+    await expect(initiateRecovery(transport, result.cardHash, result.syncedPasskeyBackupId, dev, { kind: 'webauthn', passkeyProvider: liar })).rejects.toMatchObject({
+      code: 'backup_proof_rejected',
+    });
+    // A paper proof against a passkey backup is refused before anything is sent.
+    await expect(
+      initiateRecovery(transport, result.cardHash, result.syncedPasskeyBackupId, dev, { kind: 'paper', paperSecret: new Uint8Array(16) })
+    ).rejects.toMatchObject({ code: 'wrong_factor' });
+    expect(state.recoveryWindows.size).toBe(0);
+    // Without any proof the call is refused locally.
+    await expect(initiateRecovery(transport, result.cardHash, result.syncedPasskeyBackupId, dev, undefined as never)).rejects.toThrow(/proof of the backup factor is required/);
+  });
+
+  it('a 409 is a RecoveryInitiationError recovering_credential_conflict; the unusable passkey is forgotten and the next call uses a new one', async () => {
+    const { result, transport, state } = await performSetup();
+    const storage = makeFakeStorageProvider();
+    const provider = new FakeAuthenticator();
+    // The synced passkey lives on `provider`; register it as the backup's credential.
+    const synced = await provider.register(new Uint8Array(32));
+    state.backups.get(result.syncedPasskeyBackupId)!.cancelCredentialId = bytesToBase64Url(synced.credentialId);
+    provider.discoverable = synced.credentialId;
+    const device = { passkeyProvider: provider, storageProvider: storage };
+    // First attempt: the device passkey it creates is "another account's".
+    const origRegister = provider.register.bind(provider);
+    let created: Uint8Array | undefined;
+    provider.register = async (c: Uint8Array) => {
+      const r = await origRegister(c);
+      created ??= r.credentialId;
+      state.conflictingCredentials.add(bytesToBase64Url(r.credentialId));
+      return r;
+    };
+    const err = await initiateRecovery(transport, result.cardHash, result.syncedPasskeyBackupId, device, { kind: 'webauthn', passkeyProvider: provider }).catch((e) => e);
+    expect(err).toBeInstanceOf(RecoveryInitiationError);
+    expect(err).toMatchObject({ code: 'recovering_credential_conflict', status: 409 });
+    expect(await storage.get(RECOVERING_DEVICE_STORAGE_PREFIX + result.cardHash)).toBeFalsy();
+    // Next call: a fresh device passkey, which the service accepts.
+    provider.register = origRegister;
+    const ok = await initiateRecovery(transport, result.cardHash, result.syncedPasskeyBackupId, device, { kind: 'webauthn', passkeyProvider: provider });
+    expect(Buffer.from(ok.credentialId).equals(Buffer.from(created!))).toBe(false);
+  });
+
+  it('paper end to end: register from the secret, start with the MAC, release, recover with the secret', async () => {
+    const { result, transport, state, forceExpire, cardVerifier } = await performSetup();
+    const account = state.accounts.get(result.cardHash)!;
+    const decryptionKey = decryptionKeyFor(account, new TextEncoder().encode('device-bound-attestation'), result.cardHash);
+    const paperSecret = Uint8Array.from({ length: 16 }, (_, i) => 200 - i);
+    const reg = await registerPaperBackup({
+      transport,
+      sessionToken: result.sessionToken,
+      cardHash: result.cardHash,
+      decryptionKey,
+      keyringId: account.keyringId,
+      notificationChannels: NOTIFICATION_CHANNELS,
+      cancellationPubkey: result.primaryPublicKey,
+      paperSecret,
+    });
+    // A wrong code proves nothing.
+    const thief = makeNewDevice('thief-attestation', 'thief-credential');
+    await expect(initiateRecovery(transport, result.cardHash, reg.backupId, thief, { kind: 'paper', paperSecret: new Uint8Array(16).fill(1) })).rejects.toMatchObject({
+      code: 'backup_proof_rejected',
+    });
+    // A passkey proof against a paper backup is refused before anything is sent.
+    await expect(initiateRecovery(transport, result.cardHash, reg.backupId, thief, viaSynced(thief))).rejects.toMatchObject({ code: 'wrong_factor' });
+
+    const dev = makeNewDevice('paper-device-attestation', 'paper-device-credential');
+    const initiation = await initiateRecovery(transport, result.cardHash, reg.backupId, dev, { kind: 'paper', paperSecret });
+    const sent = vi.mocked(transport.request).mock.calls.map((c) => c[1]).filter((o) => o.path.endsWith('/recovery')).at(-1)!;
+    const sentText = new TextDecoder().decode(sent.body);
+    expect(sentText).not.toContain(bytesToBase64Url(paperSecret));
+    expect(JSON.parse(sentText).assertion).toBeUndefined();
+    forceExpire(initiation.recoveryId);
+    const released = await releaseRecoveryKey(transport, initiation.recoveryId);
+    if (released.status !== 'released') throw new Error(`not released: ${released.status}`);
+    const recovered = await recoverWallet({
+      transport,
+      storageProvider: dev.storageProvider,
+      secureKeyProvider: makeFakeSecureKeyProvider(),
+      passkeyProvider: dev.passkeyProvider,
+      walletAppCard: makeFakeWalletAppCard(),
+      registerSubCard: makeFakeRegisterSubCard().fn,
+      cardVerifier,
+      capabilities: CAPABILITIES,
+      cardHash: result.cardHash,
+      method: 'paper',
+      paperSecret,
+      wrappedBlob: released.wrappedBlob,
+      keyringId: released.keyringId,
+      recoveryId: initiation.recoveryId,
+    });
+    expect(recovered.primaryPublicKey).toEqual(result.primaryPublicKey);
   });
 });

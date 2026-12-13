@@ -142,9 +142,9 @@ export interface WalletSetupOptions<T = void> {
   yubiKeyPin?: string;
   /**
    * v0.5: a `PasskeyProvider` for the YubiKey as a FIDO2 roaming
-   * authenticator, used to register its `cancel_credential`. Without it the
-   * YubiKey backup is registered with no cancel credential (it can still
-   * recover, but cannot cancel or reverse device adds).
+   * authenticator, used to register its `cancel_credential`. Required with
+   * `yubiKeyProvider` (review 3): that credential's assertion is what starts a
+   * YubiKey recovery, so a YubiKey backup without it could never recover.
    */
   yubiKeyCancelCredentialProvider?: PasskeyProvider;
   /**
@@ -222,6 +222,12 @@ export async function setupWallet<T = void>(options: WalletSetupOptions<T>): Pro
     yubiKeyPin,
     postSetupHook,
   } = options;
+  // Review 3: checked before anything is created, so setup never stops halfway.
+  if (yubiKeyProvider && !options.yubiKeyCancelCredentialProvider) {
+    throw new Error(
+      'setupWallet: yubiKeyCancelCredentialProvider is required with yubiKeyProvider: the YubiKey proves itself with that credential when a recovery starts.'
+    );
+  }
   const storageKey = options.storageKey ?? 'keyring';
 
   // --- Step 1: generate the primary ML-DSA-44 keypair (spec Step 1).
@@ -487,9 +493,7 @@ export async function setupWallet<T = void>(options: WalletSetupOptions<T>): Pro
         throw new Error('setupWallet: yubiKeyPin is required when yubiKeyProvider is supplied.');
       }
       const yubiKeyWrappingKey = await yubiKeyProvider.deriveWrappingKey(yubiKeyPin);
-      const yubiKeyCancelCredential = options.yubiKeyCancelCredentialProvider
-        ? await registerCancelCredential(options.yubiKeyCancelCredentialProvider)
-        : undefined;
+      const yubiKeyCancelCredential = await registerCancelCredential(options.yubiKeyCancelCredentialProvider!);
       const yubiKeyBackup = await registerBackup({
         transport,
         sessionToken: accountsCreateResponse.session_token,
@@ -500,7 +504,7 @@ export async function setupWallet<T = void>(options: WalletSetupOptions<T>): Pro
         keyringId: keyringUpdateResponse.keyring_id,
         notificationChannels,
         cancellationPubkey: primaryPublicKey,
-        ...(yubiKeyCancelCredential ? { cancelCredential: yubiKeyCancelCredential } : {}),
+        cancelCredential: yubiKeyCancelCredential,
       });
       yubiKeyWrappingKey.fill(0);
       yubiKeyBackupId = yubiKeyBackup.backupId;

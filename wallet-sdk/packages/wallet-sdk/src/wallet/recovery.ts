@@ -7,11 +7,12 @@ import { bytesToBase64Url, base64UrlToBytes } from '@membership-card-protocol/ap
 import { randomBytes } from '@noble/hashes/utils.js';
 import { passkeyOutputFromPrf } from './kdf.js';
 import { generateKeyringKey, wrapForDevice } from './deviceWrapper.js';
-import { coseKeyFromAttestationObject, bytesEqual } from './webauthn.js';
+import { coseKeyFromAttestationObject, bytesEqual, assertionToJson } from './webauthn.js';
+import { derivePaperWrapKey, paperRecoveryProof } from './paperRecovery.js';
 import { saveDeviceCredentialId, signedRequestBody } from './deviceSession.js';
 import { encryptKeyring, decryptKeyring, computeKeyringId } from './keyring.js';
 import { unwrapDecryptionKey } from './backupRegistration.js';
-import { requestJson } from './httpJson.js';
+import { requestJson, requestOutcome } from './httpJson.js';
 import { assertCanonicalRecoveryId } from './signingGuards.js';
 import { assertNoPendingKeyring, savePendingKeyring, stagePendingBlob, clearPendingKeyring, putKeyring, RECOVERING_DEVICE_STORAGE_PREFIX } from './pendingKeyring.js';
 import { registerDeviceSubCard } from './deviceSubCard.js';
@@ -68,7 +69,7 @@ import type {
  * `decryptionKey` — never crosses this function's return boundary.
  */
 
-export type RecoveryMethod = 'synced_passkey' | 'yubikey';
+export type RecoveryMethod = 'synced_passkey' | 'yubikey' | 'paper';
 
 export interface InitiateRecoveryResult {
   recoveryId: string;
@@ -80,6 +81,54 @@ export interface InitiateRecoveryResult {
    * must keep exactly this credential.
    */
   credentialId: Uint8Array;
+  /**
+   * Review 3: pending recoveries of this backup that this one replaced (another
+   * device's, or one whose 72 hours ran out unreleased). The service cancelled
+   * them and told every channel.
+   */
+  replacedRecoveryIds?: string[];
+}
+
+/**
+ * Review 3 (spec-change-1.10-review3.md part 1): the proof that this caller
+ * holds the backup factor, which starting a recovery now requires.
+ *
+ *  - `webauthn`, for a synced passkey or YubiKey backup: `passkeyProvider`
+ *    asserts the backup's own registered credential (the synced passkey, or
+ *    the YubiKey as a FIDO2 authenticator). The credential is the one the
+ *    service names for this backup; this device's own new passkey is refused.
+ *  - `paper`: the 16-byte paper secret (`wordsToPaperSecret`). The proof MAC
+ *    is computed here and its key wiped; the secret is never sent. The caller
+ *    owns `paperSecret` and wipes it.
+ */
+export type RecoveryFactorProof =
+  | { kind: 'webauthn'; passkeyProvider: PasskeyProvider }
+  | { kind: 'paper'; paperSecret: Uint8Array };
+
+/** Why `initiateRecovery` could not start a recovery, with the next step for each. */
+export type RecoveryInitiationErrorCode =
+  /** 401: the backup factor's proof was refused (wrong passkey or security key, wrong words, or a stale challenge). Try again with the right factor. */
+  | 'backup_proof_rejected'
+  /** 409: this device's passkey belongs to another account, a removed device or another key. The record was dropped: call again to use a new passkey. */
+  | 'recovering_credential_conflict'
+  /** 429: too many recoveries (3 a day with a valid proof) or too many failed attempts. Wait `retryAfterSeconds`. */
+  | 'rate_limited'
+  /** 404: no such account or backup at this service. */
+  | 'not_found'
+  /** The backup has no WebAuthn credential to assert (a paper backup was given a `webauthn` proof, or the reverse). */
+  | 'wrong_factor';
+
+export class RecoveryInitiationError extends Error {
+  readonly code: RecoveryInitiationErrorCode;
+  readonly status?: number;
+  readonly retryAfterSeconds?: number;
+  constructor(code: RecoveryInitiationErrorCode, message: string, extra: { status?: number; retryAfterSeconds?: number } = {}) {
+    super(message);
+    this.name = 'RecoveryInitiationError';
+    this.code = code;
+    if (extra.status !== undefined) this.status = extra.status;
+    if (extra.retryAfterSeconds !== undefined) this.retryAfterSeconds = extra.retryAfterSeconds;
+  }
 }
 
 /** What `initiateRecovery` needs to create and remember this device's passkey. */
@@ -125,6 +174,7 @@ interface InitiateRecoveryResponseBody {
   recovery_id: string;
   expires_at: string;
   notified_channels?: string[];
+  replaced_recovery_ids?: string[];
 }
 
 /**
@@ -149,13 +199,27 @@ interface InitiateRecoveryResponseBody {
  * credential is remembered in `storageProvider` (public data only) before the
  * request, and a retry after a lost response reuses it: the service answers a
  * repeat from the same credential with the same window.
+ *
+ * Review 3 (spec-change-1.10-review3.md, approved by David as drafted,
+ * 2026-12-13): the start also proves the backup factor (`factor`). This asks
+ * `POST /accounts/{card_hash}/security-challenge` for a `kind: 'recovery'`
+ * challenge bound to the card, `backupId` and this device's credential, then
+ * answers it with an assertion by the backup's own credential, or with the
+ * paper MAC. Without a valid proof the service opens nothing (401). With one,
+ * any pending recovery of this backup started elsewhere (or whose 72 hours ran
+ * out unreleased) is replaced: `replacedRecoveryIds` lists them. Failures throw
+ * {@link RecoveryInitiationError} with a code that names the next step.
  */
 export async function initiateRecovery(
   transport: ObliviousProtocolTransport,
   cardHash: string,
   backupId: string,
-  device: RecoveringDeviceOptions
+  device: RecoveringDeviceOptions,
+  factor: RecoveryFactorProof
 ): Promise<InitiateRecoveryResult> {
+  if (!factor || (factor.kind !== 'webauthn' && factor.kind !== 'paper')) {
+    throw new Error("initiateRecovery: a proof of the backup factor is required ({ kind: 'webauthn', passkeyProvider } or { kind: 'paper', paperSecret }).");
+  }
   const { passkeyProvider, storageProvider } = device;
   let rec = await loadRecoveringDevice(storageProvider, cardHash);
   // Reuse this device's recorded credential for the card whenever there is one:
@@ -174,17 +238,72 @@ export async function initiateRecovery(
     };
     await storeRecoveringDevice(storageProvider, rec);
   }
-  const response = await requestJson<InitiateRecoveryResponseBody>(
+
+  // The challenge binds the proof to this card, backup and recovering device.
+  const c = await requestOutcome<{ challenge: string; allowed_credentials: string[] }>(
+    transport,
+    'POST',
+    `/accounts/${cardHash}/security-challenge`,
+    { kind: 'recovery', target_id: backupId, webauthn_credential_id: rec.credential_id }
+  );
+  if (c.status === 404) throw new RecoveryInitiationError('not_found', 'initiateRecovery: no account for this card at this service.', { status: 404 });
+  if (c.status < 200 || c.status >= 300) throw new Error(`initiateRecovery: security-challenge returned status ${c.status}`);
+  const { challenge, allowed_credentials: allowed } = c.body;
+
+  let proof: Record<string, unknown>;
+  if (factor.kind === 'webauthn') {
+    // The service names only this backup's own credential (none for paper).
+    if (!Array.isArray(allowed) || allowed.length !== 1) {
+      throw new RecoveryInitiationError('wrong_factor', 'initiateRecovery: this backup has no passkey or security-key credential to assert (is it a paper backup?).');
+    }
+    const pinned = base64UrlToBytes(allowed[0]!);
+    const assertion = await factor.passkeyProvider.assert(base64UrlToBytes(challenge), pinned);
+    assertion.prfOutput?.fill(0); // never needed to start a recovery
+    if (bytesEqual(assertion.credentialId, base64UrlToBytes(rec.credential_id)) || !bytesEqual(assertion.credentialId, pinned)) {
+      throw new RecoveryInitiationError('backup_proof_rejected', "initiateRecovery: the assertion was not by the backup's own credential; present the synced passkey or the security key.");
+    }
+    proof = { challenge, assertion: assertionToJson(assertion) };
+  } else {
+    if (Array.isArray(allowed) && allowed.length > 0) {
+      throw new RecoveryInitiationError('wrong_factor', 'initiateRecovery: this backup is a passkey or security key, not a paper code.');
+    }
+    proof = {
+      challenge,
+      paper_proof: paperRecoveryProof(factor.paperSecret, { cardHash, backupId, credentialId: rec.credential_id, challenge }),
+    };
+  }
+
+  const response = await requestOutcome<InitiateRecoveryResponseBody & { statusMessage?: string; message?: string }>(
     transport,
     'POST',
     `/accounts/${cardHash}/recovery`,
-    { backup_id: backupId, webauthn_credential_id: rec.credential_id, webauthn_public_key: rec.webauthn_public_key }
+    { backup_id: backupId, webauthn_credential_id: rec.credential_id, webauthn_public_key: rec.webauthn_public_key, ...proof }
   );
-  await storeRecoveringDevice(storageProvider, { ...rec, backup_id: backupId, recovery_id: response.recovery_id });
+  if (response.status < 200 || response.status >= 300) {
+    const detail = response.body.error ?? response.body.statusMessage ?? response.body.message ?? '';
+    const extra = { status: response.status, ...(response.retryAfterSeconds !== undefined ? { retryAfterSeconds: response.retryAfterSeconds } : {}) };
+    if (response.status === 401) throw new RecoveryInitiationError('backup_proof_rejected', `initiateRecovery: the backup factor's proof was refused. ${detail}`.trim(), extra);
+    if (response.status === 409) {
+      // This passkey can never complete a recovery of this card: forget it, so
+      // the next call creates a fresh one.
+      await storageProvider.delete(RECOVERING_DEVICE_STORAGE_PREFIX + cardHash);
+      throw new RecoveryInitiationError(
+        'recovering_credential_conflict',
+        `initiateRecovery: this device's passkey cannot be the recovering device (it belongs to another account, a removed device or another key); call again to use a new one. ${detail}`.trim(),
+        extra
+      );
+    }
+    if (response.status === 429) throw new RecoveryInitiationError('rate_limited', `initiateRecovery: too many recovery attempts for this card; try again later. ${detail}`.trim(), extra);
+    if (response.status === 404) throw new RecoveryInitiationError('not_found', `initiateRecovery: no such account or backup at this service. ${detail}`.trim(), extra);
+    throw new Error(`/accounts/${cardHash}/recovery: POST returned status ${response.status}`);
+  }
+  const body = response.body;
+  await storeRecoveringDevice(storageProvider, { ...rec, backup_id: backupId, recovery_id: body.recovery_id });
   return {
-    recoveryId: response.recovery_id,
-    expiresAt: response.expires_at,
-    ...(response.notified_channels ? { notifiedChannels: response.notified_channels } : {}),
+    recoveryId: body.recovery_id,
+    expiresAt: body.expires_at,
+    ...(body.notified_channels ? { notifiedChannels: body.notified_channels } : {}),
+    ...(body.replaced_recovery_ids && body.replaced_recovery_ids.length > 0 ? { replacedRecoveryIds: body.replaced_recovery_ids } : {}),
     credentialId: base64UrlToBytes(rec.credential_id),
   };
 }
@@ -363,6 +482,12 @@ export interface RecoverWalletOptions {
   /** Required when `method === 'yubikey'`. */
   yubiKeyProvider?: YubiKeyProvider;
   yubiKeyPin?: string;
+  /**
+   * Required when `method === 'paper'` (review 3): the 16-byte paper secret
+   * (`wordsToPaperSecret`). `wrap_key` is derived from it and wiped here; the
+   * caller owns and wipes `paperSecret`.
+   */
+  paperSecret?: Uint8Array;
   storageKey?: string;
   subCardKeyId?: string;
   /**
@@ -488,6 +613,9 @@ export async function recoverWallet(options: RecoverWalletOptions): Promise<Reco
       );
     }
     wrappingKey = passkeyOutputFromPrf(assertion.prfOutput);
+  } else if (method === 'paper') {
+    if (!options.paperSecret) throw new Error('recoverWallet: paperSecret is required when method is "paper".');
+    wrappingKey = derivePaperWrapKey(options.paperSecret);
   } else {
     if (!yubiKeyProvider || !yubiKeyPin) {
       throw new Error('recoverWallet: yubiKeyProvider and yubiKeyPin are required when method is "yubikey".');
@@ -495,7 +623,12 @@ export async function recoverWallet(options: RecoverWalletOptions): Promise<Reco
     wrappingKey = await yubiKeyProvider.deriveWrappingKey(yubiKeyPin);
   }
 
-  const decryptionKey = unwrapDecryptionKey(wrappedBlob, wrappingKey);
+  let decryptionKey: Uint8Array;
+  try {
+    decryptionKey = unwrapDecryptionKey(wrappedBlob, wrappingKey);
+  } finally {
+    wrappingKey.fill(0);
+  }
 
   // --- Step 6 (both): fetch the encrypted keyring blob by keyring_id from
   // whichever federation member `transport` is configured to reach. ---

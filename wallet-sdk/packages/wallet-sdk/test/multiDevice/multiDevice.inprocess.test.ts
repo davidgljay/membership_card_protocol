@@ -34,6 +34,8 @@ import {
   textContainsSecret,
 } from '../helpers/walletFixtures.js';
 import { setupWallet } from '../../src/wallet/setupWallet.js';
+import { generatePaperSecret, paperVerifier, derivePaperWrapKey } from '../../src/wallet/paperRecovery.js';
+import { initiateRecovery } from '../../src/wallet/recovery.js';
 import { passkeyOutputFromPrf, deriveDecryptionKey } from '../../src/wallet/kdf.js';
 import { encryptKeyring, decryptKeyring, computeKeyringId } from '../../src/wallet/keyring.js';
 import {
@@ -637,6 +639,34 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
     expect(new TextDecoder().decode(other.calls.at(-1)!.challenge)).toBe(r2.id);
     const [row] = await svc.query<{ status: string }>('SELECT status FROM recovery_windows WHERE id = $1', [r2.id]);
     expect(row!.status).toBe('cancelled');
+  });
+
+  it('review 3: a paper backup added from the device starts a recovery only with the right code, against the real handlers', async () => {
+    const w = await newWallet();
+    const paperSecret = generatePaperSecret();
+    try {
+      const added = await addBackupsFromDevice({ ...w.unlock, notificationChannels: NOTIFY, syncedPasskey: false, paper: { paperSecret } });
+      expect(added.paperBackupId).toBeTruthy();
+      expect(added.pendingBackups.map((p) => p.type)).toEqual(['paper']);
+      await svc.elapseAndExecute(added.pendingBackups[0]!.securityActionId);
+      const [row] = await svc.query<{ type: string; paper_verifier: string; cancel_credential: unknown }>(
+        'SELECT type, paper_verifier, cancel_credential FROM backup_registrations WHERE id = $1',
+        [added.paperBackupId]
+      );
+      expect(row).toMatchObject({ type: 'paper', paper_verifier: paperVerifier(paperSecret), cancel_credential: null });
+
+      const device = () => ({ passkeyProvider: new FakeAuthenticator(), storageProvider: makeStorage() });
+      await expect(
+        initiateRecovery(w.transport, w.cardHash, added.paperBackupId!, device(), { kind: 'paper', paperSecret: generatePaperSecret() })
+      ).rejects.toMatchObject({ code: 'backup_proof_rejected', status: 401 });
+      const started = await initiateRecovery(w.transport, w.cardHash, added.paperBackupId!, device(), { kind: 'paper', paperSecret });
+      const [win] = await svc.query<{ status: string }>('SELECT status FROM recovery_windows WHERE id = $1', [started.recoveryId]);
+      expect(win!.status).toBe('pending');
+      // The service never received the paper secret or the wrap key.
+      expectNoSecretsSent([w.transport], { paperSecret, wrapKey: derivePaperWrapKey(paperSecret) });
+    } finally {
+      paperSecret.fill(0);
+    }
   });
 
   it('a YubiKey backup registered with its own cancel credential: OQ-DEVICE-2 cancellation rules hold end to end', async () => {

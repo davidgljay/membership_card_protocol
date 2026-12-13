@@ -1,3 +1,4 @@
+import { derivePaperWrapKey, paperVerifier } from './paperRecovery.js';
 import {
   bytesToBase64Url,
   base64UrlToBytes,
@@ -704,12 +705,21 @@ export interface BackupFactorsInput {
   /** Register a new synced passkey backup (default true). Uses `syncedPasskeyProvider`, else the device's `passkeyProvider`. */
   syncedPasskey?: boolean;
   syncedPasskeyProvider?: PasskeyProvider;
-  yubiKey?: { provider: YubiKeyProvider; pin: string; cancelCredentialProvider?: PasskeyProvider };
+  /** `cancelCredentialProvider`: the YubiKey as a FIDO2 authenticator. Its credential proves the YubiKey when a recovery starts (review 3). */
+  yubiKey?: { provider: YubiKeyProvider; pin: string; cancelCredentialProvider: PasskeyProvider };
+  /**
+   * Register a paper backup from `paperSecret` (review 3): `wrap_key` and the
+   * `paper_verifier` are derived from it here and wiped; the service never
+   * gets the secret. The caller generated it (`generatePaperSecret`), shows
+   * the words (`paperSecretToWords`) and wipes it.
+   */
+  paper?: { paperSecret: Uint8Array };
 }
 
 interface PreparedFactors {
   synced?: { wrappingKey: Uint8Array; cancelCredential: CancelCredential };
-  yubiKey?: { wrappingKey: Uint8Array; cancelCredential?: CancelCredential };
+  yubiKey?: { wrappingKey: Uint8Array; cancelCredential: CancelCredential };
+  paper?: { wrappingKey: Uint8Array; verifier: string };
 }
 
 /** Every user-facing ceremony for the new backups happens here, before the wallet is unlocked. */
@@ -728,12 +738,15 @@ async function prepareFactors(defaultProvider: PasskeyProvider, input: BackupFac
     reg.prfOutput.fill(0);
   }
   if (input.yubiKey) {
-    out.yubiKey = {
-      wrappingKey: await input.yubiKey.provider.deriveWrappingKey(input.yubiKey.pin),
-      ...(input.yubiKey.cancelCredentialProvider
-        ? { cancelCredential: await registerCancelCredential(input.yubiKey.cancelCredentialProvider) }
-        : {}),
-    };
+    if (!input.yubiKey.cancelCredentialProvider) {
+      throw new Error('addBackupsFromDevice: yubiKey.cancelCredentialProvider is required: the YubiKey proves itself with that credential when a recovery starts.');
+    }
+    // The credential first: if the PIN step then fails, no wrapping key is left behind.
+    const cancelCredential = await registerCancelCredential(input.yubiKey.cancelCredentialProvider);
+    out.yubiKey = { wrappingKey: await input.yubiKey.provider.deriveWrappingKey(input.yubiKey.pin), cancelCredential };
+  }
+  if (input.paper) {
+    out.paper = { wrappingKey: derivePaperWrapKey(input.paper.paperSecret), verifier: paperVerifier(input.paper.paperSecret) };
   }
   return out;
 }
@@ -749,7 +762,8 @@ export interface RegisteredBackups {
    * (`cancelSecurityAction` with `securityActionId`). Until then it cannot
    * recover the wallet.
    */
-  pendingBackups: Array<{ type: 'synced_passkey' | 'yubikey'; backupId: string; securityActionId: string; executeAt: string }>;
+  paperBackupId?: string;
+  pendingBackups: Array<{ type: 'synced_passkey' | 'yubikey' | 'paper'; backupId: string; securityActionId: string; executeAt: string }>;
 }
 
 async function registerPrepared(params: {
@@ -776,7 +790,7 @@ async function registerPrepared(params: {
     signBody: (body: Record<string, unknown>) => signedRequestBody(transport, cardHash, primarySecretKey, 'backup-add', body),
   };
   const out: RegisteredBackups = { pendingBackups: [] };
-  const note = (type: 'synced_passkey' | 'yubikey', r: BackupRegistrationResult) => {
+  const note = (type: 'synced_passkey' | 'yubikey' | 'paper', r: BackupRegistrationResult) => {
     if (r.status === 'pending') out.pendingBackups.push({ type, backupId: r.backupId, securityActionId: r.securityActionId, executeAt: r.executeAt });
     return r.backupId;
   };
@@ -793,8 +807,14 @@ async function registerPrepared(params: {
         ...common,
         type: 'yubikey',
         wrappingKey: factors.yubiKey.wrappingKey,
-        ...(factors.yubiKey.cancelCredential ? { cancelCredential: factors.yubiKey.cancelCredential } : {}),
+        cancelCredential: factors.yubiKey.cancelCredential,
       })
+    );
+  }
+  if (factors.paper) {
+    out.paperBackupId = note(
+      'paper',
+      await registerBackup({ ...common, type: 'paper', wrappingKey: factors.paper.wrappingKey, paperVerifier: factors.paper.verifier })
     );
   }
   return out;
@@ -803,6 +823,7 @@ async function registerPrepared(params: {
 function wipeFactors(f: PreparedFactors): void {
   f.synced?.wrappingKey.fill(0);
   f.yubiKey?.wrappingKey.fill(0);
+  f.paper?.wrappingKey.fill(0);
 }
 
 /**
@@ -852,6 +873,8 @@ export interface MigrateResult {
   keyringId: string;
   syncedPasskeyBackupId?: string;
   yubiKeyBackupId?: string;
+  /** A new paper backup, if `paper` was given (review 3). */
+  paperBackupId?: string;
   /** New backups that wait 72 hours before they exist (a migration is not initial setup; see `addBackupsFromDevice`). */
   pendingBackups: RegisteredBackups['pendingBackups'];
   details: 'migrated' | 'pending' | 'none' | 'unreadable';

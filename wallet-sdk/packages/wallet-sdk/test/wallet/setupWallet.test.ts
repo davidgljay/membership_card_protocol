@@ -5,7 +5,7 @@ import { deriveDecryptionKey, passkeyOutputFromPrf } from '../../src/wallet/kdf.
 import { unwrapDecryptionKey } from '../../src/wallet/backupRegistration.js';
 import { unwrapDeviceWrapper, type DeviceWrapperBinding } from '../../src/wallet/deviceWrapper.js';
 import { coseKeyFromAttestationObject } from '../../src/wallet/webauthn.js';
-import { fakeAttestationObject } from '../helpers/webauthn.js';
+import { fakeAttestationObject, FakeAuthenticator } from '../helpers/webauthn.js';
 import type { NotificationChannels } from '../../src/wallet/backupRegistration.js';
 import {
   keccak256,
@@ -722,6 +722,7 @@ describe('setupWallet', () => {
         makeFixtures(fixedServiceSecret, attestationObject, credentialId);
 
       const fixedWrappingKey = new Uint8Array(32).fill(55);
+      const yubiKeyFido = new FakeAuthenticator();
       const yubiKeyProvider: YubiKeyProvider = {
         deriveWrappingKey: vi.fn(async (pin: string) => {
           expect(pin).toBe('1234');
@@ -742,6 +743,7 @@ describe('setupWallet', () => {
         notificationChannels: NOTIFICATION_CHANNELS,
         yubiKeyProvider,
         yubiKeyPin: '1234',
+        yubiKeyCancelCredentialProvider: yubiKeyFido,
       });
 
       expect(yubiKeyProvider.deriveWrappingKey).toHaveBeenCalledTimes(1);
@@ -753,8 +755,12 @@ describe('setupWallet', () => {
       expect(yubiKeyRegistration!.authorization).toBe(`Bearer ${result.sessionToken}`);
 
       const decryptionKey = decryptionKeyOf(state, attestationObject, fixedServiceSecret);
-      // No YubiKey cancel-credential provider was given: the registration carries none.
-      expect(yubiKeyRegistration!.body.cancel_credential).toBeUndefined();
+      // Review 3: the YubiKey's FIDO2 credential is registered with it (before, it
+      // was optional and this test checked that none was sent); it is what proves
+      // the YubiKey when a recovery starts.
+      expect((yubiKeyRegistration!.body.cancel_credential as { webauthn_credential_id: string }).webauthn_credential_id).toBe(
+        bytesToBase64Url(yubiKeyFido.credentials[0]!.id)
+      );
       const wrappedBlob = base64UrlToBytes(yubiKeyRegistration!.body.wrapped_blob as string);
       const unwrapped = unwrapDecryptionKey(wrappedBlob, fixedWrappingKey);
       expect(unwrapped).toEqual(decryptionKey);
@@ -777,6 +783,7 @@ describe('setupWallet', () => {
         notificationChannels: NOTIFICATION_CHANNELS,
         yubiKeyProvider,
         yubiKeyPin: '1234',
+        yubiKeyCancelCredentialProvider: new FakeAuthenticator(),
       });
 
       const request = vi.mocked(transport.request);
@@ -815,8 +822,31 @@ describe('setupWallet', () => {
           capabilities: CAPABILITIES,
           notificationChannels: NOTIFICATION_CHANNELS,
           yubiKeyProvider,
+          yubiKeyCancelCredentialProvider: new FakeAuthenticator(),
         })
       ).rejects.toThrow(/yubiKeyPin is required/);
+    });
+
+    it('review 3: refuses a YubiKey without its FIDO2 credential provider before creating anything (it could never start a recovery)', async () => {
+      const { passkeyProvider, storageProvider, secureKeyProvider, walletAppCard, registerSubCard, cardVerifier, transport } =
+        makeFixtures(new Uint8Array(32).fill(45), new TextEncoder().encode('yk-nofido-attestation'), new TextEncoder().encode('yk-nofido-credential'));
+      await expect(
+        setupWallet({
+          passkeyProvider,
+          storageProvider,
+          transport,
+          secureKeyProvider,
+          walletAppCard,
+          registerSubCard: registerSubCard.fn,
+          cardVerifier,
+          capabilities: CAPABILITIES,
+          notificationChannels: NOTIFICATION_CHANNELS,
+          yubiKeyProvider: { deriveWrappingKey: vi.fn(async () => new Uint8Array(32)) },
+          yubiKeyPin: '1234',
+        })
+      ).rejects.toThrow(/yubiKeyCancelCredentialProvider is required/);
+      expect(vi.mocked(transport.request)).not.toHaveBeenCalled();
+      expect(vi.mocked(passkeyProvider.register)).not.toHaveBeenCalled();
     });
   });
 });
