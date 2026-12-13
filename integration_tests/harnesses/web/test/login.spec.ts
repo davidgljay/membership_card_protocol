@@ -73,6 +73,13 @@ test('card_login: same-device form_post login through the router logs the user i
         body = lastFormPost;
       }
       const r = await site.handle({ method: req.method(), url: req.url(), headers: await req.allHeaders(), body });
+      const path = new URL(req.url()).pathname;
+      if (path.startsWith('/login/')) {
+        // Diagnostics for the state cookie (card_login.md step 4): what the site
+        // set, what the browser stored, and what came back on the form_post.
+        const jar = (await page.context().cookies(origin)).map((c) => `${c.name}(path=${c.path},sameSite=${c.sameSite},secure=${c.secure})`);
+        console.warn(`[harness] ${req.method()} ${path}: cookie header ${(await req.allHeaders())['cookie'] ? 'present' : 'absent'}; jar [${jar.join(', ')}]; set-cookie ${r.headers['set-cookie'] ?? 'none'}`);
+      }
       if (r.status >= 400) console.warn(`[harness] site ${req.method()} ${new URL(req.url()).pathname} → ${r.status}: ${String(r.body).slice(0, 200)}`);
       if (r.status >= 301 && r.status <= 303 && r.headers['location']) {
         // Chromium does not follow redirects that a Playwright route fulfills for a
