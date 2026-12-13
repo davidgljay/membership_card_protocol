@@ -224,7 +224,14 @@ export async function handleKeyringUpdate(params: {
   });
   if (!verified.ok) return verified;
 
-  // Resolve the device first, so a refusal leaves the keyring untouched.
+  // Staleness first: a body written against an older keyring is refused as
+  // stale before anything about its device is looked at, so a client resuming
+  // an update that another device's later change overtook (for instance a
+  // recovery that also removed this device) learns it is stale, not merely
+  // that its device is gone. Checked again under the row lock below.
+  if (account.keyring_id !== expectedKeyringId) return staleKeyring();
+
+  // Resolve the device before writing, so a refusal leaves the keyring untouched.
   let deviceTarget: HolderDeviceRow | null = null;
   if (devicePlan) {
     const existing = sessionDevice ?? (await findDeviceByCredentialId(pool, devicePlan.credentialId));
@@ -243,8 +250,6 @@ export async function handleKeyringUpdate(params: {
   }
 
   const newKeyringId = keccak256OfBase64Url(newEncryptedKeyringBlob);
-  // Checked again under the row lock below; this early refusal just avoids work.
-  if (account.keyring_id !== expectedKeyringId) return staleKeyring();
   const previousKeyringId = expectedKeyringId;
   const secretsService = getSecretsService();
 

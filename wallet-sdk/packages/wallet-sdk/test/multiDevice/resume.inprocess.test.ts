@@ -293,6 +293,62 @@ describe.skipIf(!process.env['DATABASE_URL'])('H3: interrupted keyring flows res
       expect(computeKeyringId((await bStorage.get('keyring'))!)).toBe(b.keyringId);
     });
 
+    // Security review 2 (L1): the service checks expected_keyring_id before it
+    // looks at the device, so a resume whose device a later recovery removed
+    // learns it is stale (not merely "that device was removed").
+    it('stale resume after removal: A\'s provisional rotation landed, then a later recovery on B removed A; resuming on A yields stale_pending_keyring and changes nothing', async () => {
+      const a = await lostDevice();
+      // A's provisional (rotating) PUT took effect; its answer was lost.
+      await expect(a.recover(crashing(svc.transport, 'PUT', /\/keyring$/, 'after'))).rejects.toBeInstanceOf(SimulatedCrash);
+      expect(await getPendingKeyring(a.storage)).toMatchObject({ flow: 'recovery', replacesKeyringId: a.w.r.keyringId });
+      const aCredential = bytesToBase64Url((await getPendingKeyring(a.storage))!.credentialId);
+      const aRow = (await svc.query<{ status: string }>('SELECT status FROM holder_devices WHERE webauthn_credential_id = $1', [aCredential]))[0]!;
+      expect(aRow.status).toBe('active');
+
+      // A later recovery of the same card completes on device B and removes A.
+      const second = await svc.createRecoveryWindow(a.w.r.syncedPasskeyBackupId);
+      await svc.query(`UPDATE recovery_windows SET expires_at = now() - interval '1 minute' WHERE id = $1`, [second.id]);
+      const released = await releaseRecoveryKey(svc.transport, second.id);
+      if (released.status !== 'released') throw new Error(`not released: ${released.status}`);
+      const bAuth = new FakeAuthenticator();
+      const synced = a.w.auth.credentials[1]!;
+      bAuth.credentials.push(synced);
+      bAuth.discoverable = synced.id;
+      const bStorage = makeStorage();
+      const b = await recoverWallet({
+        transport: svc.transport,
+        storageProvider: bStorage,
+        secureKeyProvider: makeSecureKeyProvider(),
+        passkeyProvider: bAuth,
+        walletAppCard: makeWalletAppCard(),
+        registerSubCard: makeRegisterSubCard().fn,
+        cardVerifier: makeTrustingCardVerifier(),
+        capabilities: ['auth_response'],
+        cardHash: a.w.cardHash,
+        method: 'synced_passkey',
+        wrappedBlob: released.wrappedBlob,
+        keyringId: released.keyringId,
+        recoveryId: second.id,
+      });
+      expect((await svc.query<{ status: string }>('SELECT status FROM holder_devices WHERE webauthn_credential_id = $1', [aCredential]))[0]!.status).toBe('removed');
+      const snapshot = async () => ({
+        account: (await svc.query<{ keyring_id: string; service_secret_enc: string }>('SELECT keyring_id, service_secret_enc FROM holder_accounts WHERE card_hash = $1', [a.w.cardHash]))[0]!,
+        devices: await svc.query<{ id: string; status: string; device_wrapper: string | null }>(
+          'SELECT d.id, d.status, d.device_wrapper FROM holder_devices d JOIN holder_accounts h ON h.id = d.holder_id WHERE h.card_hash = $1 ORDER BY d.id',
+          [a.w.cardHash]
+        ),
+        recoveries: await svc.query<{ id: string; rotation_used_at: Date | null }>('SELECT id, rotation_used_at FROM recovery_windows WHERE backup_reg_id = $1 ORDER BY id', [a.w.r.syncedPasskeyBackupId]),
+      });
+      const before = await snapshot();
+      expect(before.account.keyring_id).toBe(b.keyringId);
+
+      await expect(resumePendingKeyring({ transport: svc.transport, passkeyProvider: a.newAuth, storageProvider: a.storage })).rejects.toMatchObject({ code: 'stale_pending_keyring' });
+      expect(await snapshot()).toEqual(before);
+      expect(await getPendingKeyring(a.storage)).toMatchObject({ flow: 'recovery' }); // the decision is the host's
+      const bOpened = await opened({ transport: svc.transport, passkeyProvider: bAuth, cardHash: a.w.cardHash, storageProvider: bStorage });
+      expect(bOpened.primarySecretKey).toEqual(a.before.primarySecretKey);
+    });
+
     it('concurrent keyring PUTs naming the same keyring: exactly one wins, the other gets stale_pending_keyring, and the device unlocks the winner', async () => {
       const w = await newWallet();
       const outcome = await withUnlockedWallet(w.unlock, async (u) => {
