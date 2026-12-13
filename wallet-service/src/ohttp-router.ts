@@ -47,6 +47,24 @@ import {
   handlePhotoGet,
   handlePhotoDelete,
 } from './routes/holder-details.js';
+import {
+  handleTransferWindowOpen,
+  handleTransferCreate,
+  handleTransferTargetGet,
+  handleTransferAuthorize,
+  handleTransferPayloadPut,
+  handleTransferPayloadGet,
+  handleDeviceRegister,
+} from './routes/transfer.js';
+import {
+  handleDevicesList,
+  handleDeviceDelete,
+  handleSecurityChallenge,
+  handleSecurityActionCancel,
+  handleNotificationChannelsChange,
+  handleBackupRemove,
+} from './routes/devices.js';
+import { handleRecoveryApprove, handleRecoveryCancel, handleRecoveryRelease } from './routes/recovery-actions.js';
 import type { OhttpEnvelope, OhttpResponseEnvelope } from './ohttp-gateway.js';
 
 export interface DispatchContext {
@@ -69,8 +87,19 @@ function ok(status: number, body: unknown): OhttpResponseEnvelope {
   return encoded === undefined ? { status, headers: {} } : { status, headers: {}, body: encoded };
 }
 
-function fail(statusCode: number, statusMessage: string): OhttpResponseEnvelope {
-  return ok(statusCode, { error: statusMessage });
+function fail(statusCode: number, statusMessage: string, retryAfterSeconds?: number): OhttpResponseEnvelope {
+  const res = ok(statusCode, { error: statusMessage });
+  return retryAfterSeconds === undefined ? res : { ...res, headers: { 'retry-after': String(retryAfterSeconds) } };
+}
+
+/** A handler failure, carrying Retry-After for 425/429 (wallet.md §7.12). */
+function failOutcome(o: { statusCode: number; statusMessage: string; retryAfterSeconds?: number }): OhttpResponseEnvelope {
+  return fail(o.statusCode, o.statusMessage, o.retryAfterSeconds);
+}
+
+function okBody<T extends { ok: true }>(outcome: T): OhttpResponseEnvelope {
+  const { ok: _ok, ...rest } = outcome;
+  return ok(200, rest);
 }
 
 /** Matches `/cards/{card_hash}/subcards/{subcard_hash}(/uuids)?` and extracts the two hash params. */
@@ -273,6 +302,86 @@ export async function dispatch(
     });
     if (!outcome.ok) return fail(outcome.statusCode, outcome.statusMessage);
     return ok(204, null);
+  }
+
+  // ---- Devices, transfer mailbox, delayed security actions, early approval (wallet.md §7.12, §7.4)
+  const authz = envelope.headers?.authorization;
+  const seg = envelope.path.split('/').filter(Boolean);
+  const m = envelope.method;
+
+  if (seg[0] === 'accounts' && seg[1]) {
+    const cardHash = seg[1];
+    if (m === 'POST' && seg.length === 3 && seg[2] === 'transfer-window') {
+      const o = await handleTransferWindowOpen({ pool, cardHash, authorizationHeader: authz, body: decodeBody(envelope.body) });
+      return o.ok ? okBody(o) : failOutcome(o);
+    }
+    if (m === 'POST' && seg.length === 3 && seg[2] === 'transfer') {
+      const o = await handleTransferAuthorize({ pool, cardHash, authorizationHeader: authz, body: decodeBody(envelope.body) });
+      return o.ok ? okBody(o) : failOutcome(o);
+    }
+    if (m === 'POST' && seg.length === 3 && seg[2] === 'devices') {
+      const o = await handleDeviceRegister({ pool, cardHash, body: decodeBody(envelope.body) });
+      return o.ok ? okBody(o) : failOutcome(o);
+    }
+    if (m === 'GET' && seg.length === 3 && seg[2] === 'devices') {
+      const o = await handleDevicesList({ pool, cardHash, authorizationHeader: authz });
+      return o.ok ? okBody(o) : failOutcome(o);
+    }
+    if (m === 'DELETE' && seg.length === 4 && seg[2] === 'devices') {
+      const o = await handleDeviceDelete({ pool, cardHash, deviceId: seg[3], authorizationHeader: authz, body: decodeBody(envelope.body) });
+      return o.ok ? okBody(o) : failOutcome(o);
+    }
+    if (m === 'POST' && seg.length === 3 && seg[2] === 'security-challenge') {
+      const o = await handleSecurityChallenge({ pool, cardHash });
+      return o.ok ? okBody(o) : failOutcome(o);
+    }
+    if (m === 'PUT' && seg.length === 5 && seg[2] === 'backups' && seg[4] === 'notification-channels') {
+      const o = await handleNotificationChannelsChange({ pool, cardHash, backupId: seg[3], authorizationHeader: authz, body: decodeBody(envelope.body) });
+      return o.ok ? okBody(o) : failOutcome(o);
+    }
+    if (m === 'DELETE' && seg.length === 4 && seg[2] === 'backups') {
+      const o = await handleBackupRemove({ pool, cardHash, backupId: seg[3], authorizationHeader: authz, body: decodeBody(envelope.body) });
+      return o.ok ? okBody(o) : failOutcome(o);
+    }
+  }
+
+  if (seg[0] === 'security-actions' && seg.length === 3 && seg[2] === 'cancel' && m === 'POST') {
+    const o = await handleSecurityActionCancel({ pool, actionId: seg[1], body: decodeBody(envelope.body) });
+    return o.ok ? okBody(o) : failOutcome(o);
+  }
+
+  if (seg[0] === 'transfer') {
+    if (m === 'POST' && seg.length === 1) {
+      const o = await handleTransferCreate({ pool, ip, body: decodeBody(envelope.body) });
+      return o.ok ? okBody(o) : failOutcome(o);
+    }
+    if (m === 'GET' && seg.length === 3 && seg[2] === 'target') {
+      const o = await handleTransferTargetGet({ pool, transferId: seg[1] });
+      return o.ok ? okBody(o) : failOutcome(o);
+    }
+    if (m === 'PUT' && seg.length === 3 && seg[2] === 'payload') {
+      const o = await handleTransferPayloadPut({ pool, transferId: seg[1], authorizationHeader: authz, body: decodeBody(envelope.body) });
+      return o.ok ? ok(200, { ok: true }) : failOutcome(o);
+    }
+    if (m === 'GET' && seg.length === 3 && seg[2] === 'payload') {
+      const o = await handleTransferPayloadGet({ pool, transferId: seg[1] });
+      return o.ok ? okBody(o) : failOutcome(o);
+    }
+  }
+
+  if (seg[0] === 'recovery' && seg.length === 3) {
+    if (m === 'POST' && seg[2] === 'approve') {
+      const o = await handleRecoveryApprove({ pool, recoveryId: seg[1], body: decodeBody(envelope.body) });
+      return o.ok ? ok(200, { approved: true, approved_at: o.approved_at }) : failOutcome(o);
+    }
+    if (m === 'POST' && seg[2] === 'cancel') {
+      const o = await handleRecoveryCancel({ pool, recoveryId: seg[1], body: decodeBody(envelope.body) });
+      return o.ok ? ok(200, { cancelled: true }) : failOutcome(o);
+    }
+    if (m === 'GET' && seg[2] === 'release') {
+      const o = await handleRecoveryRelease({ pool, recoveryId: seg[1] });
+      return o.ok ? okBody(o) : failOutcome(o);
+    }
   }
 
   return fail(404, `Not reachable through the OHTTP gateway: ${envelope.method} ${envelope.path}`);

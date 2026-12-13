@@ -1,0 +1,221 @@
+/**
+ * Fixtures for the multi-device tests: a real ML-DSA-44 primary card key, real
+ * P-256 WebAuthn authenticators (so assertions go through the same
+ * @simplewebauthn verification the service uses in production, not a mock), and
+ * helpers to mint device-bound session tokens, sign actions and read the
+ * notification queue.
+ */
+
+import { createHash, createHmac, createSign, generateKeyPairSync, randomBytes } from 'node:crypto';
+import type { Pool } from 'pg';
+import type { AuthenticationResponseJSON } from '@simplewebauthn/server';
+import { ml_dsa44 } from '@noble/post-quantum/ml-dsa.js';
+import { createAccount } from '../../server/db/accounts.js';
+import { createBackupRegistration, type NotificationChannels } from '../../server/db/backups.js';
+import { issueChallenge } from '../../server/db/challenges.js';
+import { findDeviceById, insertDevice } from '../../server/db/devices.js';
+import { issueSessionToken } from '../../src/auth/session-token.js';
+import { signedActionMessage, type SignedActionPurpose } from '../../src/auth/signed-action.js';
+import { loadConfig } from '../../src/config.js';
+import { getSecretsService } from '../../server/utils/secrets.js';
+import { handleSecurityChallenge } from '../../src/routes/devices.js';
+
+export const DATABASE_URL =
+  process.env['DATABASE_URL'] ?? 'postgres://wallet_service:wallet_service@localhost:5433/wallet_service';
+
+const b64 = (b: Uint8Array | Buffer) => Buffer.from(b).toString('base64url');
+
+export class FakeAuthenticator {
+  readonly credentialId = randomBytes(16).toString('base64url');
+  counter: number;
+  private readonly privateKey;
+  readonly publicKeyCose: string;
+
+  constructor(startCounter = 0) {
+    this.counter = startCounter;
+    const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+    this.privateKey = privateKey;
+    const jwk = publicKey.export({ format: 'jwk' });
+    const x = Buffer.from(jwk.x!, 'base64url');
+    const y = Buffer.from(jwk.y!, 'base64url');
+    // COSE_Key, EC2 / P-256 / ES256: {1:2, 3:-7, -1:1, -2:x, -3:y}
+    this.publicKeyCose = b64(
+      Buffer.concat([Buffer.from([0xa5, 0x01, 0x02, 0x03, 0x26, 0x20, 0x01, 0x21, 0x58, 0x20]), x, Buffer.from([0x22, 0x58, 0x20]), y])
+    );
+  }
+
+  /** A WebAuthn assertion over `challenge` (the base64url string the service issued). Increments the counter unless `counter` is given. */
+  assert(
+    challenge: string,
+    opts: { counter?: number; origin?: string; rpId?: string; userVerified?: boolean } = {}
+  ): AuthenticationResponseJSON {
+    const cfg = loadConfig();
+    this.counter = opts.counter ?? this.counter + 1;
+    const clientDataJSON = Buffer.from(
+      JSON.stringify({ type: 'webauthn.get', challenge, origin: opts.origin ?? cfg.WEBAUTHN_ORIGIN, crossOrigin: false })
+    );
+    const authData = Buffer.alloc(37);
+    createHash('sha256')
+      .update(opts.rpId ?? cfg.WEBAUTHN_RP_ID)
+      .digest()
+      .copy(authData, 0);
+    authData[32] = opts.userVerified === false ? 0x01 : 0x05; // UP (+ UV)
+    authData.writeUInt32BE(this.counter, 33);
+    const signature = createSign('sha256')
+      .update(Buffer.concat([authData, createHash('sha256').update(clientDataJSON).digest()]))
+      .sign(this.privateKey);
+    return {
+      id: this.credentialId,
+      rawId: this.credentialId,
+      type: 'public-key',
+      response: {
+        clientDataJSON: b64(clientDataJSON),
+        authenticatorData: b64(authData),
+        signature: b64(signature),
+      },
+      clientExtensionResults: {},
+    };
+  }
+}
+
+export interface TestDevice {
+  id: string;
+  auth: FakeAuthenticator;
+}
+
+export interface TestBackup {
+  id: string;
+  auth: FakeAuthenticator | null;
+  channels: NotificationChannels;
+}
+
+export interface Holder {
+  pool: Pool;
+  cardHash: string;
+  holderId: string;
+  sk: Uint8Array;
+  pk: string;
+  devices: TestDevice[];
+  backups: TestBackup[];
+  /** `Bearer <token>` bound to device `i`, issued `ageMs` ago. */
+  bearer(i?: number, ageMs?: number): string;
+  /** A keyring challenge, then the primary key's signature over `{purpose, challenge, payload}`. */
+  sign(purpose: SignedActionPurpose, payload: unknown): Promise<{ challenge: string; signature: string }>;
+  /** A security challenge and backup `i`'s assertion over it. */
+  backupAssertion(i?: number): Promise<{ challenge: string; assertion: AuthenticationResponseJSON }>;
+  /** notification_jobs of this holder by payload kind. */
+  jobs(kind?: string): Promise<Array<{ channel: string; kind: string; to: string | null }>>;
+}
+
+/** Signs `msg` with the primary key the way `verifyPrimaryCardSignature` expects. */
+export function mlSign(sk: Uint8Array, msg: Uint8Array): string {
+  return b64(ml_dsa44.sign(msg, sk));
+}
+
+export async function makeHolder(
+  pool: Pool,
+  opts: {
+    extraDevices?: number;
+    backups?: Array<{ type?: 'synced_passkey' | 'yubikey'; channels?: NotificationChannels; cancel?: boolean }>;
+  } = {}
+): Promise<Holder> {
+  const suffix = crypto.randomUUID();
+  const keys = ml_dsa44.keygen(randomBytes(32));
+  const pk = b64(keys.publicKey);
+  const secret = randomBytes(32);
+  const { ciphertext, dekEnc } = await getSecretsService().encryptSecret(secret);
+  const first = new FakeAuthenticator();
+  const account = await createAccount(pool, {
+    cardHash: `card-${suffix}`,
+    primaryPubkey: pk,
+    keyringId: `kr-${suffix}`,
+    serviceSecretEnc: ciphertext,
+    serviceSecretDekEnc: dekEnc,
+    webauthnCredentialId: first.credentialId,
+    webauthnPublicKey: first.publicKeyCose,
+    deviceDescription: 'Device 0',
+  });
+  await pool.query('UPDATE holder_devices SET device_wrapper = $2 WHERE id = $1', [account.device_id, b64(randomBytes(60))]);
+  const devices: TestDevice[] = [{ id: account.device_id, auth: first }];
+  for (let i = 0; i < (opts.extraDevices ?? 0); i++) {
+    const auth = new FakeAuthenticator();
+    const d = await insertDevice(pool, {
+      holderId: account.id,
+      credentialId: auth.credentialId,
+      publicKey: auth.publicKeyCose,
+      deviceWrapper: b64(randomBytes(60)),
+      description: `Device ${i + 1}`,
+      addedViaTransferId: null,
+    });
+    devices.push({ id: d.id, auth });
+  }
+
+  const backups: TestBackup[] = [];
+  for (const spec of opts.backups ?? []) {
+    const channels = spec.channels ?? { email: `h-${suffix}@example.com`, sms: '+15550000000' };
+    const auth = spec.cancel === false ? null : new FakeAuthenticator();
+    const row = await createBackupRegistration(pool, {
+      holderId: account.id,
+      type: spec.type ?? 'synced_passkey',
+      wrappedBlob: `wrapped-${randomBytes(6).toString('hex')}`,
+      keyringId: account.keyring_id,
+      notificationChannels: channels,
+      cancellationPubkey: pk,
+      cancelCredential: auth ? { webauthn_credential_id: auth.credentialId, webauthn_public_key: auth.publicKeyCose } : null,
+    });
+    backups.push({ id: row.id, auth, channels });
+  }
+
+  const cardHash = account.card_hash;
+  const secretKey = loadConfig().SESSION_TOKEN_SECRET;
+  const holder: Holder = {
+    pool,
+    cardHash,
+    holderId: account.id,
+    sk: keys.secretKey,
+    pk,
+    devices,
+    backups,
+    bearer(i = 0, ageMs = 0) {
+      if (ageMs === 0) return `Bearer ${issueSessionToken(cardHash, secretKey, devices[i]!.id).token}`;
+      const issuedAt = Date.now() - ageMs;
+      const payload = Buffer.from(
+        JSON.stringify({ card_hash: cardHash, issued_at: issuedAt, expires_at: Date.now() + 600_000, device_id: devices[i]!.id })
+      ).toString('base64url');
+      return `Bearer ${payload}.${createHmac('sha256', secretKey).update(payload).digest('base64url')}`;
+    },
+    async sign(purpose, payload) {
+      const { challenge } = await issueChallenge(pool, 'keyring_rotation', cardHash);
+      return { challenge, signature: mlSign(keys.secretKey, signedActionMessage(purpose, challenge, payload)) };
+    },
+    async backupAssertion(i = 0) {
+      const c = await handleSecurityChallenge({ pool, cardHash });
+      if (!c.ok) throw new Error(`security challenge failed: ${c.statusMessage}`);
+      const auth = backups[i]!.auth;
+      if (!auth) throw new Error('backup has no cancel credential');
+      return { challenge: c.challenge, assertion: auth.assert(c.challenge) };
+    },
+    async jobs(kind) {
+      const { rows } = await pool.query(
+        `SELECT channel, payload->>'kind' AS kind, payload->>'to' AS "to" FROM notification_jobs
+         WHERE holder_id = $1 AND ($2::text IS NULL OR payload->>'kind' = $2) ORDER BY created_at, id`,
+        [account.id, kind ?? null]
+      );
+      return rows;
+    },
+  };
+  return holder;
+}
+
+export const hoursFromNow = (ms: number) => ms / 3_600_000;
+
+/** Moves a pending action's clock into the past, standing in for "72 hours later". */
+export async function elapseAction(pool: Pool, actionId: string): Promise<void> {
+  await pool.query(`UPDATE pending_security_actions SET execute_at = now() - interval '1 second' WHERE id = $1`, [actionId]);
+}
+
+export async function deviceStatus(pool: Pool, id: string) {
+  return (await findDeviceById(pool, id))!.status;
+}
+
+export const iso = (msFromNow = 0) => new Date(Date.now() + msFromNow).toISOString();

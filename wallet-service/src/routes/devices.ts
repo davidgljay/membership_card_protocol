@@ -1,0 +1,550 @@
+/**
+ * Devices, delayed security actions and the service-secret/wrapper fetch
+ * (wallet.md §7.12; wallet_backup_and_recovery.md v0.5 Process 5 and §The
+ * Device-Add Delay and the Transfer Window). Framework-agnostic.
+ *
+ * Invariants kept here:
+ *  - Every delayed action runs 72 hours (fixed, OQ-DEVICE-3): nothing a client
+ *    sends can choose or shorten it.
+ *  - A suspended or removed device cannot fetch its wrapper or `service_secret`.
+ *  - Only a backup factor can restore a suspended device or reverse an add; the
+ *    primary card key alone never can.
+ *  - A backup-factor restore also suspends the device that issued the removal
+ *    (OQ-DEVICE-4, resolved), under the same rules.
+ */
+
+import type { Pool } from 'pg';
+import type { AuthenticationResponseJSON } from '@simplewebauthn/server';
+import {
+  findAccountByCardHash,
+  findAccountByHolderId,
+  type HolderAccountRow,
+} from '../../server/db/accounts.js';
+import {
+  findDeviceById,
+  listDevicesForHolder,
+  markDeviceRemoved,
+  suspendDevice,
+  restoreDevice,
+  toListItem,
+  type HolderDeviceRow,
+} from '../../server/db/devices.js';
+import {
+  cancelSecurityAction,
+  createSecurityAction,
+  findPendingActionForRef,
+  findSecurityAction,
+  SECURITY_ACTION_DELAY_HOURS,
+  type SecurityActionRow,
+} from '../../server/db/security-actions.js';
+import { cancelTransferSession } from '../../server/db/transfers.js';
+import {
+  listBackupRegistrationsForHolder,
+  type NotificationChannels,
+} from '../../server/db/backups.js';
+import { issueChallenge } from '../../server/db/challenges.js';
+import { requireDeviceSession } from '../auth/device-session.js';
+import { sessionTokenId } from '../auth/session-token.js';
+import { verifySignedAction, parseTimestamp, withinSkew } from '../auth/signed-action.js';
+import { verifyBackupFactorWithSecurityChallenge } from '../auth/backup-factor.js';
+import { executeDueActions } from '../security/execute.js';
+import { kvKeys } from '../kv.js';
+import { createKvStore } from '../../server/utils/kv-store.js';
+import { checkSlidingWindow } from '../../server/utils/rate-limit.js';
+import { getSecretsService } from '../../server/utils/secrets.js';
+import { notifyHolderChannels } from '../../server/utils/security-notifications.js';
+import { auditLog } from '../../server/utils/audit-log.js';
+import { fail, UUID_RE, type Fail } from './outcome.js';
+
+export const REVERSAL_DAYS = 7;
+const SECURITY_CHALLENGE_LIMIT = 10;
+const SECURITY_CHALLENGE_WINDOW_SECONDS = 60 * 60;
+const REASONS = new Set(['retired', 'lost', 'not_mine']);
+
+
+// ------------------------------------------------ GET service-secret + wrapper
+
+export type ServiceSecretOutcome =
+  | { ok: true; service_secret: string; device_wrapper: string | null }
+  | Fail<400 | 401 | 403 | 404>;
+
+/**
+ * The session's own `device_wrapper` rides along with `service_secret`.
+ * `device_wrapper` is null for a device migrated from v0.4 that has not yet
+ * installed one (the client generates a random decryption_key and PUTs it).
+ */
+export async function handleServiceSecretGet(params: {
+  pool: Pool;
+  cardHash: string | undefined;
+  authorizationHeader: string | undefined;
+}): Promise<ServiceSecretOutcome> {
+  const { pool, cardHash, authorizationHeader } = params;
+  if (!cardHash) return fail(400, 'card_hash is required.');
+  const session = await requireDeviceSession({ pool, authorizationHeader, cardHash });
+  if (!session.ok) return session;
+  let plaintext: Buffer;
+  try {
+    plaintext = await getSecretsService().decryptSecret(session.account.service_secret_enc, session.account.service_secret_dek_enc);
+  } catch (err) {
+    auditLog('error', 'secrets_backend_failure', { operation: 'decryptSecret', card_hash: cardHash, error: String(err) });
+    throw err;
+  }
+  // Access event only: card_hash + the non-reversible token id, never the token (audit-log-schema.md).
+  auditLog('info', 'service_secret_accessed', {
+    card_hash: cardHash,
+    session_token_id: sessionTokenId((authorizationHeader ?? '').slice('Bearer '.length)),
+  });
+  return { ok: true, service_secret: plaintext.toString('base64url'), device_wrapper: session.device.device_wrapper };
+}
+
+// ------------------------------------------------------- GET devices (list)
+
+export type DevicesListOutcome =
+  | { ok: true; devices: Array<ReturnType<typeof toListItem> & { is_current: boolean }> }
+  | Fail<400 | 401 | 403 | 404>;
+
+export async function handleDevicesList(params: {
+  pool: Pool;
+  cardHash: string | undefined;
+  authorizationHeader: string | undefined;
+}): Promise<DevicesListOutcome> {
+  const { pool, cardHash, authorizationHeader } = params;
+  if (!cardHash) return fail(400, 'card_hash is required.');
+  const session = await requireDeviceSession({ pool, authorizationHeader, cardHash });
+  if (!session.ok) return session;
+  await executeDueActions(pool, session.account.id);
+  const devices = await listDevicesForHolder(pool, session.account.id);
+  return {
+    ok: true,
+    devices: devices.map((d) => ({ ...toListItem(d), is_current: d.id === session.device.id })),
+  };
+}
+
+// ----------------------------------------- DELETE devices/{id}: Process 5
+
+export type DeviceDeleteOutcome =
+  | {
+      ok: true;
+      device_id: string;
+      status: 'removed' | 'suspended' | 'active';
+      suspended_until?: string;
+      security_action_id?: string;
+    }
+  | Fail<400 | 401 | 403 | 404>;
+
+/**
+ * Restores a suspended device on a backup factor's say-so, and applies
+ * OQ-DEVICE-4: the device that issued the removal is suspended in turn
+ * (72 hours, final unless a backup factor restores it). That second
+ * suspension is issued by no device, so restoring it never cascades.
+ */
+export async function restoreSuspendedDevice(params: {
+  pool: Pool;
+  account: HolderAccountRow;
+  device: HolderDeviceRow;
+  backupId: string;
+}): Promise<{ ok: true } | Fail<403>> {
+  const { pool, account, device, backupId } = params;
+  const pending = await findPendingActionForRef(pool, account.id, 'device_removal_final', device.id);
+  if (device.status !== 'suspended' || !pending || pending.execute_at.getTime() <= Date.now()) {
+    return fail(403, 'This device can no longer be restored.');
+  }
+  const issuerId = device.suspended_by_device_id;
+  const client = await pool.connect();
+  let issuerSuspended: HolderDeviceRow | null = null;
+  try {
+    await client.query('BEGIN');
+    if (!(await cancelSecurityAction(client, pending.id, `backup:${backupId}`))) {
+      await client.query('ROLLBACK');
+      return fail(403, 'This device can no longer be restored.');
+    }
+    await restoreDevice(client, device.id);
+    if (issuerId && issuerId !== device.id) {
+      const issuer = await client.query<HolderDeviceRow>('SELECT * FROM holder_devices WHERE id = $1 FOR UPDATE', [issuerId]);
+      const row = issuer.rows[0];
+      if (row && row.holder_id === account.id && row.status === 'active') {
+        if (await suspendDevice(client, row.id, SECURITY_ACTION_DELAY_HOURS, null)) {
+          await createSecurityAction(client, { holderId: account.id, kind: 'device_removal_final', ref: row.id });
+          issuerSuspended = row;
+        }
+      }
+    }
+    await client.query('COMMIT');
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+  const until = new Date(Date.now() + SECURITY_ACTION_DELAY_HOURS * 3600 * 1000).toISOString();
+  await notifyHolderChannels(pool, account.id, 'device_restored', { device_description: device.description });
+  if (issuerSuspended) {
+    await notifyHolderChannels(pool, account.id, 'device_suspended', {
+      device_description: (issuerSuspended as HolderDeviceRow).description,
+      until,
+    });
+  }
+  auditLog('info', 'device_restored', { card_hash: account.card_hash, issuer_suspended: issuerSuspended !== null });
+  return { ok: true };
+}
+
+export async function handleDeviceDelete(params: {
+  pool: Pool;
+  cardHash: string | undefined;
+  deviceId: string | undefined;
+  authorizationHeader: string | undefined;
+  body:
+    | {
+        challenge?: string;
+        signature?: string;
+        removal?: { card_hash?: unknown; device_id?: unknown; reason?: unknown; signed_at?: unknown };
+        assertion?: AuthenticationResponseJSON;
+      }
+    | undefined;
+}): Promise<DeviceDeleteOutcome> {
+  const { pool, cardHash, deviceId, authorizationHeader, body } = params;
+  if (!cardHash || !deviceId) return fail(400, 'card_hash and device_id are required.');
+  const account = await findAccountByCardHash(pool, cardHash);
+  if (!account) return fail(404, 'No account found for this card_hash.');
+  await executeDueActions(pool, account.id);
+
+  const target = UUID_RE.test(deviceId) ? await findDeviceById(pool, deviceId) : null;
+  if (!target || target.holder_id !== account.id) return fail(404, 'No such device.');
+
+  // ---- (b) backup factor: reversal or restore
+  if (body?.assertion) {
+    const factor = await verifyBackupFactorWithSecurityChallenge({
+      pool,
+      cardHash,
+      holderId: account.id,
+      challenge: body.challenge,
+      assertion: body.assertion,
+    });
+    if (!factor.ok) return factor;
+
+    const reversible =
+      target.status === 'active' &&
+      target.added_via_transfer_id !== null &&
+      Date.now() - target.added_at.getTime() <= REVERSAL_DAYS * 24 * 3600 * 1000;
+    if (reversible) {
+      await markDeviceRemoved(pool, target.id);
+      await notifyHolderChannels(pool, account.id, 'device_add_reversed', { device_description: target.description });
+      auditLog('info', 'device_add_reversed', { card_hash: cardHash });
+      return { ok: true, device_id: target.id, status: 'removed' };
+    }
+    if (target.status === 'suspended') {
+      const restored = await restoreSuspendedDevice({ pool, account, device: target, backupId: factor.backup.id });
+      if (!restored.ok) return restored;
+      return { ok: true, device_id: target.id, status: 'active' };
+    }
+    return fail(403, 'A backup factor can only reverse an add from the last 7 days or restore a suspended device.');
+  }
+
+  // ---- (a) primary card key + session
+  const session = await requireDeviceSession({ pool, authorizationHeader, cardHash });
+  if (!session.ok) return session;
+  const removal = body?.removal;
+  if (
+    !removal ||
+    removal.card_hash !== cardHash ||
+    removal.device_id !== deviceId ||
+    typeof removal.reason !== 'string' ||
+    !REASONS.has(removal.reason)
+  ) {
+    return fail(400, 'removal must carry card_hash, device_id and reason (retired | lost | not_mine).');
+  }
+  if (!withinSkew(parseTimestamp(removal.signed_at))) return fail(400, 'removal.signed_at is not close to the current time.');
+  const verified = await verifySignedAction({
+    pool,
+    cardHash,
+    primaryPubkey: account.primary_pubkey,
+    purpose: 'device-removal',
+    challenge: body?.challenge,
+    signature: body?.signature,
+    payload: removal,
+  });
+  if (!verified.ok) return verified;
+
+  if (target.status === 'removed') return fail(404, 'No such device.');
+
+  if (target.id === session.device.id) {
+    await markDeviceRemoved(pool, target.id); // retire: immediate and final
+    await notifyHolderChannels(pool, account.id, 'device_removed', { device_description: target.description });
+    auditLog('info', 'device_retired', { card_hash: cardHash });
+    return { ok: true, device_id: target.id, status: 'removed' };
+  }
+
+  if (target.status === 'suspended') {
+    const existing = await findPendingActionForRef(pool, account.id, 'device_removal_final', target.id);
+    return {
+      ok: true,
+      device_id: target.id,
+      status: 'suspended',
+      ...(target.suspended_until ? { suspended_until: target.suspended_until.toISOString() } : {}),
+      ...(existing ? { security_action_id: existing.id } : {}),
+    };
+  }
+
+  // Remove another device: suspended at once, final after 72 hours, restorable by a backup factor.
+  const client = await pool.connect();
+  let action: SecurityActionRow;
+  let suspendedUntil: Date;
+  try {
+    await client.query('BEGIN');
+    if (!(await suspendDevice(client, target.id, SECURITY_ACTION_DELAY_HOURS, session.device.id))) {
+      await client.query('ROLLBACK');
+      return fail(404, 'No such device.');
+    }
+    action = await createSecurityAction(client, { holderId: account.id, kind: 'device_removal_final', ref: target.id });
+    suspendedUntil = action.execute_at;
+    await client.query('COMMIT');
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+  await notifyHolderChannels(pool, account.id, 'device_suspended', {
+    device_description: target.description,
+    until: suspendedUntil.toISOString(),
+    security_action_id: action.id,
+  });
+  auditLog('info', 'device_suspended', { card_hash: cardHash });
+  return {
+    ok: true,
+    device_id: target.id,
+    status: 'suspended',
+    suspended_until: suspendedUntil.toISOString(),
+    security_action_id: action.id,
+  };
+}
+
+// --------------------------------------------------------- security-challenge
+
+export type SecurityChallengeOutcome =
+  | { ok: true; challenge: string; allowed_credentials: string[]; expires_at: string }
+  | Fail<400 | 404 | 429>;
+
+export async function handleSecurityChallenge(params: {
+  pool: Pool;
+  cardHash: string | undefined;
+}): Promise<SecurityChallengeOutcome> {
+  const { pool, cardHash } = params;
+  if (!cardHash) return fail(400, 'card_hash is required.');
+  const rate = await checkSlidingWindow(
+    createKvStore(),
+    kvKeys.securityChallengeRate(cardHash),
+    SECURITY_CHALLENGE_LIMIT,
+    SECURITY_CHALLENGE_WINDOW_SECONDS
+  );
+  if (!rate.allowed) return fail(429, 'Too Many Requests', rate.retryAfterSeconds);
+  const account = await findAccountByCardHash(pool, cardHash);
+  if (!account) return fail(404, 'No account found for this card_hash.');
+  const backups = await listBackupRegistrationsForHolder(pool, account.id);
+  const { challenge, expiresAt } = await issueChallenge(pool, 'security_action', cardHash);
+  return {
+    ok: true,
+    challenge,
+    allowed_credentials: backups.flatMap((b) => (b.cancel_credential ? [b.cancel_credential.webauthn_credential_id] : [])),
+    expires_at: expiresAt.toISOString(),
+  };
+}
+
+// ----------------------------------------- POST /security-actions/{id}/cancel
+
+export type SecurityCancelOutcome =
+  | { ok: true; security_action_id: string; status: 'cancelled' }
+  | Fail<400 | 401 | 403 | 404 | 410>;
+
+export async function handleSecurityActionCancel(params: {
+  pool: Pool;
+  actionId: string | undefined;
+  body: { challenge?: string; signature?: string; assertion?: AuthenticationResponseJSON } | undefined;
+}): Promise<SecurityCancelOutcome> {
+  const { pool, actionId, body } = params;
+  if (!actionId) return fail(400, 'security action id is required.');
+  const found = await findSecurityAction(pool, actionId);
+  if (!found) return fail(404, 'No such security action.');
+  const account = await findAccountByHolderId(pool, found.holder_id);
+  if (!account) return fail(404, 'No such security action.');
+  await executeDueActions(pool, account.id);
+  const action = (await findSecurityAction(pool, actionId))!;
+
+  // Authenticate first: nothing below is visible to an unauthenticated caller.
+  let viaBackupId: string | null = null;
+  if (body?.assertion) {
+    const factor = await verifyBackupFactorWithSecurityChallenge({
+      pool,
+      cardHash: account.card_hash,
+      holderId: account.id,
+      challenge: body.challenge,
+      assertion: body.assertion,
+    });
+    if (!factor.ok) return factor;
+    viaBackupId = factor.backup.id;
+  } else {
+    const verified = await verifySignedAction({
+      pool,
+      cardHash: account.card_hash,
+      primaryPubkey: account.primary_pubkey,
+      purpose: 'security-action-cancel',
+      challenge: body?.challenge,
+      signature: body?.signature,
+      payload: { security_action_id: actionId },
+    });
+    if (!verified.ok) return verified;
+  }
+
+  if (action.status === 'cancelled') return { ok: true, security_action_id: actionId, status: 'cancelled' };
+  if (action.status === 'executed') return fail(410, 'This action already took effect.');
+
+  if (action.kind === 'device_removal_final') {
+    // Cancelling a removal is restoring the device: backup factors only.
+    if (!viaBackupId) return fail(403, 'Only a backup factor can restore a suspended device.');
+    const device = await findDeviceById(pool, action.ref);
+    if (!device) return fail(404, 'No such device.');
+    const restored = await restoreSuspendedDevice({ pool, account, device, backupId: viaBackupId });
+    if (!restored.ok) return fail(410, restored.statusMessage);
+    return { ok: true, security_action_id: actionId, status: 'cancelled' };
+  }
+
+  const cancelled = await cancelSecurityAction(pool, actionId, viaBackupId ? `backup:${viaBackupId}` : 'primary_card_key');
+  if (!cancelled) {
+    const current = await findSecurityAction(pool, actionId);
+    if (current?.status === 'cancelled') return { ok: true, security_action_id: actionId, status: 'cancelled' };
+    return fail(410, 'This action can no longer be cancelled.');
+  }
+  if (action.kind === 'device_add') {
+    await cancelTransferSession(pool, action.ref); // deletes the mailbox blob
+    await notifyHolderChannels(pool, account.id, 'device_add_cancelled', {});
+  } else {
+    await notifyHolderChannels(pool, account.id, 'security_action_cancelled', {
+      action_summary: action.kind === 'backup_removal' ? 'A backup removal' : 'A change of notification channels',
+    });
+  }
+  auditLog('info', 'security_action_cancelled', { card_hash: account.card_hash, kind: action.kind });
+  return { ok: true, security_action_id: actionId, status: 'cancelled' };
+}
+
+// ----------------------- PUT notification-channels / DELETE backup (delayed)
+
+export type DelayedChangeOutcome =
+  | { ok: true; security_action_id: string; execute_at: string }
+  | Fail<400 | 401 | 403 | 404>;
+
+function cleanChannels(v: unknown): NotificationChannels | null {
+  if (!v || typeof v !== 'object') return null;
+  const c = v as Record<string, unknown>;
+  const out: NotificationChannels = {};
+  for (const key of ['email', 'sms', 'webhook'] as const) {
+    const val = c[key];
+    if (val === undefined) continue;
+    if (typeof val !== 'string' || val.length === 0 || val.length > 512) return null;
+    out[key] = val;
+  }
+  const sc = c['secondary_contact'];
+  if (sc !== undefined) {
+    if (!sc || typeof sc !== 'object') return null;
+    const s = sc as Record<string, unknown>;
+    if (typeof s['name'] !== 'string' || (s['email'] === undefined && s['sms'] === undefined)) return null;
+    out.secondary_contact = {
+      name: s['name'] as string,
+      ...(typeof s['email'] === 'string' ? { email: s['email'] } : {}),
+      ...(typeof s['sms'] === 'string' ? { sms: s['sms'] } : {}),
+    };
+  }
+  return out.email || out.sms || out.webhook || out.secondary_contact ? out : null;
+}
+
+async function createDelayedBackupAction(params: {
+  pool: Pool;
+  cardHash: string | undefined;
+  backupId: string | undefined;
+  authorizationHeader: string | undefined;
+  challenge: string | undefined;
+  signature: string | undefined;
+  kind: 'notification_channels_change' | 'backup_removal';
+  signedPayload: (cardHash: string, backupId: string) => unknown;
+  actionPayload: object | null;
+  summary: string;
+}): Promise<DelayedChangeOutcome> {
+  const { pool, cardHash, backupId, authorizationHeader } = params;
+  if (!cardHash || !backupId) return fail(400, 'card_hash and backup_id are required.');
+  const session = await requireDeviceSession({ pool, authorizationHeader, cardHash });
+  if (!session.ok) return session;
+  await executeDueActions(pool, session.account.id);
+  const backups = await listBackupRegistrationsForHolder(pool, session.account.id);
+  const backup = backups.find((b) => b.id === backupId);
+  if (!backup) return fail(404, 'No such backup registration.');
+
+  const verified = await verifySignedAction({
+    pool,
+    cardHash,
+    primaryPubkey: session.account.primary_pubkey,
+    purpose: params.kind === 'backup_removal' ? 'backup-removal' : 'notification-channels-change',
+    challenge: params.challenge,
+    signature: params.signature,
+    payload: params.signedPayload(cardHash, backupId),
+  });
+  if (!verified.ok) return verified;
+
+  // A second backup-removal request while one is pending is the same request.
+  if (params.kind === 'backup_removal') {
+    const existing = await findPendingActionForRef(pool, session.account.id, 'backup_removal', backupId);
+    if (existing) return { ok: true, security_action_id: existing.id, execute_at: existing.execute_at.toISOString() };
+  }
+  const action = await createSecurityAction(pool, {
+    holderId: session.account.id,
+    kind: params.kind,
+    ref: backupId,
+    payload: params.actionPayload,
+  });
+  // Tell the channels as they stand NOW, before the change, so a device holder
+  // cannot silence the alerts first.
+  await notifyHolderChannels(pool, session.account.id, 'security_action_pending', {
+    action_summary: params.summary,
+    releases_at: action.execute_at.toISOString(),
+    security_action_id: action.id,
+  });
+  auditLog('info', 'security_action_created', { card_hash: cardHash, kind: params.kind });
+  return { ok: true, security_action_id: action.id, execute_at: action.execute_at.toISOString() };
+}
+
+export async function handleNotificationChannelsChange(params: {
+  pool: Pool;
+  cardHash: string | undefined;
+  backupId: string | undefined;
+  authorizationHeader: string | undefined;
+  body: { challenge?: string; signature?: string; notification_channels?: unknown } | undefined;
+}): Promise<DelayedChangeOutcome> {
+  const channels = cleanChannels(params.body?.notification_channels);
+  if (!channels) return fail(400, 'notification_channels must hold at least one valid channel.');
+  return createDelayedBackupAction({
+    ...params,
+    challenge: params.body?.challenge,
+    signature: params.body?.signature,
+    kind: 'notification_channels_change',
+    signedPayload: (card_hash, backup_id) => ({ card_hash, backup_id, notification_channels: params.body?.notification_channels }),
+    actionPayload: { notification_channels: channels },
+    summary: 'Change the notification channels of a backup registration',
+  });
+}
+
+export async function handleBackupRemove(params: {
+  pool: Pool;
+  cardHash: string | undefined;
+  backupId: string | undefined;
+  authorizationHeader: string | undefined;
+  body: { challenge?: string; signature?: string } | undefined;
+}): Promise<DelayedChangeOutcome> {
+  return createDelayedBackupAction({
+    ...params,
+    challenge: params.body?.challenge,
+    signature: params.body?.signature,
+    kind: 'backup_removal',
+    signedPayload: (card_hash, backup_id) => ({ card_hash, backup_id }),
+    actionPayload: null,
+    summary: 'Remove a backup registration',
+  });
+}
+

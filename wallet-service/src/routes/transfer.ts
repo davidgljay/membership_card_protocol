@@ -1,0 +1,440 @@
+/**
+ * Transfer window, transfer mailbox and device registration (wallet.md §7.12;
+ * wallet_backup_and_recovery.md v0.5 Process 4). Framework-agnostic: the H3
+ * route files and the OHTTP dispatcher both call these.
+ *
+ * The service holds only ciphertext and MAC'd blobs here: `target_entry` and
+ * `mailbox_blob` are never parsed. Delays are server-side: no request field
+ * can choose, shorten or extend `releases_at`.
+ */
+
+import type { Pool } from 'pg';
+import { findAccountByCardHash } from '../../server/db/accounts.js';
+import {
+  createTransferSession,
+  findTransferSession,
+  authorizeTransferSession,
+  putMailboxBlob,
+  releaseMailbox,
+  completeTransferSession,
+  createTransferWindow,
+  consumeTransferWindow,
+  setSecurityActionOnTransfer,
+  type TransferSessionRow,
+} from '../../server/db/transfers.js';
+import { createSecurityAction, SECURITY_ACTION_DELAY_HOURS } from '../../server/db/security-actions.js';
+import { findDeviceByCredentialId, insertDevice } from '../../server/db/devices.js';
+import { holderHasPendingRecovery } from '../../server/db/recovery.js';
+import { requireDeviceSession, FRESH_SESSION_MS } from '../auth/device-session.js';
+import { verifySignedAction, parseTimestamp, withinSkew } from '../auth/signed-action.js';
+import { issueSessionToken } from '../auth/session-token.js';
+import { loadConfig } from '../config.js';
+import { hashIp } from '../crypto.js';
+import { kvKeys } from '../kv.js';
+import { createKvStore } from '../../server/utils/kv-store.js';
+import { checkSlidingWindow } from '../../server/utils/rate-limit.js';
+import { notifyHolderChannels } from '../../server/utils/security-notifications.js';
+import { auditLog } from '../../server/utils/audit-log.js';
+import { expireTransferSessions } from '../../server/db/transfers.js';
+import { fail, isBase64url, cleanDescription, BASE64URL, type Fail } from './outcome.js';
+
+export const TRANSFER_WINDOW_MAX_MS = 15 * 60 * 1000;
+export const REVERSAL_WINDOW_DAYS = 7;
+const MAX_TARGET_ENTRY_BYTES = 8 * 1024;
+const MAX_MAILBOX_BLOB_BYTES = 64 * 1024;
+const TRANSFER_CREATE_LIMIT = 5;
+const TRANSFER_CREATE_WINDOW_SECONDS = 60 * 60;
+
+function isStr(v: unknown): v is string {
+  return typeof v === 'string' && v.length > 0 && v.length <= 512;
+}
+
+// ----------------------------------------------------- POST transfer-window
+
+export type TransferWindowOutcome =
+  | { ok: true; transfer_window_id: string; expires_at: string }
+  | Fail<400 | 401 | 403 | 404>;
+
+export async function handleTransferWindowOpen(params: {
+  pool: Pool;
+  cardHash: string | undefined;
+  authorizationHeader: string | undefined;
+  body:
+    | {
+        challenge?: string;
+        signature?: string;
+        transfer_window?: { card_hash?: unknown; opened_at?: unknown; expires_at?: unknown };
+      }
+    | undefined;
+}): Promise<TransferWindowOutcome> {
+  const { pool, cardHash, authorizationHeader, body } = params;
+  if (!cardHash) return fail(400, 'card_hash is required.');
+  // The card-use check is a fresh passkey login on an active device.
+  const session = await requireDeviceSession({ pool, authorizationHeader, cardHash, maxAgeMs: FRESH_SESSION_MS });
+  if (!session.ok) return session;
+
+  const tw = body?.transfer_window;
+  if (!tw || tw.card_hash !== cardHash) return fail(400, 'transfer_window.card_hash must match the path.');
+  const openedAt = parseTimestamp(tw.opened_at);
+  const expiresAt = parseTimestamp(tw.expires_at);
+  const now = Date.now();
+  if (!withinSkew(openedAt, now)) return fail(400, 'transfer_window.opened_at is not close to the current time.');
+  if (!Number.isFinite(expiresAt) || expiresAt <= now || expiresAt <= openedAt) {
+    return fail(400, 'transfer_window.expires_at must be in the future and after opened_at.');
+  }
+  if (expiresAt - now > TRANSFER_WINDOW_MAX_MS || expiresAt - openedAt > TRANSFER_WINDOW_MAX_MS) {
+    return fail(400, 'A transfer window lasts at most 15 minutes.');
+  }
+
+  const verified = await verifySignedAction({
+    pool,
+    cardHash,
+    primaryPubkey: session.account.primary_pubkey,
+    purpose: 'transfer-window',
+    challenge: body?.challenge,
+    signature: body?.signature,
+    payload: tw,
+  });
+  if (!verified.ok) return verified;
+
+  const row = await createTransferWindow(pool, session.account.id, new Date(expiresAt));
+  await notifyHolderChannels(pool, session.account.id, 'transfer_window_opened', { until: row.expires_at.toISOString() });
+  auditLog('info', 'transfer_window_opened', { card_hash: cardHash });
+  return { ok: true, transfer_window_id: row.id, expires_at: row.expires_at.toISOString() };
+}
+
+// ----------------------------------------------------------- POST /transfer
+
+export type TransferCreateOutcome = { ok: true; transfer_id: string; expires_at: string } | Fail<400 | 413 | 429>;
+
+export async function handleTransferCreate(params: {
+  pool: Pool;
+  ip: string;
+  body: { target_entry?: unknown } | undefined;
+}): Promise<TransferCreateOutcome> {
+  const { pool, ip, body } = params;
+  const rate = await checkSlidingWindow(
+    createKvStore(),
+    kvKeys.transferCreateRate(hashIp(ip)),
+    TRANSFER_CREATE_LIMIT,
+    TRANSFER_CREATE_WINDOW_SECONDS
+  );
+  if (!rate.allowed) return fail(429, 'Too Many Requests', rate.retryAfterSeconds);
+
+  const entry = body?.target_entry;
+  if (entry === undefined || entry === null || (typeof entry !== 'string' && typeof entry !== 'object')) {
+    return fail(400, 'target_entry is required.');
+  }
+  if (Buffer.byteLength(JSON.stringify(entry)) > MAX_TARGET_ENTRY_BYTES) {
+    return fail(413, `target_entry exceeds ${MAX_TARGET_ENTRY_BYTES} bytes.`);
+  }
+  const row = await createTransferSession(pool, entry);
+  return { ok: true, transfer_id: row.transfer_id, expires_at: row.expires_at.toISOString() };
+}
+
+// ------------------------------------------------- GET /transfer/{id}/target
+
+export type TransferTargetOutcome =
+  | { ok: true; target_entry: unknown; status: string; expires_at: string }
+  | Fail<400 | 404 | 410>;
+
+function terminalFor(row: TransferSessionRow): Fail<410> | null {
+  if (row.status === 'cancelled') return fail(410, 'This transfer was cancelled.');
+  if (row.status === 'expired' || (row.status === 'open' && row.expires_at.getTime() <= Date.now())) {
+    return fail(410, 'This transfer has expired.');
+  }
+  return null;
+}
+
+export async function handleTransferTargetGet(params: {
+  pool: Pool;
+  transferId: string | undefined;
+}): Promise<TransferTargetOutcome> {
+  if (!params.transferId) return fail(400, 'transfer_id is required.');
+  const row = await findTransferSession(params.pool, params.transferId);
+  if (!row) return fail(404, 'No such transfer.');
+  const gone = terminalFor(row);
+  if (gone) return gone;
+  return { ok: true, target_entry: row.target_entry, status: row.status, expires_at: row.expires_at.toISOString() };
+}
+
+// ------------------------------------------------ POST /accounts/{c}/transfer
+
+export type TransferAuthorizeOutcome =
+  | { ok: true; releases_at: string; security_action_id?: string }
+  | Fail<400 | 401 | 403 | 404 | 409 | 410>;
+
+export async function handleTransferAuthorize(params: {
+  pool: Pool;
+  cardHash: string | undefined;
+  authorizationHeader: string | undefined;
+  body:
+    | {
+        challenge?: string;
+        signature?: string;
+        authorization?: Record<string, unknown>;
+        /** Shown in notifications only. Not signed, not trusted for anything else. */
+        target_description?: unknown;
+      }
+    | undefined;
+}): Promise<TransferAuthorizeOutcome> {
+  const { pool, cardHash, authorizationHeader, body } = params;
+  if (!cardHash) return fail(400, 'card_hash is required.');
+  const session = await requireDeviceSession({ pool, authorizationHeader, cardHash, maxAgeMs: FRESH_SESSION_MS });
+  if (!session.ok) return session;
+
+  const auth = body?.authorization;
+  if (!auth || typeof auth !== 'object') return fail(400, 'authorization is required.');
+  const transferId = auth['transfer_id'];
+  const targetCredentialId = auth['target_webauthn_credential_id'];
+  const windowId = auth['transfer_window_id'];
+  if (
+    auth['card_hash'] !== cardHash ||
+    !isStr(transferId) ||
+    !isStr(auth['target_kem_pk_hash']) ||
+    !isStr(targetCredentialId) ||
+    (windowId !== undefined && !isStr(windowId))
+  ) {
+    return fail(400, 'authorization is missing or has malformed fields.');
+  }
+  if (!withinSkew(parseTimestamp(auth['authorized_at']))) {
+    return fail(400, 'authorization.authorized_at is not close to the current time.');
+  }
+  const description = cleanDescription(body?.target_description);
+  if (description === null) return fail(400, 'target_description is too long.');
+
+  if (await holderHasPendingRecovery(pool, session.account.id)) {
+    return fail(409, 'A recovery is pending for this account: cancel or approve it first.');
+  }
+  await expireTransferSessions(pool);
+  const transfer = await findTransferSession(pool, transferId);
+  if (!transfer) return fail(404, 'No such transfer.');
+  const gone = terminalFor(transfer);
+  if (gone) return gone;
+  if (transfer.status !== 'open') return fail(409, 'This transfer was already authorized.');
+  if (await findDeviceByCredentialId(pool, targetCredentialId)) {
+    return fail(409, 'That credential is already registered as a device.');
+  }
+
+  const verified = await verifySignedAction({
+    pool,
+    cardHash,
+    primaryPubkey: session.account.primary_pubkey,
+    purpose: 'device-add',
+    challenge: body?.challenge,
+    signature: body?.signature,
+    payload: auth,
+  });
+  if (!verified.ok) return verified;
+
+  // Window consumption and authorization are one transaction: a lost race on
+  // either leaves the window unconsumed.
+  const client = await pool.connect();
+  let authorized: TransferSessionRow | null = null;
+  let actionId: string | null = null;
+  try {
+    await client.query('BEGIN');
+    const immediate = windowId !== undefined && (await consumeTransferWindow(client, windowId as string, session.account.id, transferId));
+    authorized = await authorizeTransferSession(client, transferId, {
+      cardHash,
+      authorization: auth,
+      targetCredentialId,
+      targetDescription: description || null,
+      releasesAtSql: immediate ? 'now' : 'delayed',
+      delayHours: SECURITY_ACTION_DELAY_HOURS,
+      securityActionId: null,
+    });
+    if (!authorized) {
+      await client.query('ROLLBACK');
+    } else {
+      if (!immediate) {
+        const action = await createSecurityAction(client, { holderId: session.account.id, kind: 'device_add', ref: transferId });
+        actionId = action.id;
+        await setSecurityActionOnTransfer(client, transferId, action.id);
+      }
+      await client.query('COMMIT');
+    }
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+  if (!authorized) return fail(409, 'This transfer is no longer open.');
+
+  await notifyHolderChannels(pool, session.account.id, 'device_add_authorized', {
+    ...(description ? { device_description: description } : {}),
+    releases_at: authorized.releases_at!.toISOString(),
+    ...(actionId ? { security_action_id: actionId } : {}),
+  });
+  auditLog('info', 'device_add_authorized', { card_hash: cardHash, immediate: actionId === null });
+  return {
+    ok: true,
+    releases_at: authorized.releases_at!.toISOString(),
+    ...(actionId ? { security_action_id: actionId } : {}),
+  };
+}
+
+// ------------------------------------------------- PUT /transfer/{id}/payload
+
+export type MailboxPutOutcome = { ok: true } | Fail<400 | 401 | 403 | 404 | 409 | 410 | 413>;
+
+export async function handleTransferPayloadPut(params: {
+  pool: Pool;
+  transferId: string | undefined;
+  authorizationHeader: string | undefined;
+  body: { mailbox_blob?: unknown } | undefined;
+}): Promise<MailboxPutOutcome> {
+  const { pool, transferId, authorizationHeader, body } = params;
+  if (!transferId) return fail(400, 'transfer_id is required.');
+  const transfer = await findTransferSession(pool, transferId);
+  if (!transfer) return fail(404, 'No such transfer.');
+  if (!transfer.card_hash) return fail(409, 'This transfer has not been authorized.');
+  const session = await requireDeviceSession({ pool, authorizationHeader, cardHash: transfer.card_hash });
+  if (!session.ok) return session;
+
+  const gone = terminalFor(transfer);
+  if (gone) return gone;
+  if (transfer.status !== 'authorized') return fail(409, 'This transfer is not awaiting a payload.');
+
+  const blob = body?.mailbox_blob;
+  if (typeof blob !== 'string' || blob.length === 0 || !BASE64URL.test(blob) || blob.length % 4 === 1) {
+    return fail(400, 'mailbox_blob must be base64url.');
+  }
+  if (Math.ceil((blob.length * 3) / 4) > MAX_MAILBOX_BLOB_BYTES) {
+    return fail(413, `mailbox_blob exceeds ${MAX_MAILBOX_BLOB_BYTES} bytes.`);
+  }
+  if (await putMailboxBlob(pool, transferId, blob)) return { ok: true };
+  // Same blob again (a retried upload): fine. A different one: refuse.
+  const current = await findTransferSession(pool, transferId);
+  if (current?.mailbox_blob === blob) return { ok: true };
+  return fail(current && terminalFor(current) ? 410 : 409, 'The mailbox already holds a payload.');
+}
+
+// ------------------------------------------------- GET /transfer/{id}/payload
+
+export type MailboxGetOutcome = { ok: true; mailbox_blob: string } | Fail<400 | 404 | 410 | 425>;
+
+/** No auth: possession of the 128-bit transfer_id is the capability, and the blob is ciphertext to the target's KEM key. */
+export async function handleTransferPayloadGet(params: {
+  pool: Pool;
+  transferId: string | undefined;
+}): Promise<MailboxGetOutcome> {
+  const { pool, transferId } = params;
+  if (!transferId) return fail(400, 'transfer_id is required.');
+  await expireTransferSessions(pool);
+  const row = await findTransferSession(pool, transferId);
+  if (!row) return fail(404, 'No such transfer.');
+  const gone = terminalFor(row);
+  if (gone) return gone;
+  if (row.status === 'released' || row.status === 'completed') return fail(410, 'The payload was already read.');
+  if (row.status === 'open') return fail(425, 'Not authorized yet.', 5);
+  const wait = row.releases_at ? Math.ceil((row.releases_at.getTime() - Date.now()) / 1000) : 0;
+  if (wait > 0) return fail(425, 'Too early: the add has not been released yet.', wait);
+  if (!row.mailbox_blob) return fail(425, 'The source has not uploaded the payload yet.', 5);
+  const blob = await releaseMailbox(pool, transferId);
+  if (!blob) return fail(410, 'The payload was already read or the transfer was cancelled.');
+  return { ok: true, mailbox_blob: blob };
+}
+
+// --------------------------------------------- POST /accounts/{c}/devices
+
+export type DeviceRegisterOutcome =
+  | { ok: true; device_id: string; session_token: string; expires_at: string }
+  | Fail<400 | 401 | 403 | 404 | 409 | 410>;
+
+export async function handleDeviceRegister(params: {
+  pool: Pool;
+  cardHash: string | undefined;
+  body:
+    | {
+        challenge?: string;
+        signature?: string;
+        transfer_id?: unknown;
+        webauthn_credential_id?: unknown;
+        webauthn_public_key?: unknown;
+        device_wrapper?: unknown;
+        description?: unknown;
+      }
+    | undefined;
+}): Promise<DeviceRegisterOutcome> {
+  const { pool, cardHash, body } = params;
+  if (!cardHash) return fail(400, 'card_hash is required.');
+  const transferId = body?.transfer_id;
+  const credentialId = body?.webauthn_credential_id;
+  const publicKey = body?.webauthn_public_key;
+  const wrapper = body?.device_wrapper;
+  const description = cleanDescription(body?.description);
+  if (!isStr(transferId) || !isBase64url(credentialId, 1024) || !isBase64url(publicKey, 4096) || !isBase64url(wrapper, 8192)) {
+    return fail(400, 'transfer_id, webauthn_credential_id, webauthn_public_key and device_wrapper are required (base64url).');
+  }
+  if (description === null) return fail(400, 'description is too long.');
+
+  const account = await findAccountByCardHash(pool, cardHash);
+  if (!account) return fail(404, 'No account found for this card_hash.');
+
+  const transfer = await findTransferSession(pool, transferId);
+  if (!transfer || transfer.card_hash !== cardHash) return fail(404, 'No such transfer for this account.');
+  const gone = terminalFor(transfer);
+  if (gone) return gone;
+  if (transfer.status === 'completed') return fail(409, 'This transfer already registered a device.');
+  if (transfer.status !== 'released') return fail(409, 'The add has not been released yet.');
+  if (transfer.target_webauthn_credential_id !== credentialId) {
+    return fail(403, 'The credential does not match the one the source authorized.');
+  }
+
+  const verified = await verifySignedAction({
+    pool,
+    cardHash,
+    primaryPubkey: account.primary_pubkey,
+    purpose: 'device-register',
+    challenge: body?.challenge,
+    signature: body?.signature,
+    payload: {
+      card_hash: cardHash,
+      transfer_id: transferId,
+      webauthn_credential_id: credentialId,
+      webauthn_public_key: publicKey,
+      device_wrapper: wrapper,
+      description: body?.description ?? '',
+    },
+  });
+  if (!verified.ok) return verified;
+
+  const client = await pool.connect();
+  let deviceId: string;
+  try {
+    await client.query('BEGIN');
+    if (!(await completeTransferSession(client, transferId))) {
+      await client.query('ROLLBACK');
+      return fail(409, 'This transfer already registered a device.');
+    }
+    const device = await insertDevice(client, {
+      holderId: account.id,
+      credentialId,
+      publicKey,
+      deviceWrapper: wrapper,
+      description: description || transfer.target_description || '',
+      addedViaTransferId: transferId,
+    });
+    deviceId = device.id;
+    await client.query('COMMIT');
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    if (err instanceof Error && 'code' in err && err.code === '23505') {
+      return fail(409, 'That credential is already registered as a device.');
+    }
+    throw err;
+  } finally {
+    client.release();
+  }
+
+  const { token, payload } = issueSessionToken(cardHash, loadConfig().SESSION_TOKEN_SECRET, deviceId);
+  await notifyHolderChannels(pool, account.id, 'device_added', {
+    ...(description || transfer.target_description ? { device_description: description || transfer.target_description! } : {}),
+    until: new Date(Date.now() + REVERSAL_WINDOW_DAYS * 24 * 3600 * 1000).toISOString(),
+  });
+  auditLog('info', 'device_added', { card_hash: cardHash });
+  return { ok: true, device_id: deviceId, session_token: token, expires_at: new Date(payload.expires_at).toISOString() };
+}
+

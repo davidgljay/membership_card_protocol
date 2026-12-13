@@ -94,11 +94,17 @@ describe('audit log schema — required structured events exist', () => {
     // thin H3 adapter, callable identically from the OHTTP gateway).
     ['src/routes/accounts-create.ts', 'service_secret_created'],
     ['src/routes/accounts-create.ts', 'account_created'],
-    ['server/routes/accounts/[card_hash]/service-secret.get.ts', 'service_secret_accessed'],
+    // service-secret, recovery cancel and release moved into src/routes/ for multi-device (step 1.10), same pattern as accounts-create.
+    ['src/routes/devices.ts', 'service_secret_accessed'],
     ['src/routes/create-backup.ts', 'backup_registration_created'],
     ['server/routes/accounts/[card_hash]/recovery.post.ts', 'recovery_initiated'],
-    ['server/routes/recovery/[recovery_id]/cancel.post.ts', 'recovery_cancelled'],
-    ['server/routes/recovery/[recovery_id]/release.get.ts', 'recovery_key_released'],
+    ['src/routes/recovery-actions.ts', 'recovery_cancelled'],
+    ['src/routes/recovery-actions.ts', 'recovery_key_released'],
+    ['src/routes/recovery-actions.ts', 'recovery_approved_early'],
+    ['src/routes/transfer.ts', 'transfer_window_opened'],
+    ['src/routes/transfer.ts', 'device_added'],
+    ['src/routes/devices.ts', 'device_suspended'],
+    ['src/security/execute.ts', 'security_action_executed'],
     ['server/routes/bindings/announce.post.ts', 'binding_announcement_processed'],
   ] as const;
 

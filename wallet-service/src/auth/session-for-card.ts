@@ -3,19 +3,29 @@
  * the {card_hash} path parameter (same logic create-backup.ts inlines).
  * Framework-agnostic so the OHTTP gateway can call it with the header it
  * extracts from the decapsulated envelope.
+ *
+ * Multi-device (v0.5): a session is issued to one device. When `pool` is given
+ * and the token names a device, that device must still be `active`, so a
+ * suspended or removed device's outstanding sessions stop working at once.
+ * Tokens without a device (issued before multi-device) are still accepted
+ * here, for the endpoints that never needed a device; the device-specific
+ * endpoints use `requireDeviceSession` (device-session.ts) instead.
  */
 
-import { verifySessionToken } from './session-token.js';
+import type { Pool } from 'pg';
+import { verifySessionToken, type SessionTokenPayload } from './session-token.js';
 import { createKvStore } from '../../server/utils/kv-store.js';
+import { findDeviceById } from '../../server/db/devices.js';
 import { loadConfig } from '../config.js';
 
 export type SessionForCardResult =
-  | { ok: true }
+  | { ok: true; payload: SessionTokenPayload }
   | { ok: false; statusCode: 401 | 403; statusMessage: string };
 
 export async function requireSessionForCard(
   authorizationHeader: string | undefined,
-  cardHash: string
+  cardHash: string,
+  pool?: Pool
 ): Promise<SessionForCardResult> {
   if (!authorizationHeader?.startsWith('Bearer ')) {
     return { ok: false, statusCode: 401, statusMessage: 'Missing bearer token.' };
@@ -28,5 +38,11 @@ export async function requireSessionForCard(
   if (verified.payload.card_hash !== cardHash) {
     return { ok: false, statusCode: 403, statusMessage: 'Session token does not authorize this card_hash.' };
   }
-  return { ok: true };
+  if (pool && verified.payload.device_id) {
+    const device = await findDeviceById(pool, verified.payload.device_id);
+    if (!device) return { ok: false, statusCode: 401, statusMessage: 'Session device no longer exists.' };
+    if (device.status === 'suspended') return { ok: false, statusCode: 403, statusMessage: 'This device is suspended.' };
+    if (device.status !== 'active') return { ok: false, statusCode: 401, statusMessage: 'This device was removed.' };
+  }
+  return { ok: true, payload: verified.payload };
 }

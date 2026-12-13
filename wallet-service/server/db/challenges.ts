@@ -7,7 +7,7 @@
 
 import type { Pool } from 'pg';
 
-export type ChallengePurpose = 'account_creation' | 'passkey_login' | 'keyring_rotation';
+export type ChallengePurpose = 'account_creation' | 'passkey_login' | 'keyring_rotation' | 'security_action';
 
 const CHALLENGE_BYTES = 32;
 const CHALLENGE_TTL_SECONDS = 5 * 60;

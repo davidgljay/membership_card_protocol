@@ -10,6 +10,12 @@ import type { Pool } from 'pg';
 
 export type BackupType = 'synced_passkey' | 'yubikey';
 
+/** A backup factor's WebAuthn credential for cancelling and reversing (v0.5 §The Device-Add Delay and the Transfer Window). */
+export interface CancelCredential {
+  webauthn_credential_id: string;
+  webauthn_public_key: string; // COSE, base64url
+}
+
 export interface NotificationChannels {
   email?: string;
   sms?: string;
@@ -25,6 +31,9 @@ export interface BackupRegistrationRow {
   keyring_id: string;
   notification_channels: NotificationChannels;
   cancellation_pubkey: string;
+  cancel_credential: CancelCredential | null;
+  cancel_sign_count: string; // bigint
+  removed_at: Date | null;
   created_at: Date;
 }
 
@@ -35,6 +44,7 @@ export interface CreateBackupRegistrationInput {
   keyringId: string;
   notificationChannels: NotificationChannels;
   cancellationPubkey: string;
+  cancelCredential?: CancelCredential | null;
 }
 
 export async function createBackupRegistration(
@@ -43,9 +53,9 @@ export async function createBackupRegistration(
 ): Promise<BackupRegistrationRow> {
   const { rows } = await pool.query<BackupRegistrationRow>(
     `INSERT INTO backup_registrations (
-       holder_id, type, wrapped_blob, keyring_id, notification_channels, cancellation_pubkey
+       holder_id, type, wrapped_blob, keyring_id, notification_channels, cancellation_pubkey, cancel_credential
      )
-     VALUES ($1, $2, $3, $4, $5, $6)
+     VALUES ($1, $2, $3, $4, $5, $6, $7)
      RETURNING *`,
     [
       input.holderId,
@@ -54,6 +64,7 @@ export async function createBackupRegistration(
       input.keyringId,
       JSON.stringify(input.notificationChannels),
       input.cancellationPubkey,
+      input.cancelCredential ? JSON.stringify(input.cancelCredential) : null,
     ]
   );
   const row = rows[0];
@@ -68,8 +79,52 @@ export async function findBackupRegistrationById(
   id: string
 ): Promise<BackupRegistrationRow | null> {
   const { rows } = await pool.query<BackupRegistrationRow>(
-    'SELECT * FROM backup_registrations WHERE id = $1',
+    'SELECT * FROM backup_registrations WHERE id = $1 AND removed_at IS NULL',
     [id]
   );
   return rows[0] ?? null;
+}
+
+/** Live (not removed) backup registrations of an account. */
+export async function listBackupRegistrationsForHolder(pool: Pool, holderId: string): Promise<BackupRegistrationRow[]> {
+  const { rows } = await pool.query<BackupRegistrationRow>(
+    'SELECT * FROM backup_registrations WHERE holder_id = $1 AND removed_at IS NULL ORDER BY created_at, id',
+    [holderId]
+  );
+  return rows;
+}
+
+export async function updateNotificationChannels(
+  db: Pick<Pool, 'query'>,
+  backupId: string,
+  channels: NotificationChannels
+): Promise<void> {
+  await db.query('UPDATE backup_registrations SET notification_channels = $2 WHERE id = $1 AND removed_at IS NULL', [
+    backupId,
+    JSON.stringify(channels),
+  ]);
+}
+
+/**
+ * Removes a backup registration (an executed `backup_removal`). Soft delete: a
+ * recovery_windows row may reference it. The wrapped blob is wiped, the backup
+ * can no longer start a recovery, and any recovery it started that is still
+ * pending is cancelled.
+ */
+export async function softRemoveBackupRegistration(db: Pick<Pool, 'query'>, backupId: string): Promise<void> {
+  await db.query(
+    `UPDATE recovery_windows SET status = 'cancelled', cancelled_at = now()
+     WHERE backup_reg_id = $1 AND status = 'pending'`,
+    [backupId]
+  );
+  await db.query(
+    `UPDATE backup_registrations
+     SET removed_at = now(), wrapped_blob = '', cancel_credential = NULL
+     WHERE id = $1 AND removed_at IS NULL`,
+    [backupId]
+  );
+}
+
+export async function updateCancelSignCount(pool: Pool, backupId: string, counter: number): Promise<void> {
+  await pool.query('UPDATE backup_registrations SET cancel_sign_count = $2 WHERE id = $1', [backupId, counter]);
 }

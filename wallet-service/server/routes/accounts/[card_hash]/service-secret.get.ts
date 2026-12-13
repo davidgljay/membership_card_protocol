@@ -1,18 +1,18 @@
 /**
  * GET /accounts/{card_hash}/service-secret — implementation-plan.md §Step
- * 2.3, §Step 6.1. Session-token authenticated. Rate-limited to 10 calls
- * per session token lifetime (the token itself expires after 15 minutes
- * regardless).
+ * 2.3, §Step 6.1. Session-token authenticated, bound to an ACTIVE device
+ * (wallet.md §7.12): a suspended or removed device gets neither
+ * `service_secret` nor its `device_wrapper`. Rate-limited to 10 calls per
+ * session token lifetime. Logic: src/routes/devices.ts.
  */
 
 import { requireSessionTokenRaw, AuthError } from '../../../utils/auth.js';
 import { sessionTokenId } from '../../../../src/auth/session-token.js';
 import { getPool } from '../../../db/client.js';
-import { findAccountByCardHash } from '../../../db/accounts.js';
-import { getSecretsService } from '../../../utils/secrets.js';
 import { enforceRateLimit } from '../../../utils/enforce-rate-limit.js';
 import { kvKeys } from '../../../../src/kv.js';
-import { auditLog } from '../../../utils/audit-log.js';
+import { handleServiceSecretGet } from '../../../../src/routes/devices.js';
+import { throwIfFailed, stripOk } from '../../../utils/http-outcome.js';
 
 const SESSION_TTL_SECONDS = 15 * 60;
 const CALLS_PER_SESSION = 10;
@@ -32,7 +32,6 @@ export default defineEventHandler(async (event) => {
     }
     throw err;
   }
-
   if (session.payload.card_hash !== cardHash) {
     throw createError({ statusCode: 403, statusMessage: 'Session token does not authorize this card_hash.' });
   }
@@ -44,23 +43,11 @@ export default defineEventHandler(async (event) => {
     SESSION_TTL_SECONDS
   );
 
-  const pool = getPool();
-  const account = await findAccountByCardHash(pool, cardHash);
-  if (!account) {
-    throw createError({ statusCode: 404, statusMessage: 'No account found for this card_hash.' });
-  }
-
-  const secretsService = getSecretsService();
-  let plaintext;
-  try {
-    plaintext = await secretsService.decryptSecret(account.service_secret_enc, account.service_secret_dek_enc);
-  } catch (err) {
-    auditLog('error', 'secrets_backend_failure', { operation: 'decryptSecret', card_hash: cardHash, error: String(err) });
-    throw err;
-  }
-
-  // Audit log: access event only — card_hash + non-reversible session_token_id, no key material (Step 6.2).
-  auditLog('info', 'service_secret_accessed', { card_hash: cardHash, session_token_id: sessionTokenId(session.token) });
-
-  return { service_secret: plaintext.toString('base64url') };
+  const outcome = await handleServiceSecretGet({
+    pool: getPool(),
+    cardHash,
+    authorizationHeader: getHeader(event, 'authorization'),
+  });
+  throwIfFailed(event, outcome);
+  return stripOk(outcome);
 });

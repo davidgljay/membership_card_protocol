@@ -1,0 +1,238 @@
+/**
+ * Cancel, early approval and release of a pending recovery
+ * (wallet.md §7.4; wallet_backup_and_recovery.md Processes 2a-2d).
+ * Framework-agnostic, so the H3 routes and the tests call the same code.
+ *
+ * State machine of a recovery window (`recovery_windows.status`, plus `approved_at`):
+ *   pending --72h elapsed, GET release--> released
+ *   pending --cancel--> cancelled                       (not once approved)
+ *   pending --approve (open transfer window)--> pending + approved_at (releasable now, no longer cancellable)
+ * Cancel and approve are each one-shot and exclude each other.
+ */
+
+import type { Pool } from 'pg';
+import type { AuthenticationResponseJSON } from '@simplewebauthn/server';
+import {
+  findRecoveryWindowById,
+  cancelRecoveryWindow,
+  releaseRecoveryWindow,
+  approveRecoveryWindow,
+} from '../../server/db/recovery.js';
+import { findBackupRegistrationById } from '../../server/db/backups.js';
+import { findAccountByHolderId } from '../../server/db/accounts.js';
+import { consumeTransferWindow } from '../../server/db/transfers.js';
+import { verifyPrimaryCardSignature } from '../auth/primary-card-signature.js';
+import { verifyBackupFactorAssertion } from '../auth/backup-factor.js';
+import { parseTimestamp, withinSkew } from '../auth/signed-action.js';
+import { canonicalize } from '../canonicalize.js';
+import { mayCancelRecovery, type RecoveryCanceller } from '../recovery/cancellation-policy.js';
+import { fanOutRecoveryNotifications } from '../../server/utils/notification-fanout.js';
+import { notifyHolderChannels } from '../../server/utils/security-notifications.js';
+import { executeDueActions } from '../security/execute.js';
+import { auditLog } from '../../server/utils/audit-log.js';
+import { fail, UUID_RE, type Fail } from './outcome.js';
+
+// ------------------------------------------------------------------ cancel
+
+export type RecoveryCancelOutcome = { ok: true; cancelled: true } | Fail<400 | 401 | 403 | 404 | 410>;
+
+/**
+ * Two ways to authenticate, chosen by the body:
+ *  - `{ challenge, signature }`: the primary card key signs the recovery_id's own bytes (unchanged).
+ *  - `{ assertion }`: a WebAuthn assertion by another backup registration's cancel_credential; the
+ *    assertion's challenge is the base64url of the recovery_id's UTF-8 bytes, the same value the
+ *    key-signature path uses. The recovery it names is the only thing such an assertion can affect.
+ */
+export async function handleRecoveryCancel(params: {
+  pool: Pool;
+  recoveryId: string | undefined;
+  body: { challenge?: string; signature?: string; assertion?: AuthenticationResponseJSON } | undefined;
+}): Promise<RecoveryCancelOutcome> {
+  const { pool, recoveryId, body } = params;
+  if (!recoveryId) return fail(400, 'recovery_id is required.');
+  const expectedChallenge = Buffer.from(recoveryId, 'utf8').toString('base64url');
+
+  const recovery = UUID_RE.test(recoveryId) ? await findRecoveryWindowById(pool, recoveryId) : null;
+
+  let canceller: RecoveryCanceller;
+  if (body?.assertion) {
+    if (!recovery) return fail(404, 'No recovery window found.');
+    const backup = await findBackupRegistrationById(pool, recovery.backup_reg_id);
+    if (!backup) return fail(404, 'No backup registration found.');
+    const factor = await verifyBackupFactorAssertion({
+      pool,
+      holderId: backup.holder_id,
+      assertion: body.assertion,
+      expectedChallenge,
+    });
+    if (!factor.ok) return factor;
+    canceller = { kind: 'backup_cancel_credential', backupId: factor.backup.id };
+    if (!mayCancelRecovery({ backupId: backup.id, type: backup.type }, canceller)) {
+      return fail(403, 'This backup factor started the recovery and cannot cancel it.');
+    }
+  } else {
+    const { challenge, signature } = body ?? {};
+    if (!challenge || !signature) return fail(400, 'challenge and signature are required.');
+    // The challenge is the recovery_id's own bytes: a signature captured for another window is refused.
+    if (Buffer.from(challenge, 'base64url').toString('utf8') !== recoveryId) {
+      return fail(401, 'challenge does not match recovery_id.');
+    }
+    if (!recovery) return fail(404, 'No recovery window found.');
+    const backup = await findBackupRegistrationById(pool, recovery.backup_reg_id);
+    if (!backup) return fail(404, 'No backup registration found.');
+    if (!verifyPrimaryCardSignature(new Uint8Array(Buffer.from(challenge, 'base64url')), signature, backup.cancellation_pubkey)) {
+      return fail(401, 'Invalid cancellation signature.');
+    }
+    canceller = { kind: 'primary_card_key' };
+    if (!mayCancelRecovery({ backupId: backup.id, type: backup.type }, canceller)) {
+      return fail(403, 'This credential may not cancel this recovery.');
+    }
+  }
+
+  const backup = (await findBackupRegistrationById(pool, recovery!.backup_reg_id))!;
+  const cancelled = await cancelRecoveryWindow(pool, recoveryId);
+  if (!cancelled) {
+    // Lost the atomic race, or the window was never cancellable: re-read to classify.
+    const current = await findRecoveryWindowById(pool, recoveryId);
+    if (current?.status === 'cancelled') return { ok: true, cancelled: true };
+    return fail(410, 'Recovery window can no longer be cancelled.'); // released, expired or approved
+  }
+  await fanOutRecoveryNotifications(pool, cancelled, backup, 'cancellation_confirmed');
+  auditLog('info', 'recovery_cancelled', { recovery_id: recoveryId });
+  return { ok: true, cancelled: true };
+}
+
+// ----------------------------------------------------------------- approve
+
+export interface RecoveryApprovalBody {
+  approval?: {
+    recovery_id?: unknown;
+    card_hash?: unknown;
+    transfer_window_id?: unknown;
+    approved_at?: unknown;
+  };
+  signature?: string;
+}
+
+export type RecoveryApproveOutcome =
+  | { ok: true; approved: true; approved_at: string }
+  | Fail<400 | 401 | 403 | 404 | 410>;
+
+/**
+ * Process 2d. The approval is signed with the primary card key (the
+ * registration's `cancellation_pubkey`) over canonical(approval). It must name an open,
+ * unconsumed transfer window of the same account, which it consumes in the same
+ * transaction that marks the recovery approved: a window is never spent on a
+ * recovery that turned out to be cancelled, and never spent twice.
+ *
+ * Replay: a repeat of an accepted approval is a no-op 200 and consumes nothing.
+ * An approval for a recovery that was cancelled is refused (410).
+ */
+export async function handleRecoveryApprove(params: {
+  pool: Pool;
+  recoveryId: string | undefined;
+  body: RecoveryApprovalBody | undefined;
+}): Promise<RecoveryApproveOutcome> {
+  const { pool, recoveryId, body } = params;
+  if (!recoveryId) return fail(400, 'recovery_id is required.');
+  const approval = body?.approval;
+  const signature = body?.signature;
+  if (!approval || typeof approval !== 'object' || !signature) return fail(400, 'approval and signature are required.');
+  if (approval.recovery_id !== recoveryId) return fail(400, 'approval.recovery_id does not match the path.');
+  if (typeof approval.card_hash !== 'string' || typeof approval.transfer_window_id !== 'string') {
+    return fail(400, 'approval needs card_hash and transfer_window_id.');
+  }
+
+  const recovery = UUID_RE.test(recoveryId) ? await findRecoveryWindowById(pool, recoveryId) : null;
+  if (!recovery) return fail(404, 'No recovery window found.');
+  const backup = await findBackupRegistrationById(pool, recovery.backup_reg_id);
+  if (!backup) return fail(404, 'No backup registration found.');
+  const account = await findAccountByHolderId(pool, backup.holder_id);
+  if (!account || account.card_hash !== approval.card_hash) return fail(404, 'No recovery window found.');
+
+  let message: Uint8Array;
+  try {
+    message = canonicalize(approval);
+  } catch {
+    return fail(400, 'approval is not canonicalizable.');
+  }
+  if (!verifyPrimaryCardSignature(message, signature, backup.cancellation_pubkey)) {
+    return fail(401, 'Invalid approval signature.');
+  }
+
+  // Authenticated from here on.
+  if (recovery.approved_at) {
+    return { ok: true, approved: true, approved_at: recovery.approved_at.toISOString() }; // idempotent
+  }
+  if (recovery.status === 'cancelled') return fail(410, 'Recovery was cancelled.');
+  if (recovery.status === 'released' || recovery.expires_at.getTime() <= Date.now()) {
+    return fail(410, 'Recovery window already elapsed or released.');
+  }
+  if (!withinSkew(parseTimestamp(approval.approved_at))) return fail(400, 'approval.approved_at is not close to the current time.');
+
+  const client = await pool.connect();
+  let approved;
+  try {
+    await client.query('BEGIN');
+    approved = await approveRecoveryWindow(client, recoveryId, approval.transfer_window_id);
+    if (!approved) {
+      await client.query('ROLLBACK');
+    } else if (!(await consumeTransferWindow(client, approval.transfer_window_id, account.id, `recovery:${recoveryId}`))) {
+      await client.query('ROLLBACK');
+      return fail(403, 'transfer_window_id does not name an open transfer window for this account.');
+    } else {
+      await client.query('COMMIT');
+    }
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+  if (!approved) {
+    // Raced a cancel, a release or another approval: report what is true now.
+    const now = await findRecoveryWindowById(pool, recoveryId);
+    if (now?.approved_at) return { ok: true, approved: true, approved_at: now.approved_at.toISOString() };
+    return fail(410, now?.status === 'cancelled' ? 'Recovery was cancelled.' : 'Recovery window already elapsed or released.');
+  }
+
+  await executeDueActions(pool, account.id);
+  await notifyHolderChannels(pool, account.id, 'recovery_approved', { recovery_id: recoveryId }, { recoveryId });
+  auditLog('info', 'recovery_approved_early', { card_hash: account.card_hash, recovery_id: recoveryId });
+  return { ok: true, approved: true, approved_at: approved.approved_at!.toISOString() };
+}
+
+// ----------------------------------------------------------------- release
+
+export type RecoveryReleaseOutcome =
+  | { ok: true; wrapped_blob: string; keyring_id: string }
+  | Fail<400 | 404 | 410 | 425>;
+
+/** GET /recovery/{id}/release: 425 until the 72 hours elapse, or at once if approved early (Process 2d). */
+export async function handleRecoveryRelease(params: {
+  pool: Pool;
+  recoveryId: string | undefined;
+}): Promise<RecoveryReleaseOutcome> {
+  const { pool, recoveryId } = params;
+  if (!recoveryId) return fail(400, 'recovery_id is required.');
+  const recovery = UUID_RE.test(recoveryId) ? await findRecoveryWindowById(pool, recoveryId) : null;
+  if (!recovery) return fail(404, 'No recovery window found.');
+  const backup = await findBackupRegistrationById(pool, recovery.backup_reg_id);
+  if (!backup) return fail(404, 'No backup registration found.');
+
+  const blob = { ok: true as const, wrapped_blob: backup.wrapped_blob, keyring_id: backup.keyring_id };
+  if (recovery.status === 'released') return blob;
+  if (recovery.status === 'cancelled') return fail(410, 'Recovery was cancelled.');
+
+  if (!recovery.approved_at && recovery.expires_at.getTime() > Date.now()) {
+    return fail(425, 'Too early: the 72-hour cancellation window has not yet elapsed.', Math.ceil((recovery.expires_at.getTime() - Date.now()) / 1000));
+  }
+  const released = await releaseRecoveryWindow(pool, recoveryId);
+  if (!released) {
+    const current = await findRecoveryWindowById(pool, recoveryId);
+    if (current?.status === 'released') return blob;
+    return fail(410, 'Recovery was cancelled.');
+  }
+  auditLog('info', 'recovery_key_released', { recovery_id: recoveryId });
+  return blob;
+}

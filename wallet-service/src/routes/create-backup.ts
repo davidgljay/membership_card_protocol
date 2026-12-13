@@ -20,11 +20,10 @@
 
 import type { Pool } from 'pg';
 import { findAccountByCardHash } from '../../server/db/accounts.js';
-import { createBackupRegistration, type BackupType, type NotificationChannels } from '../../server/db/backups.js';
-import { verifySessionToken } from '../auth/session-token.js';
-import { createKvStore } from '../../server/utils/kv-store.js';
+import { createBackupRegistration, type BackupType, type NotificationChannels, type CancelCredential } from '../../server/db/backups.js';
+import { requireSessionForCard } from '../auth/session-for-card.js';
+import { isBase64url } from './outcome.js';
 import { auditLog } from '../../server/utils/audit-log.js';
-import { loadConfig } from '../config.js';
 
 export interface CreateBackupBody {
   type?: BackupType;
@@ -32,6 +31,8 @@ export interface CreateBackupBody {
   keyring_id?: string;
   notification_channels?: NotificationChannels;
   cancellation_pubkey?: string;
+  /** v0.5: the backup factor's WebAuthn credential for cancelling and reversing device adds. Optional: a backup without one cannot cancel or reverse. */
+  cancel_credential?: { webauthn_credential_id?: unknown; webauthn_public_key?: unknown };
 }
 
 export type CreateBackupOutcome =
@@ -49,19 +50,8 @@ export async function handleCreateBackup(params: {
     return { ok: false, statusCode: 400, statusMessage: 'card_hash is required.' };
   }
 
-  if (!authorizationHeader?.startsWith('Bearer ')) {
-    return { ok: false, statusCode: 401, statusMessage: 'Missing bearer token.' };
-  }
-  const token = authorizationHeader.slice('Bearer '.length);
-  const config = loadConfig();
-  const kv = createKvStore();
-  const verified = await verifySessionToken(token, config.SESSION_TOKEN_SECRET, kv);
-  if (!verified.ok) {
-    return { ok: false, statusCode: 401, statusMessage: `Invalid session token: ${verified.reason}.` };
-  }
-  if (verified.payload.card_hash !== cardHash) {
-    return { ok: false, statusCode: 403, statusMessage: 'Session token does not authorize this card_hash.' };
-  }
+  const session = await requireSessionForCard(authorizationHeader, cardHash, pool);
+  if (!session.ok) return session;
 
   const {
     type,
@@ -69,6 +59,7 @@ export async function handleCreateBackup(params: {
     keyring_id: keyringId,
     notification_channels: notificationChannels,
     cancellation_pubkey: cancellationPubkey,
+    cancel_credential: rawCancelCredential,
   } = body ?? {};
 
   if (!type || (type !== 'synced_passkey' && type !== 'yubikey')) {
@@ -90,6 +81,19 @@ export async function handleCreateBackup(params: {
     return { ok: false, statusCode: 400, statusMessage: 'At least one notification channel is required.' };
   }
 
+  let cancelCredential: CancelCredential | null = null;
+  if (rawCancelCredential !== undefined && rawCancelCredential !== null) {
+    const { webauthn_credential_id: id, webauthn_public_key: key } = rawCancelCredential;
+    if (!isBase64url(id, 1024) || !isBase64url(key, 4096)) {
+      return {
+        ok: false,
+        statusCode: 400,
+        statusMessage: 'cancel_credential needs base64url webauthn_credential_id and webauthn_public_key.',
+      };
+    }
+    cancelCredential = { webauthn_credential_id: id, webauthn_public_key: key };
+  }
+
   const account = await findAccountByCardHash(pool, cardHash);
   if (!account) {
     return { ok: false, statusCode: 404, statusMessage: 'No account found for this card_hash.' };
@@ -102,6 +106,7 @@ export async function handleCreateBackup(params: {
     keyringId,
     notificationChannels,
     cancellationPubkey,
+    cancelCredential,
   });
 
   auditLog('info', 'backup_registration_created', { card_hash: cardHash, type, backup_id: backup.id });

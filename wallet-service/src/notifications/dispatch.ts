@@ -10,17 +10,23 @@ import {
   emailContent,
   smsContent,
   secondaryContactContent,
+  securityNoticeContent,
+  isSecurityNotificationKind,
   type NotificationContext,
   type NotificationKind,
+  type SecurityNoticeDetails,
 } from './templates.js';
 import type { NotificationChannel } from '../../server/db/notification-jobs.js';
 
 export interface NotificationJobPayload {
   kind: NotificationKind;
-  recovery_id: string;
-  method: 'synced_passkey' | 'yubikey';
-  initiated_at: string;
-  cancellation_code: string;
+  /** Recovery fields: present for recovery notices; absent for pure security notices. */
+  recovery_id?: string;
+  method?: 'synced_passkey' | 'yubikey';
+  initiated_at?: string;
+  cancellation_code?: string;
+  /** Security notices (v0.5): what happened. */
+  details?: SecurityNoticeDetails;
   to?: string; // email address, phone number, or webhook URL depending on channel
   name?: string; // secondary contact display name
 }
@@ -34,10 +40,10 @@ export interface DispatchDeps {
 
 function toContext(payload: NotificationJobPayload): NotificationContext {
   return {
-    recoveryId: payload.recovery_id,
-    method: payload.method,
-    initiatedAt: new Date(payload.initiated_at),
-    cancellationCode: payload.cancellation_code,
+    recoveryId: payload.recovery_id ?? '',
+    method: payload.method ?? 'synced_passkey',
+    initiatedAt: new Date(payload.initiated_at ?? Date.now()),
+    cancellationCode: payload.cancellation_code ?? '',
   };
 }
 
@@ -46,6 +52,9 @@ export async function dispatchNotificationJob(
   payload: NotificationJobPayload,
   deps: DispatchDeps
 ): Promise<void> {
+  if (isSecurityNotificationKind(payload.kind)) {
+    return dispatchSecurityNotice(channel, payload, deps);
+  }
   const ctx = toContext(payload);
 
   switch (channel) {
@@ -90,5 +99,41 @@ export async function dispatchNotificationJob(
       await deps.smsProvider.send(payload.to, body);
       return;
     }
+  }
+}
+
+async function dispatchSecurityNotice(
+  channel: NotificationChannel,
+  payload: NotificationJobPayload,
+  deps: DispatchDeps
+): Promise<void> {
+  if (!isSecurityNotificationKind(payload.kind) || !payload.details) {
+    throw new Error('security notification job missing details.');
+  }
+  if (!payload.to) throw new Error(`${channel} job missing "to".`);
+  const content = securityNoticeContent(payload.kind, payload.details);
+  switch (channel) {
+    case 'email':
+      await deps.emailProvider.send(payload.to, content.subject, content.holder);
+      return;
+    case 'sms':
+      await deps.smsProvider.send(payload.to, content.holder);
+      return;
+    case 'webhook': {
+      const fetchFn = deps.fetchImpl ?? fetch;
+      const res = await fetchFn(payload.to, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ kind: payload.kind, ...payload.details }),
+      });
+      if (!res.ok) throw new Error(`webhook dispatch failed: HTTP ${res.status}`);
+      return;
+    }
+    case 'secondary_contact_email':
+      await deps.emailProvider.send(payload.to, content.subject, `${payload.name ?? 'Contact'}, ${content.contact}`);
+      return;
+    case 'secondary_contact_sms':
+      await deps.smsProvider.send(payload.to, `${payload.name ?? 'Contact'}, ${content.contact}`);
+      return;
   }
 }

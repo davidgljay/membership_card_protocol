@@ -18,6 +18,9 @@ export interface RecoveryWindowRow {
   status: RecoveryStatus;
   cancelled_at: Date | null;
   released_at: Date | null;
+  /** Process 2d: set when approved early from an existing device; the window is then releasable at once and no longer cancellable. */
+  approved_at: Date | null;
+  approved_transfer_window_id: string | null;
 }
 
 const RECOVERY_WINDOW_HOURS = 72;
@@ -71,7 +74,7 @@ export async function cancelRecoveryWindow(pool: Pool, id: string): Promise<Reco
   const { rows } = await pool.query<RecoveryWindowRow>(
     `UPDATE recovery_windows
      SET status = 'cancelled', cancelled_at = now()
-     WHERE id = $1 AND status = 'pending' AND expires_at > now()
+     WHERE id = $1 AND status = 'pending' AND expires_at > now() AND approved_at IS NULL
      RETURNING *`,
     [id]
   );
@@ -83,11 +86,42 @@ export async function releaseRecoveryWindow(pool: Pool, id: string): Promise<Rec
   const { rows } = await pool.query<RecoveryWindowRow>(
     `UPDATE recovery_windows
      SET status = 'released', released_at = now()
-     WHERE id = $1 AND status = 'pending' AND expires_at < now()
+     WHERE id = $1 AND status = 'pending' AND (expires_at < now() OR approved_at IS NOT NULL)
      RETURNING *`,
     [id]
   );
   return rows[0] ?? null;
+}
+
+/**
+ * Process 2d: marks a pending, unexpired, not-yet-approved window as approved
+ * early. Takes the caller's transaction client so the transfer window is
+ * consumed in the same transaction. Returns null if the window is not in a
+ * state that can be approved.
+ */
+export async function approveRecoveryWindow(
+  db: Pick<Pool, 'query'>,
+  id: string,
+  transferWindowId: string
+): Promise<RecoveryWindowRow | null> {
+  const { rows } = await db.query<RecoveryWindowRow>(
+    `UPDATE recovery_windows
+     SET approved_at = now(), approved_transfer_window_id = $2
+     WHERE id = $1 AND status = 'pending' AND expires_at > now() AND approved_at IS NULL
+     RETURNING *`,
+    [id, transferWindowId]
+  );
+  return rows[0] ?? null;
+}
+
+/** True when any of the holder's backup registrations has a pending recovery window (wallet.md §7.12: device adds are refused meanwhile). */
+export async function holderHasPendingRecovery(pool: Pool, holderId: string): Promise<boolean> {
+  const { rows } = await pool.query(
+    `SELECT 1 FROM recovery_windows r JOIN backup_registrations b ON b.id = r.backup_reg_id
+     WHERE b.holder_id = $1 AND r.status = 'pending' LIMIT 1`,
+    [holderId]
+  );
+  return rows.length > 0;
 }
 
 /** Operator visibility (strategic-plan.md §Goal 5) — every currently-pending window, no card_hash join (recovery_windows has none; card identity stays out of admin output by construction). */

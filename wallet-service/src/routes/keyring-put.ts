@@ -22,19 +22,72 @@ import { getSecretsService } from '../../server/utils/secrets.js';
 import { createKvStore } from '../../server/utils/kv-store.js';
 import { replicateKeyringBlob, replicateKeyringDelete } from '../../server/utils/federation-self.js';
 import { auditLog } from '../../server/utils/audit-log.js';
+import {
+  findDeviceByCredentialId,
+  insertDevice,
+  setDeviceWrapper,
+  clearAllWrappers,
+  removeAllDevicesExcept,
+  type HolderDeviceRow,
+} from '../../server/db/devices.js';
+import { cancelPendingDeviceAdds } from '../../server/db/security-actions.js';
+import { isBase64url, cleanDescription } from './outcome.js';
+
+interface ValidDevice {
+  credentialId: string;
+  publicKey: string | null;
+  deviceWrapper: string;
+  description: string;
+}
+
+function validateDevice(
+  d: KeyringDeviceBody
+): { ok: true; device: ValidDevice } | { ok: false; statusCode: 400; statusMessage: string } {
+  const bad = (statusMessage: string) => ({ ok: false as const, statusCode: 400 as const, statusMessage });
+  if (!d || typeof d !== 'object') return bad('device must be an object.');
+  if (!isBase64url(d.webauthn_credential_id, 1024)) return bad('device.webauthn_credential_id must be base64url.');
+  if (!isBase64url(d.device_wrapper, 8192)) return bad('device.device_wrapper must be base64url.');
+  if (d.webauthn_public_key !== undefined && !isBase64url(d.webauthn_public_key, 4096)) {
+    return bad('device.webauthn_public_key must be base64url.');
+  }
+  const description = cleanDescription(d.description);
+  if (description === null) return bad('device.description is too long.');
+  return {
+    ok: true,
+    device: {
+      credentialId: d.webauthn_credential_id,
+      publicKey: d.webauthn_public_key ?? null,
+      deviceWrapper: d.device_wrapper,
+      description,
+    },
+  };
+}
+
+/**
+ * The calling device's own wrapper (v0.5 §Keyring Key and Device Wrappers). The
+ * wrapper is opaque ciphertext. `webauthn_public_key` is needed only when the
+ * credential is not yet registered (recovery re-registration, Process 3).
+ */
+export interface KeyringDeviceBody {
+  webauthn_credential_id?: unknown;
+  webauthn_public_key?: unknown;
+  device_wrapper?: unknown;
+  description?: unknown;
+}
 
 export interface KeyringUpdateBody {
   challenge?: string;
   signature?: string;
   new_encrypted_keyring_blob?: string;
   rotate_service_secret?: boolean;
+  device?: KeyringDeviceBody;
 }
 
 const SERVICE_SECRET_BYTES = 32;
 
 export type KeyringUpdateOutcome =
   | { ok: true; service_secret: string; keyring_id: string }
-  | { ok: false; statusCode: 400 | 401 | 404; statusMessage: string };
+  | { ok: false; statusCode: 400 | 401 | 404 | 409; statusMessage: string };
 
 export async function handleKeyringUpdate(params: {
   pool: Pool;
@@ -60,6 +113,13 @@ export async function handleKeyringUpdate(params: {
     };
   }
 
+  let devicePlan: ValidDevice | null = null;
+  if (body?.device !== undefined) {
+    const checked = validateDevice(body.device);
+    if (!checked.ok) return checked;
+    devicePlan = checked.device;
+  }
+
   const account = await findAccountByCardHash(pool, cardHash);
   if (!account) {
     return { ok: false, statusCode: 404, statusMessage: 'No account found for this card_hash.' };
@@ -74,6 +134,24 @@ export async function handleKeyringUpdate(params: {
   const validSignature = verifyPrimaryCardSignature(challengeBytes, signature, account.primary_pubkey);
   if (!validSignature) {
     return { ok: false, statusCode: 401, statusMessage: 'Invalid primary card key signature.' };
+  }
+
+  // Resolve the device first, so a refusal leaves the keyring untouched.
+  let deviceTarget: HolderDeviceRow | null = null;
+  if (devicePlan) {
+    const existing = await findDeviceByCredentialId(pool, devicePlan.credentialId);
+    if (existing && existing.holder_id !== account.id) {
+      return { ok: false, statusCode: 409, statusMessage: 'That credential belongs to another account.' };
+    }
+    if (!rotateServiceSecret) {
+      // Install a wrapper for an already registered, active device (bootstrap step 2; v0.4 migration).
+      if (!existing || existing.status !== 'active') {
+        return { ok: false, statusCode: 404, statusMessage: 'No active device with that credential on this account.' };
+      }
+    } else if (!existing && !devicePlan.publicKey) {
+      return { ok: false, statusCode: 400, statusMessage: 'device.webauthn_public_key is required to register a new device.' };
+    }
+    deviceTarget = existing;
   }
 
   const newKeyringId = keccak256OfBase64Url(newEncryptedKeyringBlob);
@@ -111,6 +189,36 @@ export async function handleKeyringUpdate(params: {
       throw err;
     }
     responseServiceSecretPlain = new Uint8Array(plaintext);
+  }
+
+  // Device wrappers. A rotation voids every old wrapper (they were made under the
+  // old service_secret): with a `device` the account is left with exactly that
+  // device (Process 3 step 10); without one, the wrappers are cleared and the
+  // credentials kept so a device can install a fresh wrapper.
+  if (rotateServiceSecret) {
+    await cancelPendingDeviceAdds(pool, account.id, cardHash);
+    if (devicePlan) {
+      const keep =
+        deviceTarget ??
+        (await insertDevice(pool, {
+          holderId: account.id,
+          credentialId: devicePlan.credentialId,
+          publicKey: devicePlan.publicKey!,
+          deviceWrapper: null,
+          description: devicePlan.description,
+          addedViaTransferId: null,
+        }));
+      await removeAllDevicesExcept(pool, account.id, keep.id);
+      await pool.query(
+        `UPDATE holder_devices SET status = 'active', removed_at = NULL, suspended_until = NULL,
+           suspended_by_device_id = NULL, device_wrapper = $2 WHERE id = $1`,
+        [keep.id, devicePlan.deviceWrapper]
+      );
+    } else {
+      await clearAllWrappers(pool, account.id);
+    }
+  } else if (devicePlan && deviceTarget) {
+    await setDeviceWrapper(pool, deviceTarget.id, devicePlan.deviceWrapper);
   }
 
   // Replicate the new blob and instruct peers to delete the superseded

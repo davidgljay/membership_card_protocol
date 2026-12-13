@@ -17,7 +17,8 @@ export type NotificationJobStatus = 'pending' | 'sent' | 'failed';
 
 export interface NotificationJobRow {
   id: string;
-  recovery_id: string;
+  recovery_id: string | null;
+  holder_id: string | null;
   channel: NotificationChannel;
   payload: Record<string, unknown>;
   status: NotificationJobStatus;
@@ -44,6 +45,31 @@ export async function enqueueNotificationJob(
     throw new Error('enqueueNotificationJob: insert returned no row.');
   }
   return row;
+}
+
+/** A notification not tied to a recovery window (transfer window opened, device added...). */
+export async function enqueueHolderNotificationJob(
+  pool: Pool,
+  holderId: string,
+  recoveryId: string | null,
+  channel: NotificationChannel,
+  payload: object
+): Promise<NotificationJobRow> {
+  const { rows } = await pool.query<NotificationJobRow>(
+    `INSERT INTO notification_jobs (holder_id, recovery_id, channel, payload)
+     VALUES ($1, $2, $3, $4)
+     RETURNING *`,
+    [holderId, recoveryId, channel, JSON.stringify(payload)]
+  );
+  return rows[0]!;
+}
+
+export async function findJobsForHolder(pool: Pool, holderId: string): Promise<NotificationJobRow[]> {
+  const { rows } = await pool.query<NotificationJobRow>(
+    'SELECT * FROM notification_jobs WHERE holder_id = $1 ORDER BY created_at, id',
+    [holderId]
+  );
+  return rows;
 }
 
 export async function findJobsForRecovery(pool: Pool, recoveryId: string): Promise<NotificationJobRow[]> {
