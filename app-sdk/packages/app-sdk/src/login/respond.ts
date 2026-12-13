@@ -11,11 +11,12 @@ import type {
 } from '@membership-card-protocol/verifier';
 import { base64UrlToBytes } from '../util/base64url.js';
 import { buildMessagePayload, signMessageEnvelope, type CardMessageEnvelope } from '../messaging/envelope.js';
+import { processHolderDetails, type EnvelopeWithDetails, type HolderDetailsResult } from '../messaging/holderDetails.js';
 import type { SecureKeyProvider } from '../providers/SecureKeyProvider.js';
 import type { LoginStore, PendingLogin } from './store.js';
 import type { ServerCardIdentity } from './request.js';
 
-export type LoginOutcome = { ok: true; presentedCard: string; verification?: LoginVerificationResult } | { ok: false; code: string; reason: string };
+export type LoginOutcome = { ok: true; presentedCard: string; verification?: LoginVerificationResult; holderDetails?: HolderDetailsResult } | { ok: false; code: string; reason: string };
 
 const fail = (code: string, reason: string) => ({ ok: false as const, code, reason });
 
@@ -37,7 +38,7 @@ function originOf(request: AuthenticationRequest): string {
  * `presentedCard`, clears the cookie, and redirects (303).
  */
 export async function handleFormPost(options: {
-  body: { state?: string; auth_response?: string; error?: string };
+  body: { state?: string; auth_response?: string; error?: string; holder_details?: string };
   cookieState: string | undefined;
   store: LoginStore;
   verifier: CardVerifier;
@@ -72,10 +73,31 @@ export async function handleFormPost(options: {
   });
   if (!verification.valid) return fail(verification.code, verification.reason);
   // A bad response leaves the login `issued`; only a good one consumes it.
-  if (!(await options.store.transition(state, 'issued', 'complete', { presentedCard: verification.presented_card }))) {
+  // Holder details (card_login.md step 24a): checked only after the login
+  // verified, against the signed_statement it names. A bad attachment is
+  // discarded; it never fails the login or changes the error code.
+  const holderDetails = readFormHolderDetails(signed, options.body.holder_details);
+  if (!(await options.store.transition(state, 'issued', 'complete', { presentedCard: verification.presented_card, holderDetails }))) {
     return fail('LOGIN_STATE_UNKNOWN', 'this login was already used');
   }
-  return { ok: true, presentedCard: verification.presented_card, verification };
+  return { ok: true, presentedCard: verification.presented_card, verification, holderDetails };
+}
+
+/**
+ * The `holder_details` form field is base64url(JSON of the attachment)
+ * (protocol-objects.md §9). Anything unparseable counts as a discarded
+ * attachment, not a login failure.
+ */
+function readFormHolderDetails(signed: SignedMessageEnvelope, field: string | undefined): HolderDetailsResult {
+  if (field === undefined || field === '') return { present: false, verified: false, self_asserted: true, fields: {} };
+  let attachment: unknown;
+  try {
+    attachment = JSON.parse(new TextDecoder().decode(base64UrlToBytes(field)));
+  } catch {
+    return { present: true, verified: false, self_asserted: true, fields: {}, reason: 'holder_details is not base64url JSON' };
+  }
+  const { holder_details: _ignored, ...bare } = signed as SignedMessageEnvelope & { holder_details?: unknown };
+  return processHolderDetails({ ...(bare as unknown as CardMessageEnvelope), holder_details: attachment } as EnvelopeWithDetails).result;
 }
 
 // ─── mcard_message ──────────────────────────────────────────────────────────
@@ -118,7 +140,7 @@ export async function handleLoginMessage(options: {
   protocolVersion: string;
   sendConfirmation: (presentedCard: string, envelope: CardMessageEnvelope<'auth_confirmation'>) => Promise<void>;
   onLatency?: (sample: { sentAt: string; receivedAt: string; latencyMs: number }) => void;
-}): Promise<{ ok: true; state: string } | { ok: false; code: string; reason: string }> {
+}): Promise<{ ok: true; state: string; holderDetails: HolderDetailsResult } | { ok: false; code: string; reason: string }> {
   const now = options.receivedAt ?? new Date();
   const payload = options.envelope.payload;
   const state = (payload.content as { state?: string }).state;
@@ -141,6 +163,9 @@ export async function handleLoginMessage(options: {
   });
   if (!verification.valid) return fail(verification.code, verification.reason);
 
+  // Holder details (step 24a): after the login verified; never fails it.
+  const { result: holderDetails } = processHolderDetails(options.envelope as unknown as EnvelopeWithDetails);
+
   const code = generateLoginCode();
   const codeExpiresAt = new Date(now.getTime() + CODE_TTL_SECONDS * 1000).toISOString();
   const moved = await options.store.transition(state, 'issued', 'responded', {
@@ -148,6 +173,7 @@ export async function handleLoginMessage(options: {
     code,
     codeExpiresAt,
     codeAttempts: 0,
+    holderDetails,
   });
   if (!moved) return fail('LOGIN_STATE_UNKNOWN', 'this login was already used');
 
@@ -169,7 +195,7 @@ export async function handleLoginMessage(options: {
     },
   ]);
   await options.sendConfirmation(verification.presented_card, envelope);
-  return { ok: true, state };
+  return { ok: true, state, holderDetails };
 }
 
 /**
@@ -203,7 +229,7 @@ export async function redeemLoginCode(options: {
   if (!(await options.store.transition(state, 'responded', 'complete'))) {
     return fail('LOGIN_CODE_INVALID', 'this code was already used');
   }
-  return { ok: true, presentedCard: pending.presentedCard };
+  return { ok: true, presentedCard: pending.presentedCard, ...(pending.holderDetails ? { holderDetails: pending.holderDetails } : {}) };
 }
 
 /** Waiting-page poll (card_login.md step 27). Never completes a login. */

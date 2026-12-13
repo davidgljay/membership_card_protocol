@@ -4,6 +4,7 @@ import { decryptRoutingEnvelope } from './decrypt.js';
 import { messageId } from './envelope.js';
 import type { CardMessageEnvelope, MessagePayload, MessageType } from './envelope.js';
 import type { RoutingEnvelope } from './fanout.js';
+import { processHolderDetails, type HolderDetailsResult, type EnvelopeWithDetails } from './holderDetails.js';
 
 /**
  * Inbound message verification and decryption (Step 5.2): decrypt a
@@ -86,6 +87,13 @@ export interface InboundMessage {
   trusted: boolean;
   /** Per-signer trust problems, in `signatures` order. */
   signers: SignerTrust[];
+  /**
+   * Holder details the sender attached (`holder_details.md §9`), checked after
+   * the envelope verified. A bad attachment is discarded (`verified: false`,
+   * with a `reason`) and removed from `envelope`; the message stays valid.
+   * Self-asserted: show as "said by the holder", never as card fields.
+   */
+  holderDetails: HolderDetailsResult;
   /** `true` if this exact message ID was already stored — a relay-retransmission duplicate, not a new message. */
   duplicate: boolean;
 }
@@ -129,9 +137,9 @@ export async function handleInboundRoutingEnvelope(
   const { routingEnvelope, mlKemSecretKey, cardVerifier, storage } = options;
   const historyPrefix = options.messageHistoryKeyPrefix ?? DEFAULT_HISTORY_PREFIX;
 
-  let envelope: CardMessageEnvelope;
+  let decrypted: CardMessageEnvelope;
   try {
-    envelope = decryptRoutingEnvelope(routingEnvelope, mlKemSecretKey);
+    decrypted = decryptRoutingEnvelope(routingEnvelope, mlKemSecretKey);
   } catch (err) {
     return {
       accepted: false,
@@ -143,7 +151,7 @@ export async function handleInboundRoutingEnvelope(
   let verification: EnvelopeVerificationResult;
   try {
     verification = await cardVerifier.verifyEnvelope(
-      envelope as unknown as Parameters<CardVerifier['verifyEnvelope']>[0]
+      decrypted as unknown as Parameters<CardVerifier['verifyEnvelope']>[0]
     );
   } catch (err) {
     return {
@@ -172,6 +180,9 @@ export async function handleInboundRoutingEnvelope(
         .join(', ')}) — envelope must not be displayed.`,
     };
   }
+  // Holder details (`holder_details.md §9`): only after every signature
+  // verified, and only the attachment ever fails here, never the message.
+  const { envelope, result: holderDetails } = processHolderDetails(decrypted as EnvelopeWithDetails);
   const signers = signerTrust(verification);
   const trusted = signers.every((signer) => signer.problems.length === 0);
 
@@ -183,7 +194,7 @@ export async function handleInboundRoutingEnvelope(
     await storage.set(historyKey, new TextEncoder().encode(JSON.stringify(envelope)));
   }
 
-  return { accepted: true, envelope, messageId: id, verification, trusted, signers, duplicate };
+  return { accepted: true, envelope: envelope as CardMessageEnvelope, messageId: id, verification, trusted, signers, holderDetails, duplicate };
 }
 
 /**

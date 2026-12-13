@@ -2,6 +2,8 @@ import { canonicalize } from '../crypto/canonicalize.js';
 import { mlDsa44Verify } from '../crypto/mldsa.js';
 import { bytesToBase64Url, base64UrlToBytes } from '../util/base64url.js';
 import { keccak_256 } from '@noble/hashes/sha3.js';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { gcm } from '@noble/ciphers/aes.js';
 import type { CardMessageEnvelope, EnvelopeSigner, MessagePayload } from './envelope.js';
 
 /**
@@ -222,4 +224,86 @@ export function verifyHolderDetails(envelope: EnvelopeWithDetails): HolderDetail
 export function stripHolderDetails<E extends EnvelopeWithDetails>(envelope: E): Omit<E, 'holder_details'> {
   const { holder_details: _drop, ...rest } = envelope;
   return rest;
+}
+
+/**
+ * Recipient side of a photo reference (`holder_details.md §1`): decrypts the
+ * fetched blob (`nonce(12) || AES-256-GCM ciphertext`) with `photo.key`, and
+ * checks the plaintext against `photo.sha256`. Returns null on any failure
+ * (wrong key, swapped or truncated blob, hash mismatch): a failed photo is
+ * simply not shown, and never invalidates the attachment's other fields.
+ */
+export function decryptHolderPhoto(ciphertext: Uint8Array, photo: HolderDetailsPhoto): Uint8Array | null {
+  try {
+    if (ciphertext.length < 12 + 16) return null;
+    const plain = gcm(base64UrlToBytes(photo.key), ciphertext.slice(0, 12)).decrypt(ciphertext.slice(12));
+    const expected = base64UrlToBytes(photo.sha256);
+    const actual = sha256(plain);
+    if (expected.length !== actual.length || !expected.every((b, i) => b === actual[i])) return null;
+    return plain;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The structured result for an attachment (`card_protocol_spec.md §7`,
+ * `holder_details.md §9`). `self_asserted` is always true: show these as
+ * "said by the holder", never as issuer-attested card fields.
+ */
+export interface HolderDetailsResult {
+  present: boolean;
+  verified: boolean;
+  self_asserted: true;
+  fields: HolderDetailsFields | Record<string, never>;
+  /** Why an attachment was discarded (absent when verified or not present). */
+  reason?: string;
+  /** Present when verified. */
+  shared_at?: string;
+  signer_public_key?: string;
+}
+
+/**
+ * Receive-side entry point, to run AFTER the envelope itself verified. Checks
+ * any attachment and returns the envelope with the attachment kept only if it
+ * verified (a bad attachment is discarded; it never invalidates the message).
+ */
+export function processHolderDetails<E extends EnvelopeWithDetails>(envelope: E): { envelope: E | Omit<E, 'holder_details'>; result: HolderDetailsResult } {
+  if (envelope.holder_details === undefined) {
+    return { envelope, result: { present: false, verified: false, self_asserted: true, fields: {} } };
+  }
+  const check = verifyHolderDetails(envelope);
+  if (!check.ok) {
+    return {
+      envelope: stripHolderDetails(envelope),
+      result: { present: true, verified: false, self_asserted: true, fields: {}, reason: check.reason },
+    };
+  }
+  return {
+    envelope,
+    result: {
+      present: true,
+      verified: true,
+      self_asserted: true,
+      fields: check.fields,
+      shared_at: check.sharedAt,
+      signer_public_key: check.signerPublicKey,
+    },
+  };
+}
+
+/** A `ForwardPackage` (`protocol-objects.md §5.1`). */
+export interface ForwardPackageLike<O = EnvelopeWithDetails, F = EnvelopeWithDetails> {
+  original_envelope: O;
+  forward_envelope: F;
+}
+
+/**
+ * Forwarding never extends the original sender's choice of who sees their
+ * details (`holder_details.md §10`): drops `original_envelope.holder_details`.
+ * Use it when building a package and again on receipt, whatever the package
+ * contained. `forward_envelope`'s own attachment (the forwarder's) is kept.
+ */
+export function sanitizeForwardPackage<P extends ForwardPackageLike>(pkg: P): P {
+  return { ...pkg, original_envelope: stripHolderDetails(pkg.original_envelope) as P['original_envelope'] };
 }
