@@ -27,8 +27,10 @@ CARGO_MANIFEST="$SCRIPT_DIR/Cargo.toml"
 KEY_FILE="$CONTRACTS_DIR/.keys/test_press.key"
 STATE_FILE="$CONTRACTS_DIR/.keys/dev-state.json"
 
-LOGIC=0xc6bf998e1c8dd989b296405af9c5d07cc833f938
-STORAGE=0x9272a5123a3a773d67d909f774fb88e4b260ce82
+# Addresses come from the current deployment record, so a redeploy needs no edit here.
+DEPLOYMENT_FILE="$CONTRACTS_DIR/deployments/sepolia.json"
+LOGIC="${LOGIC_ADDRESS:-$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['contracts']['logic_contract'])" "$DEPLOYMENT_FILE")}"
+STORAGE="${STORAGE_ADDRESS:-$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['contracts']['storage_contract'])" "$DEPLOYMENT_FILE")}"
 
 # Dev identifiers (deterministic for reproducibility)
 DEV_POLICY_ADDR="0x$(printf '%064x' "$(echo -n 'dev_policy_v1' | xxd -p | tr -d '\n' | head -c 8)" 2>/dev/null || echo "6465765f706f6c6963795f763100000000000000000000000000000000000000")"
