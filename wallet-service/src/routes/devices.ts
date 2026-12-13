@@ -42,7 +42,7 @@ import {
   listBackupRegistrationsForHolder,
   type NotificationChannels,
 } from '../../server/db/backups.js';
-import { issueChallenge } from '../../server/db/challenges.js';
+import { issueSecurityChallenge } from '../auth/security-challenge.js';
 import { requireDeviceSession } from '../auth/device-session.js';
 import { sessionTokenId } from '../auth/session-token.js';
 import { verifySignedAction, parseTimestamp, withinSkew } from '../auth/signed-action.js';
@@ -55,26 +55,13 @@ import {
   type SecurityChallengeBinding,
 } from '../auth/backup-factor.js';
 import { findPendingRecoveryForBackup } from '../../server/db/recovery.js';
-import { hashIp } from '../crypto.js';
 import { executeDueActions } from '../security/execute.js';
-import { kvKeys } from '../kv.js';
-import { createKvStore } from '../../server/utils/kv-store.js';
-import { checkSlidingWindow } from '../../server/utils/rate-limit.js';
 import { getSecretsService } from '../../server/utils/secrets.js';
 import { notifyHolderChannels } from '../../server/utils/security-notifications.js';
 import { auditLog } from '../../server/utils/audit-log.js';
 import { fail, UUID_RE, isSafeString, type Fail } from './outcome.js';
 
 export const REVERSAL_DAYS = 7;
-/**
- * Security challenges (wallet.md §7.12): 10 per IP per hour, and a much higher
- * ceiling per card. The card is not the primary key: anyone who knows a
- * card_hash could otherwise spend the card's whole budget every hour and keep
- * the holder's backup factors from restoring a device for the full 72 hours.
- */
-export const SECURITY_CHALLENGE_IP_LIMIT = 10;
-export const SECURITY_CHALLENGE_CARD_LIMIT = 100;
-const SECURITY_CHALLENGE_WINDOW_SECONDS = 60 * 60;
 const REASONS = new Set(['retired', 'lost', 'not_mine']);
 
 
@@ -152,7 +139,7 @@ export type DeviceDeleteOutcome =
       suspended_until?: string;
       security_action_id?: string;
     }
-  | Fail<400 | 401 | 403 | 404>;
+  | Fail<400 | 401 | 403 | 404 | 429>;
 
 /**
  * Restores a suspended device on a backup factor's say-so, and applies
@@ -380,7 +367,7 @@ async function reverseDeviceAdd(pool: Pool, holderId: string, deviceId: string, 
 
 export type SecurityChallengeOutcome =
   | { ok: true; challenge: string; allowed_credentials: string[]; expires_at: string }
-  | Fail<400 | 404 | 429>;
+  | Fail<400 | 404>;
 
 /**
  * Body `{ kind, target_id, action? }` names the one action the challenge is
@@ -388,18 +375,20 @@ export type SecurityChallengeOutcome =
  * restore that device; `security_action` + an action id: cancel that action).
  * The challenge is bound to it at issue and only that action accepts it.
  *
- * Rate limits: `SECURITY_CHALLENGE_IP_LIMIT` per hashed client IP, then
- * `SECURITY_CHALLENGE_CARD_LIMIT` per card_hash, per hour. `ip` is always
- * given by the HTTP route and the OHTTP gateway; only in-process callers
- * (tests) leave it out, and they get the per-card ceiling alone.
+ * No rate limit (H3, review 2, approved 2026-12-13): the challenge is
+ * stateless, HMAC-bound to the card, the action and a 5-minute expiry
+ * (`src/auth/security-challenge.ts`), so issuing one stores nothing and costs
+ * nothing to hold back. Single use is enforced when an assertion spends it,
+ * and only failed assertions are rate-limited, per card. Before this, a
+ * per-IP limit counted the OHTTP relay's IP, so anyone could block every
+ * holder's backup factors through the relay.
  */
 export async function handleSecurityChallenge(params: {
   pool: Pool;
   cardHash: string | undefined;
-  ip?: string | undefined;
   body?: { kind?: unknown; target_id?: unknown; action?: unknown } | undefined;
 }): Promise<SecurityChallengeOutcome> {
-  const { pool, cardHash, ip, body } = params;
+  const { pool, cardHash, body } = params;
   if (!isSafeString(cardHash)) return fail(400, 'card_hash is required.');
   const kind = body?.kind;
   const targetId = body?.target_id;
@@ -417,17 +406,10 @@ export async function handleSecurityChallenge(params: {
     if (action !== undefined) return fail(400, 'action is only accepted with kind device.');
     binding = { kind: 'security_action', targetId };
   }
-  const kv = createKvStore();
-  if (ip !== undefined) {
-    const perIp = await checkSlidingWindow(kv, kvKeys.securityChallengeIpRate(hashIp(ip)), SECURITY_CHALLENGE_IP_LIMIT, SECURITY_CHALLENGE_WINDOW_SECONDS);
-    if (!perIp.allowed) return fail(429, 'Too Many Requests', perIp.retryAfterSeconds);
-  }
-  const perCard = await checkSlidingWindow(kv, kvKeys.securityChallengeRate(cardHash), SECURITY_CHALLENGE_CARD_LIMIT, SECURITY_CHALLENGE_WINDOW_SECONDS);
-  if (!perCard.allowed) return fail(429, 'Too Many Requests', perCard.retryAfterSeconds);
   const account = await findAccountByCardHash(pool, cardHash);
   if (!account) return fail(404, 'No account found for this card_hash.');
   const backups = await listBackupRegistrationsForHolder(pool, account.id);
-  const { challenge, expiresAt } = await issueChallenge(pool, 'security_action', cardHash, securityChallengeBinding(binding));
+  const { challenge, expiresAt } = issueSecurityChallenge(cardHash, securityChallengeBinding(binding));
   return {
     ok: true,
     challenge,
@@ -440,7 +422,7 @@ export async function handleSecurityChallenge(params: {
 
 export type SecurityCancelOutcome =
   | { ok: true; security_action_id: string; status: 'cancelled' }
-  | Fail<400 | 401 | 403 | 404 | 410>;
+  | Fail<400 | 401 | 403 | 404 | 410 | 429>;
 
 export async function handleSecurityActionCancel(params: {
   pool: Pool;

@@ -1,3 +1,5 @@
+import { parseTrustedRelayIps } from './client-ip.js';
+
 /**
  * Validates all required environment variables at startup.
  * Call once before the server accepts traffic; exits with a diagnostic message on failure.
@@ -39,6 +41,12 @@ export interface WalletServiceConfig {
   PEER_LIST: PeerConfig[];
   /** Base URL for the relay's POST /deliver/{uuid} and message endpoints (Step 4.4). */
   RELAY_BASE_URL: string;
+  /**
+   * Addresses of the relays whose `X-Forwarded-For` is honoured (comma-separated
+   * in the environment, empty by default). From any other peer the header is
+   * ignored and the TCP peer address is the client IP (src/client-ip.ts).
+   */
+  TRUSTED_RELAY_IPS: string[];
   /** Bearer token gating the operator-facing /admin/* endpoints (strategic-plan.md §Goal 5: operational transparency). Not for end users or peers. */
   ADMIN_API_KEY: string;
   /** Arbitrum One JSON-RPC endpoint — used read-only to resolve subcard_hash -> SubCardEntry (sub_card_doc_cid) when verifying signed UUID-registration envelopes (notification_relay.md v0.8 §POST .../uuids). Same registry press/ writes to; wallet-service never submits transactions. */
@@ -136,6 +144,7 @@ export function loadConfig(): WalletServiceConfig {
     WALLET_SERVICE_PRIVATE_KEY: requireEnv('WALLET_SERVICE_PRIVATE_KEY'),
     PEER_LIST: parsePeerList(optionalEnv('PEER_LIST', '[]')),
     RELAY_BASE_URL: requireEnv('RELAY_BASE_URL'),
+    TRUSTED_RELAY_IPS: parseTrustedRelayIps(process.env['TRUSTED_RELAY_IPS']),
     ADMIN_API_KEY: requireEnv('ADMIN_API_KEY'),
     ARBITRUM_RPC_URL: requireEnv('ARBITRUM_RPC_URL'),
     REGISTRY_CONTRACT_ADDRESS: requireEnv('REGISTRY_CONTRACT_ADDRESS'),

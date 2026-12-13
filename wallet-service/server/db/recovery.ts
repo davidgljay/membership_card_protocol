@@ -23,6 +23,21 @@ export interface RecoveryWindowRow {
   approved_transfer_window_id: string | null;
   /** Set when a `service_secret` rotation spent this recovery (each recovery authorizes one rotation). */
   rotation_used_at: Date | null;
+  /**
+   * H1 (review 2): the WebAuthn credential of the device that started the
+   * recovery. The rotation that spends it must keep exactly this device
+   * (wallet.md §7.3). Null for windows opened before it was recorded: no
+   * rotation can spend those.
+   */
+  recovering_credential_id: string | null;
+  /** COSE public key of that credential, registered by the rotation if the device is new. */
+  recovering_public_key: string | null;
+}
+
+/** The device that starts a recovery (POST /accounts/{card_hash}/recovery). */
+export interface RecoveringDevice {
+  credentialId: string;
+  publicKey: string;
 }
 
 const RECOVERY_WINDOW_HOURS = 72;
@@ -38,15 +53,21 @@ export async function findActiveRecoveryWindow(
   return rows[0] ?? null;
 }
 
+/**
+ * Opens a 72-hour window. `device` is the recovering device (H1): the route
+ * always records it. Leaving it out (tests of cancel, approve and release,
+ * which never rotate) opens a window no rotation can spend.
+ */
 export async function createRecoveryWindow(
   pool: Pool,
-  backupRegId: string
+  backupRegId: string,
+  device?: RecoveringDevice
 ): Promise<RecoveryWindowRow> {
   const { rows } = await pool.query<RecoveryWindowRow>(
-    `INSERT INTO recovery_windows (backup_reg_id, expires_at)
-     VALUES ($1, now() + make_interval(hours => $2))
+    `INSERT INTO recovery_windows (backup_reg_id, expires_at, recovering_credential_id, recovering_public_key)
+     VALUES ($1, now() + make_interval(hours => $2), $3, $4)
      RETURNING *`,
-    [backupRegId, RECOVERY_WINDOW_HOURS]
+    [backupRegId, RECOVERY_WINDOW_HOURS, device?.credentialId ?? null, device?.publicKey ?? null]
   );
   const row = rows[0];
   if (!row) {
@@ -138,14 +159,16 @@ export async function holderHasPendingRecovery(pool: Pool, holderId: string): Pr
 /**
  * Spends a recovery on one `service_secret` rotation (wallet.md §7.3; Process
  * 3): the window must belong to `holderId`, be released or approved early,
- * and not have authorized a rotation before. Atomic: of two concurrent
+ * not have authorized a rotation before, and have been started by the device
+ * the rotation keeps (`credentialId`, H1). Atomic: of two concurrent
  * rotations naming the same recovery, exactly one gets the row. Run it in the
  * rotation's own transaction so a failed rotation leaves the recovery unspent.
  */
 export async function consumeRecoveryForRotation(
   db: Pick<Pool, 'query'>,
   recoveryId: string,
-  holderId: string
+  holderId: string,
+  credentialId: string
 ): Promise<RecoveryWindowRow | null> {
   const { rows } = await db.query<RecoveryWindowRow>(
     `UPDATE recovery_windows r
@@ -153,21 +176,26 @@ export async function consumeRecoveryForRotation(
      FROM backup_registrations b
      WHERE r.id = $1 AND b.id = r.backup_reg_id AND b.holder_id = $2
        AND r.rotation_used_at IS NULL
+       AND r.recovering_credential_id = $3
        AND (r.status = 'released' OR (r.status = 'pending' AND r.approved_at IS NOT NULL))
      RETURNING r.*`,
-    [recoveryId, holderId]
+    [recoveryId, holderId, credentialId]
   );
   return rows[0] ?? null;
 }
 
 /**
  * The pending recovery a backup registration started, if any (Process 1: such
- * a backup cannot be removed until that recovery ends). "Ends" is released or
- * cancelled: a window past its 72 hours that nobody released can still be.
+ * a backup cannot be removed until that recovery ends). "Ends" is released,
+ * cancelled, or (L3, review 2) past its 72 hours: a window that expired
+ * without being released counts as ended, so an abandoned recovery does not
+ * block the backup's removal for good. Compared to the database clock.
  */
 export async function findPendingRecoveryForBackup(pool: Pick<Pool, 'query'>, backupRegId: string): Promise<RecoveryWindowRow | null> {
   const { rows } = await pool.query<RecoveryWindowRow>(
-    `SELECT * FROM recovery_windows WHERE backup_reg_id = $1 AND status = 'pending' ORDER BY initiated_at DESC LIMIT 1`,
+    `SELECT * FROM recovery_windows
+     WHERE backup_reg_id = $1 AND status = 'pending' AND expires_at > now()
+     ORDER BY initiated_at DESC LIMIT 1`,
     [backupRegId]
   );
   return rows[0] ?? null;

@@ -2,11 +2,12 @@
 import { getPool } from '../../db/client.js';
 import { handleTransferCreate } from '../../../src/routes/transfer.js';
 import { throwIfFailed, stripOk } from '../../utils/http-outcome.js';
+import { clientIp } from '../../utils/client-ip.js';
 
 export default defineEventHandler(async (event) => {
   const outcome = await handleTransferCreate({
     pool: getPool(),
-    ip: getRequestIP(event, { xForwardedFor: true }) ?? 'unknown',
+    ip: clientIp(event),
     body: await readBody(event),
   });
   throwIfFailed(event, outcome);

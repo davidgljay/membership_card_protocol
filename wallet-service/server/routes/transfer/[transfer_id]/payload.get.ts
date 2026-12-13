@@ -6,13 +6,14 @@
 import { getPool } from '../../../db/client.js';
 import { handleTransferPayloadGet } from '../../../../src/routes/transfer.js';
 import { throwIfFailed, stripOk } from '../../../utils/http-outcome.js';
+import { clientIp } from '../../../utils/client-ip.js';
 
 export default defineEventHandler(async (event) => {
   const outcome = await handleTransferPayloadGet({
     pool: getPool(),
     transferId: getRouterParam(event, 'transfer_id'),
     authorizationHeader: getHeader(event, 'authorization'),
-    ip: getRequestIP(event, { xForwardedFor: true }) ?? 'unknown',
+    ip: clientIp(event),
   });
   throwIfFailed(event, outcome);
   return stripOk(outcome);

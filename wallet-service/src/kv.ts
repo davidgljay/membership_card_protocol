@@ -35,10 +35,8 @@ export const kvKeys = {
   mailboxReadFailureIpRate: (hashedIp: string) => `wallet:rate:mailbox-read-fail-ip:${hashedIp}`,
   /** wallet.md §7.12: GET /transfer/{id}/payload — failed read proofs per transfer per hour. */
   mailboxReadFailureTransferRate: (transferId: string) => `wallet:rate:mailbox-read-fail-transfer:${transferId}`,
-  /** wallet.md §7.12: POST /accounts/{card_hash}/security-challenge — the per-card ceiling (100 per card_hash per hour). */
-  securityChallengeRate: (cardHash: string) => `wallet:rate:security-challenge:${cardHash}`,
-  /** wallet.md §7.12: POST /accounts/{card_hash}/security-challenge — 10 per hashed IP per hour. */
-  securityChallengeIpRate: (hashedIp: string) => `wallet:rate:security-challenge-ip:${hashedIp}`,
+  /** wallet.md §7.12 (H3, review 2): FAILED backup-factor assertions per card_hash per hour. Issuing challenges is not limited. */
+  securityAssertionFailureRate: (cardHash: string) => `wallet:rate:security-assertion-fail:${cardHash}`,
   /** Matrix Phase 4 Step 15c: caches a shadow account's minted Matrix access token so POST /matrix/token doesn't re-mint on every call. */
   matrixAccessToken: (matrixUserId: string) => `wallet:matrix:access-token:${matrixUserId}`,
   /**

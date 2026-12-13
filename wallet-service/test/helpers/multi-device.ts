@@ -234,9 +234,17 @@ export const forAction = (id: string): ChallengeBinding => ({ kind: 'security_ac
 /**
  * A released recovery of `h` (what a service_secret rotation must name): a
  * recovery window on backup `backupIdx` (one is registered if the holder has
- * none), marked released.
+ * none), marked released. `by` is the device that started it (H1, review 2):
+ * only a rotation keeping that credential can spend it. Without `by` the
+ * window records no device, as a window opened before the binding existed,
+ * and no rotation can spend it.
  */
-export async function releasedRecovery(pool: Pool, h: Holder, backupIdx = 0): Promise<string> {
+export async function releasedRecovery(
+  pool: Pool,
+  h: Holder,
+  backupIdx = 0,
+  by?: { credentialId: string; publicKeyCose: string }
+): Promise<string> {
   let backupId = h.backups[backupIdx]?.id;
   if (!backupId) {
     const row = await createBackupRegistration(pool, {
@@ -250,9 +258,9 @@ export async function releasedRecovery(pool: Pool, h: Holder, backupIdx = 0): Pr
     backupId = row.id;
   }
   const { rows } = await pool.query<{ id: string }>(
-    `INSERT INTO recovery_windows (backup_reg_id, expires_at, status, released_at)
-     VALUES ($1, now() - interval '1 second', 'released', now()) RETURNING id`,
-    [backupId]
+    `INSERT INTO recovery_windows (backup_reg_id, expires_at, status, released_at, recovering_credential_id, recovering_public_key)
+     VALUES ($1, now() - interval '1 second', 'released', now(), $2, $3) RETURNING id`,
+    [backupId, by?.credentialId ?? null, by?.publicKeyCose ?? null]
   );
   return rows[0]!.id;
 }
@@ -287,4 +295,18 @@ export function readProof(transferId: unknown, key: string = TEST_READ_KEY, issu
   if (typeof transferId !== 'string') return undefined;
   const msg = canonicalizeForTest({ purpose: 'transfer-mailbox-read', transfer_id: transferId, issued_at: issuedAt });
   return `TransferRead ${issuedAt}.${createHmac('sha3-256', Buffer.from(key, 'base64url')).update(msg).digest('base64url')}`;
+}
+
+/**
+ * A new device that started a recovery of `h` and the released recovery it
+ * started: `device` is the rotation body's `device` object for it.
+ */
+export async function recoveringDevice(pool: Pool, h: Holder, backupIdx = 0, description = 'Recovered') {
+  const auth = new FakeAuthenticator();
+  const recoveryId = await releasedRecovery(pool, h, backupIdx, auth);
+  return {
+    auth,
+    recoveryId,
+    device: { webauthn_credential_id: auth.credentialId, webauthn_public_key: auth.publicKeyCose, device_wrapper: b64(randomBytes(60)), description },
+  };
 }

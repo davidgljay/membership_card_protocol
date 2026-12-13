@@ -90,7 +90,7 @@ describe('PUT /accounts/{card_hash}/keyring with a device wrapper (v0.5)', () =>
     const fresh = new FakeAuthenticator();
     const w = wrapper();
     const r = await put(h, {
-      recovery_id: await releasedRecovery(pool, h),
+      recovery_id: await releasedRecovery(pool, h, 0, fresh),
       device: { webauthn_credential_id: fresh.credentialId, webauthn_public_key: fresh.publicKeyCose, device_wrapper: w, description: 'Recovered phone' },
     });
     expect(r.ok).toBe(true);
@@ -109,11 +109,13 @@ describe('PUT /accounts/{card_hash}/keyring with a device wrapper (v0.5)', () =>
     expect(await handleServiceSecretGet({ pool, cardHash: h.cardHash, authorizationHeader: h.bearer(1) })).toMatchObject({ ok: false, statusCode: 401 });
   });
 
-  it('rotate_service_secret:true needs a public key for a credential that is not registered yet, may keep a known one, and never revives a removed one', async () => {
+  it('rotate_service_secret:true keeps only the device that started the recovery, may keep a known one, and never revives a removed one', async () => {
     // Step 1.10: "a removed device is never revived" (this test used to expect a revival).
+    // Review 2 (H1): the recovery records its device; any other credential is 403
+    // (this used to be a 400 for a new credential sent without its public key).
     const h = await makeHolder(pool, { extraDevices: 1 });
-    const recoveryId = await releasedRecovery(pool, h);
-    expect(await put(h, { recovery_id: recoveryId, device: { webauthn_credential_id: new FakeAuthenticator().credentialId, device_wrapper: wrapper() } })).toMatchObject({ ok: false, statusCode: 400 });
+    const recoveryId = await releasedRecovery(pool, h, 0, h.devices[1]!.auth);
+    expect(await put(h, { recovery_id: recoveryId, device: { webauthn_credential_id: new FakeAuthenticator().credentialId, device_wrapper: wrapper() } })).toMatchObject({ ok: false, statusCode: 403 });
     await pool.query(`UPDATE holder_devices SET status = 'removed', device_wrapper = NULL WHERE id = $1`, [h.devices[0]!.id]);
     expect(await put(h, { recovery_id: recoveryId, device: { webauthn_credential_id: h.devices[0]!.auth.credentialId, device_wrapper: wrapper() } })).toMatchObject({ ok: false, statusCode: 409 });
     const d0 = (await findDeviceByCredentialId(pool, h.devices[0]!.auth.credentialId))!;
@@ -126,17 +128,16 @@ describe('PUT /accounts/{card_hash}/keyring with a device wrapper (v0.5)', () =>
     expect((await findDeviceById(pool, h.devices[0]!.id))!.status).toBe('removed');
   });
 
-  it('rotate_service_secret:true without a device voids every wrapper but keeps the credentials so a device can install a new one', async () => {
+  it('rotate_service_secret:true without a device is refused and changes nothing (review 2, H2; it used to void every wrapper)', async () => {
     const h = await makeHolder(pool, { extraDevices: 1 });
-    expect((await put(h, { recovery_id: await releasedRecovery(pool, h) })).ok).toBe(true);
-    for (const d of h.devices) {
+    const before = (await findAccountByCardHash(pool, h.cardHash))!;
+    const wrappers = await Promise.all(h.devices.map(async (d) => (await findDeviceById(pool, d.id))!.device_wrapper));
+    expect(await put(h, { recovery_id: await releasedRecovery(pool, h, 0, h.devices[1]!.auth) })).toMatchObject({ ok: false, statusCode: 400 });
+    expect((await findAccountByCardHash(pool, h.cardHash))!.service_secret_enc).toBe(before.service_secret_enc);
+    for (const [i, d] of h.devices.entries()) {
       const row = (await findDeviceById(pool, d.id))!;
-      expect([row.status, row.device_wrapper]).toEqual(['active', null]);
+      expect([row.status, row.device_wrapper]).toEqual(['active', wrappers[i]]);
     }
-    const w = wrapper();
-    // sessions were invalidated by the rotation: a fresh login (a new token for device 1) is the way back
-    expect((await put(h, { rotate_service_secret: false, device: { webauthn_credential_id: h.devices[1]!.auth.credentialId, device_wrapper: w } }, { auth: h.bearer(1) })).ok).toBe(true);
-    expect((await findDeviceById(pool, h.devices[1]!.id))!.device_wrapper).toBe(w);
     void handleDevicesList;
   });
 });

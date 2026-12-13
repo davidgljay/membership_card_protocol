@@ -66,31 +66,38 @@ describe('PUT keyring: a service_secret rotation needs a released or approved re
 
     expect(await rotate(h, { device: freshDevice().device })).toMatchObject({ ok: false, statusCode: 400 });
     expect(await rotate(h, { recovery_id: 'not-a-uuid', device: freshDevice().device })).toMatchObject({ ok: false, statusCode: 400 });
-    const pending = await createRecoveryWindow(pool, h.backups[0]!.id);
-    expect(await rotate(h, { recovery_id: pending.id, device: freshDevice().device })).toMatchObject({ ok: false, statusCode: 403 });
-    const cancelled = await createRecoveryWindow(pool, h.backups[1]!.id);
+    // Each window records the device that started it (H1): the rotations below keep that device.
+    const starter = freshDevice();
+    const startedBy = { credentialId: starter.auth.credentialId, publicKey: starter.auth.publicKeyCose };
+    const pending = await createRecoveryWindow(pool, h.backups[0]!.id, startedBy);
+    expect(await rotate(h, { recovery_id: pending.id, device: starter.device })).toMatchObject({ ok: false, statusCode: 403 });
+    const cancelledBy = freshDevice();
+    const cancelled = await createRecoveryWindow(pool, h.backups[1]!.id, { credentialId: cancelledBy.auth.credentialId, publicKey: cancelledBy.auth.publicKeyCose });
     await pool.query(`UPDATE recovery_windows SET status = 'cancelled', cancelled_at = now() WHERE id = $1`, [cancelled.id]);
-    expect(await rotate(h, { recovery_id: cancelled.id, device: freshDevice().device })).toMatchObject({ ok: false, statusCode: 403 });
-    expect(await rotate(h, { recovery_id: await releasedRecovery(pool, o), device: freshDevice().device })).toMatchObject({ ok: false, statusCode: 403 });
+    expect(await rotate(h, { recovery_id: cancelled.id, device: cancelledBy.device })).toMatchObject({ ok: false, statusCode: 403 });
+    const foreign = freshDevice();
+    expect(await rotate(h, { recovery_id: await releasedRecovery(pool, o, 0, foreign.auth), device: foreign.device })).toMatchObject({ ok: false, statusCode: 403 });
     // nothing changed so far
     expect((await findAccountByCardHash(pool, h.cardHash))!.service_secret_enc).toBe(secretBefore);
     for (const d of h.devices) expect((await findDeviceById(pool, d.id))!.status).toBe('active');
 
     // approved early (Process 2d): accepted
     await pool.query(`UPDATE recovery_windows SET approved_at = now() WHERE id = $1`, [pending.id]);
-    const first = await rotate(h, { recovery_id: pending.id, device: freshDevice().device });
+    const first = await rotate(h, { recovery_id: pending.id, device: starter.device });
     expect(first.ok).toBe(true);
     expect((await findRecoveryWindowById(pool, pending.id))!.rotation_used_at).not.toBeNull();
     // single use
-    expect(await rotate(h, { recovery_id: pending.id, device: freshDevice().device })).toMatchObject({ ok: false, statusCode: 403 });
+    expect(await rotate(h, { recovery_id: pending.id, device: { ...starter.device, device_wrapper: wrapper() } })).toMatchObject({ ok: false, statusCode: 403 });
     // released: accepted
-    expect((await rotate(h, { recovery_id: await releasedRecovery(pool, h), device: freshDevice().device })).ok).toBe(true);
+    const next = freshDevice();
+    expect((await rotate(h, { recovery_id: await releasedRecovery(pool, h, 0, next.auth), device: next.device })).ok).toBe(true);
   });
 
   it('two concurrent rotations naming the same recovery: exactly one happens', async () => {
     const h = await makeHolder(pool, { backups: [{ channels }] });
-    const rid = await releasedRecovery(pool, h);
-    const rs = await Promise.all([0, 1, 2].map(() => rotate(h, { recovery_id: rid, device: freshDevice().device })));
+    const { auth, device } = freshDevice();
+    const rid = await releasedRecovery(pool, h, 0, auth);
+    const rs = await Promise.all([0, 1, 2].map(() => rotate(h, { recovery_id: rid, device: { ...device, device_wrapper: wrapper() } })));
     expect(rs.filter((r) => r.ok)).toHaveLength(1);
     const live = await pool.query(`SELECT count(*)::int AS n FROM holder_devices WHERE holder_id = $1 AND status = 'active'`, [h.holderId]);
     expect(live.rows[0].n).toBe(1);
@@ -123,7 +130,7 @@ describe('PUT keyring: a service_secret rotation needs a released or approved re
   it('notifies every channel, and returns a session for the device it keeps', async () => {
     const h = await makeHolder(pool, { extraDevices: 1, backups: [{ channels: { ...channels, webhook: 'https://hooks.example.com/w' } }] });
     const { auth, device } = freshDevice();
-    const r = await rotate(h, { recovery_id: await releasedRecovery(pool, h), device });
+    const r = await rotate(h, { recovery_id: await releasedRecovery(pool, h, 0, auth), device });
     if (!r.ok) throw new Error(r.statusMessage);
     expect(new Set((await h.jobs('service_secret_rotated')).map((j) => j.channel))).toEqual(new Set(['email', 'sms', 'webhook']));
     expect(r.session_token).toBeTruthy();
@@ -137,17 +144,26 @@ describe('PUT keyring: a service_secret rotation needs a released or approved re
     });
     expect(fin.ok).toBe(true);
     expect(kept.rows).toHaveLength(1);
-    // a rotation without a device returns no session, and still notifies
+    // Review 2 (H2): a rotation without a device is refused, and changes and announces nothing.
     const before = (await h.jobs('service_secret_rotated')).length;
-    const r2 = await rotate(h, { recovery_id: await releasedRecovery(pool, h) });
-    expect(r2.ok && r2.session_token).toBeFalsy();
-    expect((await h.jobs('service_secret_rotated')).length).toBeGreaterThan(before);
+    const unbound = await releasedRecovery(pool, h);
+    expect(await rotate(h, { recovery_id: unbound })).toMatchObject({ ok: false, statusCode: 400 });
+    expect((await h.jobs('service_secret_rotated')).length).toBe(before);
+    expect((await findRecoveryWindowById(pool, unbound))!.rotation_used_at).toBeNull();
   });
 
-  it('rotate_service_secret:false refuses a recovery_id, and a keyring-only update (no device) needs no session', async () => {
+  it('rotate_service_secret:false refuses a recovery_id; a keyring-only update (no device) needs a device session (review 2, H4)', async () => {
     const h = await makeHolder(pool, { backups: [{ channels }] });
     expect(await rotate(h, { rotate_service_secret: false, recovery_id: await releasedRecovery(pool, h) })).toMatchObject({ ok: false, statusCode: 400 });
-    expect((await rotate(h, { rotate_service_secret: false })).ok).toBe(true);
+    const onlyKeyring = async (authorizationHeader?: string) =>
+      handleKeyringUpdate({
+        pool,
+        cardHash: h.cardHash,
+        ...(authorizationHeader ? { authorizationHeader } : {}),
+        body: (await signedKeyringBody(h, { new_encrypted_keyring_blob: blob(), rotate_service_secret: false })) as never,
+      });
+    expect(await onlyKeyring()).toMatchObject({ ok: false, statusCode: 401 });
+    expect((await onlyKeyring(h.bearer(0))).ok).toBe(true);
     expect(await rotate(h, { rotate_service_secret: 'no' })).toMatchObject({ ok: false, statusCode: 400 });
   });
 });
@@ -284,18 +300,14 @@ describe('backup-factor reversal and restore name their action', () => {
   });
 });
 
-describe('security-challenge through the OHTTP router is limited per client IP', () => {
-  it('the 11th request from one IP in an hour is 429 with Retry-After; another IP still gets one', async () => {
+describe('security-challenge through the OHTTP router is not limited (review 2, H3: replaces the per-IP limit)', () => {
+  it('one IP (the relay) gets a challenge every time, well past the old 10 per hour', async () => {
     const h = await makeHolder(pool, { backups: [{ channels }] });
     const enc = (o: unknown) => Buffer.from(JSON.stringify(o)).toString('base64url');
     const ip = `203.0.113.${Math.floor(Math.random() * 250)}:${crypto.randomUUID()}`;
     const call = (from: string) =>
       dispatch({ method: 'POST', path: `/accounts/${h.cardHash}/security-challenge`, body: enc({ kind: 'device', target_id: h.devices[0]!.id, action: 'restore' }) } as never, { pool, ip: from });
-    for (let i = 0; i < 10; i++) expect((await call(ip)).status).toBe(200);
-    const last = await call(ip);
-    expect(last.status).toBe(429);
-    expect(Number(last.headers?.['retry-after'])).toBeGreaterThan(0);
-    expect((await call(`other-${crypto.randomUUID()}`)).status).toBe(200);
+    for (let i = 0; i < 30; i++) expect((await call(ip)).status).toBe(200);
   });
 });
 
@@ -306,14 +318,16 @@ describe('migration 1772401600000: recoveries released before rotation_used_at e
 
   it('backfills released rows (released_at, else now()) so they cannot authorize a rotation; approved-pending and spent rows are untouched', async () => {
     const h = await makeHolder(pool, { backups: [{ channels }, { type: 'yubikey', channels }] });
-    const released = await releasedRecovery(pool, h);
+    // Every window was started by the same device, so only the backfill decides which can still be spent.
+    const starter = new FakeAuthenticator();
+    const released = await releasedRecovery(pool, h, 0, starter);
     await pool.query(`UPDATE recovery_windows SET released_at = now() - interval '5 days' WHERE id = $1`, [released]);
-    const releasedNoTime = await releasedRecovery(pool, h, 1);
+    const releasedNoTime = await releasedRecovery(pool, h, 1, starter);
     await pool.query(`UPDATE recovery_windows SET released_at = NULL WHERE id = $1`, [releasedNoTime]);
-    const approved = await createRecoveryWindow(pool, h.backups[0]!.id);
+    const approved = await createRecoveryWindow(pool, h.backups[0]!.id, { credentialId: starter.credentialId, publicKey: starter.publicKeyCose });
     await pool.query(`UPDATE recovery_windows SET approved_at = now() WHERE id = $1`, [approved.id]);
     const spentAt = new Date(Date.now() - 10 * HOUR);
-    const alreadySpent = await releasedRecovery(pool, h);
+    const alreadySpent = await releasedRecovery(pool, h, 0, starter);
     await pool.query(`UPDATE recovery_windows SET rotation_used_at = $2 WHERE id = $1`, [alreadySpent, spentAt]);
 
     const statements: string[] = [];
@@ -337,9 +351,9 @@ describe('migration 1772401600000: recoveries released before rotation_used_at e
       expect((await get(approved.id)).rotation_used_at).toBeNull();
       expect((await get(alreadySpent)).rotation_used_at?.getTime()).toBe(spentAt.getTime());
       // the backfilled recoveries can no longer authorize a rotation; the in-flight approved one still can
-      expect(await consumeRecoveryForRotation(client, released, h.holderId)).toBeNull();
-      expect(await consumeRecoveryForRotation(client, releasedNoTime, h.holderId)).toBeNull();
-      expect(await consumeRecoveryForRotation(client, approved.id, h.holderId)).not.toBeNull();
+      expect(await consumeRecoveryForRotation(client, released, h.holderId, starter.credentialId)).toBeNull();
+      expect(await consumeRecoveryForRotation(client, releasedNoTime, h.holderId, starter.credentialId)).toBeNull();
+      expect(await consumeRecoveryForRotation(client, approved.id, h.holderId, starter.credentialId)).not.toBeNull();
     } finally {
       await client.query('ROLLBACK');
       client.release();
@@ -360,7 +374,8 @@ describe('PUT keyring: the new service_secret leaves no unzeroed copy behind (re
       return encrypt(plaintext);
     });
     try {
-      const r = await rotate(h, { recovery_id: await releasedRecovery(pool, h), device: freshDevice().device });
+      const fd = freshDevice();
+      const r = await rotate(h, { recovery_id: await releasedRecovery(pool, h, 0, fd.auth), device: fd.device });
       if (!r.ok) throw new Error(r.statusMessage);
       expect(seen).toHaveLength(1);
       expect(seen[0]!.length).toBe(32);

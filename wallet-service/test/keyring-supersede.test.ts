@@ -44,10 +44,13 @@ async function put(h: Holder, body: Record<string, unknown>, auth?: string) {
   const { challenge } = await issueChallenge(pool, 'keyring_rotation', h.cardHash);
   const blob = randomBytes(96).toString('base64url');
   const rotate = body['rotate_service_secret'] !== false;
+  // A rotation's recovery was started by the device it keeps (review 2, H1).
+  const dev = body['device'] as { webauthn_credential_id: string; webauthn_public_key: string } | undefined;
+  const by = dev ? { credentialId: dev.webauthn_credential_id, publicKeyCose: dev.webauthn_public_key } : undefined;
   const full = {
     new_encrypted_keyring_blob: blob,
     expected_keyring_id: await currentKeyringId(h),
-    ...(rotate ? { recovery_id: await releasedRecovery(pool, h) } : {}),
+    ...(rotate ? { recovery_id: await releasedRecovery(pool, h, 0, by) } : {}),
     ...body,
   };
   const r = await handleKeyringUpdate({

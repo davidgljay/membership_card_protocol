@@ -100,19 +100,27 @@ export async function claimDueActions(db: Queryable, holderId: string | null): P
 }
 
 /**
- * A service_secret rotation (recovery re-registration) makes every device
- * wrapper, and every mailbox payload carrying the old service_secret, useless
- * (wallet_backup_and_recovery.md Process 4 step 8): abandon pending adds.
+ * A service_secret rotation (recovery re-registration) cancels EVERY pending
+ * security action of the account (H2, review 2, approved 2026-12-13): device
+ * adds and their transfer sessions (the hand-off carries the old
+ * service_secret, Process 4 step 8), device removals (every device but the
+ * kept one is removed anyway), and backup adds, backup removals and
+ * notification-channel changes. A thief holding one unlocked device may have
+ * planted any of those (a `backup_add` labelled `yubikey`, say, which the
+ * primary card key cannot cancel); none may take effect after the holder has
+ * recovered. Returns the cancelled rows. Run it in the rotation's transaction.
  */
-export async function cancelPendingDeviceAdds(pool: Queryable, holderId: string, cardHash: string): Promise<void> {
-  await pool.query(
+export async function cancelAllPendingSecurityActions(db: Queryable, holderId: string, cardHash: string): Promise<SecurityActionRow[]> {
+  const { rows } = await db.query<SecurityActionRow>(
     `UPDATE pending_security_actions SET status = 'cancelled', cancelled_by = 'service_secret_rotation', cancelled_at = now()
-     WHERE holder_id = $1 AND kind = 'device_add' AND status = 'pending'`,
+     WHERE holder_id = $1 AND status = 'pending'
+     RETURNING *`,
     [holderId]
   );
-  await pool.query(
+  await db.query(
     `UPDATE transfer_sessions SET status = 'cancelled', mailbox_blob = NULL, mailbox_read_key = NULL, terminal_at = now()
      WHERE card_hash = $1 AND status IN ('open', 'authorized', 'released')`,
     [cardHash]
   );
+  return rows;
 }

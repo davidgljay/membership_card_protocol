@@ -228,7 +228,7 @@ describe('A. mailbox read proof', () => {
       cardHash: h.cardHash,
       body: (await signedKeyringBody(h, {
         new_encrypted_keyring_blob: blob(),
-        recovery_id: await releasedRecovery(pool, h),
+        recovery_id: await releasedRecovery(pool, h, 0, fresh),
         device: { webauthn_credential_id: fresh.credentialId, webauthn_public_key: fresh.publicKeyCose, device_wrapper: wrapper() },
       })) as never,
     });
@@ -270,8 +270,8 @@ describe('B. keyring updates name the keyring they replace (expected_keyring_id)
     expect(await findKeyringBlob(pool, keccak256OfBase64Url(b1))).toBeNull();
     expect((await findDeviceById(pool, h.devices[0]!.id))!.device_wrapper).toBe(wrapperBefore);
 
-    const rid = await releasedRecovery(pool, h);
     const fresh = new FakeAuthenticator();
+    const rid = await releasedRecovery(pool, h, 0, fresh);
     const staleRotation = await put(h, {
       recovery_id: rid,
       expected_keyring_id: 'an-older-keyring',
@@ -288,10 +288,11 @@ describe('B. keyring updates name the keyring they replace (expected_keyring_id)
     const h = await makeHolder(pool, { backups: [{ channels }, { type: 'yubikey', channels }] });
     const k0 = await currentKeyringId(h);
     // Recovery 1 is released; its device staged its rotation against k0 and then stopped.
-    const r1 = await releasedRecovery(pool, h, 0);
+    const d1 = new FakeAuthenticator();
+    const r1 = await releasedRecovery(pool, h, 0, d1);
     // Recovery 2 completes on another device: rotation + final install.
-    const r2 = await releasedRecovery(pool, h, 1);
     const d2 = new FakeAuthenticator();
+    const r2 = await releasedRecovery(pool, h, 1, d2);
     const rot = await put(h, { recovery_id: r2, device: { webauthn_credential_id: d2.credentialId, webauthn_public_key: d2.publicKeyCose, device_wrapper: wrapper() } });
     if (!rot.ok) throw new Error(rot.statusMessage);
     const finalBlob = blob();
@@ -306,7 +307,6 @@ describe('B. keyring updates name the keyring they replace (expected_keyring_id)
     const secretAfterR2 = (await findAccountByCardHash(pool, h.cardHash))!.service_secret_enc;
 
     // Device 1 resumes recovery 1: same recovery (never spent), names k0.
-    const d1 = new FakeAuthenticator();
     const resumed = await put(h, {
       recovery_id: r1,
       expected_keyring_id: k0,
@@ -342,10 +342,11 @@ describe('B. keyring updates name the keyring they replace (expected_keyring_id)
   it('concurrent rotations under two different released recoveries naming the same keyring: exactly one happens', async () => {
     const h = await makeHolder(pool, { backups: [{ channels }, { type: 'yubikey', channels }] });
     const expected = await currentKeyringId(h);
-    const rids = [await releasedRecovery(pool, h, 0), await releasedRecovery(pool, h, 1)];
+    const devs = [new FakeAuthenticator(), new FakeAuthenticator()];
+    const rids = [await releasedRecovery(pool, h, 0, devs[0]), await releasedRecovery(pool, h, 1, devs[1])];
     const rs = await Promise.all(
-      rids.map((rid) => {
-        const d = new FakeAuthenticator();
+      rids.map((rid, i) => {
+        const d = devs[i]!;
         return put(h, { recovery_id: rid, expected_keyring_id: expected, device: { webauthn_credential_id: d.credentialId, webauthn_public_key: d.publicKeyCose, device_wrapper: wrapper() } });
       })
     );

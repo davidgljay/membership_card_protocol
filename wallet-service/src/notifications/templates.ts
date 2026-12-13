@@ -21,7 +21,8 @@ export type SecurityNotificationKind =
   | 'security_action_pending'
   | 'security_action_cancelled'
   | 'security_action_executed'
-  | 'service_secret_rotated';
+  | 'service_secret_rotated'
+  | 'keyring_replaced';
 
 export type NotificationKind = 'recovery_initiated' | 'cancellation_confirmed' | SecurityNotificationKind;
 
@@ -63,6 +64,7 @@ const SECURITY_HEADLINES: Record<SecurityNotificationKind, string> = {
   security_action_cancelled: 'A pending security change was cancelled',
   security_action_executed: 'A security change took effect',
   service_secret_rotated: 'Your wallet was re-registered after a recovery',
+  keyring_replaced: "Your wallet's encrypted keyring was replaced",
 };
 
 /**
@@ -101,7 +103,10 @@ export function securityNoticeContent(
       holder.push('The recovery can now complete immediately and can no longer be cancelled.');
       break;
     case 'service_secret_rotated':
-      holder.push('Every other device was signed out and can no longer unlock the wallet. If this was not you, your wallet is compromised: follow the compromise steps for your primary card.');
+      holder.push('Every other device was removed and can no longer unlock the wallet, and every pending security change (device adds and removals, backup additions and removals, notification-channel changes) was cancelled. If this was not you, your wallet is compromised: follow the compromise steps for your primary card.');
+      break;
+    case 'keyring_replaced':
+      holder.push('A device on your wallet uploaded a new encrypted keyring. Your devices and backups are unchanged. If you did not just change your wallet, treat that device as compromised: remove it and follow the compromise steps for your primary card.');
       break;
     default:
       break;

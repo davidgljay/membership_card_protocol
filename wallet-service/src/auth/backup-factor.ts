@@ -13,7 +13,10 @@
 import type { AuthenticationResponseJSON } from '@simplewebauthn/server';
 import type { Pool } from 'pg';
 import { listBackupRegistrationsForHolder, updateCancelSignCount, type BackupRegistrationRow } from '../../server/db/backups.js';
-import { consumeChallenge } from '../../server/db/challenges.js';
+import { createKvStore } from '../../server/utils/kv-store.js';
+import { checkSlidingWindow } from '../../server/utils/rate-limit.js';
+import { kvKeys } from '../kv.js';
+import { checkSecurityChallenge, spendSecurityChallenge } from './security-challenge.js';
 import { verifyWebAuthnLogin } from './webauthn.js';
 import { loadConfig } from '../config.js';
 import { isSafeString } from '../routes/outcome.js';
@@ -85,20 +88,34 @@ export type SecurityChallengeBinding =
   | { kind: 'security_action'; targetId: string };
 
 /**
- * The stored form of a binding (`auth_challenges.binding`): `device:<action>:<id>`
- * or `security_action:<id>`. Ids are UUIDs, compared lowercase.
+ * The canonical form of a binding, MACed into a security challenge
+ * (`security-challenge.ts`): `device:<action>:<id>` or `security_action:<id>`.
+ * Ids are UUIDs, compared lowercase.
  */
 export function securityChallengeBinding(b: SecurityChallengeBinding): string {
   return b.kind === 'device' ? `device:${b.action}:${b.targetId.toLowerCase()}` : `security_action:${b.targetId.toLowerCase()}`;
 }
 
+/** Failed backup-factor assertions per card per hour before a failure is answered 429 instead of 401 (H3, review 2). */
+export const SECURITY_ASSERTION_FAILURES_PER_CARD = 20;
+export const SECURITY_ASSERTION_FAILURE_WINDOW_SECONDS = 60 * 60;
+
 /**
  * Backup-factor authorization for the security-action endpoints: the assertion's
  * challenge was issued by `POST /accounts/{card_hash}/security-challenge` FOR
- * `binding` (the same kind, action and target), and is consumed here (single
- * use) whether or not the assertion verifies. A challenge issued to restore
- * one device cannot reverse it, cancel a security action, or act on another
- * device.
+ * this card and `binding` (the same kind, action and target) and has not
+ * expired, it has not been spent before (it is spent here, whether or not the
+ * assertion then verifies), and the assertion verifies against a live
+ * backup's cancel credential. A challenge
+ * issued to restore one device cannot reverse it, cancel a security action, or
+ * act on another device.
+ *
+ * H3 (review 2): challenges are stateless (`security-challenge.ts`) and issued
+ * without limit. Only FAILED attempts are counted, per card; once a card is
+ * over `SECURITY_ASSERTION_FAILURES_PER_CARD` in the hour a failure is
+ * answered 429 instead of 401. A valid assertion is always checked in full
+ * first and is never refused by that count, so nobody can use it to block the
+ * holder.
  */
 export async function verifyBackupFactorWithSecurityChallenge(params: {
   pool: Pool;
@@ -107,13 +124,31 @@ export async function verifyBackupFactorWithSecurityChallenge(params: {
   challenge: string | undefined;
   assertion: AuthenticationResponseJSON | undefined;
   binding: SecurityChallengeBinding;
-}): Promise<BackupFactorResult> {
+}): Promise<BackupFactorResult | { ok: false; statusCode: 429; statusMessage: string; retryAfterSeconds: number }> {
   const { pool, cardHash, holderId, challenge, assertion, binding } = params;
   if (!isSafeString(challenge, 512) || !assertion || typeof assertion !== 'object') {
     return { ok: false, statusCode: 400, statusMessage: 'challenge and assertion are required.' };
   }
-  if (!(await consumeChallenge(pool, 'security_action', cardHash, challenge, securityChallengeBinding(binding)))) {
-    return { ok: false, statusCode: 401, statusMessage: 'Invalid or expired challenge.' };
-  }
-  return verifyBackupFactorAssertion({ pool, holderId, assertion, expectedChallenge: challenge });
+  const failed = async (statusCode: 401 | 403, statusMessage: string) => {
+    const counted = await checkSlidingWindow(
+      createKvStore(),
+      kvKeys.securityAssertionFailureRate(cardHash),
+      SECURITY_ASSERTION_FAILURES_PER_CARD,
+      SECURITY_ASSERTION_FAILURE_WINDOW_SECONDS
+    );
+    if (!counted.allowed) {
+      return { ok: false as const, statusCode: 429 as const, statusMessage: 'Too many failed backup-factor attempts for this card.', retryAfterSeconds: counted.retryAfterSeconds };
+    }
+    return { ok: false as const, statusCode, statusMessage };
+  };
+
+  const checked = checkSecurityChallenge(challenge, cardHash, securityChallengeBinding(binding));
+  if (!checked.ok) return failed(401, 'Invalid or expired challenge.');
+  // Spent on any attempt that names a genuine, unexpired challenge, whether
+  // or not the assertion verifies (as before): only whoever asked for it
+  // knows it, so nobody else can burn the holder's challenge.
+  if (!(await spendSecurityChallenge(pool, challenge, checked.expiresAt))) return failed(401, 'Invalid or expired challenge.');
+  const factor = await verifyBackupFactorAssertion({ pool, holderId, assertion, expectedChallenge: challenge });
+  if (!factor.ok) return factor.statusCode === 400 ? factor : failed(factor.statusCode, factor.statusMessage);
+  return factor;
 }

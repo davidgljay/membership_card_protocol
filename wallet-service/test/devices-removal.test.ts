@@ -545,23 +545,13 @@ describe('backup registration carries cancel_credential (Process 1 steps 13-14)'
 });
 
 describe('security challenge', () => {
-  it('is rate limited per IP (10/hour) under a per-card ceiling (100/hour), and 404s for unknown accounts', async () => {
-    // Step 1.10: the per-card limit alone let anyone who knows a card_hash
-    // spend the holder's whole budget; now the IP is the limit and the card
-    // has a much higher ceiling.
+  it('is issued without limit (review 2, H3: replaces the per-IP and per-card limits), and 404s for unknown accounts', async () => {
+    // The old limits counted the OHTTP relay's IP, so anyone could block every
+    // holder's backup factors. A challenge is now stateless and costs nothing.
     const h = await makeHolder(pool, { backups: [{}] });
     const bind = forDevice(h.devices[0]!.id, 'restore');
-    const attacker = `198.51.100.${Math.floor(Math.random() * 250)}-${crypto.randomUUID()}`;
-    for (let i = 0; i < 10; i++) expect((await handleSecurityChallenge({ pool, cardHash: h.cardHash, ip: attacker, body: bind })).ok).toBe(true);
-    expect(await handleSecurityChallenge({ pool, cardHash: h.cardHash, ip: attacker, body: bind })).toMatchObject({ ok: false, statusCode: 429 });
-    // the attacker's exhausted IP does not stop the holder
-    expect((await handleSecurityChallenge({ pool, cardHash: h.cardHash, ip: `holder-${crypto.randomUUID()}`, body: bind })).ok).toBe(true);
-    // the per-card ceiling still caps many IPs together (11 spent so far)
-    for (let i = 0; i < 89; i++) {
-      expect((await handleSecurityChallenge({ pool, cardHash: h.cardHash, ip: `many-${crypto.randomUUID()}`, body: bind })).ok).toBe(true);
-    }
-    expect(await handleSecurityChallenge({ pool, cardHash: h.cardHash, ip: `late-${crypto.randomUUID()}`, body: bind })).toMatchObject({ ok: false, statusCode: 429 });
-    expect(await handleSecurityChallenge({ pool, cardHash: `ghost-${crypto.randomUUID()}`, ip: `x-${crypto.randomUUID()}`, body: bind })).toMatchObject({ ok: false, statusCode: 404 });
+    for (let i = 0; i < 120; i++) expect((await handleSecurityChallenge({ pool, cardHash: h.cardHash, body: bind })).ok).toBe(true);
+    expect(await handleSecurityChallenge({ pool, cardHash: `ghost-${crypto.randomUUID()}`, body: bind })).toMatchObject({ ok: false, statusCode: 404 });
   });
 
   it('a device challenge must name its action, and the action is bound: a restore challenge cannot reverse', async () => {

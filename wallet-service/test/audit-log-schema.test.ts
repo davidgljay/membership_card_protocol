@@ -97,7 +97,8 @@ describe('audit log schema — required structured events exist', () => {
     // service-secret, recovery cancel and release moved into src/routes/ for multi-device (step 1.10), same pattern as accounts-create.
     ['src/routes/devices.ts', 'service_secret_accessed'],
     ['src/routes/create-backup.ts', 'backup_registration_created'],
-    ['server/routes/accounts/[card_hash]/recovery.post.ts', 'recovery_initiated'],
+    // recovery initiation moved into src/routes/ for the OHTTP router (review 2, H1).
+    ['src/routes/recovery-initiate.ts', 'recovery_initiated'],
     ['src/routes/recovery-actions.ts', 'recovery_cancelled'],
     ['src/routes/recovery-actions.ts', 'recovery_key_released'],
     ['src/routes/recovery-actions.ts', 'recovery_approved_early'],

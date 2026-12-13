@@ -584,9 +584,11 @@ describe('mailbox payload and device registration', () => {
     const r = await authorize(h, t.transferId, t.target);
     if (!r.ok) throw new Error(r.statusMessage);
     await upload(h, t.transferId);
-    // step 1.10: the whole body is a keyring-update signed action and a rotation names a released recovery
-    const { releasedRecovery, signedKeyringBody } = await import('./helpers/multi-device.js');
-    const body = await signedKeyringBody(h, { new_encrypted_keyring_blob: randomBytes(80).toString('base64url'), recovery_id: await releasedRecovery(pool, h) });
+    // step 1.10: the whole body is a keyring-update signed action and a rotation names a released recovery,
+    // started by the device the rotation keeps (review 2, H1/H2)
+    const { recoveringDevice, signedKeyringBody } = await import('./helpers/multi-device.js');
+    const rec = await recoveringDevice(pool, h);
+    const body = await signedKeyringBody(h, { new_encrypted_keyring_blob: randomBytes(80).toString('base64url'), recovery_id: rec.recoveryId, device: rec.device });
     const rot = await handleKeyringUpdate({ pool, cardHash: h.cardHash, body: body as never });
     expect(rot.ok).toBe(true);
     const s = (await findTransferSession(pool, t.transferId))!;

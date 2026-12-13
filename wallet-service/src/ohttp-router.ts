@@ -65,6 +65,7 @@ import {
   handleBackupRemove,
 } from './routes/devices.js';
 import { handleRecoveryApprove, handleRecoveryCancel, handleRecoveryRelease } from './routes/recovery-actions.js';
+import { handleRecoveryInitiate } from './routes/recovery-initiate.js';
 import type { OhttpEnvelope, OhttpResponseEnvelope } from './ohttp-gateway.js';
 
 export interface DispatchContext {
@@ -337,7 +338,12 @@ export async function dispatch(
       return o.ok ? okBody(o) : failOutcome(o);
     }
     if (m === 'POST' && seg.length === 3 && seg[2] === 'security-challenge') {
-      const o = await handleSecurityChallenge({ pool, cardHash, ip, body: decodeBody(envelope.body) });
+      const o = await handleSecurityChallenge({ pool, cardHash, body: decodeBody(envelope.body) });
+      return o.ok ? okBody(o) : failOutcome(o);
+    }
+    if (m === 'POST' && seg.length === 3 && seg[2] === 'recovery') {
+      // Process 2b: started from the recovering device, which this records (H1).
+      const o = await handleRecoveryInitiate({ pool, cardHash, body: decodeBody(envelope.body) });
       return o.ok ? okBody(o) : failOutcome(o);
     }
     if (m === 'PUT' && seg.length === 5 && seg[2] === 'backups' && seg[4] === 'notification-channels') {

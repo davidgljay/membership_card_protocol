@@ -22,6 +22,22 @@
  *  - A removed device is never revived: a rotation naming a removed
  *    credential is refused.
  *  - Every rotation notifies every channel.
+ *
+ * Review 2 (spec-change-1.10-review2.md, approved by David 2026-12-13):
+ *  - H1: the recovery records the credential of the device that started it
+ *    (`POST /accounts/{card_hash}/recovery`). A rotation's `device` must be
+ *    that credential (and key), or 403: a thief who learns a released
+ *    `recovery_id` (the cancellation code every notification carries) cannot
+ *    spend the holder's recovery on his own device.
+ *  - H2: a rotation must name its `device` (400 without), keeps only that
+ *    device, removes every other one, and cancels EVERY pending security
+ *    action (device adds and removals, backup adds and removals,
+ *    notification-channel changes).
+ *  - H4: a keyring-only PUT (`rotate_service_secret: false`, no `device`)
+ *    needs a session of an active device of this card and notifies every
+ *    channel. It keeps every device's wrapper (`decryption_key` is unchanged,
+ *    so they still open). The service never tells peers to delete a keyring
+ *    that a live backup registration still references.
  *  - The body names the keyring it replaces (`expected_keyring_id`, covered
  *    by the signature). It is compared with the account's current
  *    `keyring_id` inside the update's transaction, under a row lock on the
@@ -52,11 +68,12 @@ import {
   findDeviceByCredentialId,
   insertDevice,
   setDeviceWrapper,
-  clearAllWrappers,
   removeAllDevicesExcept,
   type HolderDeviceRow,
 } from '../../server/db/devices.js';
-import { cancelPendingDeviceAdds } from '../../server/db/security-actions.js';
+import { cancelAllPendingSecurityActions } from '../../server/db/security-actions.js';
+import { findRecoveryWindowById } from '../../server/db/recovery.js';
+import { findBackupRegistrationById } from '../../server/db/backups.js';
 import { isBase64url, cleanDescription, isSafeString, UUID_RE } from './outcome.js';
 
 interface ValidDevice {
@@ -106,7 +123,7 @@ export interface KeyringUpdateBody {
   signature?: string;
   new_encrypted_keyring_blob?: string;
   rotate_service_secret?: boolean;
-  /** Required with `rotate_service_secret: true`: a released or approved recovery of this account, unused. */
+  /** Required with `rotate_service_secret: true`: a released or approved recovery of this account, unused, started by `device`. */
   recovery_id?: string;
   /** Required: the account's current `keyring_id`, the keyring this update replaces. */
   expected_keyring_id?: string;
@@ -144,7 +161,11 @@ export type KeyringUpdateOutcome =
 export async function handleKeyringUpdate(params: {
   pool: Pool;
   cardHash: string | undefined;
-  /** `Bearer <session>`: required (and must be that device's own) when `rotate_service_secret` is false and a `device` is given. */
+  /**
+   * `Bearer <session>`: required whenever `rotate_service_secret` is false.
+   * With a `device` it must be that device's own session; without one (a
+   * keyring-only PUT) any active device of this card.
+   */
   authorizationHeader?: string | undefined;
   body: KeyringUpdateBody | undefined;
 }): Promise<KeyringUpdateOutcome> {
@@ -191,6 +212,14 @@ export async function handleKeyringUpdate(params: {
   if (!rotateServiceSecret && recoveryId !== undefined) {
     return { ok: false, statusCode: 400, statusMessage: 'recovery_id is only accepted with rotate_service_secret: true.' };
   }
+  // H2: a rotation names the one device it keeps; every other device is removed.
+  if (rotateServiceSecret && body.device === undefined) {
+    return {
+      ok: false,
+      statusCode: 400,
+      statusMessage: 'A service_secret rotation must name the device it keeps (device), the one that started the recovery.',
+    };
+  }
 
   let devicePlan: ValidDevice | null = null;
   if (body.device !== undefined) {
@@ -204,15 +233,22 @@ export async function handleKeyringUpdate(params: {
     return { ok: false, statusCode: 404, statusMessage: 'No account found for this card_hash.' };
   }
 
-  // A device installs its own wrapper only, from its own session.
+  // Without a rotation, a session is always required: a device installs its
+  // own wrapper only, from its own session; a keyring-only PUT (H4) comes
+  // from a session of any active device of this card.
   let sessionDevice: HolderDeviceRow | null = null;
-  if (!rotateServiceSecret && devicePlan) {
+  let keyringOnlyBy: HolderDeviceRow | null = null;
+  if (!rotateServiceSecret) {
     const session = await requireDeviceSession({ pool, authorizationHeader, cardHash });
     if (!session.ok) return session;
-    if (session.device.webauthn_credential_id !== devicePlan.credentialId) {
-      return { ok: false, statusCode: 403, statusMessage: "A device's wrapper can only be installed from that device's own session." };
+    if (devicePlan) {
+      if (session.device.webauthn_credential_id !== devicePlan.credentialId) {
+        return { ok: false, statusCode: 403, statusMessage: "A device's wrapper can only be installed from that device's own session." };
+      }
+      sessionDevice = session.device;
+    } else {
+      keyringOnlyBy = session.device;
     }
-    sessionDevice = session.device;
   }
 
   const verified = await verifySignedAction({
@@ -244,11 +280,34 @@ export async function handleKeyringUpdate(params: {
       if (existing?.status === 'removed') {
         return { ok: false, statusCode: 409, statusMessage: 'That device was removed; a removed device is never revived.' };
       }
-      if (!existing && !devicePlan.publicKey) {
-        return { ok: false, statusCode: 400, statusMessage: 'device.webauthn_public_key is required to register a new device.' };
-      }
     }
     deviceTarget = existing;
+  }
+
+  // H1: the recovery must have been started by the device this rotation keeps.
+  // Checked here for a precise answer, and again atomically when the recovery
+  // is spent (`consumeRecoveryForRotation` matches the credential).
+  let recoveringPublicKey: string | null = null;
+  if (rotateServiceSecret) {
+    const recovery = await findRecoveryWindowById(pool, recoveryId!);
+    const backup = recovery ? await findBackupRegistrationById(pool, recovery.backup_reg_id) : null;
+    if (recovery && backup && backup.holder_id === account.id) {
+      const startedBy = recovery.recovering_credential_id;
+      const startedWithKey = recovery.recovering_public_key;
+      const keyOk =
+        startedWithKey !== null &&
+        (devicePlan!.publicKey === null || devicePlan!.publicKey === startedWithKey) &&
+        (deviceTarget === null || deviceTarget.webauthn_public_key === startedWithKey);
+      if (startedBy === null || startedBy !== devicePlan!.credentialId || !keyOk) {
+        return {
+          ok: false,
+          statusCode: 403,
+          statusMessage: 'This recovery was started by another device: only the device that started it can complete it.',
+        };
+      }
+      recoveringPublicKey = startedWithKey;
+    }
+    // A recovery of another account, or none: refused below as not qualifying.
   }
 
   const newKeyringId = keccak256OfBase64Url(newEncryptedKeyringBlob);
@@ -257,6 +316,7 @@ export async function handleKeyringUpdate(params: {
 
   let responseServiceSecretPlain: Uint8Array | undefined;
   let keptDeviceId: string | null = null;
+  let cancelledActions = 0;
   try {
     if (rotateServiceSecret) {
       const serviceSecretPlain = crypto.getRandomValues(new Uint8Array(SERVICE_SECRET_BYTES));
@@ -280,7 +340,7 @@ export async function handleKeyringUpdate(params: {
           await client.query('ROLLBACK');
           return staleKeyring();
         }
-        const recovery = await consumeRecoveryForRotation(client, recoveryId!, account.id);
+        const recovery = await consumeRecoveryForRotation(client, recoveryId!, account.id, devicePlan!.credentialId);
         if (!recovery) {
           await client.query('ROLLBACK');
           return {
@@ -296,43 +356,32 @@ export async function handleKeyringUpdate(params: {
           serviceSecretDekEnc: dekEnc,
         });
         // A rotation voids every old wrapper (they were made under the old
-        // service_secret) and every pending add's hand-off. With a `device` the
-        // account is left with exactly that device (Process 3 step 10); without
-        // one, the wrappers are cleared and the credentials kept so a device can
-        // install a fresh wrapper.
-        await cancelPendingDeviceAdds(client, account.id, cardHash);
-        if (devicePlan) {
-          const keep =
-            deviceTarget ??
-            (await insertDevice(client, {
-              holderId: account.id,
-              credentialId: devicePlan.credentialId,
-              publicKey: devicePlan.publicKey!,
-              deviceWrapper: null,
-              description: devicePlan.description,
-              addedViaTransferId: null,
-            }));
-          await removeAllDevicesExcept(client, account.id, keep.id);
-          const kept = await client.query(
-            `UPDATE holder_devices SET status = 'active', suspended_until = NULL, suspended_by_device_id = NULL, device_wrapper = $2
-             WHERE id = $1 AND status <> 'removed'`,
-            [keep.id, devicePlan.deviceWrapper]
-          );
-          if ((kept.rowCount ?? 0) !== 1) {
-            await client.query('ROLLBACK');
-            return { ok: false, statusCode: 409, statusMessage: 'That device was removed; a removed device is never revived.' };
-          }
-          // The kept device's own removal (if it was suspended) and every other
-          // device's pending removal are moot now.
-          await client.query(
-            `UPDATE pending_security_actions SET status = 'cancelled', cancelled_by = 'service_secret_rotation', cancelled_at = now()
-             WHERE holder_id = $1 AND kind = 'device_removal_final' AND status = 'pending'`,
-            [account.id]
-          );
-          keptDeviceId = keep.id;
-        } else {
-          await clearAllWrappers(client, account.id);
+        // service_secret) and every pending add's hand-off, and (H2) every
+        // other pending security action: nothing a thief queued survives the
+        // holder's recovery. The account is left with exactly the recovering
+        // device (Process 3 step 10); every other device is removed.
+        cancelledActions = (await cancelAllPendingSecurityActions(client, account.id, cardHash)).length;
+        const keep =
+          deviceTarget ??
+          (await insertDevice(client, {
+            holderId: account.id,
+            credentialId: devicePlan!.credentialId,
+            publicKey: recoveringPublicKey!,
+            deviceWrapper: null,
+            description: devicePlan!.description,
+            addedViaTransferId: null,
+          }));
+        await removeAllDevicesExcept(client, account.id, keep.id);
+        const kept = await client.query(
+          `UPDATE holder_devices SET status = 'active', suspended_until = NULL, suspended_by_device_id = NULL, device_wrapper = $2
+           WHERE id = $1 AND status <> 'removed'`,
+          [keep.id, devicePlan!.deviceWrapper]
+        );
+        if ((kept.rowCount ?? 0) !== 1) {
+          await client.query('ROLLBACK');
+          return { ok: false, statusCode: 409, statusMessage: 'That device was removed; a removed device is never revived.' };
         }
+        keptDeviceId = keep.id;
         await client.query('COMMIT');
       } catch (err) {
         await client.query('ROLLBACK').catch(() => {});
@@ -409,6 +458,10 @@ export async function handleKeyringUpdate(params: {
       await notifyHolderChannels(pool, account.id, 'service_secret_rotated', {
         ...(devicePlan ? { device_description: devicePlan.description } : {}),
       });
+      auditLog('info', 'security_actions_cancelled_by_rotation', { card_hash: cardHash, count: cancelledActions });
+    } else if (keyringOnlyBy) {
+      // H4: replacing only the keyring is visible on every channel.
+      await notifyHolderChannels(pool, account.id, 'keyring_replaced', { device_description: keyringOnlyBy.description });
     }
 
     auditLog('info', 'keyring_rotated', { card_hash: cardHash });
@@ -455,5 +508,19 @@ export async function planKeyringDeletes(
     }
   }
   out.delete(p.newKeyringId);
+  // H4: never delete a keyring a live backup registration (or a pending
+  // backup add, about to become one) still unwraps to: its holder could no
+  // longer recover with it.
+  if (out.size > 0) {
+    const { rows: refs } = await pool.query<{ keyring_id: string }>(
+      `SELECT b.keyring_id FROM backup_registrations b JOIN holder_accounts a ON a.id = b.holder_id
+       WHERE a.card_hash = $1 AND b.removed_at IS NULL
+       UNION
+       SELECT s.payload->'backup'->>'keyring_id' FROM pending_security_actions s JOIN holder_accounts a ON a.id = s.holder_id
+       WHERE a.card_hash = $1 AND s.kind = 'backup_add' AND s.status = 'pending'`,
+      [cardHash]
+    );
+    for (const r of refs) if (r.keyring_id) out.delete(r.keyring_id);
+  }
   return [...out];
 }
