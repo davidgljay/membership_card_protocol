@@ -165,7 +165,7 @@ export async function handleAccountsCreate(params: {
     replicateKeyringBlob(keyringId, cardHash, encryptedKeyringBlob),
   ]);
 
-  const { token, payload } = issueSessionToken(cardHash, config.SESSION_TOKEN_SECRET, account.device_id);
+  const { token, payload } = issueSessionToken(cardHash, config.SESSION_TOKEN_SECRET, account.device_id, { setup: true });
 
   auditLog('info', 'account_created', { card_hash: cardHash });
   auditLog('info', 'service_secret_created', { card_hash: cardHash });

@@ -40,9 +40,9 @@ async function removeVia(h: Holder, actor: number, targetId: string, reason: 're
 }
 
 /** Backup-factor removal/restore/reversal (path b). */
-async function removeVia_backup(h: Holder, targetId: string, backupIdx = 0) {
-  const { challenge, assertion } = await h.backupAssertion(backupIdx, forDevice(targetId));
-  return handleDeviceDelete({ pool, cardHash: h.cardHash, deviceId: targetId, authorizationHeader: undefined, body: { challenge, assertion } });
+async function removeVia_backup(h: Holder, targetId: string, action: 'reverse' | 'restore', backupIdx = 0) {
+  const { challenge, assertion } = await h.backupAssertion(backupIdx, forDevice(targetId, action));
+  return handleDeviceDelete({ pool, cardHash: h.cardHash, deviceId: targetId, authorizationHeader: undefined, body: { challenge, assertion, action } });
 }
 
 const status = async (id: string) => (await findDeviceById(pool, id))!.status;
@@ -116,7 +116,7 @@ describe('Process 5: remove another device', () => {
     expect(await executeDueActions(pool, h.holderId)).toBe(1);
     const row = (await findDeviceById(pool, h.devices[1]!.id))!;
     expect([row.status, row.device_wrapper]).toEqual(['removed', null]);
-    expect(await removeVia_backup(h, h.devices[1]!.id)).toMatchObject({ ok: false, statusCode: 403 });
+    expect(await removeVia_backup(h, h.devices[1]!.id, 'restore')).toMatchObject({ ok: false, statusCode: 403 });
     expect((await h.jobs('device_removal_final')).length).toBe(2);
     // executing twice does nothing twice
     expect(await executeDueActions(pool, h.holderId)).toBe(0);
@@ -139,7 +139,7 @@ describe('Process 5: remove another device', () => {
     if (!removed.ok) throw new Error(removed.statusMessage);
     expect(await status(b.id)).toBe('suspended');
 
-    const restored = await removeVia_backup(h, b.id);
+    const restored = await removeVia_backup(h, b.id, 'restore');
     expect(restored).toMatchObject({ ok: true, status: 'active' });
     expect(await status(b.id)).toBe('active');
     expect(await status(a.id)).toBe('suspended'); // the issuer
@@ -157,7 +157,7 @@ describe('Process 5: remove another device', () => {
     expect((await h.jobs('device_suspended')).length).toBe(4); // original removal + the issuer, two channels each
 
     // restoring the issuer does NOT cascade: it was suspended by the service, not by a device
-    expect(await removeVia_backup(h, a.id)).toMatchObject({ ok: true, status: 'active' });
+    expect(await removeVia_backup(h, a.id, 'restore')).toMatchObject({ ok: true, status: 'active' });
     expect(await status(a.id)).toBe('active');
     expect(await status(b.id)).toBe('active');
     expect(await status(c.id)).toBe('active');
@@ -169,7 +169,7 @@ describe('Process 5: remove another device', () => {
     if (!removed.ok) throw new Error(removed.statusMessage);
     await removeVia(h, 2, h.devices[0]!.id); // device 2 now removes device 0 (the issuer)
     expect(await status(h.devices[0]!.id)).toBe('suspended');
-    expect((await removeVia_backup(h, h.devices[1]!.id)).ok).toBe(true);
+    expect((await removeVia_backup(h, h.devices[1]!.id, 'restore')).ok).toBe(true);
     expect(await status(h.devices[2]!.id)).toBe('active');
   });
 
@@ -247,36 +247,36 @@ describe('Process 5: reversal by a backup factor (within 7 days of the add)', ()
     const h = await makeHolder(pool, { backups: [{ channels }] });
     const added = await addDevice(h);
     expect(await handleServiceSecretGet({ pool, cardHash: h.cardHash, authorizationHeader: added.token })).toMatchObject({ ok: true });
-    expect(await removeVia_backup(h, added.id)).toMatchObject({ ok: true, status: 'removed' });
+    expect(await removeVia_backup(h, added.id, 'reverse')).toMatchObject({ ok: true, status: 'removed' });
     expect(await status(added.id)).toBe('removed');
     expect(await handleServiceSecretGet({ pool, cardHash: h.cardHash, authorizationHeader: added.token })).toMatchObject({ ok: false, statusCode: 401 });
     expect((await h.jobs('device_add_reversed')).map((j) => j.channel).sort()).toEqual(['email', 'sms']);
-    expect(await removeVia_backup(h, added.id)).toMatchObject({ ok: false, statusCode: 403 }); // already removed
+    expect(await removeVia_backup(h, added.id, 'reverse')).toMatchObject({ ok: false, statusCode: 403 }); // already removed
   });
 
   it('is refused 7 days after the add', async () => {
     const h = await makeHolder(pool, { backups: [{}] });
     const added = await addDevice(h);
     await pool.query(`UPDATE holder_devices SET added_at = now() - interval '7 days 1 minute' WHERE id = $1`, [added.id]);
-    expect(await removeVia_backup(h, added.id)).toMatchObject({ ok: false, statusCode: 403 });
+    expect(await removeVia_backup(h, added.id, 'reverse')).toMatchObject({ ok: false, statusCode: 403 });
     expect(await status(added.id)).toBe('active');
     await pool.query(`UPDATE holder_devices SET added_at = now() - interval '6 days 23 hours' WHERE id = $1`, [added.id]);
-    expect(await removeVia_backup(h, added.id)).toMatchObject({ ok: true, status: 'removed' });
+    expect(await removeVia_backup(h, added.id, 'reverse')).toMatchObject({ ok: true, status: 'removed' });
   });
 
   it('never touches the original device (not added by transfer), however new the account', async () => {
     const h = await makeHolder(pool, { backups: [{}] });
-    expect(await removeVia_backup(h, h.devices[0]!.id)).toMatchObject({ ok: false, statusCode: 403 });
+    expect(await removeVia_backup(h, h.devices[0]!.id, 'reverse')).toMatchObject({ ok: false, statusCode: 403 });
     expect(await status(h.devices[0]!.id)).toBe('active');
   });
 
   it('refuses a backup without a cancel credential, an unknown credential, a reused challenge, a challenge issued for another account, and a plain request', async () => {
     const h = await makeHolder(pool, { backups: [{}, { cancel: false, type: 'yubikey' }] });
     const added = await addDevice(h);
-    const call = (body: object) => handleDeviceDelete({ pool, cardHash: h.cardHash, deviceId: added.id, authorizationHeader: undefined, body: body as never });
+    const call = (body: object) => handleDeviceDelete({ pool, cardHash: h.cardHash, deviceId: added.id, authorizationHeader: undefined, body: { action: 'reverse', ...body } as never });
 
     const stranger = new FakeAuthenticator();
-    const c1 = await handleSecurityChallenge({ pool, cardHash: h.cardHash, body: forDevice(added.id) });
+    const c1 = await handleSecurityChallenge({ pool, cardHash: h.cardHash, body: forDevice(added.id, 'reverse') });
     if (!c1.ok) throw new Error('challenge');
     expect(c1.allowed_credentials).toEqual([h.backups[0]!.auth!.credentialId]); // paper-like backup: no credential offered
     expect(await call({ challenge: c1.challenge, assertion: stranger.assert(c1.challenge) })).toMatchObject({ ok: false, statusCode: 401 });
@@ -284,12 +284,12 @@ describe('Process 5: reversal by a backup factor (within 7 days of the add)', ()
     expect(await call({ challenge: c1.challenge, assertion: h.backups[0]!.auth!.assert(c1.challenge) })).toMatchObject({ ok: false, statusCode: 401 });
 
     const other = await makeHolder(pool, { backups: [{}] });
-    const oc = await handleSecurityChallenge({ pool, cardHash: other.cardHash, body: forDevice(added.id) });
+    const oc = await handleSecurityChallenge({ pool, cardHash: other.cardHash, body: forDevice(added.id, 'reverse') });
     if (!oc.ok) throw new Error('challenge');
     expect(await call({ challenge: oc.challenge, assertion: h.backups[0]!.auth!.assert(oc.challenge) })).toMatchObject({ ok: false, statusCode: 401 });
 
     // the other account's own backup factor cannot touch this account's device
-    const foreign = await other.backupAssertion(0, forDevice(added.id));
+    const foreign = await other.backupAssertion(0, forDevice(added.id, 'reverse'));
     expect(await call(foreign)).toMatchObject({ ok: false, statusCode: 401 });
     expect(await call({})).toMatchObject({ ok: false, statusCode: 401 }); // no assertion, no session
     expect(await status(added.id)).toBe('active');
@@ -299,9 +299,9 @@ describe('Process 5: reversal by a backup factor (within 7 days of the add)', ()
     const h = await makeHolder(pool, { backups: [{}] });
     const added = await addDevice(h);
     const call = async (opts: object) => {
-      const c = await handleSecurityChallenge({ pool, cardHash: h.cardHash, body: forDevice(added.id) });
+      const c = await handleSecurityChallenge({ pool, cardHash: h.cardHash, body: forDevice(added.id, 'reverse') });
       if (!c.ok) throw new Error('challenge');
-      return handleDeviceDelete({ pool, cardHash: h.cardHash, deviceId: added.id, authorizationHeader: undefined, body: { challenge: c.challenge, assertion: h.backups[0]!.auth!.assert(c.challenge, opts) } });
+      return handleDeviceDelete({ pool, cardHash: h.cardHash, deviceId: added.id, authorizationHeader: undefined, body: { challenge: c.challenge, assertion: h.backups[0]!.auth!.assert(c.challenge, opts), action: 'reverse' } });
     };
     expect(await call({ origin: 'https://evil.example' })).toMatchObject({ ok: false, statusCode: 401 });
     expect(await call({ rpId: 'evil.example' })).toMatchObject({ ok: false, statusCode: 401 });
@@ -309,9 +309,9 @@ describe('Process 5: reversal by a backup factor (within 7 days of the add)', ()
     expect(await call({ counter: 50 })).toMatchObject({ ok: true });
     // a fresh device add, then a counter that does not advance past 50
     const added2 = await addDevice(h);
-    const c = await handleSecurityChallenge({ pool, cardHash: h.cardHash, body: forDevice(added2.id) });
+    const c = await handleSecurityChallenge({ pool, cardHash: h.cardHash, body: forDevice(added2.id, 'reverse') });
     if (!c.ok) throw new Error('challenge');
-    expect(await handleDeviceDelete({ pool, cardHash: h.cardHash, deviceId: added2.id, authorizationHeader: undefined, body: { challenge: c.challenge, assertion: h.backups[0]!.auth!.assert(c.challenge, { counter: 50 }) } })).toMatchObject({ ok: false, statusCode: 401 });
+    expect(await handleDeviceDelete({ pool, cardHash: h.cardHash, deviceId: added2.id, authorizationHeader: undefined, body: { challenge: c.challenge, assertion: h.backups[0]!.auth!.assert(c.challenge, { counter: 50 }), action: 'reverse' } })).toMatchObject({ ok: false, statusCode: 401 });
     expect(await status(added2.id)).toBe('active');
   });
 });
@@ -455,15 +455,27 @@ describe('delayed notification-channel changes and backup removal', () => {
     expect((await findBackupRegistrationById(pool, backupId))!.notification_channels).toEqual(channels);
   });
 
-  it('backup removal waits 72 hours, is idempotent while pending, then removes the backup and cancels the recovery it started', async () => {
+  it('backup removal waits 72 hours, is idempotent while pending, then removes the backup; a recovery the backup started holds the removal back until it ends', async () => {
     const h = await makeHolder(pool, { backups: [{ channels }, { type: 'yubikey', channels }] });
-    const rec = await createRecoveryWindow(pool, h.backups[0]!.id);
     const r = await removeBackup(h, 0);
     if (!r.ok) throw new Error(r.statusMessage);
     expect(new Date(r.execute_at).getTime() - Date.now()).toBeGreaterThan(72 * HOUR - 10_000);
     expect(await removeBackup(h, 0)).toMatchObject({ ok: true, security_action_id: r.security_action_id });
     expect((await findBackupRegistrationById(pool, h.backups[0]!.id))!.wrapped_blob).not.toBe('');
     expect((await h.jobs('security_action_pending')).length).toBe(2); // one request, not two
+
+    // Step 1.10: a recovery started with this backup after the removal was
+    // requested holds the removal back (it would otherwise cancel the recovery).
+    const rec = await createRecoveryWindow(pool, h.backups[0]!.id);
+    await elapseAction(pool, r.security_action_id);
+    expect(await executeDueActions(pool, h.holderId)).toBe(0);
+    expect(await findBackupRegistrationById(pool, h.backups[0]!.id)).not.toBeNull();
+    expect((await findRecoveryWindowById(pool, rec.id))!.status).toBe('pending');
+    const deferred = (await findSecurityAction(pool, r.security_action_id))!;
+    expect(deferred.status).toBe('pending');
+    expect(deferred.execute_at.getTime()).toBeGreaterThan((await findRecoveryWindowById(pool, rec.id))!.expires_at.getTime());
+    // the recovery ends (cancelled), and the removal then goes through
+    await pool.query(`UPDATE recovery_windows SET status = 'cancelled', cancelled_at = now() WHERE id = $1`, [rec.id]);
 
     await elapseAction(pool, r.security_action_id);
     expect(await executeDueActions(pool, h.holderId)).toBe(1);
@@ -473,7 +485,7 @@ describe('delayed notification-channel changes and backup removal', () => {
     expect((await findRecoveryWindowById(pool, rec.id))!.status).toBe('cancelled');
     expect(await removeBackup(h, 0)).toMatchObject({ ok: false, statusCode: 404 });
     // a removed backup cannot cancel anything any more
-    const { challenge, assertion } = await h.backupAssertion(1, forDevice(h.devices[0]!.id));
+    const { challenge, assertion } = await h.backupAssertion(1, forDevice(h.devices[0]!.id, 'restore'));
     expect(challenge).toBeTruthy();
     expect(assertion.id).toBe(h.backups[1]!.auth!.credentialId);
   });
@@ -494,11 +506,12 @@ describe('delayed notification-channel changes and backup removal', () => {
 });
 
 describe('backup registration carries cancel_credential (Process 1 steps 13-14)', () => {
+  // The initial-setup session (what POST /accounts issues): registration is immediate.
   async function register(h: Holder, body: object) {
     return handleCreateBackup({
       pool,
       cardHash: h.cardHash,
-      authorizationHeader: h.bearer(0),
+      authorizationHeader: h.setupBearer(0),
       body: { type: 'synced_passkey', wrapped_blob: 'blob', keyring_id: 'kr', notification_channels: { email: 'a@example.com' }, cancellation_pubkey: h.pk, ...body } as never,
     });
   }
@@ -509,7 +522,7 @@ describe('backup registration carries cancel_credential (Process 1 steps 13-14)'
     const r = await register(h, { cancel_credential: { webauthn_credential_id: auth.credentialId, webauthn_public_key: auth.publicKeyCose } });
     if (!r.ok) throw new Error(r.statusMessage);
     expect((await findBackupRegistrationById(pool, r.backup_id))!.cancel_credential).toEqual({ webauthn_credential_id: auth.credentialId, webauthn_public_key: auth.publicKeyCose });
-    const c = await handleSecurityChallenge({ pool, cardHash: h.cardHash, body: forDevice(h.devices[0]!.id) });
+    const c = await handleSecurityChallenge({ pool, cardHash: h.cardHash, body: forDevice(h.devices[0]!.id, 'restore') });
     expect(c.ok && c.allowed_credentials).toEqual([auth.credentialId]);
   });
 
@@ -532,12 +545,30 @@ describe('backup registration carries cancel_credential (Process 1 steps 13-14)'
 });
 
 describe('security challenge', () => {
-  it('is rate limited per card_hash (10/hour), 404 for unknown accounts, and issues single-use challenges', async () => {
+  it('is rate limited per IP (10/hour) under a per-card ceiling (100/hour), and 404s for unknown accounts', async () => {
+    // Step 1.10: the per-card limit alone let anyone who knows a card_hash
+    // spend the holder's whole budget; now the IP is the limit and the card
+    // has a much higher ceiling.
     const h = await makeHolder(pool, { backups: [{}] });
-    const bind = forDevice(h.devices[0]!.id);
-    for (let i = 0; i < 10; i++) expect((await handleSecurityChallenge({ pool, cardHash: h.cardHash, body: bind })).ok).toBe(true);
-    expect(await handleSecurityChallenge({ pool, cardHash: h.cardHash, body: bind })).toMatchObject({ ok: false, statusCode: 429 });
-    expect(await handleSecurityChallenge({ pool, cardHash: `ghost-${crypto.randomUUID()}`, body: bind })).toMatchObject({ ok: false, statusCode: 404 });
+    const bind = forDevice(h.devices[0]!.id, 'restore');
+    const attacker = `198.51.100.${Math.floor(Math.random() * 250)}-${crypto.randomUUID()}`;
+    for (let i = 0; i < 10; i++) expect((await handleSecurityChallenge({ pool, cardHash: h.cardHash, ip: attacker, body: bind })).ok).toBe(true);
+    expect(await handleSecurityChallenge({ pool, cardHash: h.cardHash, ip: attacker, body: bind })).toMatchObject({ ok: false, statusCode: 429 });
+    // the attacker's exhausted IP does not stop the holder
+    expect((await handleSecurityChallenge({ pool, cardHash: h.cardHash, ip: `holder-${crypto.randomUUID()}`, body: bind })).ok).toBe(true);
+    // the per-card ceiling still caps many IPs together (11 spent so far)
+    for (let i = 0; i < 89; i++) {
+      expect((await handleSecurityChallenge({ pool, cardHash: h.cardHash, ip: `many-${crypto.randomUUID()}`, body: bind })).ok).toBe(true);
+    }
+    expect(await handleSecurityChallenge({ pool, cardHash: h.cardHash, ip: `late-${crypto.randomUUID()}`, body: bind })).toMatchObject({ ok: false, statusCode: 429 });
+    expect(await handleSecurityChallenge({ pool, cardHash: `ghost-${crypto.randomUUID()}`, ip: `x-${crypto.randomUUID()}`, body: bind })).toMatchObject({ ok: false, statusCode: 404 });
+  });
+
+  it('a device challenge must name its action, and the action is bound: a restore challenge cannot reverse', async () => {
+    const h = await makeHolder(pool, { backups: [{}] });
+    expect(await handleSecurityChallenge({ pool, cardHash: h.cardHash, body: { kind: 'device', target_id: h.devices[0]!.id } })).toMatchObject({ ok: false, statusCode: 400 });
+    expect(await handleSecurityChallenge({ pool, cardHash: h.cardHash, body: { kind: 'device', target_id: h.devices[0]!.id, action: 'remove' } })).toMatchObject({ ok: false, statusCode: 400 });
+    expect(await handleSecurityChallenge({ pool, cardHash: h.cardHash, body: { kind: 'security_action', target_id: h.devices[0]!.id, action: 'restore' } })).toMatchObject({ ok: false, statusCode: 400 });
   });
 });
 

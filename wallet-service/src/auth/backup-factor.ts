@@ -74,23 +74,31 @@ export async function verifyBackupFactorAssertion(params: {
 export type SecurityChallengeKind = 'device' | 'security_action';
 export const SECURITY_CHALLENGE_KINDS: ReadonlySet<string> = new Set<SecurityChallengeKind>(['device', 'security_action']);
 
-export interface SecurityChallengeBinding {
-  /** `device`: DELETE /accounts/{c}/devices/{target_id} (reverse or restore). `security_action`: POST /security-actions/{target_id}/cancel. */
-  kind: SecurityChallengeKind;
-  targetId: string;
-}
+/** What a backup factor does to a device (Process 5): named by the factor and bound to its challenge. */
+export type DeviceBackupAction = 'reverse' | 'restore';
+export const DEVICE_BACKUP_ACTIONS: ReadonlySet<string> = new Set<DeviceBackupAction>(['reverse', 'restore']);
 
-/** The stored form of a binding (`auth_challenges.binding`). Ids are UUIDs, compared lowercase. */
+export type SecurityChallengeBinding =
+  /** DELETE /accounts/{c}/devices/{target_id} with `action`: reverse a recent add, or restore a suspended device. */
+  | { kind: 'device'; targetId: string; action: DeviceBackupAction }
+  /** POST /security-actions/{target_id}/cancel. */
+  | { kind: 'security_action'; targetId: string };
+
+/**
+ * The stored form of a binding (`auth_challenges.binding`): `device:<action>:<id>`
+ * or `security_action:<id>`. Ids are UUIDs, compared lowercase.
+ */
 export function securityChallengeBinding(b: SecurityChallengeBinding): string {
-  return `${b.kind}:${b.targetId.toLowerCase()}`;
+  return b.kind === 'device' ? `device:${b.action}:${b.targetId.toLowerCase()}` : `security_action:${b.targetId.toLowerCase()}`;
 }
 
 /**
  * Backup-factor authorization for the security-action endpoints: the assertion's
  * challenge was issued by `POST /accounts/{card_hash}/security-challenge` FOR
- * `binding` (the same kind and target), and is consumed here (single use)
- * whether or not the assertion verifies. A challenge issued to restore one
- * device cannot cancel a security action, or act on another device.
+ * `binding` (the same kind, action and target), and is consumed here (single
+ * use) whether or not the assertion verifies. A challenge issued to restore
+ * one device cannot reverse it, cancel a security action, or act on another
+ * device.
  */
 export async function verifyBackupFactorWithSecurityChallenge(params: {
   pool: Pool;

@@ -99,6 +99,8 @@ export interface Holder {
   backups: TestBackup[];
   /** `Bearer <token>` bound to device `i`, issued `ageMs` ago. */
   bearer(i?: number, ageMs?: number): string;
+  /** `Bearer <token>` of the kind POST /accounts issues: the initial-setup session of device `i`. */
+  setupBearer(i?: number): string;
   /** A keyring challenge, then the primary key's signature over `{purpose, challenge, payload}`. */
   sign(purpose: SignedActionPurpose, payload: unknown): Promise<{ challenge: string; signature: string }>;
   /** A security challenge bound to `bind` (the one action it may authorize), answered by backup `i`'s cancel credential. */
@@ -184,6 +186,9 @@ export async function makeHolder(
       ).toString('base64url');
       return `Bearer ${payload}.${createHmac('sha256', secretKey).update(payload).digest('base64url')}`;
     },
+    setupBearer(i = 0) {
+      return `Bearer ${issueSessionToken(cardHash, secretKey, devices[i]!.id, { setup: true }).token}`;
+    },
     async sign(purpose, payload) {
       const { challenge } = await issueChallenge(pool, 'keyring_rotation', cardHash);
       return { challenge, signature: mlSign(keys.secretKey, signedActionMessage(purpose, challenge, payload)) };
@@ -218,12 +223,42 @@ export async function deviceStatus(pool: Pool, id: string) {
   return (await findDeviceById(pool, id))!.status;
 }
 
-/** Body of POST security-challenge: the action the challenge is for. */
-export interface ChallengeBinding {
-  kind: 'device' | 'security_action';
-  target_id: string;
-}
-export const forDevice = (id: string): ChallengeBinding => ({ kind: 'device', target_id: id });
+/** Body of POST security-challenge: the action the challenge is for. A device challenge names 'reverse' or 'restore'. */
+export type ChallengeBinding =
+  | { kind: 'device'; target_id: string; action: 'reverse' | 'restore' }
+  | { kind: 'security_action'; target_id: string };
+export const forDevice = (id: string, action: 'reverse' | 'restore'): ChallengeBinding => ({ kind: 'device', target_id: id, action });
 export const forAction = (id: string): ChallengeBinding => ({ kind: 'security_action', target_id: id });
+
+/**
+ * A released recovery of `h` (what a service_secret rotation must name): a
+ * recovery window on backup `backupIdx` (one is registered if the holder has
+ * none), marked released.
+ */
+export async function releasedRecovery(pool: Pool, h: Holder, backupIdx = 0): Promise<string> {
+  let backupId = h.backups[backupIdx]?.id;
+  if (!backupId) {
+    const row = await createBackupRegistration(pool, {
+      holderId: h.holderId,
+      type: 'synced_passkey',
+      wrappedBlob: `wrapped-${randomBytes(6).toString('hex')}`,
+      keyringId: 'kr',
+      notificationChannels: { email: `r-${randomBytes(4).toString('hex')}@example.com` },
+      cancellationPubkey: h.pk,
+    });
+    backupId = row.id;
+  }
+  const { rows } = await pool.query<{ id: string }>(
+    `INSERT INTO recovery_windows (backup_reg_id, expires_at, status, released_at)
+     VALUES ($1, now() - interval '1 second', 'released', now()) RETURNING id`,
+    [backupId]
+  );
+  return rows[0]!.id;
+}
+
+/** A PUT keyring body signed the way the service requires: the whole body as a `keyring-update` signed action. */
+export async function signedKeyringBody(h: Holder, body: Record<string, unknown>): Promise<Record<string, unknown>> {
+  return { ...body, ...(await h.sign('keyring-update', body)) };
+}
 
 export const iso = (msFromNow = 0) => new Date(Date.now() + msFromNow).toISOString();

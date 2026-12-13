@@ -11,7 +11,8 @@ export type SecurityActionKind =
   | 'device_add'
   | 'device_removal_final'
   | 'notification_channels_change'
-  | 'backup_removal';
+  | 'backup_removal'
+  | 'backup_add';
 export type SecurityActionStatus = 'pending' | 'executed' | 'cancelled';
 
 export interface SecurityActionRow {
@@ -103,7 +104,7 @@ export async function claimDueActions(db: Queryable, holderId: string | null): P
  * wrapper, and every mailbox payload carrying the old service_secret, useless
  * (wallet_backup_and_recovery.md Process 4 step 8): abandon pending adds.
  */
-export async function cancelPendingDeviceAdds(pool: Pool, holderId: string, cardHash: string): Promise<void> {
+export async function cancelPendingDeviceAdds(pool: Queryable, holderId: string, cardHash: string): Promise<void> {
   await pool.query(
     `UPDATE pending_security_actions SET status = 'cancelled', cancelled_by = 'service_secret_rotation', cancelled_at = now()
      WHERE holder_id = $1 AND kind = 'device_add' AND status = 'pending'`,

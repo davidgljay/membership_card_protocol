@@ -11,6 +11,12 @@
  * separation, so a signature for one action cannot be replayed as another), and
  * `payload` is the endpoint's signed struct (TransferWindow, DeviceAddAuthorization,
  * DeviceRemoval...). Consuming the challenge is what stops replay.
+ *
+ * Two purposes sign the request body itself rather than a separate struct:
+ * `keyring-update` (PUT /accounts/{card_hash}/keyring) and `backup-add` (POST
+ * /accounts/{card_hash}/backups after first setup). Their `payload` is the
+ * JSON request body with the `challenge` and `signature` members removed and
+ * every other member kept, exactly as sent (see `signedBodyPayload`).
  */
 
 import type { Pool } from 'pg';
@@ -26,7 +32,9 @@ export type SignedActionPurpose =
   | 'device-removal'
   | 'security-action-cancel'
   | 'notification-channels-change'
-  | 'backup-removal';
+  | 'backup-removal'
+  | 'backup-add'
+  | 'keyring-update';
 
 export function signedActionMessage(purpose: SignedActionPurpose, challenge: string, payload: unknown): Uint8Array {
   return canonicalize({ purpose, challenge, payload });
@@ -59,6 +67,18 @@ export async function verifySignedAction(params: {
     return { ok: false, statusCode: 401, statusMessage: 'Invalid primary card key signature.' };
   }
   return { ok: true };
+}
+
+/**
+ * The payload a `keyring-update` or `backup-add` signature covers: the request
+ * body minus `challenge` and `signature`. Every other member is signed, so no
+ * field can be added, dropped or changed after signing. The challenge binds
+ * the signature to the card (it is issued for and consumed against card_hash).
+ */
+export function signedBodyPayload(body: unknown): Record<string, unknown> | null {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
+  const { challenge: _c, signature: _s, ...rest } = body as Record<string, unknown>;
+  return rest;
 }
 
 /** Parses an ISO-8601 string or epoch-milliseconds number to epoch ms; NaN on anything else. */

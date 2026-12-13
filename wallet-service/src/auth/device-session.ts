@@ -14,7 +14,7 @@ import { requireSessionForCard } from './session-for-card.js';
 export const FRESH_SESSION_MS = 5 * 60 * 1000;
 
 export type DeviceSessionResult =
-  | { ok: true; account: HolderAccountRow; device: HolderDeviceRow; issuedAt: number }
+  | { ok: true; account: HolderAccountRow; device: HolderDeviceRow; issuedAt: number; setup: boolean }
   | { ok: false; statusCode: 401 | 403 | 404; statusMessage: string };
 
 export async function requireDeviceSession(params: {
@@ -39,5 +39,5 @@ export async function requireDeviceSession(params: {
   if (!device || device.holder_id !== account.id || device.status !== 'active') {
     return { ok: false, statusCode: 401, statusMessage: 'Session device is not active.' };
   }
-  return { ok: true, account, device, issuedAt: session.payload.issued_at };
+  return { ok: true, account, device, issuedAt: session.payload.issued_at, setup: session.payload.setup === true };
 }

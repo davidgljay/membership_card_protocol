@@ -10,6 +10,7 @@ export default defineEventHandler(async (event) => {
   const outcome = await handleSecurityChallenge({
     pool: getPool(),
     cardHash: getRouterParam(event, 'card_hash'),
+    ip: getRequestIP(event, { xForwardedFor: true }) ?? 'unknown',
     body: await readBody(event).catch(() => undefined),
   });
   throwIfFailed(event, outcome);

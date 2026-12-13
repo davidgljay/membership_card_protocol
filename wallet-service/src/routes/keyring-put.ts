@@ -1,26 +1,46 @@
 /**
  * Request-orchestration logic for PUT /accounts/{card_hash}/keyring
- * (implementation-plan.md §Step 2.4). See that route file
- * (server/routes/accounts/[card_hash]/keyring.put.ts) for the full
- * `rotate_service_secret` design rationale — this module is a factored-out
- * copy of the same logic, callable identically from the plaintext route and
- * the OHTTP gateway (server/routes/ohttp/gateway.post.ts), same convention
- * as accounts-challenge.ts / accounts-create.ts. Reachable through the
- * gateway for the same reason keyring-challenge.ts is: it's the call
- * `setupWallet`/`recoverWallet` make immediately after account creation,
- * over the same oblivious transport.
+ * (wallet.md §7.3; wallet_backup_and_recovery.md Processes 1, 3 and the v0.4
+ * migration). Framework-agnostic: the plaintext route
+ * (server/routes/accounts/[card_hash]/keyring.put.ts) and the OHTTP gateway
+ * (src/ohttp-router.ts) call this same function.
+ *
+ * Authorization (step 1.10 security change, approved 2026-12-13):
+ *  - The WHOLE request body is a signed action, purpose `keyring-update`
+ *    (`signed-action.ts`): the primary card key signs
+ *    canonicalize({ purpose, challenge, payload }) with payload = the body
+ *    minus `challenge` and `signature`. No field can be added, dropped or
+ *    swapped after signing.
+ *  - `rotate_service_secret: true` (the default) needs `recovery_id`: a
+ *    recovery of THIS account that was released, or approved early (Process
+ *    2d). Each recovery authorizes one rotation. A rotation therefore never
+ *    happens on the primary card key alone, so a thief holding one unlocked
+ *    device cannot use it to drop every other device.
+ *  - `rotate_service_secret: false` with a `device` object is accepted only
+ *    from that device's own session (Authorization: Bearer, bound to the same
+ *    credential): no device can overwrite another device's wrapper.
+ *  - A removed device is never revived: a rotation naming a removed
+ *    credential is refused.
+ *  - Every rotation notifies every channel.
+ *
+ * A rotation that registers a `device` also returns a session token for that
+ * device (the rotation voided every earlier session), which the client uses
+ * for the finalizing `rotate_service_secret: false` PUT.
  */
 
 import type { Pool } from 'pg';
 import { findAccountByCardHash, updateServiceSecretAndKeyring, updateKeyringOnly } from '../../server/db/accounts.js';
 import { insertKeyringBlob } from '../../server/db/keyrings.js';
-import { consumeChallenge } from '../../server/db/challenges.js';
-import { verifyPrimaryCardSignature } from '../auth/primary-card-signature.js';
-import { invalidateSessionsForCard } from '../auth/session-token.js';
+import { consumeRecoveryForRotation } from '../../server/db/recovery.js';
+import { verifySignedAction, signedBodyPayload } from '../auth/signed-action.js';
+import { requireDeviceSession } from '../auth/device-session.js';
+import { invalidateSessionsForCard, issueSessionToken } from '../auth/session-token.js';
 import { keccak256OfBase64Url } from '../crypto.js';
+import { loadConfig } from '../config.js';
 import { getSecretsService } from '../../server/utils/secrets.js';
 import { createKvStore } from '../../server/utils/kv-store.js';
 import { replicateKeyringBlob, replicateKeyringDelete } from '../../server/utils/federation-self.js';
+import { notifyHolderChannels } from '../../server/utils/security-notifications.js';
 import { auditLog } from '../../server/utils/audit-log.js';
 import {
   findDeviceByCredentialId,
@@ -31,7 +51,7 @@ import {
   type HolderDeviceRow,
 } from '../../server/db/devices.js';
 import { cancelPendingDeviceAdds } from '../../server/db/security-actions.js';
-import { isBase64url, cleanDescription } from './outcome.js';
+import { isBase64url, cleanDescription, isSafeString, UUID_RE } from './outcome.js';
 
 interface ValidDevice {
   credentialId: string;
@@ -80,41 +100,64 @@ export interface KeyringUpdateBody {
   signature?: string;
   new_encrypted_keyring_blob?: string;
   rotate_service_secret?: boolean;
+  /** Required with `rotate_service_secret: true`: a released or approved recovery of this account, unused. */
+  recovery_id?: string;
   device?: KeyringDeviceBody;
 }
 
 const SERVICE_SECRET_BYTES = 32;
 
 export type KeyringUpdateOutcome =
-  | { ok: true; service_secret: string; keyring_id: string }
-  | { ok: false; statusCode: 400 | 401 | 404 | 409; statusMessage: string };
+  | {
+      ok: true;
+      service_secret: string;
+      keyring_id: string;
+      /** A rotation that registered `device`: a session for that device (every earlier session was voided). */
+      session_token?: string;
+      expires_at?: string;
+    }
+  | { ok: false; statusCode: 400 | 401 | 403 | 404 | 409; statusMessage: string };
 
 export async function handleKeyringUpdate(params: {
   pool: Pool;
   cardHash: string | undefined;
+  /** `Bearer <session>`: required (and must be that device's own) when `rotate_service_secret` is false and a `device` is given. */
+  authorizationHeader?: string | undefined;
   body: KeyringUpdateBody | undefined;
 }): Promise<KeyringUpdateOutcome> {
-  const { pool, cardHash, body } = params;
-  if (!cardHash) {
+  const { pool, cardHash, authorizationHeader, body } = params;
+  if (!isSafeString(cardHash)) {
     return { ok: false, statusCode: 400, statusMessage: 'card_hash is required.' };
   }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return { ok: false, statusCode: 400, statusMessage: 'A JSON body is required.' };
+  }
 
-  const {
-    challenge,
-    signature,
-    new_encrypted_keyring_blob: newEncryptedKeyringBlob,
-    rotate_service_secret: rotateServiceSecret = true,
-  } = body ?? {};
-  if (!challenge || !signature || !newEncryptedKeyringBlob) {
+  const { challenge, signature, new_encrypted_keyring_blob: newEncryptedKeyringBlob, recovery_id: recoveryId } = body;
+  if (!isSafeString(challenge, 512) || !isSafeString(signature, 8192) || !isBase64url(newEncryptedKeyringBlob, 1 << 20)) {
     return {
       ok: false,
       statusCode: 400,
       statusMessage: 'challenge, signature, and new_encrypted_keyring_blob are all required.',
     };
   }
+  if (body.rotate_service_secret !== undefined && typeof body.rotate_service_secret !== 'boolean') {
+    return { ok: false, statusCode: 400, statusMessage: 'rotate_service_secret must be a boolean.' };
+  }
+  const rotateServiceSecret = body.rotate_service_secret ?? true;
+  if (rotateServiceSecret && (typeof recoveryId !== 'string' || !UUID_RE.test(recoveryId))) {
+    return {
+      ok: false,
+      statusCode: 400,
+      statusMessage: 'A service_secret rotation needs recovery_id: a released or approved recovery of this account.',
+    };
+  }
+  if (!rotateServiceSecret && recoveryId !== undefined) {
+    return { ok: false, statusCode: 400, statusMessage: 'recovery_id is only accepted with rotate_service_secret: true.' };
+  }
 
   let devicePlan: ValidDevice | null = null;
-  if (body?.device !== undefined) {
+  if (body.device !== undefined) {
     const checked = validateDevice(body.device);
     if (!checked.ok) return checked;
     devicePlan = checked.device;
@@ -125,31 +168,42 @@ export async function handleKeyringUpdate(params: {
     return { ok: false, statusCode: 404, statusMessage: 'No account found for this card_hash.' };
   }
 
-  const consumed = await consumeChallenge(pool, 'keyring_rotation', cardHash, challenge);
-  if (!consumed) {
-    return { ok: false, statusCode: 401, statusMessage: 'Invalid or expired challenge.' };
+  // A device installs its own wrapper only, from its own session.
+  let sessionDevice: HolderDeviceRow | null = null;
+  if (!rotateServiceSecret && devicePlan) {
+    const session = await requireDeviceSession({ pool, authorizationHeader, cardHash });
+    if (!session.ok) return session;
+    if (session.device.webauthn_credential_id !== devicePlan.credentialId) {
+      return { ok: false, statusCode: 403, statusMessage: "A device's wrapper can only be installed from that device's own session." };
+    }
+    sessionDevice = session.device;
   }
 
-  const challengeBytes = new Uint8Array(Buffer.from(challenge, 'base64url'));
-  const validSignature = verifyPrimaryCardSignature(challengeBytes, signature, account.primary_pubkey);
-  if (!validSignature) {
-    return { ok: false, statusCode: 401, statusMessage: 'Invalid primary card key signature.' };
-  }
+  const verified = await verifySignedAction({
+    pool,
+    cardHash,
+    primaryPubkey: account.primary_pubkey,
+    purpose: 'keyring-update',
+    challenge,
+    signature,
+    payload: signedBodyPayload(body),
+  });
+  if (!verified.ok) return verified;
 
   // Resolve the device first, so a refusal leaves the keyring untouched.
   let deviceTarget: HolderDeviceRow | null = null;
   if (devicePlan) {
-    const existing = await findDeviceByCredentialId(pool, devicePlan.credentialId);
+    const existing = sessionDevice ?? (await findDeviceByCredentialId(pool, devicePlan.credentialId));
     if (existing && existing.holder_id !== account.id) {
       return { ok: false, statusCode: 409, statusMessage: 'That credential belongs to another account.' };
     }
-    if (!rotateServiceSecret) {
-      // Install a wrapper for an already registered, active device (bootstrap step 2; v0.4 migration).
-      if (!existing || existing.status !== 'active') {
-        return { ok: false, statusCode: 404, statusMessage: 'No active device with that credential on this account.' };
+    if (rotateServiceSecret) {
+      if (existing?.status === 'removed') {
+        return { ok: false, statusCode: 409, statusMessage: 'That device was removed; a removed device is never revived.' };
       }
-    } else if (!existing && !devicePlan.publicKey) {
-      return { ok: false, statusCode: 400, statusMessage: 'device.webauthn_public_key is required to register a new device.' };
+      if (!existing && !devicePlan.publicKey) {
+        return { ok: false, statusCode: 400, statusMessage: 'device.webauthn_public_key is required to register a new device.' };
+      }
     }
     deviceTarget = existing;
   }
@@ -158,108 +212,154 @@ export async function handleKeyringUpdate(params: {
   const previousKeyringId = account.keyring_id;
   const secretsService = getSecretsService();
 
-  let responseServiceSecretPlain: Uint8Array;
+  let responseServiceSecretPlain: Uint8Array | undefined;
+  let keptDeviceId: string | null = null;
+  try {
+    if (rotateServiceSecret) {
+      const serviceSecretPlain = crypto.getRandomValues(new Uint8Array(SERVICE_SECRET_BYTES));
+      responseServiceSecretPlain = serviceSecretPlain;
+      let ciphertext: string, dekEnc: string;
+      try {
+        ({ ciphertext, dekEnc } = await secretsService.encryptSecret(Buffer.from(serviceSecretPlain)));
+      } catch (err) {
+        auditLog('error', 'secrets_backend_failure', { operation: 'encryptSecret', card_hash: cardHash, error: String(err) });
+        throw err;
+      }
 
-  if (rotateServiceSecret) {
-    const serviceSecretPlain = crypto.getRandomValues(new Uint8Array(SERVICE_SECRET_BYTES));
-    let ciphertext: string, dekEnc: string;
-    try {
-      ({ ciphertext, dekEnc } = await secretsService.encryptSecret(Buffer.from(serviceSecretPlain)));
-    } catch (err) {
-      auditLog('error', 'secrets_backend_failure', { operation: 'encryptSecret', card_hash: cardHash, error: String(err) });
-      throw err;
-    }
-
-    await insertKeyringBlob(pool, newKeyringId, cardHash, newEncryptedKeyringBlob);
-    await updateServiceSecretAndKeyring(pool, cardHash, {
-      keyringId: newKeyringId,
-      serviceSecretEnc: ciphertext,
-      serviceSecretDekEnc: dekEnc,
-    });
-    auditLog('info', 'service_secret_created', { card_hash: cardHash });
-    responseServiceSecretPlain = serviceSecretPlain;
-  } else {
-    await insertKeyringBlob(pool, newKeyringId, cardHash, newEncryptedKeyringBlob);
-    await updateKeyringOnly(pool, cardHash, newKeyringId);
-    let plaintext: Buffer;
-    try {
-      plaintext = await secretsService.decryptSecret(account.service_secret_enc, account.service_secret_dek_enc);
-    } catch (err) {
-      auditLog('error', 'secrets_backend_failure', { operation: 'decryptSecret', card_hash: cardHash, error: String(err) });
-      throw err;
-    }
-    responseServiceSecretPlain = new Uint8Array(plaintext);
-  }
-
-  // Device wrappers. A rotation voids every old wrapper (they were made under the
-  // old service_secret): with a `device` the account is left with exactly that
-  // device (Process 3 step 10); without one, the wrappers are cleared and the
-  // credentials kept so a device can install a fresh wrapper.
-  if (rotateServiceSecret) {
-    await cancelPendingDeviceAdds(pool, account.id, cardHash);
-    if (devicePlan) {
-      const keep =
-        deviceTarget ??
-        (await insertDevice(pool, {
-          holderId: account.id,
-          credentialId: devicePlan.credentialId,
-          publicKey: devicePlan.publicKey!,
-          deviceWrapper: null,
-          description: devicePlan.description,
-          addedViaTransferId: null,
-        }));
-      await removeAllDevicesExcept(pool, account.id, keep.id);
-      await pool.query(
-        `UPDATE holder_devices SET status = 'active', removed_at = NULL, suspended_until = NULL,
-           suspended_by_device_id = NULL, device_wrapper = $2 WHERE id = $1`,
-        [keep.id, devicePlan.deviceWrapper]
-      );
+      // The recovery is spent in the same transaction as the rotation: a
+      // rotation that fails leaves it unspent, and two concurrent rotations
+      // naming it cannot both happen.
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        const recovery = await consumeRecoveryForRotation(client, recoveryId!, account.id);
+        if (!recovery) {
+          await client.query('ROLLBACK');
+          return {
+            ok: false,
+            statusCode: 403,
+            statusMessage: 'recovery_id does not name a released or approved recovery of this account that has not been used.',
+          };
+        }
+        await insertKeyringBlob(client, newKeyringId, cardHash, newEncryptedKeyringBlob);
+        await updateServiceSecretAndKeyring(client, cardHash, {
+          keyringId: newKeyringId,
+          serviceSecretEnc: ciphertext,
+          serviceSecretDekEnc: dekEnc,
+        });
+        // A rotation voids every old wrapper (they were made under the old
+        // service_secret) and every pending add's hand-off. With a `device` the
+        // account is left with exactly that device (Process 3 step 10); without
+        // one, the wrappers are cleared and the credentials kept so a device can
+        // install a fresh wrapper.
+        await cancelPendingDeviceAdds(client, account.id, cardHash);
+        if (devicePlan) {
+          const keep =
+            deviceTarget ??
+            (await insertDevice(client, {
+              holderId: account.id,
+              credentialId: devicePlan.credentialId,
+              publicKey: devicePlan.publicKey!,
+              deviceWrapper: null,
+              description: devicePlan.description,
+              addedViaTransferId: null,
+            }));
+          await removeAllDevicesExcept(client, account.id, keep.id);
+          const kept = await client.query(
+            `UPDATE holder_devices SET status = 'active', suspended_until = NULL, suspended_by_device_id = NULL, device_wrapper = $2
+             WHERE id = $1 AND status <> 'removed'`,
+            [keep.id, devicePlan.deviceWrapper]
+          );
+          if ((kept.rowCount ?? 0) !== 1) {
+            await client.query('ROLLBACK');
+            return { ok: false, statusCode: 409, statusMessage: 'That device was removed; a removed device is never revived.' };
+          }
+          // The kept device's own removal (if it was suspended) and every other
+          // device's pending removal are moot now.
+          await client.query(
+            `UPDATE pending_security_actions SET status = 'cancelled', cancelled_by = 'service_secret_rotation', cancelled_at = now()
+             WHERE holder_id = $1 AND kind = 'device_removal_final' AND status = 'pending'`,
+            [account.id]
+          );
+          keptDeviceId = keep.id;
+        } else {
+          await clearAllWrappers(client, account.id);
+        }
+        await client.query('COMMIT');
+      } catch (err) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw err;
+      } finally {
+        client.release();
+      }
+      auditLog('info', 'service_secret_created', { card_hash: cardHash });
     } else {
-      await clearAllWrappers(pool, account.id);
+      await insertKeyringBlob(pool, newKeyringId, cardHash, newEncryptedKeyringBlob);
+      await updateKeyringOnly(pool, cardHash, newKeyringId);
+      if (devicePlan && deviceTarget) await setDeviceWrapper(pool, deviceTarget.id, devicePlan.deviceWrapper);
+      let plaintext: Buffer;
+      try {
+        plaintext = await secretsService.decryptSecret(account.service_secret_enc, account.service_secret_dek_enc);
+      } catch (err) {
+        auditLog('error', 'secrets_backend_failure', { operation: 'decryptSecret', card_hash: cardHash, error: String(err) });
+        throw err;
+      }
+      responseServiceSecretPlain = new Uint8Array(plaintext);
+      plaintext.fill(0);
     }
-  } else if (devicePlan && deviceTarget) {
-    await setDeviceWrapper(pool, deviceTarget.id, devicePlan.deviceWrapper);
+
+    // Replicate the new blob and instruct peers to delete superseded versions
+    // (Step 4.1a). Best-effort; does not block or fail rotation.
+    //
+    // H3 (resumability): a rotation (`rotate_service_secret: true`, the
+    // provisional PUT of a recovery re-registration) does NOT delete the keyring
+    // it replaced. It records it, and the finalizing PUT (`false`) deletes it
+    // together with the provisional one. A client that stops between the two
+    // PUTs can then still start over from its released backup, whose
+    // decryption_key opens only that older keyring. A second rotation before
+    // finalization (a recovery resumed under a new recovery_id) deletes the
+    // previous provisional blob at once: only the first, pre-rotation keyring
+    // is kept back.
+    const toDelete = await planKeyringDeletes(pool, cardHash, {
+      rotate: rotateServiceSecret,
+      previousKeyringId,
+      newKeyringId,
+    });
+    await Promise.all([
+      replicateKeyringBlob(newKeyringId, cardHash, newEncryptedKeyringBlob),
+      ...toDelete.map((id) => replicateKeyringDelete(id)),
+    ]);
+
+    // Only invalidate outstanding sessions on a genuine secret rotation
+    // (recovery re-registration) — not on a `rotate_service_secret: false`
+    // finalize call, which by construction happens moments after the very
+    // call (`POST /accounts`, or recovery's provisional `PUT`) that issued
+    // the session/secret this call is finalizing.
+    let session: { session_token: string; expires_at: string } | null = null;
+    if (rotateServiceSecret) {
+      const kv = createKvStore();
+      await invalidateSessionsForCard(cardHash, kv);
+      if (keptDeviceId) {
+        // Issued after the cutoff above, so it survives it.
+        const issued = issueSessionToken(cardHash, loadConfig().SESSION_TOKEN_SECRET, keptDeviceId);
+        session = { session_token: issued.token, expires_at: new Date(issued.payload.expires_at).toISOString() };
+      }
+      await notifyHolderChannels(pool, account.id, 'service_secret_rotated', {
+        ...(devicePlan ? { device_description: devicePlan.description } : {}),
+      });
+    }
+
+    auditLog('info', 'keyring_rotated', { card_hash: cardHash });
+
+    return {
+      ok: true,
+      service_secret: Buffer.from(responseServiceSecretPlain).toString('base64url'),
+      keyring_id: newKeyringId,
+      ...(session ?? {}),
+    };
+  } finally {
+    responseServiceSecretPlain?.fill(0);
   }
-
-  // Replicate the new blob and instruct peers to delete superseded versions
-  // (Step 4.1a). Best-effort; does not block or fail rotation.
-  //
-  // H3 (resumability): a rotation (`rotate_service_secret: true`, the
-  // provisional PUT of a recovery re-registration) does NOT delete the keyring
-  // it replaced. It records it, and the finalizing PUT (`false`) deletes it
-  // together with the provisional one. A client that stops between the two
-  // PUTs can then still start over from its released backup, whose
-  // decryption_key opens only that older keyring. A provisional PUT repeated
-  // before finalization (a resumed recovery) deletes the previous provisional
-  // blob at once: only the first, pre-rotation keyring is kept back.
-  const toDelete = await planKeyringDeletes(pool, cardHash, {
-    rotate: rotateServiceSecret,
-    previousKeyringId,
-    newKeyringId,
-  });
-  await Promise.all([
-    replicateKeyringBlob(newKeyringId, cardHash, newEncryptedKeyringBlob),
-    ...toDelete.map((id) => replicateKeyringDelete(id)),
-  ]);
-
-  // Only invalidate outstanding sessions on a genuine secret rotation
-  // (recovery re-registration) — not on a `rotate_service_secret: false`
-  // finalize call, which by construction happens moments after the very
-  // call (`POST /accounts`, or recovery's provisional `PUT`) that issued
-  // the session/secret this call is finalizing; invalidating it here would
-  // make `setupWallet`'s returned `sessionToken` useless immediately.
-  if (rotateServiceSecret) {
-    const kv = createKvStore();
-    await invalidateSessionsForCard(cardHash, kv);
-  }
-
-  auditLog('info', 'keyring_rotated', { card_hash: cardHash });
-
-  return {
-    ok: true,
-    service_secret: Buffer.from(responseServiceSecretPlain).toString('base64url'),
-    keyring_id: newKeyringId,
-  };
 }
 
 /**

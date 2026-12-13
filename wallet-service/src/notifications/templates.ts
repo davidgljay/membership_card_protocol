@@ -20,7 +20,8 @@ export type SecurityNotificationKind =
   | 'device_add_reversed'
   | 'security_action_pending'
   | 'security_action_cancelled'
-  | 'security_action_executed';
+  | 'security_action_executed'
+  | 'service_secret_rotated';
 
 export type NotificationKind = 'recovery_initiated' | 'cancellation_confirmed' | SecurityNotificationKind;
 
@@ -61,6 +62,7 @@ const SECURITY_HEADLINES: Record<SecurityNotificationKind, string> = {
   security_action_pending: 'A security change is waiting for its 72-hour delay',
   security_action_cancelled: 'A pending security change was cancelled',
   security_action_executed: 'A security change took effect',
+  service_secret_rotated: 'Your wallet was re-registered after a recovery',
 };
 
 /**
@@ -97,6 +99,9 @@ export function securityNoticeContent(
       break;
     case 'recovery_approved':
       holder.push('The recovery can now complete immediately and can no longer be cancelled.');
+      break;
+    case 'service_secret_rotated':
+      holder.push('Every other device was signed out and can no longer unlock the wallet. If this was not you, your wallet is compromised: follow the compromise steps for your primary card.');
       break;
     default:
       break;

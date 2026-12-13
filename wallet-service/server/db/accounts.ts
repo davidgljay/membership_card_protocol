@@ -81,7 +81,7 @@ export async function createAccount(
 
 /** Replaces service_secret and keyring_id after recovery re-registration (Step 2.4). */
 export async function updateServiceSecretAndKeyring(
-  pool: Pool,
+  pool: Pick<Pool, 'query'>,
   cardHash: string,
   fields: { keyringId: string; serviceSecretEnc: string; serviceSecretDekEnc: string }
 ): Promise<void> {

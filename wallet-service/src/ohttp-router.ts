@@ -199,9 +199,14 @@ export async function dispatch(
   const accountKeyringMatch = envelope.method === 'PUT' ? matchAccountKeyringPath(envelope.path) : null;
   if (accountKeyringMatch) {
     const rawBody = decodeBody<KeyringUpdateBody>(envelope.body);
-    const outcome = await handleKeyringUpdate({ pool, cardHash: accountKeyringMatch.cardHash, body: rawBody });
+    const outcome = await handleKeyringUpdate({
+      pool,
+      cardHash: accountKeyringMatch.cardHash,
+      authorizationHeader: envelope.headers?.authorization,
+      body: rawBody,
+    });
     if (!outcome.ok) return fail(outcome.statusCode, outcome.statusMessage);
-    return ok(200, { service_secret: outcome.service_secret, keyring_id: outcome.keyring_id });
+    return okBody(outcome);
   }
 
   const backupsMatch = envelope.method === 'POST' ? matchBackupsPath(envelope.path) : null;
@@ -214,7 +219,7 @@ export async function dispatch(
       body: rawBody,
     });
     if (!outcome.ok) return fail(outcome.statusCode, outcome.statusMessage);
-    return ok(200, { backup_id: outcome.backup_id });
+    return okBody(outcome);
   }
 
   const accountDetailsMatch = envelope.method === 'PUT' ? matchAccountDetailsPath(envelope.path) : null;
@@ -332,7 +337,7 @@ export async function dispatch(
       return o.ok ? okBody(o) : failOutcome(o);
     }
     if (m === 'POST' && seg.length === 3 && seg[2] === 'security-challenge') {
-      const o = await handleSecurityChallenge({ pool, cardHash, body: decodeBody(envelope.body) });
+      const o = await handleSecurityChallenge({ pool, cardHash, ip, body: decodeBody(envelope.body) });
       return o.ok ? okBody(o) : failOutcome(o);
     }
     if (m === 'PUT' && seg.length === 5 && seg[2] === 'backups' && seg[4] === 'notification-channels') {

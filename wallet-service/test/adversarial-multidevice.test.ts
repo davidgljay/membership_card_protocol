@@ -136,9 +136,9 @@ async function removeVia(h: Holder, actor: number, targetId: string, reason: 're
   return handleDeviceDelete({ pool, cardHash: h.cardHash, deviceId: targetId, authorizationHeader: h.bearer(actor), body: { ...signed, removal } });
 }
 
-async function backupDelete(h: Holder, targetId: string, backupIdx = 0) {
-  const { challenge, assertion } = await h.backupAssertion(backupIdx, forDevice(targetId));
-  return handleDeviceDelete({ pool, cardHash: h.cardHash, deviceId: targetId, authorizationHeader: undefined, body: { challenge, assertion } });
+async function backupDelete(h: Holder, targetId: string, action: 'reverse' | 'restore', backupIdx = 0) {
+  const { challenge, assertion } = await h.backupAssertion(backupIdx, forDevice(targetId, action));
+  return handleDeviceDelete({ pool, cardHash: h.cardHash, deviceId: targetId, authorizationHeader: undefined, body: { challenge, assertion, action } });
 }
 
 const status = async (id: string) => (await findDeviceById(pool, id))!.status;
@@ -483,7 +483,7 @@ describe('B. a thief with one unlocked device (primary key + fresh session)', ()
     if (!r.ok) return; // refused: fine
     // accepted: then the holder must have been told and the new factor must not be armed yet
     expect(await jobCount(h), 'holder\'s channels were not told a new backup factor was registered').toBeGreaterThan(before);
-    const c = await handleSecurityChallenge({ pool, cardHash: h.cardHash, body: forDevice(h.devices[0]!.id) });
+    const c = await handleSecurityChallenge({ pool, cardHash: h.cardHash, body: forDevice(h.devices[0]!.id, 'restore') });
     expect(c.ok && c.allowed_credentials, 'attacker credential is immediately usable as a backup factor').not.toContain(thief.credentialId);
   });
 
@@ -536,9 +536,9 @@ describe('B. a thief with one unlocked device (primary key + fresh session)', ()
     expect((await removeVia(h, 1, thiefDevice!.id, 'not_mine')).ok).toBe(true);
     expect(await status(thiefDevice!.id)).toBe('suspended');
     // thief restores it with the factor he registered
-    const c = await handleSecurityChallenge({ pool, cardHash: h.cardHash, body: forDevice(thiefDevice!.id) });
+    const c = await handleSecurityChallenge({ pool, cardHash: h.cardHash, body: forDevice(thiefDevice!.id, 'restore') });
     if (!c.ok) throw new Error('no challenge');
-    const restored = await handleDeviceDelete({ pool, cardHash: h.cardHash, deviceId: thiefDevice!.id, authorizationHeader: undefined, body: { challenge: c.challenge, assertion: thief.assert(c.challenge) } });
+    const restored = await handleDeviceDelete({ pool, cardHash: h.cardHash, deviceId: thiefDevice!.id, authorizationHeader: undefined, body: { challenge: c.challenge, assertion: thief.assert(c.challenge), action: 'restore' } });
     expect(restored.ok, 'the thief\'s own factor restored his removed device').toBe(false);
     expect(await status(holderDevice!.id)).toBe('active');
   });
@@ -702,17 +702,43 @@ describe('C. recovery windows', () => {
   });
 
   it('a removed backup (after its 72h removal executed) can no longer be released from, nor can its recovery be approved', async () => {
+    // Step 1.10 (approved spec change): a backup that started a pending
+    // recovery cannot be removed until that recovery ends, so the removal is
+    // scheduled first, the recovery started after, and the removal only takes
+    // effect once that recovery has ended.
     const h = await makeHolder(pool, { extraDevices: 0, backups: [{ type: 'synced_passkey', channels }, { type: 'yubikey', channels }] });
-    const rec = await createRecoveryWindow(pool, h.backups[1]!.id);
-    // holder removes the YubiKey backup, waits out the delay
     const s = await h.sign('backup-removal', { card_hash: h.cardHash, backup_id: h.backups[1]!.id });
     const del = await handleBackupRemove({ pool, cardHash: h.cardHash, backupId: h.backups[1]!.id, authorizationHeader: h.bearer(0), body: s });
     if (!del.ok) throw new Error(del.statusMessage);
+    const rec = await createRecoveryWindow(pool, h.backups[1]!.id);
+    // the 72h removal elapses while the recovery is pending: it waits, the recovery is untouched
     await pool.query(`UPDATE pending_security_actions SET execute_at = now() - interval '1 second' WHERE id = $1`, [del.security_action_id]);
     await executeDueActions(pool, h.holderId);
+    expect((await findRecoveryWindowById(pool, rec.id))!.status).toBe('pending');
+    expect((await pool.query('SELECT removed_at FROM backup_registrations WHERE id = $1', [h.backups[1]!.id])).rows[0].removed_at).toBeNull();
+    // the holder ends the recovery with the other factor; now the removal goes through
+    expect(await handleRecoveryCancel({ pool, recoveryId: rec.id, body: assertCancel(h.backups[0]!.auth!, rec.id) })).toMatchObject({ ok: true });
+    await pool.query(`UPDATE pending_security_actions SET execute_at = now() - interval '1 second' WHERE id = $1`, [del.security_action_id]);
+    await executeDueActions(pool, h.holderId);
+    expect((await pool.query('SELECT removed_at FROM backup_registrations WHERE id = $1', [h.backups[1]!.id])).rows[0].removed_at).not.toBeNull();
     const w = await openWindow(h);
     expect((await handleRecoveryRelease({ pool, recoveryId: rec.id })).ok).toBe(false);
     expect((await handleRecoveryApprove({ pool, recoveryId: rec.id, body: approvalBody(h, rec.id, w) })).ok).toBe(false);
+    // and a fresh recovery can no longer be started from it or released through it
+    const rec2 = await createRecoveryWindow(pool, h.backups[1]!.id).catch(() => null);
+    if (rec2) {
+      await pool.query(`UPDATE recovery_windows SET expires_at = now() - interval '1 second' WHERE id = $1`, [rec2.id]);
+      expect((await handleRecoveryRelease({ pool, recoveryId: rec2.id })).ok).toBe(false);
+    }
+  });
+
+  it('a backup that started a pending recovery cannot be removed until that recovery ends (the removal would cancel it)', async () => {
+    const h = await makeHolder(pool, { backups: [{ type: 'synced_passkey', channels }, { type: 'yubikey', channels }] });
+    const rec = await createRecoveryWindow(pool, h.backups[1]!.id);
+    const s = await h.sign('backup-removal', { card_hash: h.cardHash, backup_id: h.backups[1]!.id });
+    expect(await handleBackupRemove({ pool, cardHash: h.cardHash, backupId: h.backups[1]!.id, authorizationHeader: h.bearer(0), body: s })).toMatchObject({ ok: false, statusCode: 409 });
+    expect(await findPendingActionForRef(pool, h.holderId, 'backup_removal', h.backups[1]!.id)).toBeNull();
+    expect((await findRecoveryWindowById(pool, rec.id))!.status).toBe('pending');
   });
 
   it('every recovery endpoint fails closed on malformed ids and bodies', async () => {
@@ -794,7 +820,7 @@ describe('D. a suspended or removed device with an outstanding session token', (
     const h = await makeHolder(pool, { extraDevices: 1, backups: [{ channels }] });
     expect((await removeVia(h, 0, h.devices[1]!.id)).ok).toBe(true);
     await pool.query(`UPDATE pending_security_actions SET execute_at = now() - interval '1 second' WHERE ref = $1`, [h.devices[1]!.id]);
-    expect(await backupDelete(h, h.devices[1]!.id)).toMatchObject({ ok: false });
+    expect(await backupDelete(h, h.devices[1]!.id, 'restore')).toMatchObject({ ok: false });
     expect(await status(h.devices[1]!.id)).toBe('removed');
     const c = await handleLoginChallenge({ pool, body: { card_hash: h.cardHash, credential_id: h.devices[1]!.auth.credentialId } });
     expect(c.ok).toBe(false);
@@ -828,12 +854,12 @@ describe('E. restore, reversal and the suspend/restore loop', () => {
     for (let round = 0; round < 3; round++) {
       expect((await removeVia(h, 0, b.id)).ok, `round ${round}: A suspends B`).toBe(true);
       expect(await status(b.id)).toBe('suspended');
-      expect((await backupDelete(h, b.id)).ok).toBe(true); // restore B => A suspended
+      expect((await backupDelete(h, b.id, 'restore')).ok).toBe(true); // restore B => A suspended
       expect(await status(b.id)).toBe('active');
       expect(await status(a.id)).toBe('suspended');
       // A is now suspended and cannot suspend B again without a backup factor restoring it
       expect((await removeVia(h, 0, b.id)).ok, `round ${round}: suspended A removed B`).toBe(false);
-      expect((await backupDelete(h, a.id)).ok).toBe(true); // holder restores A (no cascade)
+      expect((await backupDelete(h, a.id, 'restore')).ok).toBe(true); // holder restores A (no cascade)
       expect(await status(a.id)).toBe('active');
       expect(await status(b.id)).toBe('active');
     }
@@ -845,7 +871,7 @@ describe('E. restore, reversal and the suspend/restore loop', () => {
   it('two backup factors restoring the same suspended device at once suspend the issuer once and leave one consistent state', async () => {
     const h = await makeHolder(pool, { extraDevices: 1, backups: [{ channels }, { type: 'yubikey', channels }] });
     expect((await removeVia(h, 0, h.devices[1]!.id)).ok).toBe(true);
-    const [x, y] = await Promise.all([backupDelete(h, h.devices[1]!.id, 0), backupDelete(h, h.devices[1]!.id, 1)]);
+    const [x, y] = await Promise.all([backupDelete(h, h.devices[1]!.id, 'restore', 0), backupDelete(h, h.devices[1]!.id, 'restore', 1)]);
     expect([x.ok, y.ok].filter(Boolean).length).toBeGreaterThanOrEqual(1);
     expect(await status(h.devices[1]!.id)).toBe('active');
     expect(await status(h.devices[0]!.id)).toBe('suspended');
@@ -863,34 +889,39 @@ describe('E. restore, reversal and the suspend/restore loop', () => {
     };
     await mk(added.id, 7 * 24 * HOUR - MIN);
     await mk(old.id, 7 * 24 * HOUR + MIN);
-    expect(await backupDelete(h, orig.id)).toMatchObject({ ok: false, statusCode: 403 });
-    expect(await backupDelete(h, old.id)).toMatchObject({ ok: false, statusCode: 403 });
+    expect(await backupDelete(h, orig.id, 'reverse')).toMatchObject({ ok: false, statusCode: 403 });
+    expect(await backupDelete(h, old.id, 'reverse')).toMatchObject({ ok: false, statusCode: 403 });
     expect(await status(old.id)).toBe('active');
-    expect(await backupDelete(h, added.id)).toMatchObject({ ok: true, status: 'removed' });
+    // restore is not reversal: naming 'restore' on an active, recently added device does nothing
+    expect(await backupDelete(h, added.id, 'restore')).toMatchObject({ ok: false, statusCode: 403 });
+    expect(await status(added.id)).toBe('active');
+    expect(await backupDelete(h, added.id, 'reverse')).toMatchObject({ ok: true, status: 'removed' });
     expect(await status(added.id)).toBe('removed');
     // a removed device cannot be "restored" or reversed again
-    expect(await backupDelete(h, added.id)).toMatchObject({ ok: false });
+    expect(await backupDelete(h, added.id, 'restore')).toMatchObject({ ok: false });
+    expect(await backupDelete(h, added.id, 'reverse')).toMatchObject({ ok: false });
     expect(await status(added.id)).toBe('removed');
   });
 
   it('a backup assertion cannot be used to remove an ACTIVE device that was not recently added, nor another account\'s device', async () => {
     const h = await makeHolder(pool, { extraDevices: 1, backups: [{ channels }] });
     const other = await makeHolder(pool, { extraDevices: 1 });
-    expect(await backupDelete(h, h.devices[1]!.id)).toMatchObject({ ok: false, statusCode: 403 });
-    const { challenge, assertion } = await h.backupAssertion(0, forDevice(other.devices[0]!.id));
-    expect(await handleDeviceDelete({ pool, cardHash: h.cardHash, deviceId: other.devices[0]!.id, authorizationHeader: undefined, body: { challenge, assertion } })).toMatchObject({ ok: false, statusCode: 404 });
+    expect(await backupDelete(h, h.devices[1]!.id, 'reverse')).toMatchObject({ ok: false, statusCode: 403 });
+    expect(await backupDelete(h, h.devices[1]!.id, 'restore')).toMatchObject({ ok: false, statusCode: 403 });
+    const { challenge, assertion } = await h.backupAssertion(0, forDevice(other.devices[0]!.id, 'reverse'));
+    expect(await handleDeviceDelete({ pool, cardHash: h.cardHash, deviceId: other.devices[0]!.id, authorizationHeader: undefined, body: { challenge, assertion, action: 'reverse' } })).toMatchObject({ ok: false, statusCode: 404 });
     expect(await status(other.devices[0]!.id)).toBe('active');
   });
 
   it('a backup with no cancel_credential (paper-like) can neither cancel, restore nor reverse', async () => {
     const h = await makeHolder(pool, { extraDevices: 1, backups: [{ channels, cancel: false }, { channels }] });
     expect((await removeVia(h, 0, h.devices[1]!.id)).ok).toBe(true);
-    const c = await handleSecurityChallenge({ pool, cardHash: h.cardHash, body: forDevice(h.devices[1]!.id) });
+    const c = await handleSecurityChallenge({ pool, cardHash: h.cardHash, body: forDevice(h.devices[1]!.id, 'restore') });
     expect(c.ok && c.allowed_credentials).toEqual([h.backups[1]!.auth!.credentialId]);
     // an authenticator nobody registered
     const stranger = new FakeAuthenticator();
     if (!c.ok) return;
-    expect(await handleDeviceDelete({ pool, cardHash: h.cardHash, deviceId: h.devices[1]!.id, authorizationHeader: undefined, body: { challenge: c.challenge, assertion: stranger.assert(c.challenge) } })).toMatchObject({ ok: false, statusCode: 401 });
+    expect(await handleDeviceDelete({ pool, cardHash: h.cardHash, deviceId: h.devices[1]!.id, authorizationHeader: undefined, body: { challenge: c.challenge, assertion: stranger.assert(c.challenge), action: 'restore' } })).toMatchObject({ ok: false, statusCode: 401 });
     expect(await status(h.devices[1]!.id)).toBe('suspended');
   });
 });
@@ -1331,7 +1362,7 @@ describe('H. notification suppression and spoofing', () => {
     // the holder's only restore path closed until the removal is final.
     const h = await makeHolder(pool, { extraDevices: 1, backups: [{ channels }] });
     expect((await removeVia(h, 0, h.devices[1]!.id)).ok).toBe(true);
-    const restore = forDevice(h.devices[1]!.id);
+    const restore = forDevice(h.devices[1]!.id, 'restore');
     for (let i = 0; i < 12; i++) await handleSecurityChallenge({ pool, cardHash: h.cardHash, body: restore });
     const legit = await handleSecurityChallenge({ pool, cardHash: h.cardHash, body: restore });
     expect(legit.ok, 'the holder cannot get a challenge for restoring the device').toBe(true);

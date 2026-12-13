@@ -17,7 +17,9 @@
 import type { Pool } from 'pg';
 import { claimDueActions, type SecurityActionRow } from '../../server/db/security-actions.js';
 import { updateNotificationChannels, type NotificationChannels } from '../../server/db/backups.js';
-import { softRemoveBackupRegistration, listBackupRegistrationsForHolder } from '../../server/db/backups.js';
+import { softRemoveBackupRegistration, listBackupRegistrationsForHolder, createBackupRegistration } from '../../server/db/backups.js';
+import { findPendingRecoveryForBackup } from '../../server/db/recovery.js';
+import type { PendingBackupRegistration } from '../routes/create-backup.js';
 import { notifyHolderChannels } from '../../server/utils/security-notifications.js';
 import { auditLog } from '../../server/utils/audit-log.js';
 
@@ -53,9 +55,39 @@ export async function executeDueActions(pool: Pool, holderId: string | null): Pr
           before.push(...(next ? [next] : []));
           break;
         }
-        case 'backup_removal':
+        case 'backup_removal': {
+          // A backup that started a pending recovery cannot be removed until
+          // that recovery ends (Process 1): put the removal back and look again
+          // an hour after the recovery's 72 hours, or an hour from now.
+          const recovery = await findPendingRecoveryForBackup(client, action.ref);
+          if (recovery) {
+            await client.query(
+              `UPDATE pending_security_actions
+               SET status = 'pending', executed_at = NULL, execute_at = greatest($2::timestamptz, now()) + interval '1 hour'
+               WHERE id = $1`,
+              [action.id, recovery.expires_at]
+            );
+            continue;
+          }
           await softRemoveBackupRegistration(client, action.ref);
           break;
+        }
+        case 'backup_add': {
+          const reg = (action.payload as { backup?: PendingBackupRegistration } | null)?.backup;
+          if (!reg) break;
+          await createBackupRegistration(client, {
+            id: action.ref,
+            holderId: action.holder_id,
+            type: reg.type,
+            wrappedBlob: reg.wrapped_blob,
+            keyringId: reg.keyring_id,
+            notificationChannels: reg.notification_channels,
+            cancellationPubkey: reg.cancellation_pubkey,
+            cancelCredential: reg.cancel_credential,
+          });
+          before.push(reg.notification_channels);
+          break;
+        }
       }
       applied.push({ action, channels: before });
     }
@@ -93,5 +125,7 @@ export function describeAction(action: Pick<SecurityActionRow, 'kind'>): string 
       return 'A device was added';
     case 'device_removal_final':
       return 'A device removal became final';
+    case 'backup_add':
+      return 'A backup factor was added';
   }
 }

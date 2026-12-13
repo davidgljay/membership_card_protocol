@@ -31,8 +31,10 @@ export const kvKeys = {
   bindingAnnounceRate: (walletServiceId: string) => `wallet:rate:binding-announce:${walletServiceId}`,
   /** wallet.md §7.12: POST /transfer — 5 per hashed IP per hour. */
   transferCreateRate: (hashedIp: string) => `wallet:rate:transfer-create:${hashedIp}`,
-  /** wallet.md §7.12: POST /accounts/{card_hash}/security-challenge — 10 per card_hash per hour. */
+  /** wallet.md §7.12: POST /accounts/{card_hash}/security-challenge — the per-card ceiling (100 per card_hash per hour). */
   securityChallengeRate: (cardHash: string) => `wallet:rate:security-challenge:${cardHash}`,
+  /** wallet.md §7.12: POST /accounts/{card_hash}/security-challenge — 10 per hashed IP per hour. */
+  securityChallengeIpRate: (hashedIp: string) => `wallet:rate:security-challenge-ip:${hashedIp}`,
   /** Matrix Phase 4 Step 15c: caches a shadow account's minted Matrix access token so POST /matrix/token doesn't re-mint on every call. */
   matrixAccessToken: (matrixUserId: string) => `wallet:matrix:access-token:${matrixUserId}`,
   /**

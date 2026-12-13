@@ -1,11 +1,13 @@
 /**
- * PUT /accounts/{card_hash}/keyring — implementation-plan.md §Step 2.4.
- * Replaces the holder's keyring blob after recovery re-registration.
- * Authenticated with primaryCardSignatureAuth: holder signs the challenge
- * from POST /accounts/{card_hash}/keyring/challenge with the recovered
- * primary card key. By default issues a new service_secret (old one is
- * invalidated by being overwritten) and invalidates all previously issued
- * session tokens for this card_hash.
+ * PUT /accounts/{card_hash}/keyring — implementation-plan.md §Step 2.4,
+ * wallet.md §7.3. Replaces the holder's keyring blob. The whole body is a
+ * primary-card-key signed action (purpose `keyring-update`) over a challenge
+ * from POST /accounts/{card_hash}/keyring/challenge. A `service_secret`
+ * rotation (the default) also needs `recovery_id`, a released or approved
+ * recovery of this account (single use), and invalidates every earlier
+ * session token for this card_hash; a `rotate_service_secret: false` call
+ * that installs a device wrapper needs that device's own session. See
+ * src/routes/keyring-put.ts.
  *
  * `rotate_service_secret` (client-sdk implementation plan Step 2.4 fix,
  * default `true` — preserves this endpoint's original recovery-only
@@ -41,11 +43,17 @@ import { handleKeyringUpdate, type KeyringUpdateBody } from '../../../../src/rou
 export default defineEventHandler(async (event) => {
   const cardHash = getRouterParam(event, 'card_hash');
   const body = await readBody<KeyringUpdateBody>(event);
-  const outcome = await handleKeyringUpdate({ pool: getPool(), cardHash, body });
+  const outcome = await handleKeyringUpdate({
+    pool: getPool(),
+    cardHash,
+    authorizationHeader: getHeader(event, 'authorization'),
+    body,
+  });
 
   if (!outcome.ok) {
     throw createError({ statusCode: outcome.statusCode, statusMessage: outcome.statusMessage });
   }
 
-  return { service_secret: outcome.service_secret, keyring_id: outcome.keyring_id };
+  const { ok: _ok, ...response } = outcome;
+  return response;
 });

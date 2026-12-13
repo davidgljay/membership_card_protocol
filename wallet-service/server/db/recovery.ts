@@ -21,6 +21,8 @@ export interface RecoveryWindowRow {
   /** Process 2d: set when approved early from an existing device; the window is then releasable at once and no longer cancellable. */
   approved_at: Date | null;
   approved_transfer_window_id: string | null;
+  /** Set when a `service_secret` rotation spent this recovery (each recovery authorizes one rotation). */
+  rotation_used_at: Date | null;
 }
 
 const RECOVERY_WINDOW_HOURS = 72;
@@ -131,6 +133,44 @@ export async function holderHasPendingRecovery(pool: Pool, holderId: string): Pr
     [holderId]
   );
   return rows.length > 0;
+}
+
+/**
+ * Spends a recovery on one `service_secret` rotation (wallet.md §7.3; Process
+ * 3): the window must belong to `holderId`, be released or approved early,
+ * and not have authorized a rotation before. Atomic: of two concurrent
+ * rotations naming the same recovery, exactly one gets the row. Run it in the
+ * rotation's own transaction so a failed rotation leaves the recovery unspent.
+ */
+export async function consumeRecoveryForRotation(
+  db: Pick<Pool, 'query'>,
+  recoveryId: string,
+  holderId: string
+): Promise<RecoveryWindowRow | null> {
+  const { rows } = await db.query<RecoveryWindowRow>(
+    `UPDATE recovery_windows r
+     SET rotation_used_at = now()
+     FROM backup_registrations b
+     WHERE r.id = $1 AND b.id = r.backup_reg_id AND b.holder_id = $2
+       AND r.rotation_used_at IS NULL
+       AND (r.status = 'released' OR (r.status = 'pending' AND r.approved_at IS NOT NULL))
+     RETURNING r.*`,
+    [recoveryId, holderId]
+  );
+  return rows[0] ?? null;
+}
+
+/**
+ * The pending recovery a backup registration started, if any (Process 1: such
+ * a backup cannot be removed until that recovery ends). "Ends" is released or
+ * cancelled: a window past its 72 hours that nobody released can still be.
+ */
+export async function findPendingRecoveryForBackup(pool: Pick<Pool, 'query'>, backupRegId: string): Promise<RecoveryWindowRow | null> {
+  const { rows } = await pool.query<RecoveryWindowRow>(
+    `SELECT * FROM recovery_windows WHERE backup_reg_id = $1 AND status = 'pending' ORDER BY initiated_at DESC LIMIT 1`,
+    [backupRegId]
+  );
+  return rows[0] ?? null;
 }
 
 /** Operator visibility (strategic-plan.md §Goal 5) — every currently-pending window, no card_hash join (recovery_windows has none; card identity stays out of admin output by construction). */

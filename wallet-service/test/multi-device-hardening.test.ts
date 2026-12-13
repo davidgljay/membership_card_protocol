@@ -137,7 +137,7 @@ describe('shared input validator', () => {
     expect(await handleLoginChallenge({ pool, body: { card_hash: 'a\u0000b' } })).toMatchObject({ ok: false, statusCode: 400 });
     expect(await handleLoginChallenge({ pool, body: { card_hash: h.cardHash, credential_id: 5 as never } })).toMatchObject({ ok: false, statusCode: 400 });
     expect(await handleLogin({ pool, body: { card_hash: h.cardHash, challenge: 'x\u0000', assertion: { id: 'a' } as never } })).toMatchObject({ ok: false, statusCode: 400 });
-    expect(await handleSecurityChallenge({ pool, cardHash: 'a\u0000b', body: forDevice(h.devices[0]!.id) })).toMatchObject({ ok: false, statusCode: 400 });
+    expect(await handleSecurityChallenge({ pool, cardHash: 'a\u0000b', body: forDevice(h.devices[0]!.id, 'restore') })).toMatchObject({ ok: false, statusCode: 400 });
     const rec = await createRecoveryWindow(pool, h.backups[0]!.id);
     for (const body of [{ challenge: 1, signature: 2 }, { challenge: 'x', signature: 2 }, { challenge: 'a\u0000', signature: 'b' }, { assertion: 5 }]) {
       expect(await handleRecoveryCancel({ pool, recoveryId: rec.id, body: body as never })).toMatchObject({ ok: false, statusCode: 400 });
@@ -291,21 +291,21 @@ describe('M4: security challenges are bound to one action', () => {
     const h = await makeHolder(pool, { extraDevices: 2, backups: [{ channels }] });
     await suspendedDevice(h, 1);
     await suspendedDevice(h, 2);
-    const c = await handleSecurityChallenge({ pool, cardHash: h.cardHash, body: forDevice(h.devices[1]!.id) });
+    const c = await handleSecurityChallenge({ pool, cardHash: h.cardHash, body: forDevice(h.devices[1]!.id, 'restore') });
     if (!c.ok) throw new Error(c.statusMessage);
-    expect(await handleDeviceDelete({ pool, cardHash: h.cardHash, deviceId: h.devices[2]!.id, authorizationHeader: undefined, body: assertFor(h, c.challenge) as never })).toMatchObject({ ok: false, statusCode: 401 });
+    expect(await handleDeviceDelete({ pool, cardHash: h.cardHash, deviceId: h.devices[2]!.id, authorizationHeader: undefined, body: { ...assertFor(h, c.challenge), action: 'restore' } as never })).toMatchObject({ ok: false, statusCode: 401 });
     expect((await findDeviceById(pool, h.devices[2]!.id))!.status).toBe('suspended');
     // the failed use consumed it, and a fresh one for the right device works
-    const c2 = await handleSecurityChallenge({ pool, cardHash: h.cardHash, body: forDevice(h.devices[2]!.id) });
+    const c2 = await handleSecurityChallenge({ pool, cardHash: h.cardHash, body: forDevice(h.devices[2]!.id, 'restore') });
     if (!c2.ok) throw new Error(c2.statusMessage);
-    expect(await handleDeviceDelete({ pool, cardHash: h.cardHash, deviceId: h.devices[2]!.id, authorizationHeader: undefined, body: assertFor(h, c2.challenge) as never })).toMatchObject({ ok: true, status: 'active' });
+    expect(await handleDeviceDelete({ pool, cardHash: h.cardHash, deviceId: h.devices[2]!.id, authorizationHeader: undefined, body: { ...assertFor(h, c2.challenge), action: 'restore' } as never })).toMatchObject({ ok: true, status: 'active' });
   });
 
   it('a challenge issued for a device cannot cancel a security action, and one issued for action X cannot cancel action Y or touch a device', async () => {
     const h = await makeHolder(pool, { extraDevices: 1, backups: [{ channels }] });
     const x = await pendingAdd(h);
     const y = await pendingAdd(h);
-    const forDev = await handleSecurityChallenge({ pool, cardHash: h.cardHash, body: forDevice(h.devices[1]!.id) });
+    const forDev = await handleSecurityChallenge({ pool, cardHash: h.cardHash, body: forDevice(h.devices[1]!.id, 'restore') });
     if (!forDev.ok) throw new Error('challenge');
     expect(await handleSecurityActionCancel({ pool, actionId: x.actionId, body: assertFor(h, forDev.challenge) as never })).toMatchObject({ ok: false, statusCode: 401 });
 
@@ -317,7 +317,7 @@ describe('M4: security challenges are bound to one action', () => {
     const forX2 = await handleSecurityChallenge({ pool, cardHash: h.cardHash, body: forAction(x.actionId) });
     if (!forX2.ok) throw new Error('challenge');
     await suspendedDevice(h, 1);
-    expect(await handleDeviceDelete({ pool, cardHash: h.cardHash, deviceId: h.devices[1]!.id, authorizationHeader: undefined, body: assertFor(h, forX2.challenge) as never })).toMatchObject({ ok: false, statusCode: 401 });
+    expect(await handleDeviceDelete({ pool, cardHash: h.cardHash, deviceId: h.devices[1]!.id, authorizationHeader: undefined, body: { ...assertFor(h, forX2.challenge), action: 'restore' } as never })).toMatchObject({ ok: false, statusCode: 401 });
     expect((await findDeviceById(pool, h.devices[1]!.id))!.status).toBe('suspended');
 
     const forX3 = await handleSecurityChallenge({ pool, cardHash: h.cardHash, body: forAction(x.actionId.toUpperCase()) });

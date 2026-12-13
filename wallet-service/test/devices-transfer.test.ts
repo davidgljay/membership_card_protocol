@@ -577,9 +577,10 @@ describe('mailbox payload and device registration', () => {
     const r = await authorize(h, t.transferId, t.target);
     if (!r.ok) throw new Error(r.statusMessage);
     await upload(h, t.transferId);
-    const { challenge } = await issueChallenge(pool, 'keyring_rotation', h.cardHash);
-    const sig = mlSign(h.sk, new Uint8Array(Buffer.from(challenge, 'base64url')));
-    const rot = await handleKeyringUpdate({ pool, cardHash: h.cardHash, body: { challenge, signature: sig, new_encrypted_keyring_blob: randomBytes(80).toString('base64url') } });
+    // step 1.10: the whole body is a keyring-update signed action and a rotation names a released recovery
+    const { releasedRecovery, signedKeyringBody } = await import('./helpers/multi-device.js');
+    const body = await signedKeyringBody(h, { new_encrypted_keyring_blob: randomBytes(80).toString('base64url'), recovery_id: await releasedRecovery(pool, h) });
+    const rot = await handleKeyringUpdate({ pool, cardHash: h.cardHash, body: body as never });
     expect(rot.ok).toBe(true);
     const s = (await findTransferSession(pool, t.transferId))!;
     expect(s.status).toBe('cancelled');
@@ -602,7 +603,7 @@ describe('device endpoints through the OHTTP router', () => {
     const noAuth = await dispatch({ method: 'GET', path: `/accounts/${h.cardHash}/devices` } as never, { pool, ip: ip() });
     expect(noAuth.status).toBe(401);
 
-    const sc = await dispatch({ method: 'POST', path: `/accounts/${h.cardHash}/security-challenge`, body: enc({ kind: 'device', target_id: h.devices[0]!.id }) } as never, { pool, ip: ip() });
+    const sc = await dispatch({ method: 'POST', path: `/accounts/${h.cardHash}/security-challenge`, body: enc({ kind: 'device', target_id: h.devices[0]!.id, action: 'restore' }) } as never, { pool, ip: ip() });
     expect(sc.status).toBe(200);
     const unbound = await dispatch({ method: 'POST', path: `/accounts/${h.cardHash}/security-challenge` } as never, { pool, ip: ip() });
     expect(unbound.status).toBe(400); // a challenge is always issued for one named action

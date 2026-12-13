@@ -25,5 +25,6 @@ export default defineEventHandler(async (event) => {
     throw createError({ statusCode: outcome.statusCode, statusMessage: outcome.statusMessage });
   }
 
-  return { backup_id: outcome.backup_id };
+  const { ok: _ok, ...response } = outcome;
+  return response;
 });

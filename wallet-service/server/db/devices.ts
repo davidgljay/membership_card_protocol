@@ -139,12 +139,12 @@ export async function restoreDevice(pool: Queryable, id: string): Promise<boolea
  * Process 3 / PUT keyring with rotate_service_secret: true. Every wrapper was
  * made under the old service_secret and is now useless: clear them all.
  */
-export async function clearAllWrappers(pool: Pool, holderId: string): Promise<void> {
+export async function clearAllWrappers(pool: Queryable, holderId: string): Promise<void> {
   await pool.query(`UPDATE holder_devices SET device_wrapper = NULL WHERE holder_id = $1`, [holderId]);
 }
 
 /** Removes every device of the holder except `keepId` (post-recovery: one device remains). */
-export async function removeAllDevicesExcept(pool: Pool, holderId: string, keepId: string): Promise<void> {
+export async function removeAllDevicesExcept(pool: Queryable, holderId: string, keepId: string): Promise<void> {
   await pool.query(
     `UPDATE holder_devices
      SET status = 'removed', removed_at = now(), device_wrapper = NULL, suspended_until = NULL

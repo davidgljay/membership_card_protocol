@@ -50,8 +50,12 @@ import {
   verifyBackupFactorWithSecurityChallenge,
   securityChallengeBinding,
   SECURITY_CHALLENGE_KINDS,
-  type SecurityChallengeKind,
+  DEVICE_BACKUP_ACTIONS,
+  type DeviceBackupAction,
+  type SecurityChallengeBinding,
 } from '../auth/backup-factor.js';
+import { findPendingRecoveryForBackup } from '../../server/db/recovery.js';
+import { hashIp } from '../crypto.js';
 import { executeDueActions } from '../security/execute.js';
 import { kvKeys } from '../kv.js';
 import { createKvStore } from '../../server/utils/kv-store.js';
@@ -62,7 +66,14 @@ import { auditLog } from '../../server/utils/audit-log.js';
 import { fail, UUID_RE, isSafeString, type Fail } from './outcome.js';
 
 export const REVERSAL_DAYS = 7;
-const SECURITY_CHALLENGE_LIMIT = 10;
+/**
+ * Security challenges (wallet.md §7.12): 10 per IP per hour, and a much higher
+ * ceiling per card. The card is not the primary key: anyone who knows a
+ * card_hash could otherwise spend the card's whole budget every hour and keep
+ * the holder's backup factors from restoring a device for the full 72 hours.
+ */
+export const SECURITY_CHALLENGE_IP_LIMIT = 10;
+export const SECURITY_CHALLENGE_CARD_LIMIT = 100;
 const SECURITY_CHALLENGE_WINDOW_SECONDS = 60 * 60;
 const REASONS = new Set(['retired', 'lost', 'not_mine']);
 
@@ -204,6 +215,8 @@ export async function handleDeviceDelete(params: {
         signature?: string;
         removal?: { card_hash?: unknown; device_id?: unknown; reason?: unknown; signed_at?: unknown };
         assertion?: AuthenticationResponseJSON;
+        /** Backup-factor path: what the factor is doing, the same action its challenge was issued for. */
+        action?: unknown;
       }
     | undefined;
 }): Promise<DeviceDeleteOutcome> {
@@ -216,34 +229,39 @@ export async function handleDeviceDelete(params: {
   const target = UUID_RE.test(deviceId) ? await findDeviceById(pool, deviceId) : null;
   if (!target || target.holder_id !== account.id) return fail(404, 'No such device.');
 
-  // ---- (b) backup factor: reversal or restore
+  // ---- (b) backup factor: reversal or restore, named by the factor and bound to its challenge
   if (body?.assertion) {
+    const action = body.action;
+    if (typeof action !== 'string' || !DEVICE_BACKUP_ACTIONS.has(action)) {
+      return fail(400, "A backup-factor request must name its action: 'reverse' or 'restore'.");
+    }
     const factor = await verifyBackupFactorWithSecurityChallenge({
       pool,
       cardHash,
       holderId: account.id,
       challenge: body.challenge,
       assertion: body.assertion,
-      binding: { kind: 'device', targetId: target.id },
+      binding: { kind: 'device', targetId: target.id, action: action as DeviceBackupAction },
     });
     if (!factor.ok) return factor;
 
-    const reversible =
-      target.status === 'active' &&
-      target.added_via_transfer_id !== null &&
-      Date.now() - target.added_at.getTime() <= REVERSAL_DAYS * 24 * 3600 * 1000;
-    if (reversible) {
-      await markDeviceRemoved(pool, target.id);
+    if (action === 'reverse') {
+      // Process 4 step 14: a device added through a transfer in the last 7
+      // days, whether it is active or suspended by a removal meanwhile.
+      const recent =
+        target.added_via_transfer_id !== null && Date.now() - target.added_at.getTime() <= REVERSAL_DAYS * 24 * 3600 * 1000;
+      if (!recent || (target.status !== 'active' && target.status !== 'suspended')) {
+        return fail(403, 'Only a device added through a transfer in the last 7 days can be reversed.');
+      }
+      if (!(await reverseDeviceAdd(pool, account.id, target.id, factor.backup.id))) return fail(404, 'No such device.');
       await notifyHolderChannels(pool, account.id, 'device_add_reversed', { device_description: target.description });
       auditLog('info', 'device_add_reversed', { card_hash: cardHash });
       return { ok: true, device_id: target.id, status: 'removed' };
     }
-    if (target.status === 'suspended') {
-      const restored = await restoreSuspendedDevice({ pool, account, device: target, backupId: factor.backup.id });
-      if (!restored.ok) return restored;
-      return { ok: true, device_id: target.id, status: 'active' };
-    }
-    return fail(403, 'A backup factor can only reverse an add from the last 7 days or restore a suspended device.');
+    if (target.status !== 'suspended') return fail(403, 'Only a suspended device can be restored.');
+    const restored = await restoreSuspendedDevice({ pool, account, device: target, backupId: factor.backup.id });
+    if (!restored.ok) return restored;
+    return { ok: true, device_id: target.id, status: 'active' };
   }
 
   // ---- (a) primary card key + session
@@ -325,6 +343,33 @@ export async function handleDeviceDelete(params: {
   };
 }
 
+/**
+ * A backup-factor reversal: the device is removed at once, and a removal of it
+ * that was pending (it was suspended) is cancelled, both in one transaction.
+ */
+async function reverseDeviceAdd(pool: Pool, holderId: string, deviceId: string, backupId: string): Promise<boolean> {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    if (!(await markDeviceRemoved(client, deviceId))) {
+      await client.query('ROLLBACK');
+      return false;
+    }
+    await client.query(
+      `UPDATE pending_security_actions SET status = 'cancelled', cancelled_by = $3, cancelled_at = now()
+       WHERE holder_id = $1 AND kind = 'device_removal_final' AND ref = $2 AND status = 'pending'`,
+      [holderId, deviceId, `backup:${backupId}`]
+    );
+    await client.query('COMMIT');
+    return true;
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
 // --------------------------------------------------------- security-challenge
 
 export type SecurityChallengeOutcome =
@@ -332,35 +377,51 @@ export type SecurityChallengeOutcome =
   | Fail<400 | 404 | 429>;
 
 /**
- * Body `{ kind, target_id }` names the one action the challenge is for
- * (`device` + a device id: reverse or restore that device; `security_action` +
- * an action id: cancel that action). The challenge is bound to it at issue
- * and only that action accepts it.
+ * Body `{ kind, target_id, action? }` names the one action the challenge is
+ * for (`device` + a device id + `action` 'reverse' | 'restore': reverse or
+ * restore that device; `security_action` + an action id: cancel that action).
+ * The challenge is bound to it at issue and only that action accepts it.
+ *
+ * Rate limits: `SECURITY_CHALLENGE_IP_LIMIT` per hashed client IP, then
+ * `SECURITY_CHALLENGE_CARD_LIMIT` per card_hash, per hour. `ip` is always
+ * given by the HTTP route and the OHTTP gateway; only in-process callers
+ * (tests) leave it out, and they get the per-card ceiling alone.
  */
 export async function handleSecurityChallenge(params: {
   pool: Pool;
   cardHash: string | undefined;
-  body?: { kind?: unknown; target_id?: unknown } | undefined;
+  ip?: string | undefined;
+  body?: { kind?: unknown; target_id?: unknown; action?: unknown } | undefined;
 }): Promise<SecurityChallengeOutcome> {
-  const { pool, cardHash, body } = params;
+  const { pool, cardHash, ip, body } = params;
   if (!isSafeString(cardHash)) return fail(400, 'card_hash is required.');
   const kind = body?.kind;
   const targetId = body?.target_id;
+  const action = body?.action;
   if (typeof kind !== 'string' || !SECURITY_CHALLENGE_KINDS.has(kind) || typeof targetId !== 'string' || !UUID_RE.test(targetId)) {
     return fail(400, "kind ('device' | 'security_action') and target_id (a uuid) are required.");
   }
-  const rate = await checkSlidingWindow(
-    createKvStore(),
-    kvKeys.securityChallengeRate(cardHash),
-    SECURITY_CHALLENGE_LIMIT,
-    SECURITY_CHALLENGE_WINDOW_SECONDS
-  );
-  if (!rate.allowed) return fail(429, 'Too Many Requests', rate.retryAfterSeconds);
+  let binding: SecurityChallengeBinding;
+  if (kind === 'device') {
+    if (typeof action !== 'string' || !DEVICE_BACKUP_ACTIONS.has(action)) {
+      return fail(400, "A device challenge must name its action: 'reverse' or 'restore'.");
+    }
+    binding = { kind: 'device', targetId, action: action as DeviceBackupAction };
+  } else {
+    if (action !== undefined) return fail(400, 'action is only accepted with kind device.');
+    binding = { kind: 'security_action', targetId };
+  }
+  const kv = createKvStore();
+  if (ip !== undefined) {
+    const perIp = await checkSlidingWindow(kv, kvKeys.securityChallengeIpRate(hashIp(ip)), SECURITY_CHALLENGE_IP_LIMIT, SECURITY_CHALLENGE_WINDOW_SECONDS);
+    if (!perIp.allowed) return fail(429, 'Too Many Requests', perIp.retryAfterSeconds);
+  }
+  const perCard = await checkSlidingWindow(kv, kvKeys.securityChallengeRate(cardHash), SECURITY_CHALLENGE_CARD_LIMIT, SECURITY_CHALLENGE_WINDOW_SECONDS);
+  if (!perCard.allowed) return fail(429, 'Too Many Requests', perCard.retryAfterSeconds);
   const account = await findAccountByCardHash(pool, cardHash);
   if (!account) return fail(404, 'No account found for this card_hash.');
   const backups = await listBackupRegistrationsForHolder(pool, account.id);
-  const binding = securityChallengeBinding({ kind: kind as SecurityChallengeKind, targetId });
-  const { challenge, expiresAt } = await issueChallenge(pool, 'security_action', cardHash, binding);
+  const { challenge, expiresAt } = await issueChallenge(pool, 'security_action', cardHash, securityChallengeBinding(binding));
   return {
     ok: true,
     challenge,
@@ -440,7 +501,12 @@ export async function handleSecurityActionCancel(params: {
     await notifyHolderChannels(pool, account.id, 'device_add_cancelled', {});
   } else {
     await notifyHolderChannels(pool, account.id, 'security_action_cancelled', {
-      action_summary: action.kind === 'backup_removal' ? 'A backup removal' : 'A change of notification channels',
+      action_summary:
+        action.kind === 'backup_removal'
+          ? 'A backup removal'
+          : action.kind === 'backup_add'
+            ? 'Adding a backup factor'
+            : 'A change of notification channels',
     });
   }
   auditLog('info', 'security_action_cancelled', { card_hash: account.card_hash, kind: action.kind });
@@ -484,7 +550,7 @@ async function cancelDeviceAdd(pool: Pool, action: SecurityActionRow, cancelledB
 
 export type DelayedChangeOutcome =
   | { ok: true; security_action_id: string; execute_at: string }
-  | Fail<400 | 401 | 403 | 404>;
+  | Fail<400 | 401 | 403 | 404 | 409>;
 
 function cleanChannels(v: unknown): NotificationChannels | null {
   if (!v || typeof v !== 'object') return null;
@@ -542,6 +608,11 @@ async function createDelayedBackupAction(params: {
   });
   if (!verified.ok) return verified;
 
+  // A backup that started a pending recovery cannot be removed until that
+  // recovery ends (Process 1): removing it would cancel the recovery.
+  if (params.kind === 'backup_removal' && (await findPendingRecoveryForBackup(pool, backupId))) {
+    return fail(409, 'This backup started a recovery that is still pending; it can be removed once that recovery ends.');
+  }
   // A second backup-removal request while one is pending is the same request.
   if (params.kind === 'backup_removal') {
     const existing = await findPendingActionForRef(pool, session.account.id, 'backup_removal', backupId);

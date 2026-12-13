@@ -38,6 +38,8 @@ export interface BackupRegistrationRow {
 }
 
 export interface CreateBackupRegistrationInput {
+  /** Pre-chosen id: a delayed `backup_add` promises the client its backup_id before the row exists. */
+  id?: string;
   holderId: string;
   type: BackupType;
   wrappedBlob: string;
@@ -48,14 +50,14 @@ export interface CreateBackupRegistrationInput {
 }
 
 export async function createBackupRegistration(
-  pool: Pool,
+  pool: Pick<Pool, 'query'>,
   input: CreateBackupRegistrationInput
 ): Promise<BackupRegistrationRow> {
   const { rows } = await pool.query<BackupRegistrationRow>(
     `INSERT INTO backup_registrations (
-       holder_id, type, wrapped_blob, keyring_id, notification_channels, cancellation_pubkey, cancel_credential
+       id, holder_id, type, wrapped_blob, keyring_id, notification_channels, cancellation_pubkey, cancel_credential
      )
-     VALUES ($1, $2, $3, $4, $5, $6, $7)
+     VALUES (COALESCE($8::uuid, gen_random_uuid()), $1, $2, $3, $4, $5, $6, $7)
      RETURNING *`,
     [
       input.holderId,
@@ -65,6 +67,7 @@ export async function createBackupRegistration(
       JSON.stringify(input.notificationChannels),
       input.cancellationPubkey,
       input.cancelCredential ? JSON.stringify(input.cancelCredential) : null,
+      input.id ?? null,
     ]
   );
   const row = rows[0];
