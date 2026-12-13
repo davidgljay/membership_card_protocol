@@ -13,9 +13,11 @@
  * a released `recovery_id` (it is the cancellation code in every
  * notification) can no longer spend it on his own device.
  *
- * One window per backup at a time. A repeat from the SAME credential while the
- * window is active answers 200 with that window (a client retrying after a
- * lost response); from another credential, 409 with the window's id.
+ * One window per backup at a time. A repeat from the SAME device (the same
+ * credential AND the same public key) while the window is active answers 200
+ * with that window (a client retrying after a lost response); from another
+ * device, 409 with the window's id. A request naming the recorded credential
+ * with another key is another device: it gets the 409, never the window.
  */
 
 import type { Pool } from 'pg';
@@ -75,7 +77,7 @@ export async function handleRecoveryInitiate(params: {
 
   const active = await findActiveRecoveryWindow(pool, backup.id);
   if (active) {
-    if (active.recovering_credential_id === credentialId) {
+    if (active.recovering_credential_id === credentialId && active.recovering_public_key === publicKey) {
       return { ok: true, recovery_id: active.id, expires_at: active.expires_at.toISOString() };
     }
     return {
