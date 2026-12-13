@@ -101,8 +101,8 @@ export interface Holder {
   bearer(i?: number, ageMs?: number): string;
   /** A keyring challenge, then the primary key's signature over `{purpose, challenge, payload}`. */
   sign(purpose: SignedActionPurpose, payload: unknown): Promise<{ challenge: string; signature: string }>;
-  /** A security challenge and backup `i`'s assertion over it. */
-  backupAssertion(i?: number): Promise<{ challenge: string; assertion: AuthenticationResponseJSON }>;
+  /** A security challenge bound to `bind` (the one action it may authorize), answered by backup `i`'s cancel credential. */
+  backupAssertion(i: number, bind: ChallengeBinding): Promise<{ challenge: string; assertion: AuthenticationResponseJSON }>;
   /** notification_jobs of this holder by payload kind. */
   jobs(kind?: string): Promise<Array<{ channel: string; kind: string; to: string | null }>>;
 }
@@ -188,8 +188,8 @@ export async function makeHolder(
       const { challenge } = await issueChallenge(pool, 'keyring_rotation', cardHash);
       return { challenge, signature: mlSign(keys.secretKey, signedActionMessage(purpose, challenge, payload)) };
     },
-    async backupAssertion(i = 0) {
-      const c = await handleSecurityChallenge({ pool, cardHash });
+    async backupAssertion(i, bind) {
+      const c = await handleSecurityChallenge({ pool, cardHash, body: bind });
       if (!c.ok) throw new Error(`security challenge failed: ${c.statusMessage}`);
       const auth = backups[i]!.auth;
       if (!auth) throw new Error('backup has no cancel credential');
@@ -217,5 +217,13 @@ export async function elapseAction(pool: Pool, actionId: string): Promise<void> 
 export async function deviceStatus(pool: Pool, id: string) {
   return (await findDeviceById(pool, id))!.status;
 }
+
+/** Body of POST security-challenge: the action the challenge is for. */
+export interface ChallengeBinding {
+  kind: 'device' | 'security_action';
+  target_id: string;
+}
+export const forDevice = (id: string): ChallengeBinding => ({ kind: 'device', target_id: id });
+export const forAction = (id: string): ChallengeBinding => ({ kind: 'security_action', target_id: id });
 
 export const iso = (msFromNow = 0) => new Date(Date.now() + msFromNow).toISOString();

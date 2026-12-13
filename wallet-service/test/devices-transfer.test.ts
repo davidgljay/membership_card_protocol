@@ -602,8 +602,10 @@ describe('device endpoints through the OHTTP router', () => {
     const noAuth = await dispatch({ method: 'GET', path: `/accounts/${h.cardHash}/devices` } as never, { pool, ip: ip() });
     expect(noAuth.status).toBe(401);
 
-    const sc = await dispatch({ method: 'POST', path: `/accounts/${h.cardHash}/security-challenge` } as never, { pool, ip: ip() });
+    const sc = await dispatch({ method: 'POST', path: `/accounts/${h.cardHash}/security-challenge`, body: enc({ kind: 'device', target_id: h.devices[0]!.id }) } as never, { pool, ip: ip() });
     expect(sc.status).toBe(200);
+    const unbound = await dispatch({ method: 'POST', path: `/accounts/${h.cardHash}/security-challenge` } as never, { pool, ip: ip() });
+    expect(unbound.status).toBe(400); // a challenge is always issued for one named action
 
     const same = ip();
     let last;

@@ -18,7 +18,7 @@ import { loadConfig } from '../config.js';
 import { kvKeys } from '../kv.js';
 import { createKvStore } from '../../server/utils/kv-store.js';
 import { checkSlidingWindow } from '../../server/utils/rate-limit.js';
-import { fail, type Fail } from './outcome.js';
+import { fail, isSafeString, type Fail } from './outcome.js';
 
 const CHALLENGE_RATE_LIMIT = 20;
 const CHALLENGE_RATE_WINDOW_SECONDS = 60 * 60;
@@ -34,7 +34,8 @@ export async function handleLoginChallenge(params: {
 }): Promise<LoginChallengeOutcome> {
   const { pool, body } = params;
   const cardHash = body?.card_hash;
-  if (!cardHash) return fail(400, 'card_hash is required.');
+  if (!isSafeString(cardHash)) return fail(400, 'card_hash is required.');
+  if (body?.credential_id !== undefined && !isSafeString(body.credential_id, 1024)) return fail(400, 'credential_id is malformed.');
 
   const rate = await checkSlidingWindow(
     createKvStore(),
@@ -63,7 +64,7 @@ export async function handleLogin(params: {
 }): Promise<LoginOutcome> {
   const { pool, body } = params;
   const { card_hash: cardHash, challenge, assertion } = body ?? {};
-  if (!cardHash || !challenge || !assertion || typeof assertion.id !== 'string') {
+  if (!isSafeString(cardHash) || !isSafeString(challenge) || !assertion || typeof assertion !== 'object' || !isSafeString(assertion.id, 1024)) {
     return fail(400, 'card_hash, challenge, and assertion are required.');
   }
 

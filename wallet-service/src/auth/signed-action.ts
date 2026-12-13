@@ -17,6 +17,7 @@ import type { Pool } from 'pg';
 import { consumeChallenge } from '../../server/db/challenges.js';
 import { canonicalize } from '../canonicalize.js';
 import { verifyPrimaryCardSignature } from './primary-card-signature.js';
+import { isSafeString } from '../routes/outcome.js';
 
 export type SignedActionPurpose =
   | 'transfer-window'
@@ -42,7 +43,7 @@ export async function verifySignedAction(params: {
   payload: unknown;
 }): Promise<{ ok: true } | { ok: false; statusCode: 400 | 401; statusMessage: string }> {
   const { pool, cardHash, primaryPubkey, purpose, challenge, signature, payload } = params;
-  if (!challenge || !signature || payload === undefined || payload === null) {
+  if (!isSafeString(challenge, 512) || !isSafeString(signature, 8192) || payload === undefined || payload === null) {
     return { ok: false, statusCode: 400, statusMessage: 'challenge, signature and the signed payload are required.' };
   }
   if (!(await consumeChallenge(pool, 'keyring_rotation', cardHash, challenge))) {

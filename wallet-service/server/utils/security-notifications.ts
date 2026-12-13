@@ -17,6 +17,7 @@ import {
 import { dispatchNotificationJob, type NotificationJobPayload } from '../../src/notifications/dispatch.js';
 import type { SecurityNotificationKind, SecurityNoticeDetails } from '../../src/notifications/templates.js';
 import { getDispatchDeps } from './notification-providers.js';
+import { sanitizeDescription } from '../../src/routes/outcome.js';
 
 interface Target {
   channel: NotificationChannel;
@@ -54,6 +55,14 @@ export async function notifyHolderChannels(
     opts.channels ?? (await listBackupRegistrationsForHolder(pool, holderId)).map((b) => b.notification_channels);
   const targets = targetsFromChannels(sources);
   const full: SecurityNoticeDetails = { occurred_at: new Date().toISOString(), ...details };
+  // A device description is attacker-chosen (the target names itself). Whatever
+  // was stored, a notice only ever carries the neutralised form: no CR/LF or
+  // other control, bidi or zero-width characters, at most 80 characters.
+  if (typeof full.device_description === 'string') {
+    const clean = sanitizeDescription(full.device_description);
+    if (clean) full.device_description = clean;
+    else delete full.device_description;
+  }
   const deps = getDispatchDeps();
 
   const rows = await Promise.all(

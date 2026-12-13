@@ -221,11 +221,25 @@ export async function handleKeyringUpdate(params: {
     await setDeviceWrapper(pool, deviceTarget.id, devicePlan.deviceWrapper);
   }
 
-  // Replicate the new blob and instruct peers to delete the superseded
-  // version (Step 4.1a). Best-effort; does not block or fail rotation.
+  // Replicate the new blob and instruct peers to delete superseded versions
+  // (Step 4.1a). Best-effort; does not block or fail rotation.
+  //
+  // H3 (resumability): a rotation (`rotate_service_secret: true`, the
+  // provisional PUT of a recovery re-registration) does NOT delete the keyring
+  // it replaced. It records it, and the finalizing PUT (`false`) deletes it
+  // together with the provisional one. A client that stops between the two
+  // PUTs can then still start over from its released backup, whose
+  // decryption_key opens only that older keyring. A provisional PUT repeated
+  // before finalization (a resumed recovery) deletes the previous provisional
+  // blob at once: only the first, pre-rotation keyring is kept back.
+  const toDelete = await planKeyringDeletes(pool, cardHash, {
+    rotate: rotateServiceSecret,
+    previousKeyringId,
+    newKeyringId,
+  });
   await Promise.all([
     replicateKeyringBlob(newKeyringId, cardHash, newEncryptedKeyringBlob),
-    replicateKeyringDelete(previousKeyringId),
+    ...toDelete.map((id) => replicateKeyringDelete(id)),
   ]);
 
   // Only invalidate outstanding sessions on a genuine secret rotation
@@ -246,4 +260,38 @@ export async function handleKeyringUpdate(params: {
     service_secret: Buffer.from(responseServiceSecretPlain).toString('base64url'),
     keyring_id: newKeyringId,
   };
+}
+
+/**
+ * Which superseded keyrings peers are told to delete after this PUT (see the
+ * H3 note in `handleKeyringUpdate`), updating `holder_accounts.superseded_keyring_id`.
+ */
+export async function planKeyringDeletes(
+  pool: Pool,
+  cardHash: string,
+  p: { rotate: boolean; previousKeyringId: string | null; newKeyringId: string }
+): Promise<string[]> {
+  const { rows } = await pool.query<{ held: string | null }>(
+    'SELECT superseded_keyring_id AS held FROM holder_accounts WHERE card_hash = $1',
+    [cardHash]
+  );
+  const held = rows[0]?.held ?? null;
+  const out = new Set<string>();
+  if (p.rotate) {
+    if (held === null) {
+      if (p.previousKeyringId && p.previousKeyringId !== p.newKeyringId) {
+        await pool.query('UPDATE holder_accounts SET superseded_keyring_id = $2 WHERE card_hash = $1', [cardHash, p.previousKeyringId]);
+      }
+    } else if (p.previousKeyringId && p.previousKeyringId !== held) {
+      out.add(p.previousKeyringId); // an earlier provisional blob of the same, unfinished rotation
+    }
+  } else {
+    if (p.previousKeyringId) out.add(p.previousKeyringId);
+    if (held) {
+      out.add(held);
+      await pool.query('UPDATE holder_accounts SET superseded_keyring_id = NULL WHERE card_hash = $1', [cardHash]);
+    }
+  }
+  out.delete(p.newKeyringId);
+  return [...out];
 }

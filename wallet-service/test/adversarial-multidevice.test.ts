@@ -40,7 +40,7 @@ import {
   handleBackupRemove,
   handleServiceSecretGet,
 } from '../src/routes/devices.js';
-import { handleRecoveryApprove, handleRecoveryCancel, handleRecoveryRelease } from '../src/routes/recovery-actions.js';
+import { handleRecoveryApprove, handleRecoveryCancel, handleRecoveryRelease, recoveryApprovalMessage } from '../src/routes/recovery-actions.js';
 import { handleKeyringUpdate } from '../src/routes/keyring-put.js';
 import { handleCreateBackup } from '../src/routes/create-backup.js';
 import { handleLogin, handleLoginChallenge } from '../src/routes/passkey-login.js';
@@ -50,9 +50,8 @@ import { findTransferSession } from '../server/db/transfers.js';
 import { findPendingActionForRef } from '../server/db/security-actions.js';
 import { issueChallenge } from '../server/db/challenges.js';
 import { executeDueActions } from '../src/security/execute.js';
-import { canonicalize } from '../src/canonicalize.js';
 import { securityNoticeContent } from '../src/notifications/templates.js';
-import { DATABASE_URL, FakeAuthenticator, makeHolder, mlSign, iso, type Holder } from './helpers/multi-device.js';
+import { DATABASE_URL, FakeAuthenticator, makeHolder, mlSign, iso, forDevice, forAction, type Holder } from './helpers/multi-device.js';
 
 const MIN = 60_000;
 const HOUR = 3_600_000;
@@ -138,7 +137,7 @@ async function removeVia(h: Holder, actor: number, targetId: string, reason: 're
 }
 
 async function backupDelete(h: Holder, targetId: string, backupIdx = 0) {
-  const { challenge, assertion } = await h.backupAssertion(backupIdx);
+  const { challenge, assertion } = await h.backupAssertion(backupIdx, forDevice(targetId));
   return handleDeviceDelete({ pool, cardHash: h.cardHash, deviceId: targetId, authorizationHeader: undefined, body: { challenge, assertion } });
 }
 
@@ -152,7 +151,7 @@ const assertCancel = (auth: FakeAuthenticator, recoveryId: string, opts: object 
 
 function approvalBody(h: Holder, recoveryId: string, windowId: string, over: { sk?: Uint8Array } = {}) {
   const approval = { recovery_id: recoveryId, card_hash: h.cardHash, transfer_window_id: windowId, approved_at: iso() };
-  return { approval, signature: mlSign(over.sk ?? h.sk, canonicalize(approval)) };
+  return { approval, signature: mlSign(over.sk ?? h.sk, recoveryApprovalMessage(approval)) };
 }
 
 async function keyringPut(h: Holder, body: Record<string, unknown>, signWith = h.sk) {
@@ -484,7 +483,7 @@ describe('B. a thief with one unlocked device (primary key + fresh session)', ()
     if (!r.ok) return; // refused: fine
     // accepted: then the holder must have been told and the new factor must not be armed yet
     expect(await jobCount(h), 'holder\'s channels were not told a new backup factor was registered').toBeGreaterThan(before);
-    const c = await handleSecurityChallenge({ pool, cardHash: h.cardHash });
+    const c = await handleSecurityChallenge({ pool, cardHash: h.cardHash, body: forDevice(h.devices[0]!.id) });
     expect(c.ok && c.allowed_credentials, 'attacker credential is immediately usable as a backup factor').not.toContain(thief.credentialId);
   });
 
@@ -537,7 +536,7 @@ describe('B. a thief with one unlocked device (primary key + fresh session)', ()
     expect((await removeVia(h, 1, thiefDevice!.id, 'not_mine')).ok).toBe(true);
     expect(await status(thiefDevice!.id)).toBe('suspended');
     // thief restores it with the factor he registered
-    const c = await handleSecurityChallenge({ pool, cardHash: h.cardHash });
+    const c = await handleSecurityChallenge({ pool, cardHash: h.cardHash, body: forDevice(thiefDevice!.id) });
     if (!c.ok) throw new Error('no challenge');
     const restored = await handleDeviceDelete({ pool, cardHash: h.cardHash, deviceId: thiefDevice!.id, authorizationHeader: undefined, body: { challenge: c.challenge, assertion: thief.assert(c.challenge) } });
     expect(restored.ok, 'the thief\'s own factor restored his removed device').toBe(false);
@@ -878,7 +877,7 @@ describe('E. restore, reversal and the suspend/restore loop', () => {
     const h = await makeHolder(pool, { extraDevices: 1, backups: [{ channels }] });
     const other = await makeHolder(pool, { extraDevices: 1 });
     expect(await backupDelete(h, h.devices[1]!.id)).toMatchObject({ ok: false, statusCode: 403 });
-    const { challenge, assertion } = await h.backupAssertion(0);
+    const { challenge, assertion } = await h.backupAssertion(0, forDevice(other.devices[0]!.id));
     expect(await handleDeviceDelete({ pool, cardHash: h.cardHash, deviceId: other.devices[0]!.id, authorizationHeader: undefined, body: { challenge, assertion } })).toMatchObject({ ok: false, statusCode: 404 });
     expect(await status(other.devices[0]!.id)).toBe('active');
   });
@@ -886,7 +885,7 @@ describe('E. restore, reversal and the suspend/restore loop', () => {
   it('a backup with no cancel_credential (paper-like) can neither cancel, restore nor reverse', async () => {
     const h = await makeHolder(pool, { extraDevices: 1, backups: [{ channels, cancel: false }, { channels }] });
     expect((await removeVia(h, 0, h.devices[1]!.id)).ok).toBe(true);
-    const c = await handleSecurityChallenge({ pool, cardHash: h.cardHash });
+    const c = await handleSecurityChallenge({ pool, cardHash: h.cardHash, body: forDevice(h.devices[1]!.id) });
     expect(c.ok && c.allowed_credentials).toEqual([h.backups[1]!.auth!.credentialId]);
     // an authenticator nobody registered
     const stranger = new FakeAuthenticator();
@@ -1041,7 +1040,7 @@ describe('F. replay and double submission of signed actions', () => {
     const blob = randomBytes(80).toString('base64url');
     await pool.query(`UPDATE transfer_sessions SET mailbox_blob = $2 WHERE transfer_id = $1`, [t.transferId, blob]);
     expect(await handleSecurityActionCancel({ pool, actionId: a.security_action_id!, body: await h.sign('security-action-cancel', { security_action_id: a.security_action_id }) })).toMatchObject({ ok: false, statusCode: 410 });
-    const { challenge, assertion } = await h.backupAssertion(0);
+    const { challenge, assertion } = await h.backupAssertion(0, forAction(a.security_action_id!));
     expect(await handleSecurityActionCancel({ pool, actionId: a.security_action_id!, body: { challenge, assertion } })).toMatchObject({ ok: false, statusCode: 410 });
     expect(await handleTransferPayloadGet({ pool, transferId: t.transferId })).toMatchObject({ ok: true, mailbox_blob: blob });
   });
@@ -1210,6 +1209,7 @@ describe('G. malformed input fails closed (4xx, never an exception, never succes
   });
 });
 
+/* eslint-disable @typescript-eslint/no-explicit-any -- G2 mutates WebAuthn assertions into deliberately ill-typed shapes */
 describe('G2. hostile WebAuthn assertions and stored credentials (login, backup-factor cancel)', () => {
   const b64 = (b: Uint8Array | Buffer) => Buffer.from(b).toString('base64url');
 
@@ -1317,6 +1317,7 @@ describe('G2. hostile WebAuthn assertions and stored credentials (login, backup-
     expect((await handleRecoveryCancel({ pool, recoveryId: rec2.id, body: assertCancel(auth, rec2.id, { counter: 11 }) })).ok).toBe(true);
   });
 });
+/* eslint-enable @typescript-eslint/no-explicit-any */
 
 // ===========================================================================
 // H. Notifications
@@ -1330,8 +1331,9 @@ describe('H. notification suppression and spoofing', () => {
     // the holder's only restore path closed until the removal is final.
     const h = await makeHolder(pool, { extraDevices: 1, backups: [{ channels }] });
     expect((await removeVia(h, 0, h.devices[1]!.id)).ok).toBe(true);
-    for (let i = 0; i < 12; i++) await handleSecurityChallenge({ pool, cardHash: h.cardHash });
-    const legit = await handleSecurityChallenge({ pool, cardHash: h.cardHash });
+    const restore = forDevice(h.devices[1]!.id);
+    for (let i = 0; i < 12; i++) await handleSecurityChallenge({ pool, cardHash: h.cardHash, body: restore });
+    const legit = await handleSecurityChallenge({ pool, cardHash: h.cardHash, body: restore });
     expect(legit.ok, 'the holder cannot get a challenge for restoring the device').toBe(true);
   });
 

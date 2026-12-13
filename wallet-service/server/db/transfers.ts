@@ -50,6 +50,12 @@ export async function findTransferSession(pool: Pool, id: string): Promise<Trans
   return rows[0] ?? null;
 }
 
+/** Reads a session and locks its row until the caller's transaction ends. */
+export async function lockTransferSession(db: Queryable, id: string): Promise<TransferSessionRow | null> {
+  const { rows } = await db.query<TransferSessionRow>('SELECT * FROM transfer_sessions WHERE transfer_id = $1 FOR UPDATE', [id]);
+  return rows[0] ?? null;
+}
+
 /** Flips sessions past their expiry to 'expired' and drops any ciphertext they hold. */
 export async function expireTransferSessions(pool: Pool): Promise<void> {
   await pool.query(
@@ -116,17 +122,27 @@ export async function putMailboxBlob(pool: Pool, id: string, blob: string): Prom
 }
 
 /**
- * Releases the mailbox: at most once, only after `releases_at`. Returns the
- * ciphertext and clears it in the same statement, so two concurrent readers
- * cannot both receive it.
+ * Releases the mailbox: at most once, only after `releases_at`, and never when
+ * the add's security action was cancelled. Returns the ciphertext and clears
+ * it in the same statement, so two concurrent readers cannot both receive it.
+ *
+ * The row lock (FOR UPDATE) is what orders a release against a cancel:
+ * `cancelDeviceAdd` takes the same lock and flips the session to `cancelled` in
+ * the transaction that cancels the action, so a release either commits first
+ * (and the cancel is refused as too late) or sees `cancelled` and returns null.
+ * The NOT EXISTS is a second line: a session whose action is cancelled is never
+ * released, whatever its own status says.
  */
 export async function releaseMailbox(pool: Pool, id: string): Promise<string | null> {
   const { rows } = await pool.query<{ blob: string }>(
     `WITH old AS (
-       SELECT transfer_id, mailbox_blob AS blob FROM transfer_sessions
-       WHERE transfer_id = $1 AND status = 'authorized' AND releases_at <= now()
-         AND mailbox_blob IS NOT NULL AND expires_at > now()
-       FOR UPDATE
+       SELECT s.transfer_id, s.mailbox_blob AS blob FROM transfer_sessions s
+       WHERE s.transfer_id = $1 AND s.status = 'authorized' AND s.releases_at <= now()
+         AND s.mailbox_blob IS NOT NULL AND s.expires_at > now()
+         AND NOT EXISTS (
+           SELECT 1 FROM pending_security_actions a WHERE a.id = s.security_action_id AND a.status = 'cancelled'
+         )
+       FOR UPDATE OF s
      )
      UPDATE transfer_sessions t SET mailbox_blob = NULL, status = 'released'
      FROM old WHERE t.transfer_id = old.transfer_id
@@ -146,7 +162,7 @@ export async function completeTransferSession(pool: Queryable, id: string): Prom
 }
 
 /** Cancels a not-yet-released session and deletes its ciphertext. */
-export async function cancelTransferSession(pool: Pool, id: string): Promise<boolean> {
+export async function cancelTransferSession(pool: Queryable, id: string): Promise<boolean> {
   const { rowCount } = await pool.query(
     `UPDATE transfer_sessions SET status = 'cancelled', mailbox_blob = NULL, terminal_at = now()
      WHERE transfer_id = $1 AND status IN ('open', 'authorized')`,

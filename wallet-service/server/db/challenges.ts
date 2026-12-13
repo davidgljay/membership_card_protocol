@@ -17,10 +17,16 @@ export interface IssuedChallenge {
   expiresAt: Date;
 }
 
+/**
+ * `binding` ties a challenge to the one action it was issued for (security
+ * challenges: `device:<id>` or `security_action:<id>`); consumption must name
+ * the same binding. Challenges of every other purpose carry none.
+ */
 export async function issueChallenge(
   pool: Pool,
   purpose: ChallengePurpose,
-  cardHash: string | null
+  cardHash: string | null,
+  binding: string | null = null
 ): Promise<IssuedChallenge> {
   const challenge = Buffer.from(crypto.getRandomValues(new Uint8Array(CHALLENGE_BYTES))).toString(
     'base64url'
@@ -28,9 +34,9 @@ export async function issueChallenge(
   const expiresAt = new Date(Date.now() + CHALLENGE_TTL_SECONDS * 1000);
 
   await pool.query(
-    `INSERT INTO auth_challenges (purpose, card_hash, challenge, expires_at)
-     VALUES ($1, $2, $3, $4)`,
-    [purpose, cardHash, challenge, expiresAt]
+    `INSERT INTO auth_challenges (purpose, card_hash, challenge, expires_at, binding)
+     VALUES ($1, $2, $3, $4, $5)`,
+    [purpose, cardHash, challenge, expiresAt, binding]
   );
 
   return { challenge, expiresAt };
@@ -46,7 +52,8 @@ export async function consumeChallenge(
   pool: Pool,
   purpose: ChallengePurpose,
   cardHash: string | null,
-  challenge: string
+  challenge: string,
+  binding: string | null = null
 ): Promise<boolean> {
   const { rows } = await pool.query(
     `UPDATE auth_challenges
@@ -56,8 +63,9 @@ export async function consumeChallenge(
        AND consumed = false
        AND expires_at > now()
        AND card_hash IS NOT DISTINCT FROM $3
+       AND binding IS NOT DISTINCT FROM $4
      RETURNING id`,
-    [purpose, challenge, cardHash]
+    [purpose, challenge, cardHash, binding]
   );
   return rows.length > 0;
 }

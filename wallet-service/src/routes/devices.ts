@@ -37,7 +37,7 @@ import {
   SECURITY_ACTION_DELAY_HOURS,
   type SecurityActionRow,
 } from '../../server/db/security-actions.js';
-import { cancelTransferSession } from '../../server/db/transfers.js';
+import { cancelTransferSession, lockTransferSession } from '../../server/db/transfers.js';
 import {
   listBackupRegistrationsForHolder,
   type NotificationChannels,
@@ -46,7 +46,12 @@ import { issueChallenge } from '../../server/db/challenges.js';
 import { requireDeviceSession } from '../auth/device-session.js';
 import { sessionTokenId } from '../auth/session-token.js';
 import { verifySignedAction, parseTimestamp, withinSkew } from '../auth/signed-action.js';
-import { verifyBackupFactorWithSecurityChallenge } from '../auth/backup-factor.js';
+import {
+  verifyBackupFactorWithSecurityChallenge,
+  securityChallengeBinding,
+  SECURITY_CHALLENGE_KINDS,
+  type SecurityChallengeKind,
+} from '../auth/backup-factor.js';
 import { executeDueActions } from '../security/execute.js';
 import { kvKeys } from '../kv.js';
 import { createKvStore } from '../../server/utils/kv-store.js';
@@ -54,7 +59,7 @@ import { checkSlidingWindow } from '../../server/utils/rate-limit.js';
 import { getSecretsService } from '../../server/utils/secrets.js';
 import { notifyHolderChannels } from '../../server/utils/security-notifications.js';
 import { auditLog } from '../../server/utils/audit-log.js';
-import { fail, UUID_RE, type Fail } from './outcome.js';
+import { fail, UUID_RE, isSafeString, type Fail } from './outcome.js';
 
 export const REVERSAL_DAYS = 7;
 const SECURITY_CHALLENGE_LIMIT = 10;
@@ -79,7 +84,7 @@ export async function handleServiceSecretGet(params: {
   authorizationHeader: string | undefined;
 }): Promise<ServiceSecretOutcome> {
   const { pool, cardHash, authorizationHeader } = params;
-  if (!cardHash) return fail(400, 'card_hash is required.');
+  if (!isSafeString(cardHash)) return fail(400, 'card_hash is required.');
   const session = await requireDeviceSession({ pool, authorizationHeader, cardHash });
   if (!session.ok) return session;
   let plaintext: Buffer;
@@ -109,7 +114,7 @@ export async function handleDevicesList(params: {
   authorizationHeader: string | undefined;
 }): Promise<DevicesListOutcome> {
   const { pool, cardHash, authorizationHeader } = params;
-  if (!cardHash) return fail(400, 'card_hash is required.');
+  if (!isSafeString(cardHash)) return fail(400, 'card_hash is required.');
   const session = await requireDeviceSession({ pool, authorizationHeader, cardHash });
   if (!session.ok) return session;
   await executeDueActions(pool, session.account.id);
@@ -203,7 +208,7 @@ export async function handleDeviceDelete(params: {
     | undefined;
 }): Promise<DeviceDeleteOutcome> {
   const { pool, cardHash, deviceId, authorizationHeader, body } = params;
-  if (!cardHash || !deviceId) return fail(400, 'card_hash and device_id are required.');
+  if (!isSafeString(cardHash) || !isSafeString(deviceId)) return fail(400, 'card_hash and device_id are required.');
   const account = await findAccountByCardHash(pool, cardHash);
   if (!account) return fail(404, 'No account found for this card_hash.');
   await executeDueActions(pool, account.id);
@@ -219,6 +224,7 @@ export async function handleDeviceDelete(params: {
       holderId: account.id,
       challenge: body.challenge,
       assertion: body.assertion,
+      binding: { kind: 'device', targetId: target.id },
     });
     if (!factor.ok) return factor;
 
@@ -325,12 +331,24 @@ export type SecurityChallengeOutcome =
   | { ok: true; challenge: string; allowed_credentials: string[]; expires_at: string }
   | Fail<400 | 404 | 429>;
 
+/**
+ * Body `{ kind, target_id }` names the one action the challenge is for
+ * (`device` + a device id: reverse or restore that device; `security_action` +
+ * an action id: cancel that action). The challenge is bound to it at issue
+ * and only that action accepts it.
+ */
 export async function handleSecurityChallenge(params: {
   pool: Pool;
   cardHash: string | undefined;
+  body?: { kind?: unknown; target_id?: unknown } | undefined;
 }): Promise<SecurityChallengeOutcome> {
-  const { pool, cardHash } = params;
-  if (!cardHash) return fail(400, 'card_hash is required.');
+  const { pool, cardHash, body } = params;
+  if (!isSafeString(cardHash)) return fail(400, 'card_hash is required.');
+  const kind = body?.kind;
+  const targetId = body?.target_id;
+  if (typeof kind !== 'string' || !SECURITY_CHALLENGE_KINDS.has(kind) || typeof targetId !== 'string' || !UUID_RE.test(targetId)) {
+    return fail(400, "kind ('device' | 'security_action') and target_id (a uuid) are required.");
+  }
   const rate = await checkSlidingWindow(
     createKvStore(),
     kvKeys.securityChallengeRate(cardHash),
@@ -341,7 +359,8 @@ export async function handleSecurityChallenge(params: {
   const account = await findAccountByCardHash(pool, cardHash);
   if (!account) return fail(404, 'No account found for this card_hash.');
   const backups = await listBackupRegistrationsForHolder(pool, account.id);
-  const { challenge, expiresAt } = await issueChallenge(pool, 'security_action', cardHash);
+  const binding = securityChallengeBinding({ kind: kind as SecurityChallengeKind, targetId });
+  const { challenge, expiresAt } = await issueChallenge(pool, 'security_action', cardHash, binding);
   return {
     ok: true,
     challenge,
@@ -362,7 +381,7 @@ export async function handleSecurityActionCancel(params: {
   body: { challenge?: string; signature?: string; assertion?: AuthenticationResponseJSON } | undefined;
 }): Promise<SecurityCancelOutcome> {
   const { pool, actionId, body } = params;
-  if (!actionId) return fail(400, 'security action id is required.');
+  if (!isSafeString(actionId)) return fail(400, 'security action id is required.');
   const found = await findSecurityAction(pool, actionId);
   if (!found) return fail(404, 'No such security action.');
   const account = await findAccountByHolderId(pool, found.holder_id);
@@ -379,6 +398,7 @@ export async function handleSecurityActionCancel(params: {
       holderId: account.id,
       challenge: body.challenge,
       assertion: body.assertion,
+      binding: { kind: 'security_action', targetId: action.id },
     });
     if (!factor.ok) return factor;
     viaBackupId = factor.backup.id;
@@ -408,14 +428,15 @@ export async function handleSecurityActionCancel(params: {
     return { ok: true, security_action_id: actionId, status: 'cancelled' };
   }
 
-  const cancelled = await cancelSecurityAction(pool, actionId, viaBackupId ? `backup:${viaBackupId}` : 'primary_card_key');
+  const cancelledBy = viaBackupId ? `backup:${viaBackupId}` : 'primary_card_key';
+  const cancelled =
+    action.kind === 'device_add' ? await cancelDeviceAdd(pool, action, cancelledBy) : await cancelSecurityAction(pool, actionId, cancelledBy);
   if (!cancelled) {
     const current = await findSecurityAction(pool, actionId);
     if (current?.status === 'cancelled') return { ok: true, security_action_id: actionId, status: 'cancelled' };
     return fail(410, 'This action can no longer be cancelled.');
   }
   if (action.kind === 'device_add') {
-    await cancelTransferSession(pool, action.ref); // deletes the mailbox blob
     await notifyHolderChannels(pool, account.id, 'device_add_cancelled', {});
   } else {
     await notifyHolderChannels(pool, account.id, 'security_action_cancelled', {
@@ -424,6 +445,39 @@ export async function handleSecurityActionCancel(params: {
   }
   auditLog('info', 'security_action_cancelled', { card_hash: account.card_hash, kind: action.kind });
   return { ok: true, security_action_id: actionId, status: 'cancelled' };
+}
+
+/**
+ * Cancels a pending device add and its transfer session as one transaction
+ * (M2). The session row is locked first, the same lock `releaseMailbox` takes,
+ * so a cancel and a mailbox read are strictly ordered: either the hand-off was
+ * already read (status `released`, the cancel is refused as too late and the
+ * action stays pending) or the action and the session are cancelled together
+ * and the blob deleted, and no later read can release it.
+ */
+async function cancelDeviceAdd(pool: Pool, action: SecurityActionRow, cancelledBy: string): Promise<SecurityActionRow | null> {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const session = await lockTransferSession(client, action.ref);
+    if (session && session.status !== 'open' && session.status !== 'authorized') {
+      await client.query('ROLLBACK');
+      return null; // already released, completed, cancelled or expired
+    }
+    const cancelled = await cancelSecurityAction(client, action.id, cancelledBy);
+    if (!cancelled) {
+      await client.query('ROLLBACK');
+      return null;
+    }
+    if (session) await cancelTransferSession(client, action.ref); // deletes the mailbox blob
+    await client.query('COMMIT');
+    return cancelled;
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
 }
 
 // ----------------------- PUT notification-channels / DELETE backup (delayed)
@@ -469,7 +523,7 @@ async function createDelayedBackupAction(params: {
   summary: string;
 }): Promise<DelayedChangeOutcome> {
   const { pool, cardHash, backupId, authorizationHeader } = params;
-  if (!cardHash || !backupId) return fail(400, 'card_hash and backup_id are required.');
+  if (!isSafeString(cardHash) || !isSafeString(backupId)) return fail(400, 'card_hash and backup_id are required.');
   const session = await requireDeviceSession({ pool, authorizationHeader, cardHash });
   if (!session.ok) return session;
   await executeDueActions(pool, session.account.id);

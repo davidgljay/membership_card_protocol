@@ -114,11 +114,20 @@ export async function approveRecoveryWindow(
   return rows[0] ?? null;
 }
 
-/** True when any of the holder's backup registrations has a pending recovery window (wallet.md §7.12: device adds are refused meanwhile). */
+/**
+ * True when any of the holder's backup registrations has a recovery window
+ * that is still running (wallet.md §7.12: device adds are refused meanwhile).
+ *
+ * A window whose 72 hours have elapsed keeps `status = 'pending'` until someone
+ * calls release, but it is no longer pending in the sense that matters here:
+ * it can no longer be cancelled, only released. Counting it would let an
+ * abandoned recovery block every device add for good, so only windows with
+ * `expires_at` in the future count (compared to the database clock).
+ */
 export async function holderHasPendingRecovery(pool: Pool, holderId: string): Promise<boolean> {
   const { rows } = await pool.query(
     `SELECT 1 FROM recovery_windows r JOIN backup_registrations b ON b.id = r.backup_reg_id
-     WHERE b.holder_id = $1 AND r.status = 'pending' LIMIT 1`,
+     WHERE b.holder_id = $1 AND r.status = 'pending' AND r.expires_at > now() LIMIT 1`,
     [holderId]
   );
   return rows.length > 0;

@@ -332,7 +332,7 @@ export async function dispatch(
       return o.ok ? okBody(o) : failOutcome(o);
     }
     if (m === 'POST' && seg.length === 3 && seg[2] === 'security-challenge') {
-      const o = await handleSecurityChallenge({ pool, cardHash });
+      const o = await handleSecurityChallenge({ pool, cardHash, body: decodeBody(envelope.body) });
       return o.ok ? okBody(o) : failOutcome(o);
     }
     if (m === 'PUT' && seg.length === 5 && seg[2] === 'backups' && seg[4] === 'notification-channels') {

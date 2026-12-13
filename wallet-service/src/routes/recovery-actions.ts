@@ -30,7 +30,7 @@ import { fanOutRecoveryNotifications } from '../../server/utils/notification-fan
 import { notifyHolderChannels } from '../../server/utils/security-notifications.js';
 import { executeDueActions } from '../security/execute.js';
 import { auditLog } from '../../server/utils/audit-log.js';
-import { fail, UUID_RE, type Fail } from './outcome.js';
+import { fail, UUID_RE, isSafeString, type Fail } from './outcome.js';
 
 // ------------------------------------------------------------------ cancel
 
@@ -49,13 +49,14 @@ export async function handleRecoveryCancel(params: {
   body: { challenge?: string; signature?: string; assertion?: AuthenticationResponseJSON } | undefined;
 }): Promise<RecoveryCancelOutcome> {
   const { pool, recoveryId, body } = params;
-  if (!recoveryId) return fail(400, 'recovery_id is required.');
+  if (!isSafeString(recoveryId)) return fail(400, 'recovery_id is required.');
   const expectedChallenge = Buffer.from(recoveryId, 'utf8').toString('base64url');
 
   const recovery = UUID_RE.test(recoveryId) ? await findRecoveryWindowById(pool, recoveryId) : null;
 
   let canceller: RecoveryCanceller;
   if (body?.assertion) {
+    if (typeof body.assertion !== 'object') return fail(400, 'assertion must be an object.');
     if (!recovery) return fail(404, 'No recovery window found.');
     const backup = await findBackupRegistrationById(pool, recovery.backup_reg_id);
     if (!backup) return fail(404, 'No backup registration found.');
@@ -72,7 +73,7 @@ export async function handleRecoveryCancel(params: {
     }
   } else {
     const { challenge, signature } = body ?? {};
-    if (!challenge || !signature) return fail(400, 'challenge and signature are required.');
+    if (!isSafeString(challenge, 512) || !isSafeString(signature, 8192)) return fail(400, 'challenge and signature are required (strings).');
     // The challenge is the recovery_id's own bytes: a signature captured for another window is refused.
     if (Buffer.from(challenge, 'base64url').toString('utf8') !== recoveryId) {
       return fail(401, 'challenge does not match recovery_id.');
@@ -114,13 +115,25 @@ export interface RecoveryApprovalBody {
   signature?: string;
 }
 
+/**
+ * The bytes the primary card key signs to approve a recovery early (Process 2d):
+ * `canonicalize({ purpose: 'recovery-approval', payload: approval })`. The
+ * purpose label is domain separation, the same as every signed action
+ * (`signed-action.ts`): an approval signature is never also valid as any other
+ * message the primary key signs, and no other signature is valid as an approval.
+ */
+export const RECOVERY_APPROVAL_PURPOSE = 'recovery-approval';
+export function recoveryApprovalMessage(approval: unknown): Uint8Array {
+  return canonicalize({ purpose: RECOVERY_APPROVAL_PURPOSE, payload: approval });
+}
+
 export type RecoveryApproveOutcome =
   | { ok: true; approved: true; approved_at: string }
   | Fail<400 | 401 | 403 | 404 | 410>;
 
 /**
  * Process 2d. The approval is signed with the primary card key (the
- * registration's `cancellation_pubkey`) over canonical(approval). It must name an open,
+ * registration's `cancellation_pubkey`) over `recoveryApprovalMessage(approval)`. It must name an open,
  * unconsumed transfer window of the same account, which it consumes in the same
  * transaction that marks the recovery approved: a window is never spent on a
  * recovery that turned out to be cancelled, and never spent twice.
@@ -134,10 +147,10 @@ export async function handleRecoveryApprove(params: {
   body: RecoveryApprovalBody | undefined;
 }): Promise<RecoveryApproveOutcome> {
   const { pool, recoveryId, body } = params;
-  if (!recoveryId) return fail(400, 'recovery_id is required.');
+  if (!isSafeString(recoveryId)) return fail(400, 'recovery_id is required.');
   const approval = body?.approval;
   const signature = body?.signature;
-  if (!approval || typeof approval !== 'object' || !signature) return fail(400, 'approval and signature are required.');
+  if (!approval || typeof approval !== 'object' || !isSafeString(signature, 8192)) return fail(400, 'approval and signature are required.');
   if (approval.recovery_id !== recoveryId) return fail(400, 'approval.recovery_id does not match the path.');
   if (typeof approval.card_hash !== 'string' || typeof approval.transfer_window_id !== 'string') {
     return fail(400, 'approval needs card_hash and transfer_window_id.');
@@ -152,7 +165,7 @@ export async function handleRecoveryApprove(params: {
 
   let message: Uint8Array;
   try {
-    message = canonicalize(approval);
+    message = recoveryApprovalMessage(approval);
   } catch {
     return fail(400, 'approval is not canonicalizable.');
   }
@@ -214,7 +227,7 @@ export async function handleRecoveryRelease(params: {
   recoveryId: string | undefined;
 }): Promise<RecoveryReleaseOutcome> {
   const { pool, recoveryId } = params;
-  if (!recoveryId) return fail(400, 'recovery_id is required.');
+  if (!isSafeString(recoveryId)) return fail(400, 'recovery_id is required.');
   const recovery = UUID_RE.test(recoveryId) ? await findRecoveryWindowById(pool, recoveryId) : null;
   if (!recovery) return fail(404, 'No recovery window found.');
   const backup = await findBackupRegistrationById(pool, recovery.backup_reg_id);

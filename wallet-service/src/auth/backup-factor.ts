@@ -16,6 +16,7 @@ import { listBackupRegistrationsForHolder, updateCancelSignCount, type BackupReg
 import { consumeChallenge } from '../../server/db/challenges.js';
 import { verifyWebAuthnLogin } from './webauthn.js';
 import { loadConfig } from '../config.js';
+import { isSafeString } from '../routes/outcome.js';
 
 export type BackupFactorResult =
   | { ok: true; backup: BackupRegistrationRow }
@@ -69,10 +70,27 @@ export async function verifyBackupFactorAssertion(params: {
   return { ok: true, backup };
 }
 
+/** What a security challenge is issued for: one action on one object. */
+export type SecurityChallengeKind = 'device' | 'security_action';
+export const SECURITY_CHALLENGE_KINDS: ReadonlySet<string> = new Set<SecurityChallengeKind>(['device', 'security_action']);
+
+export interface SecurityChallengeBinding {
+  /** `device`: DELETE /accounts/{c}/devices/{target_id} (reverse or restore). `security_action`: POST /security-actions/{target_id}/cancel. */
+  kind: SecurityChallengeKind;
+  targetId: string;
+}
+
+/** The stored form of a binding (`auth_challenges.binding`). Ids are UUIDs, compared lowercase. */
+export function securityChallengeBinding(b: SecurityChallengeBinding): string {
+  return `${b.kind}:${b.targetId.toLowerCase()}`;
+}
+
 /**
  * Backup-factor authorization for the security-action endpoints: the assertion's
- * challenge was issued by `POST /accounts/{card_hash}/security-challenge` and is
- * consumed here (single use) whether or not the assertion verifies.
+ * challenge was issued by `POST /accounts/{card_hash}/security-challenge` FOR
+ * `binding` (the same kind and target), and is consumed here (single use)
+ * whether or not the assertion verifies. A challenge issued to restore one
+ * device cannot cancel a security action, or act on another device.
  */
 export async function verifyBackupFactorWithSecurityChallenge(params: {
   pool: Pool;
@@ -80,12 +98,13 @@ export async function verifyBackupFactorWithSecurityChallenge(params: {
   holderId: string;
   challenge: string | undefined;
   assertion: AuthenticationResponseJSON | undefined;
+  binding: SecurityChallengeBinding;
 }): Promise<BackupFactorResult> {
-  const { pool, cardHash, holderId, challenge, assertion } = params;
-  if (!challenge || !assertion) {
+  const { pool, cardHash, holderId, challenge, assertion, binding } = params;
+  if (!isSafeString(challenge, 512) || !assertion || typeof assertion !== 'object') {
     return { ok: false, statusCode: 400, statusMessage: 'challenge and assertion are required.' };
   }
-  if (!(await consumeChallenge(pool, 'security_action', cardHash, challenge))) {
+  if (!(await consumeChallenge(pool, 'security_action', cardHash, challenge, securityChallengeBinding(binding)))) {
     return { ok: false, statusCode: 401, statusMessage: 'Invalid or expired challenge.' };
   }
   return verifyBackupFactorAssertion({ pool, holderId, assertion, expectedChallenge: challenge });

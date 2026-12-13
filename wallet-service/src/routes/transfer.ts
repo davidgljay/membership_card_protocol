@@ -36,7 +36,7 @@ import { checkSlidingWindow } from '../../server/utils/rate-limit.js';
 import { notifyHolderChannels } from '../../server/utils/security-notifications.js';
 import { auditLog } from '../../server/utils/audit-log.js';
 import { expireTransferSessions } from '../../server/db/transfers.js';
-import { fail, isBase64url, cleanDescription, BASE64URL, type Fail } from './outcome.js';
+import { fail, isBase64url, cleanDescription, isSafeString, isStorableJson, isTransferId, BASE64URL, type Fail } from './outcome.js';
 
 export const TRANSFER_WINDOW_MAX_MS = 15 * 60 * 1000;
 export const REVERSAL_WINDOW_DAYS = 7;
@@ -46,7 +46,7 @@ const TRANSFER_CREATE_LIMIT = 5;
 const TRANSFER_CREATE_WINDOW_SECONDS = 60 * 60;
 
 function isStr(v: unknown): v is string {
-  return typeof v === 'string' && v.length > 0 && v.length <= 512;
+  return isSafeString(v, 512);
 }
 
 // ----------------------------------------------------- POST transfer-window
@@ -68,7 +68,7 @@ export async function handleTransferWindowOpen(params: {
     | undefined;
 }): Promise<TransferWindowOutcome> {
   const { pool, cardHash, authorizationHeader, body } = params;
-  if (!cardHash) return fail(400, 'card_hash is required.');
+  if (!isSafeString(cardHash)) return fail(400, 'card_hash is required.');
   // The card-use check is a fresh passkey login on an active device.
   const session = await requireDeviceSession({ pool, authorizationHeader, cardHash, maxAgeMs: FRESH_SESSION_MS });
   if (!session.ok) return session;
@@ -125,6 +125,8 @@ export async function handleTransferCreate(params: {
   if (entry === undefined || entry === null || (typeof entry !== 'string' && typeof entry !== 'object')) {
     return fail(400, 'target_entry is required.');
   }
+  // Opaque to the service, but it is stored as jsonb: NUL and lone surrogates cannot be.
+  if (!isStorableJson(entry)) return fail(400, 'target_entry holds characters that cannot be stored.');
   if (Buffer.byteLength(JSON.stringify(entry)) > MAX_TARGET_ENTRY_BYTES) {
     return fail(413, `target_entry exceeds ${MAX_TARGET_ENTRY_BYTES} bytes.`);
   }
@@ -150,7 +152,7 @@ export async function handleTransferTargetGet(params: {
   pool: Pool;
   transferId: string | undefined;
 }): Promise<TransferTargetOutcome> {
-  if (!params.transferId) return fail(400, 'transfer_id is required.');
+  if (!isTransferId(params.transferId)) return fail(400, 'transfer_id is malformed.');
   const row = await findTransferSession(params.pool, params.transferId);
   if (!row) return fail(404, 'No such transfer.');
   const gone = terminalFor(row);
@@ -179,18 +181,20 @@ export async function handleTransferAuthorize(params: {
     | undefined;
 }): Promise<TransferAuthorizeOutcome> {
   const { pool, cardHash, authorizationHeader, body } = params;
-  if (!cardHash) return fail(400, 'card_hash is required.');
+  if (!isSafeString(cardHash)) return fail(400, 'card_hash is required.');
   const session = await requireDeviceSession({ pool, authorizationHeader, cardHash, maxAgeMs: FRESH_SESSION_MS });
   if (!session.ok) return session;
 
   const auth = body?.authorization;
-  if (!auth || typeof auth !== 'object') return fail(400, 'authorization is required.');
+  if (!auth || typeof auth !== 'object' || Array.isArray(auth)) return fail(400, 'authorization is required.');
+  // The signed struct is stored verbatim (jsonb): refuse what Postgres cannot hold.
+  if (!isStorableJson(auth)) return fail(400, 'authorization holds characters that cannot be stored.');
   const transferId = auth['transfer_id'];
   const targetCredentialId = auth['target_webauthn_credential_id'];
   const windowId = auth['transfer_window_id'];
   if (
     auth['card_hash'] !== cardHash ||
-    !isStr(transferId) ||
+    !isTransferId(transferId) ||
     !isStr(auth['target_kem_pk_hash']) ||
     !isStr(targetCredentialId) ||
     (windowId !== undefined && !isStr(windowId))
@@ -201,7 +205,7 @@ export async function handleTransferAuthorize(params: {
     return fail(400, 'authorization.authorized_at is not close to the current time.');
   }
   const description = cleanDescription(body?.target_description);
-  if (description === null) return fail(400, 'target_description is too long.');
+  if (description === null) return fail(400, 'target_description must be a string of at most 80 characters.');
 
   if (await holderHasPendingRecovery(pool, session.account.id)) {
     return fail(409, 'A recovery is pending for this account: cancel or approve it first.');
@@ -286,7 +290,7 @@ export async function handleTransferPayloadPut(params: {
   body: { mailbox_blob?: unknown } | undefined;
 }): Promise<MailboxPutOutcome> {
   const { pool, transferId, authorizationHeader, body } = params;
-  if (!transferId) return fail(400, 'transfer_id is required.');
+  if (!isTransferId(transferId)) return fail(400, 'transfer_id is malformed.');
   const transfer = await findTransferSession(pool, transferId);
   if (!transfer) return fail(404, 'No such transfer.');
   if (!transfer.card_hash) return fail(409, 'This transfer has not been authorized.');
@@ -321,7 +325,7 @@ export async function handleTransferPayloadGet(params: {
   transferId: string | undefined;
 }): Promise<MailboxGetOutcome> {
   const { pool, transferId } = params;
-  if (!transferId) return fail(400, 'transfer_id is required.');
+  if (!isTransferId(transferId)) return fail(400, 'transfer_id is malformed.');
   await expireTransferSessions(pool);
   const row = await findTransferSession(pool, transferId);
   if (!row) return fail(404, 'No such transfer.');
@@ -359,16 +363,16 @@ export async function handleDeviceRegister(params: {
     | undefined;
 }): Promise<DeviceRegisterOutcome> {
   const { pool, cardHash, body } = params;
-  if (!cardHash) return fail(400, 'card_hash is required.');
+  if (!isSafeString(cardHash)) return fail(400, 'card_hash is required.');
   const transferId = body?.transfer_id;
   const credentialId = body?.webauthn_credential_id;
   const publicKey = body?.webauthn_public_key;
   const wrapper = body?.device_wrapper;
   const description = cleanDescription(body?.description);
-  if (!isStr(transferId) || !isBase64url(credentialId, 1024) || !isBase64url(publicKey, 4096) || !isBase64url(wrapper, 8192)) {
+  if (!isTransferId(transferId) || !isBase64url(credentialId, 1024) || !isBase64url(publicKey, 4096) || !isBase64url(wrapper, 8192)) {
     return fail(400, 'transfer_id, webauthn_credential_id, webauthn_public_key and device_wrapper are required (base64url).');
   }
-  if (description === null) return fail(400, 'description is too long.');
+  if (description === null) return fail(400, 'description must be a string of at most 80 characters.');
 
   const account = await findAccountByCardHash(pool, cardHash);
   if (!account) return fail(404, 'No account found for this card_hash.');

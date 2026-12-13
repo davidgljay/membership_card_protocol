@@ -4,13 +4,13 @@ import {
   handleRecoveryCancel,
   handleRecoveryApprove,
   handleRecoveryRelease,
+  recoveryApprovalMessage,
 } from '../src/routes/recovery-actions.js';
 import { handleTransferWindowOpen, handleTransferCreate, handleTransferAuthorize } from '../src/routes/transfer.js';
 import { mayCancelRecovery } from '../src/recovery/cancellation-policy.js';
 import { createRecoveryWindow, findRecoveryWindowById } from '../server/db/recovery.js';
 import { findJobsForRecovery } from '../server/db/notification-jobs.js';
 import { dispatch } from '../src/ohttp-router.js';
-import { canonicalize } from '../src/canonicalize.js';
 import { DATABASE_URL, FakeAuthenticator, makeHolder, mlSign, iso, type Holder } from './helpers/multi-device.js';
 
 const MIN = 60_000;
@@ -53,7 +53,7 @@ async function openWindow(h: Holder, expiresInMs = 10 * MIN) {
 
 function approvalBody(h: Holder, recoveryId: string, windowId: string, over: { sk?: Uint8Array; approved_at?: string; card_hash?: string; recovery_id?: string } = {}) {
   const approval = { recovery_id: over.recovery_id ?? recoveryId, card_hash: over.card_hash ?? h.cardHash, transfer_window_id: windowId, approved_at: over.approved_at ?? iso() };
-  return { approval, signature: mlSign(over.sk ?? h.sk, canonicalize(approval)) };
+  return { approval, signature: mlSign(over.sk ?? h.sk, recoveryApprovalMessage(approval)) };
 }
 
 const approve = (h: Holder, recoveryId: string, windowId: string, over = {}) =>
