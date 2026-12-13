@@ -153,6 +153,13 @@ const RELAY_BASE_URL = (process.env.SUITE_RELAY_URL ?? 'http://localhost:3000').
  */
 const newPasskeyProvider = () => new FakeAuthenticator({ rpId: 'localhost', origin: 'http://localhost:3002' });
 
+/**
+ * A recovering device (review 2, H1): `initiateRecovery` registers its
+ * device-bound passkey and binds it to the recovery window; only that device
+ * can later spend the recovery in the `service_secret` rotation.
+ */
+const newRecoveringDevice = () => ({ passkeyProvider: newPasskeyProvider(), storageProvider: new InMemoryStorageProvider() });
+
 /** Minimal in-memory `StorageProvider`. */
 class InMemoryStorageProvider implements StorageProvider {
   private store = new Map<string, Uint8Array>();
@@ -487,9 +494,9 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
     // doesn't touch recovery windows, so ordering here is about budget
     // bookkeeping, not correctness).
 
-    it('Steps 1-3 + Step 4 ("too early") + idempotency: initiates recovery, reports ~72h/notified_channels, gates release before the window closes, and a second initiation attempt is rejected rather than silently returning the existing window', async () => {
+    it('Steps 1-3 + Step 4 ("too early") + one window per backup: initiates recovery, reports ~72h/notified_channels, gates release before the window closes, and a second device\'s initiation attempt is rejected rather than silently returning the existing window', async () => {
       const before = Date.now();
-      const initiation = await initiateRecovery(bypassTransport(), sharedSetup.cardHash, sharedSetup.syncedPasskeyBackupId);
+      const initiation = await initiateRecovery(bypassTransport(), sharedSetup.cardHash, sharedSetup.syncedPasskeyBackupId, newRecoveringDevice());
 
       expect(initiation.recoveryId).toBeTruthy();
       expect(initiation.expiresAt).toBeTruthy();
@@ -505,20 +512,12 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
         expect(outcome.retryAfterSeconds).toBeGreaterThan(0);
       }
 
-      // BUG, confirmed live: the wallet-service route
-      // (accounts/[card_hash]/recovery.post.ts) treats a second initiation
-      // against an already-pending backup as idempotent — it returns
-      // HTTP 409 with { recovery_id, expires_at } of the *existing* window,
-      // not an error. But wallet-sdk's `initiateRecovery` (wallet/
-      // recovery.ts) calls the shared `requestJson` helper, which throws
-      // on *any* non-2xx status and discards the response body — so the
-      // server's idempotent 409 response is indistinguishable, from this
-      // SDK function's perspective, from a genuine failure. A caller has
-      // no way to recover the existing recovery_id from this call the way
-      // the server intends. Not fixed here (out of a test-writing pass's
-      // scope) — demonstrated below and flagged in this suite's report.
+      // A second device starting a recovery of the same backup while this
+      // window is pending is refused with 409 (wallet.md §7.4: the window is
+      // bound to the device that started it; only that device's retry gets
+      // the same window back). wallet-sdk's `initiateRecovery` throws on it.
       await expect(
-        initiateRecovery(bypassTransport(), sharedSetup.cardHash, sharedSetup.syncedPasskeyBackupId)
+        initiateRecovery(bypassTransport(), sharedSetup.cardHash, sharedSetup.syncedPasskeyBackupId, newRecoveringDevice())
       ).rejects.toThrow(/returned status 409/);
     }, 30_000);
 
@@ -540,7 +539,7 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
         notificationChannels: { email: `holder-cancel-${Date.now()}@example.com` },
         cancellationPubkey: primaryKeypair.publicKey,
       });
-      const initiation = await initiateRecovery(bypassTransport(), sharedSetup.cardHash, backup.backupId);
+      const initiation = await initiateRecovery(bypassTransport(), sharedSetup.cardHash, backup.backupId, newRecoveringDevice());
 
       // Error path: wrong key rejected, window still pending.
       const wrongKeypair = mlDsa44GenerateKeypair();
@@ -563,7 +562,7 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
       // from sharedSetup.cardHash, so this doesn't compete for that
       // account's 3-per-24h recovery-initiation budget.
       const randomCardHash = '0x' + keccak256(mlDsa44GenerateKeypair().publicKey);
-      await expect(initiateRecovery(bypassTransport(), randomCardHash, 'any-backup-id')).rejects.toThrow(
+      await expect(initiateRecovery(bypassTransport(), randomCardHash, 'any-backup-id', newRecoveringDevice())).rejects.toThrow(
         /returned status 404/
       );
     });
@@ -591,7 +590,18 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
       // account state (rotates service_secret/keyring_id and invalidates
       // its session token) — it must run last within this file, hence
       // §Process 3 is the final describe block.
-      const initiation = await initiateRecovery(bypassTransport(), sharedSetup.cardHash, sharedSetup.syncedPasskeyBackupId);
+      // The new device: its platform offers the synced passkey (cloud sync),
+      // and initiateRecovery adds its own device-bound passkey, which the
+      // recovery is bound to (review 2, H1).
+      const newDeviceAuth = newPasskeyProvider();
+      const synced = sharedPasskeyProvider.credentials[1]!;
+      newDeviceAuth.credentials.push(synced);
+      newDeviceAuth.discoverable = synced.id;
+      const newDeviceStorage = new InMemoryStorageProvider();
+      const initiation = await initiateRecovery(bypassTransport(), sharedSetup.cardHash, sharedSetup.syncedPasskeyBackupId, {
+        passkeyProvider: newDeviceAuth,
+        storageProvider: newDeviceStorage,
+      });
       const originalDevice = {
         transport: bypassTransport(),
         passkeyProvider: sharedPasskeyProvider,
@@ -619,9 +629,9 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
 
       const recovered = await recoverWallet({
         transport: bypassTransport(),
-        storageProvider: new InMemoryStorageProvider(),
+        storageProvider: newDeviceStorage,
         secureKeyProvider: new InMemorySecureKeyProvider(),
-        passkeyProvider: sharedPasskeyProvider,
+        passkeyProvider: newDeviceAuth,
         walletAppCard: makeStubWalletAppCard(),
         registerSubCard: stubRegisterSubCard,
         cardVerifier: makeAlwaysTrustingCardVerifier(),

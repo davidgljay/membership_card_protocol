@@ -68,6 +68,13 @@ import { bytesEqual } from './webauthn.js';
  * `addBackupsFromDevice` finish them from the unlocked wallet.
  */
 
+/**
+ * Storage key prefix of the recovering-device record `initiateRecovery` keeps,
+ * one per card (review 2, H1). Cleared when a recovery finishes, here or in
+ * `recoverWallet`.
+ */
+export const RECOVERING_DEVICE_STORAGE_PREFIX = 'recovering-device:';
+
 export const PENDING_KEYRING_STORAGE_KEY = 'pending-keyring';
 const PENDING_KEYRING_INFO = new TextEncoder().encode('card-protocol-pending-keyring-v1');
 const NONCE = 12;
@@ -464,6 +471,8 @@ export async function resumePendingKeyring(options: ResumePendingKeyringOptions)
     await storageProvider.set(options.storageKey ?? 'keyring', finalBlob);
     await saveDeviceCredentialId(storageProvider, credentialId);
     await clearPendingKeyring(storageProvider);
+    // A finished recovery no longer needs this device's recovering-device record (recovery.ts).
+    if (rec.flow === 'recovery') await storageProvider.delete(RECOVERING_DEVICE_STORAGE_PREFIX + cardHash);
     return {
       flow: rec.flow,
       cardHash,

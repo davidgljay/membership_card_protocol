@@ -18,7 +18,7 @@ import { encryptKeyring, computeKeyringId } from '../../src/wallet/keyring.js';
 import { withUnlockedWallet, signedRequestBody } from '../../src/wallet/deviceSession.js';
 import { resumePendingKeyring, getPendingKeyring, PendingKeyringError, putKeyring } from '../../src/wallet/pendingKeyring.js';
 import { wrapForDevice } from '../../src/wallet/deviceWrapper.js';
-import { releaseRecoveryKey, recoverWallet } from '../../src/wallet/recovery.js';
+import { initiateRecovery, releaseRecoveryKey, recoverWallet, RECOVERING_DEVICE_STORAGE_PREFIX } from '../../src/wallet/recovery.js';
 import { migrateToDeviceWrappers } from '../../src/wallet/devices.js';
 import { beginDeviceAddAsTarget, openTransferWindow, authorizeDeviceAdd, completeDeviceAddAsTarget, getPendingDeviceAdd } from '../../src/wallet/transfer.js';
 import type { KeyringEntry } from '../../src/wallet/keyring.js';
@@ -79,6 +79,7 @@ async function opened(unlock: { transport: ObliviousProtocolTransport; passkeyPr
     primarySecretKey: w.primarySecretKey.slice(),
     serviceSecret: w.serviceSecret.slice(),
     devicePasskeyOutput: w.devicePasskeyOutput.slice(),
+    sessionToken: w.sessionToken,
   }));
 }
 
@@ -174,20 +175,43 @@ describe.skipIf(!process.env['DATABASE_URL'])('H3: interrupted keyring flows res
   });
 
   describe('recoverWallet', () => {
+    /** initiateRecovery from the recovering device, then let the 72 hours pass. */
+    async function startedRecovery(cardHash: string, backupId: string, passkeyProvider: FakeAuthenticator, storageProvider: ReturnType<typeof makeStorage>) {
+      const started = await initiateRecovery(svc.transport, cardHash, backupId, { passkeyProvider, storageProvider });
+      await svc.query(`UPDATE recovery_windows SET expires_at = now() - interval '1 minute' WHERE id = $1`, [started.recoveryId]);
+      return { id: started.recoveryId };
+    }
+
+    // Review 2 (H1), against the real handlers: one window per backup, bound to one device.
+    it('initiating again from the same device returns the same window; another device is refused with 409 while it is pending', async () => {
+      const w = await newWallet();
+      const auth = new FakeAuthenticator();
+      const storage = makeStorage();
+      const first = await initiateRecovery(svc.transport, w.cardHash, w.r.syncedPasskeyBackupId, { passkeyProvider: auth, storageProvider: storage });
+      const again = await initiateRecovery(svc.transport, w.cardHash, w.r.syncedPasskeyBackupId, { passkeyProvider: auth, storageProvider: storage });
+      expect(again.recoveryId).toBe(first.recoveryId);
+      expect(auth.credentials).toHaveLength(1);
+      const [row] = await svc.query<{ recovering_credential_id: string }>('SELECT recovering_credential_id FROM recovery_windows WHERE id = $1', [first.recoveryId]);
+      expect(row!.recovering_credential_id).toBe(bytesToBase64Url(auth.credentials[0]!.id));
+      await expect(
+        initiateRecovery(svc.transport, w.cardHash, w.r.syncedPasskeyBackupId, { passkeyProvider: new FakeAuthenticator(), storageProvider: makeStorage() })
+      ).rejects.toThrow(/409/);
+    });
+
     async function lostDevice() {
       const w = await newWallet();
       const before = await opened(w.unlock);
-      // POST /accounts/{card_hash}/recovery is not in the OHTTP router (see inProcessService.ts): open the window directly.
-      const initiation = await svc.createRecoveryWindow(w.r.syncedPasskeyBackupId);
-      await svc.query(`UPDATE recovery_windows SET expires_at = now() - interval '1 minute' WHERE id = $1`, [initiation.id]);
-      const released = await releaseRecoveryKey(svc.transport, initiation.id);
-      if (released.status !== 'released') throw new Error(`not released: ${released.status}`);
       // The new device has the synced passkey (cloud sync) and nothing else.
       const newAuth = new FakeAuthenticator();
       const synced = w.auth.credentials[1]!;
       newAuth.credentials.push(synced);
       newAuth.discoverable = synced.id;
       const storage = makeStorage();
+      // Review 2 (H1): the new device starts the recovery through the OHTTP
+      // router, binding its own device passkey to the window.
+      const initiation = await startedRecovery(w.cardHash, w.r.syncedPasskeyBackupId, newAuth, storage);
+      const released = await releaseRecoveryKey(svc.transport, initiation.id);
+      if (released.status !== 'released') throw new Error(`not released: ${released.status}`);
       const recover = (transport: ObliviousProtocolTransport) =>
         recoverWallet({
           transport,
@@ -234,8 +258,12 @@ describe.skipIf(!process.env['DATABASE_URL'])('H3: interrupted keyring flows res
         expect(await t.storage.get('keyring')).toBeUndefined();
         expect(await getPendingKeyring(t.storage)).toMatchObject({ flow: 'recovery', cardHash: t.w.cardHash });
 
+        // The recovering-device record survives the crash (it names the credential the recovery is bound to)...
+        expect(await t.storage.get(RECOVERING_DEVICE_STORAGE_PREFIX + t.w.cardHash)).toBeDefined();
         const resumed = await resumePendingKeyring({ transport: svc.transport, passkeyProvider: t.newAuth, storageProvider: t.storage });
         expect(resumed).toMatchObject({ flow: 'recovery', cardHash: t.w.cardHash, alreadyFinalized });
+        // ...and is cleared once the resumed recovery has finished.
+        expect(await t.storage.get(RECOVERING_DEVICE_STORAGE_PREFIX + t.w.cardHash)).toBeUndefined();
         const after = await opened({ transport: svc.transport, passkeyProvider: t.newAuth, cardHash: t.w.cardHash, storageProvider: t.storage });
         expect(after.primarySecretKey).toEqual(t.before.primarySecretKey);
         expect(after.decryptionKey).not.toEqual(t.before.decryptionKey);
@@ -253,15 +281,14 @@ describe.skipIf(!process.env['DATABASE_URL'])('H3: interrupted keyring flows res
       expect(await getPendingKeyring(a.storage)).toMatchObject({ flow: 'recovery', replacesKeyringId: a.w.r.keyringId });
 
       // A second recovery of the same card completes on device B.
-      const second = await svc.createRecoveryWindow(a.w.r.syncedPasskeyBackupId);
-      await svc.query(`UPDATE recovery_windows SET expires_at = now() - interval '1 minute' WHERE id = $1`, [second.id]);
-      const released = await releaseRecoveryKey(svc.transport, second.id);
-      if (released.status !== 'released') throw new Error(`not released: ${released.status}`);
       const bAuth = new FakeAuthenticator();
       const synced = a.w.auth.credentials[1]!;
       bAuth.credentials.push(synced);
       bAuth.discoverable = synced.id;
       const bStorage = makeStorage();
+      const second = await startedRecovery(a.w.cardHash, a.w.r.syncedPasskeyBackupId, bAuth, bStorage);
+      const released = await releaseRecoveryKey(svc.transport, second.id);
+      if (released.status !== 'released') throw new Error(`not released: ${released.status}`);
       const b = await recoverWallet({
         transport: svc.transport,
         storageProvider: bStorage,
@@ -306,15 +333,14 @@ describe.skipIf(!process.env['DATABASE_URL'])('H3: interrupted keyring flows res
       expect(aRow.status).toBe('active');
 
       // A later recovery of the same card completes on device B and removes A.
-      const second = await svc.createRecoveryWindow(a.w.r.syncedPasskeyBackupId);
-      await svc.query(`UPDATE recovery_windows SET expires_at = now() - interval '1 minute' WHERE id = $1`, [second.id]);
-      const released = await releaseRecoveryKey(svc.transport, second.id);
-      if (released.status !== 'released') throw new Error(`not released: ${released.status}`);
       const bAuth = new FakeAuthenticator();
       const synced = a.w.auth.credentials[1]!;
       bAuth.credentials.push(synced);
       bAuth.discoverable = synced.id;
       const bStorage = makeStorage();
+      const second = await startedRecovery(a.w.cardHash, a.w.r.syncedPasskeyBackupId, bAuth, bStorage);
+      const released = await releaseRecoveryKey(svc.transport, second.id);
+      if (released.status !== 'released') throw new Error(`not released: ${released.status}`);
       const b = await recoverWallet({
         transport: svc.transport,
         storageProvider: bStorage,
@@ -398,7 +424,8 @@ describe.skipIf(!process.env['DATABASE_URL'])('H3: interrupted keyring flows res
         {
           method: 'PUT',
           path: `/accounts/${w.cardHash}/keyring`,
-          headers: { 'content-type': 'application/json' },
+          // Review 2 (H4): a keyring-only PUT needs a device session.
+          headers: { 'content-type': 'application/json', authorization: `Bearer ${s.sessionToken}` },
           body: utf8(JSON.stringify(signedBody)),
         }
       );

@@ -7,13 +7,13 @@ import { bytesToBase64Url, base64UrlToBytes } from '@membership-card-protocol/ap
 import { randomBytes } from '@noble/hashes/utils.js';
 import { passkeyOutputFromPrf } from './kdf.js';
 import { generateKeyringKey, wrapForDevice } from './deviceWrapper.js';
-import { coseKeyFromAttestationObject } from './webauthn.js';
+import { coseKeyFromAttestationObject, bytesEqual } from './webauthn.js';
 import { saveDeviceCredentialId, signedRequestBody } from './deviceSession.js';
 import { encryptKeyring, decryptKeyring, computeKeyringId } from './keyring.js';
 import { unwrapDecryptionKey } from './backupRegistration.js';
 import { requestJson } from './httpJson.js';
 import { assertCanonicalRecoveryId } from './signingGuards.js';
-import { assertNoPendingKeyring, savePendingKeyring, stagePendingBlob, clearPendingKeyring, putKeyring } from './pendingKeyring.js';
+import { assertNoPendingKeyring, savePendingKeyring, stagePendingBlob, clearPendingKeyring, putKeyring, RECOVERING_DEVICE_STORAGE_PREFIX } from './pendingKeyring.js';
 import { registerDeviceSubCard } from './deviceSubCard.js';
 import {
   restoreDetailsBackup,
@@ -74,6 +74,51 @@ export interface InitiateRecoveryResult {
   recoveryId: string;
   expiresAt: string;
   notifiedChannels?: string[];
+  /**
+   * The device-bound passkey created on this device for the recovery (review 2,
+   * H1). The service recorded it, and the re-registration (`recoverWallet`)
+   * must keep exactly this credential.
+   */
+  credentialId: Uint8Array;
+}
+
+/** What `initiateRecovery` needs to create and remember this device's passkey. */
+export interface RecoveringDeviceOptions {
+  /** Creates this device's new device-bound passkey (the one `recoverWallet` later keeps). */
+  passkeyProvider: PasskeyProvider;
+  /** Where the credential is remembered until `recoverWallet` completes (public data only: ids and a public key). */
+  storageProvider: StorageProvider;
+}
+
+/**
+ * The recovering device, remembered between `initiateRecovery` and
+ * `recoverWallet` (which may be 72 hours apart). Only public facts: the
+ * credential id and its COSE public key, never a PRF output or a key. One
+ * per card: every recovery of that card started on this device uses the same
+ * credential, so starting again never strands a recovery already bound to it.
+ */
+interface RecoveringDeviceRecord {
+  v: 1;
+  card_hash: string;
+  backup_id: string;
+  credential_id: string;
+  webauthn_public_key: string;
+  /** The latest recovery the service answered with (informational). */
+  recovery_id?: string;
+}
+
+/** Storage key prefix of the recovering-device record, one per card (defined in pendingKeyring.ts, which also clears it). */
+export { RECOVERING_DEVICE_STORAGE_PREFIX };
+
+async function loadRecoveringDevice(storage: StorageProvider, cardHash: string): Promise<RecoveringDeviceRecord | null> {
+  const raw = await storage.get(RECOVERING_DEVICE_STORAGE_PREFIX + cardHash);
+  if (!raw) return null;
+  const rec = JSON.parse(new TextDecoder().decode(raw)) as RecoveringDeviceRecord;
+  return rec.v === 1 && rec.card_hash === cardHash ? rec : null;
+}
+
+async function storeRecoveringDevice(storage: StorageProvider, rec: RecoveringDeviceRecord): Promise<void> {
+  await storage.set(RECOVERING_DEVICE_STORAGE_PREFIX + rec.card_hash, new TextEncoder().encode(JSON.stringify(rec)));
 }
 
 interface InitiateRecoveryResponseBody {
@@ -94,22 +139,53 @@ interface InitiateRecoveryResponseBody {
  * `backupId` must be supplied by the caller — e.g. a host app persisting
  * `WalletSetupResult.syncedPasskeyBackupId`/`yubiKeyBackupId` in its own
  * (non-keyring) local storage at setup time.
+ *
+ * Review 2 (H1, approved 2026-12-13): the recovery is bound to this device.
+ * This creates the new device-bound passkey now (not at re-registration) and
+ * sends its credential id and public key with the request; the service records
+ * them, and the re-registration rotation must keep exactly that credential
+ * (wallet.md §7.3). So a thief who holds the primary card key and learns the
+ * `recovery_id` cannot spend the holder's recovery on his own device. The
+ * credential is remembered in `storageProvider` (public data only) before the
+ * request, and a retry after a lost response reuses it: the service answers a
+ * repeat from the same credential with the same window.
  */
 export async function initiateRecovery(
   transport: ObliviousProtocolTransport,
   cardHash: string,
-  backupId: string
+  backupId: string,
+  device: RecoveringDeviceOptions
 ): Promise<InitiateRecoveryResult> {
+  const { passkeyProvider, storageProvider } = device;
+  let rec = await loadRecoveringDevice(storageProvider, cardHash);
+  // Reuse this device's recorded credential for the card whenever there is one:
+  // a retry after a lost response then gets the same window back, and a later
+  // call never replaces the credential a pending recovery is bound to.
+  if (!rec) {
+    const registration = await passkeyProvider.register(randomBytes(32));
+    registration.prfOutput?.fill(0); // only the credential is needed now; recoverWallet asserts for PRF later
+    const publicKey = coseKeyFromAttestationObject(registration.attestationObject, registration.credentialId);
+    rec = {
+      v: 1,
+      card_hash: cardHash,
+      backup_id: backupId,
+      credential_id: bytesToBase64Url(registration.credentialId),
+      webauthn_public_key: bytesToBase64Url(publicKey),
+    };
+    await storeRecoveringDevice(storageProvider, rec);
+  }
   const response = await requestJson<InitiateRecoveryResponseBody>(
     transport,
     'POST',
     `/accounts/${cardHash}/recovery`,
-    { backup_id: backupId }
+    { backup_id: backupId, webauthn_credential_id: rec.credential_id, webauthn_public_key: rec.webauthn_public_key }
   );
+  await storeRecoveringDevice(storageProvider, { ...rec, backup_id: backupId, recovery_id: response.recovery_id });
   return {
     recoveryId: response.recovery_id,
     expiresAt: response.expires_at,
     ...(response.notified_channels ? { notifiedChannels: response.notified_channels } : {}),
+    credentialId: base64UrlToBytes(rec.credential_id),
   };
 }
 
@@ -261,7 +337,12 @@ export interface RecoverWalletOptions {
   transport: ObliviousProtocolTransport;
   storageProvider: StorageProvider;
   secureKeyProvider: SecureKeyProvider;
-  /** Used both to `assert()` the synced-passkey credential (if `method === 'synced_passkey'`) and to `register()` the new device-bound passkey for re-registration (Process 3 Step 10), regardless of method. */
+  /**
+   * Used to `assert()` the synced-passkey credential (if `method ===
+   * 'synced_passkey'`) and to `assert()` this device's own device-bound
+   * passkey, the one `initiateRecovery` created and the service bound the
+   * recovery to (review 2, H1), for its PRF output.
+   */
   passkeyProvider: PasskeyProvider;
   walletAppCard: WalletAppCardIdentity;
   registerSubCard: RegisterSubCardFn;
@@ -372,6 +453,15 @@ export async function recoverWallet(options: RecoverWalletOptions): Promise<Reco
   // An unfinished setup / recovery / migration on this device holds the only
   // copy of its key: never overwrite it (H3).
   await assertNoPendingKeyring(storageProvider, 'recoverWallet');
+  // Review 2 (H1): the service completes a recovery only with the device that
+  // started it. That device's passkey was created by `initiateRecovery`.
+  const recovering = await loadRecoveringDevice(storageProvider, cardHash);
+  if (!recovering) {
+    throw new Error(
+      'recoverWallet: this device did not start a recovery of this card (initiateRecovery records the recovering device); the service accepts the re-registration only from the device that started the recovery.'
+    );
+  }
+  const recoveringCredentialId = base64UrlToBytes(recovering.credential_id);
 
   // --- Steps 7–8 (2a) / 6–7 (2b): derive the wrapping key for whichever
   // method was used, and unwrap decryption_key. ---
@@ -384,10 +474,14 @@ export async function recoverWallet(options: RecoverWalletOptions): Promise<Reco
     // exactly why `backupRegistration.ts`'s wrap step requires a PRF output
     // instead). No `credentialId` is supplied — per `PasskeyProvider.
     // assert()`'s own doc, omitting it lets the platform's passkey UI
-    // resolve which credential to use, which is sufficient here since the
-    // synced passkey is the only credential registered for this purpose at
-    // this origin.
+    // resolve which credential to use. This device's own new passkey (from
+    // `initiateRecovery`) is also at this origin, so an answer from it is
+    // refused rather than mistaken for the synced passkey.
     const assertion = await passkeyProvider.assert(randomBytes(32));
+    if (bytesEqual(assertion.credentialId, recoveringCredentialId)) {
+      assertion.prfOutput?.fill(0);
+      throw new Error("recoverWallet: the passkey chosen was this device's own new passkey, not the synced recovery passkey; choose the synced passkey.");
+    }
     if (!assertion.prfOutput) {
       throw new Error(
         'recoverWallet: synced-passkey assertion did not return a PRF output; cannot reconstruct the wrapping key.'
@@ -431,27 +525,27 @@ export async function recoverWallet(options: RecoverWalletOptions): Promise<Reco
   let newDecryptionKey: Uint8Array | undefined;
   let devicePasskeyOutput: Uint8Array | undefined;
   try {
-    // --- Process 3, Step 10 (first half): new device-bound passkey and new
-    // decryption_key. Moved ahead of every irreversible service call (H3):
-    // the new key is sealed under this passkey's PRF output and the keyring
-    // blob staged locally before the sub-card deregistration and the keyring
-    // PUTs, so an interruption anywhere until the keyring is finalized is
-    // finished by `resumePendingKeyring` instead of losing the wallet. ---
-    const newPasskeyChallenge = randomBytes(32);
-    const newPasskeyRegistration = await passkeyProvider.register(newPasskeyChallenge);
+    // --- Process 3, Step 10 (first half): this device's device-bound passkey
+    // (created by `initiateRecovery`, which the service bound the recovery
+    // to) and a new decryption_key. Ahead of every irreversible service call
+    // (H3): the new key is sealed under this passkey's PRF output and the
+    // keyring blob staged locally before the sub-card deregistration and the
+    // keyring PUTs, so an interruption anywhere until the keyring is
+    // finalized is finished by `resumePendingKeyring` instead of losing the
+    // wallet. ---
+    const deviceAssertion = await passkeyProvider.assert(randomBytes(32), recoveringCredentialId);
     // CP-1 finding: derive from prfOutput, not attestationObject — see
     // setupWallet.ts's identical fix and kdf.ts's passkeyOutputFromPrf doc.
-    if (!newPasskeyRegistration.prfOutput) {
+    if (!deviceAssertion.prfOutput) {
       throw new Error(
-        'recoverWallet: new device-bound passkey registration did not return a PRF output; device_passkey_output cannot be derived securely (see CP-1 security review).'
+        "recoverWallet: this device's passkey returned no PRF output; device_passkey_output cannot be derived securely (see CP-1 security review)."
       );
     }
-    devicePasskeyOutput = passkeyOutputFromPrf(newPasskeyRegistration.prfOutput);
-    const newDevicePublicKey = coseKeyFromAttestationObject(
-      newPasskeyRegistration.attestationObject,
-      newPasskeyRegistration.credentialId
-    );
-    const newCredentialB64 = bytesToBase64Url(newPasskeyRegistration.credentialId);
+    devicePasskeyOutput = passkeyOutputFromPrf(deviceAssertion.prfOutput);
+    deviceAssertion.prfOutput.fill(0);
+    const newPasskeyRegistration = { credentialId: recoveringCredentialId };
+    const newDevicePublicKey = base64UrlToBytes(recovering.webauthn_public_key);
+    const newCredentialB64 = recovering.credential_id;
 
     // The account's keyring NOW (it may be newer than the backup's): the
     // rotation names it as expected_keyring_id (wallet.md §7.3), and the
@@ -580,6 +674,7 @@ export async function recoverWallet(options: RecoverWalletOptions): Promise<Reco
     await storageProvider.set(storageKey, finalBlob);
     await saveDeviceCredentialId(storageProvider, newPasskeyRegistration.credentialId);
     await clearPendingKeyring(storageProvider);
+    await storageProvider.delete(RECOVERING_DEVICE_STORAGE_PREFIX + cardHash);
 
     // No session exists yet unless the caller has one: without it the details
     // ciphertext waits locally for `flushPendingDetailsBackup`.

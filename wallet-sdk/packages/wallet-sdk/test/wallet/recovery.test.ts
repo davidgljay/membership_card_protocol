@@ -6,6 +6,7 @@ import {
   releaseRecoveryKey,
   fetchKeyringBlob,
   recoverWallet,
+  RECOVERING_DEVICE_STORAGE_PREFIX,
 } from '../../src/wallet/recovery.js';
 import { decryptKeyring } from '../../src/wallet/keyring.js';
 import {
@@ -177,15 +178,23 @@ function makeFakePasskeyProvider(
         prfOutput: syncedPasskeyPrfOutput,
       };
     }),
-    assert: vi.fn(async () => ({
-      credentialId,
-      authenticatorData: new TextEncoder().encode('fake-authenticator-data'),
-      clientDataJSON: new TextEncoder().encode('fake-client-data'),
-      signature: new TextEncoder().encode('fake-signature'),
-      prfOutput: syncedPasskeyPrfOutput,
-    })),
+    // Like a real authenticator: asked for this device's own credential it
+    // answers with that credential's PRF; asked for none (the platform UI
+    // offering the synced passkey) it answers as the synced passkey.
+    assert: vi.fn(async (_challenge: Uint8Array, wanted?: Uint8Array) => {
+      const own = wanted !== undefined && Buffer.from(wanted).equals(Buffer.from(credentialId));
+      return {
+        credentialId: own ? credentialId : SYNCED_CREDENTIAL_ID,
+        authenticatorData: new TextEncoder().encode('fake-authenticator-data'),
+        clientDataJSON: new TextEncoder().encode('fake-client-data'),
+        signature: new TextEncoder().encode('fake-signature'),
+        prfOutput: own ? attestationObject.slice() : syncedPasskeyPrfOutput.slice(),
+      };
+    }),
   };
 }
+
+const SYNCED_CREDENTIAL_ID = new TextEncoder().encode('synced-credential');
 
 /** A fake PasskeyProvider for a brand-new device during re-registration — device-bound only, no synced-passkey call expected. */
 function makeFakeNewDevicePasskeyProvider(attestationObject: Uint8Array, credentialId: Uint8Array): PasskeyProvider {
@@ -194,9 +203,31 @@ function makeFakeNewDevicePasskeyProvider(attestationObject: Uint8Array, credent
       credentialId,
       attestationObject: fakeAttestationObject(credentialId),
       clientDataJSON: new TextEncoder().encode('x'),
-      prfOutput: attestationObject,
+      prfOutput: attestationObject.slice(),
     })),
-    assert: vi.fn(),
+    // Only this device's own credential (review 2, H1: recoverWallet asserts it for its PRF output).
+    assert: vi.fn(async (_challenge: Uint8Array, wanted?: Uint8Array) => {
+      if (!wanted || !Buffer.from(wanted).equals(Buffer.from(credentialId))) throw new Error('unexpected assertion');
+      return {
+        credentialId,
+        authenticatorData: new TextEncoder().encode('a'),
+        clientDataJSON: new TextEncoder().encode('c'),
+        signature: new TextEncoder().encode('s'),
+        prfOutput: attestationObject.slice(),
+      };
+    }),
+  };
+}
+
+/** The recovering (new) device: its passkey provider and its own storage, shared by initiateRecovery and recoverWallet. */
+function makeNewDevice(attestation = 'new-device-attestation', credential = 'new-device-credential') {
+  const attestationObject = new TextEncoder().encode(attestation);
+  const credentialId = new TextEncoder().encode(credential);
+  return {
+    attestationObject,
+    credentialId,
+    passkeyProvider: makeFakePasskeyProvider(attestationObject, credentialId, new TextEncoder().encode('fixed-synced-prf-output')),
+    storageProvider: makeFakeStorageProvider(),
   };
 }
 
@@ -229,7 +260,7 @@ function makeStubWalletService() {
         cancellationPubkey: string;
       }
     >(),
-    recoveryWindows: new Map<string, { backupId: string; status: 'pending' | 'cancelled' | 'released'; releasable: boolean }>(),
+    recoveryWindows: new Map<string, { backupId: string; status: 'pending' | 'cancelled' | 'released'; releasable: boolean; credentialId: string; publicKey: string }>(),
     keyringUpdateCalls: 0,
     detailsByCard: new Map<string, { id: string; blob: string }>(),
     detailsPutAuth: [] as Array<string | undefined>,
@@ -317,6 +348,12 @@ function makeStubWalletService() {
           if (!window || window.status !== 'released' || state.recoveriesUsedForRotation.has(body.recovery_id as string)) {
             return jsonResponse(403, { error: 'rotation needs a released recovery' });
           }
+          // Review 2 (H1/H2): the rotation keeps exactly the device that started the recovery.
+          const kept = body.device as { webauthn_credential_id?: string; webauthn_public_key?: string } | undefined;
+          if (!kept) return jsonResponse(400, { error: 'a rotation must name its device' });
+          if (kept.webauthn_credential_id !== window.credentialId || (kept.webauthn_public_key ?? window.publicKey) !== window.publicKey) {
+            return jsonResponse(403, { error: 'This recovery was started by another device' });
+          }
           state.recoveriesUsedForRotation.add(body.recovery_id as string);
         }
         const existingAccount = state.accounts.get(cardHash);
@@ -378,9 +415,19 @@ function makeStubWalletService() {
       if (method === 'POST' && recoveryInitiateMatch) {
         const body = readJsonBody(requestOptions);
         const backupId = body.backup_id as string;
+        // Review 2 (H1): the recovering device's credential is recorded.
+        if (typeof body.webauthn_credential_id !== 'string' || typeof body.webauthn_public_key !== 'string') {
+          return jsonResponse(400, { error: 'the recovering device is required' });
+        }
         state.recoveryIdCounter += 1;
         const recoveryId = `00000000-0000-4000-8000-${String(state.recoveryIdCounter).padStart(12, '0')}`;
-        state.recoveryWindows.set(recoveryId, { backupId, status: 'pending', releasable: false });
+        state.recoveryWindows.set(recoveryId, {
+          backupId,
+          status: 'pending',
+          releasable: false,
+          credentialId: body.webauthn_credential_id,
+          publicKey: body.webauthn_public_key,
+        });
         return jsonResponse(200, {
           recovery_id: recoveryId,
           expires_at: new Date(Date.now() + 72 * 3600 * 1000).toISOString(),
@@ -505,7 +552,7 @@ describe('recovery', () => {
   it('cancellation aborts recovery: release then fails with 410 after a valid cancellation signature', async () => {
     const { result, transport, state } = await performSetup();
 
-    const initiation = await initiateRecovery(transport, result.cardHash, result.syncedPasskeyBackupId);
+    const initiation = await initiateRecovery(transport, result.cardHash, result.syncedPasskeyBackupId, makeNewDevice());
     expect(initiation.recoveryId).toBeTruthy();
     expect(initiation.notifiedChannels).toEqual(['email']);
 
@@ -529,7 +576,7 @@ describe('recovery', () => {
 
   it('release reports "too_early" before the window has been force-expired, and "released" after', async () => {
     const { result, transport } = await performSetup();
-    const initiation = await initiateRecovery(transport, result.cardHash, result.syncedPasskeyBackupId);
+    const initiation = await initiateRecovery(transport, result.cardHash, result.syncedPasskeyBackupId, makeNewDevice());
 
     const tooEarly = await releaseRecoveryKey(transport, initiation.recoveryId);
     expect(tooEarly).toEqual({ status: 'too_early', retryAfterSeconds: 259200 });
@@ -545,7 +592,11 @@ describe('recovery', () => {
     // device's local storage.
     const { cardHash, syncedPasskeyBackupId } = originalSetup;
 
-    const initiation = await initiateRecovery(transport, cardHash, syncedPasskeyBackupId);
+    // The new device starts the recovery: its device-bound passkey is created
+    // now and bound to the recovery (review 2, H1).
+    const newDevice = makeNewDevice();
+    const initiation = await initiateRecovery(transport, cardHash, syncedPasskeyBackupId, newDevice);
+    expect(initiation.credentialId).toEqual(newDevice.credentialId);
     forceExpire(initiation.recoveryId);
 
     const released = await releaseRecoveryKey(transport, initiation.recoveryId);
@@ -564,13 +615,9 @@ describe('recovery', () => {
     // synced passkey's PRF output (cloud-synced credential), and whose
     // register() creates the new device-bound passkey for re-registration.
     const syncedPasskeyPrfOutput = new TextEncoder().encode('fixed-synced-prf-output');
-    const newDeviceAttestation = new TextEncoder().encode('new-device-attestation');
-    const newDeviceCredentialId = new TextEncoder().encode('new-device-credential');
-    const newDevicePasskeyProvider = makeFakePasskeyProvider(
-      newDeviceAttestation,
-      newDeviceCredentialId,
-      syncedPasskeyPrfOutput
-    );
+    const newDeviceAttestation = newDevice.attestationObject;
+    const newDeviceCredentialId = newDevice.credentialId;
+    const newDevicePasskeyProvider = newDevice.passkeyProvider;
     const newDeviceSecureKeyProvider = makeFakeSecureKeyProvider();
     const newDeviceWalletAppCard = makeFakeWalletAppCard();
     const newDeviceRegisterSubCard = makeFakeRegisterSubCard();
@@ -597,7 +644,7 @@ describe('recovery', () => {
 
     const recovered = await recoverWallet({
       transport,
-      storageProvider: makeFakeStorageProvider(),
+      storageProvider: newDevice.storageProvider,
       secureKeyProvider: newDeviceSecureKeyProvider,
       passkeyProvider: newDevicePasskeyProvider,
       walletAppCard: newDeviceWalletAppCard,
@@ -677,20 +724,25 @@ describe('recovery', () => {
     });
     expect(originalSetup.yubiKeyBackupId).toBeTruthy();
 
-    const initiation = await initiateRecovery(transport, originalSetup.cardHash, originalSetup.yubiKeyBackupId!);
+    const newDeviceAttestation = new TextEncoder().encode('yubikey-recovery-new-device-attestation');
+    const newDeviceCredentialId = new TextEncoder().encode('yubikey-recovery-new-device-credential');
+    const newDevicePasskeyProvider = makeFakeNewDevicePasskeyProvider(newDeviceAttestation, newDeviceCredentialId);
+    const newDeviceStorage = makeFakeStorageProvider();
+
+    const initiation = await initiateRecovery(transport, originalSetup.cardHash, originalSetup.yubiKeyBackupId!, {
+      passkeyProvider: newDevicePasskeyProvider,
+      storageProvider: newDeviceStorage,
+    });
     forceExpire(initiation.recoveryId);
     const released = await releaseRecoveryKey(transport, initiation.recoveryId);
     expect(released.status).toBe('released');
     if (released.status !== 'released') throw new Error('unreachable');
 
-    const newDeviceAttestation = new TextEncoder().encode('yubikey-recovery-new-device-attestation');
-    const newDeviceCredentialId = new TextEncoder().encode('yubikey-recovery-new-device-credential');
-    const newDevicePasskeyProvider = makeFakeNewDevicePasskeyProvider(newDeviceAttestation, newDeviceCredentialId);
     const recoveryYubiKeyProvider: YubiKeyProvider = { deriveWrappingKey: vi.fn(async () => fixedYubiKeyWrappingKey.slice()) };
 
     const recovered = await recoverWallet({
       transport,
-      storageProvider: makeFakeStorageProvider(),
+      storageProvider: newDeviceStorage,
       secureKeyProvider: makeFakeSecureKeyProvider(),
       passkeyProvider: newDevicePasskeyProvider,
       walletAppCard: makeFakeWalletAppCard(),
@@ -711,22 +763,91 @@ describe('recovery', () => {
     expect(state.accounts.get(originalSetup.cardHash)!.keyringId).toBe(recovered.keyringId);
   });
 
+  // Review 2 (H1): the recovery is bound to the device that started it.
+  describe('recovering device binding', () => {
+    it('initiating again from the same device reuses its one passkey, so the recovery it started stays completable', async () => {
+      const { result, transport, state, forceExpire, cardVerifier } = await performSetup();
+      const device = makeNewDevice();
+      const first = await initiateRecovery(transport, result.cardHash, result.syncedPasskeyBackupId, device);
+      const second = await initiateRecovery(transport, result.cardHash, result.syncedPasskeyBackupId, device);
+      expect(device.passkeyProvider.register).toHaveBeenCalledTimes(1);
+      expect(second.credentialId).toEqual(first.credentialId);
+      expect(state.recoveryWindows.get(first.recoveryId)!.credentialId).toBe(bytesToBase64Url(device.credentialId));
+      expect(state.recoveryWindows.get(second.recoveryId)!.credentialId).toBe(bytesToBase64Url(device.credentialId));
+      // Only public facts are stored: no PRF output, no key.
+      const stored = new TextDecoder().decode((await device.storageProvider.get(RECOVERING_DEVICE_STORAGE_PREFIX + result.cardHash))!);
+      expect(Object.keys(JSON.parse(stored) as object).sort()).toEqual(['backup_id', 'card_hash', 'credential_id', 'recovery_id', 'v', 'webauthn_public_key']);
+
+      forceExpire(first.recoveryId);
+      const released = await releaseRecoveryKey(transport, first.recoveryId);
+      if (released.status !== 'released') throw new Error('unreachable');
+      const recovered = await recoverWallet({
+        transport,
+        storageProvider: device.storageProvider,
+        secureKeyProvider: makeFakeSecureKeyProvider(),
+        passkeyProvider: device.passkeyProvider,
+        walletAppCard: makeFakeWalletAppCard(),
+        registerSubCard: makeFakeRegisterSubCard().fn,
+        cardVerifier,
+        capabilities: CAPABILITIES,
+        cardHash: result.cardHash,
+        method: 'synced_passkey',
+        wrappedBlob: released.wrappedBlob,
+        keyringId: released.keyringId,
+        recoveryId: first.recoveryId,
+      });
+      expect(state.accounts.get(result.cardHash)!.devices).toEqual([
+        { credentialId: bytesToBase64Url(device.credentialId), publicKey: expect.any(String) as unknown as string },
+      ]);
+      expect(recovered.cardHash).toBe(result.cardHash);
+      // The record is gone once the recovery is finished.
+      expect(await device.storageProvider.get(RECOVERING_DEVICE_STORAGE_PREFIX + result.cardHash)).toBeUndefined();
+    });
+
+    it('recoverWallet on a device that did not start the recovery throws before any keyring change', async () => {
+      const { result, transport, state, forceExpire, cardVerifier } = await performSetup();
+      const starter = makeNewDevice();
+      const initiation = await initiateRecovery(transport, result.cardHash, result.syncedPasskeyBackupId, starter);
+      forceExpire(initiation.recoveryId);
+      const released = await releaseRecoveryKey(transport, initiation.recoveryId);
+      if (released.status !== 'released') throw new Error('unreachable');
+      const putsBefore = state.keyringPutBodies.length;
+      const other = makeNewDevice('other-attestation', 'other-credential');
+      await expect(
+        recoverWallet({
+          transport,
+          storageProvider: other.storageProvider,
+          secureKeyProvider: makeFakeSecureKeyProvider(),
+          passkeyProvider: other.passkeyProvider,
+          walletAppCard: makeFakeWalletAppCard(),
+          registerSubCard: makeFakeRegisterSubCard().fn,
+          cardVerifier,
+          capabilities: CAPABILITIES,
+          cardHash: result.cardHash,
+          method: 'synced_passkey',
+          wrappedBlob: released.wrappedBlob,
+          keyringId: released.keyringId,
+          recoveryId: initiation.recoveryId,
+        })
+      ).rejects.toThrow(/did not start a recovery/);
+      expect(state.keyringPutBodies.length).toBe(putsBefore);
+      expect(other.passkeyProvider.register).not.toHaveBeenCalled();
+    });
+  });
+
   it('throws if the recovered keyring has no entry for the given card_hash', async () => {
     const { result: originalSetup, transport, cardVerifier } = await performSetup();
-    const initiation = await initiateRecovery(transport, originalSetup.cardHash, originalSetup.syncedPasskeyBackupId);
+    const newDevice = makeNewDevice('x', 'y');
+    const initiation = await initiateRecovery(transport, originalSetup.cardHash, originalSetup.syncedPasskeyBackupId, newDevice);
 
     // Force a mismatched card_hash to exercise the sanity check.
     const wrongCardHash = 'ff'.repeat(20);
     await expect(
       recoverWallet({
         transport,
-        storageProvider: makeFakeStorageProvider(),
+        storageProvider: newDevice.storageProvider,
         secureKeyProvider: makeFakeSecureKeyProvider(),
-        passkeyProvider: makeFakePasskeyProvider(
-          new TextEncoder().encode('x'),
-          new TextEncoder().encode('y'),
-          new TextEncoder().encode('fixed-synced-prf-output')
-        ),
+        passkeyProvider: newDevice.passkeyProvider,
         walletAppCard: makeFakeWalletAppCard(),
         registerSubCard: makeFakeRegisterSubCard().fn,
         cardVerifier,
@@ -745,7 +866,8 @@ describe('recovery', () => {
       const { result: originalSetup, transport, state, forceExpire, cardVerifier } = await performSetup();
       const { cardHash, syncedPasskeyBackupId } = originalSetup;
 
-      const initiation = await initiateRecovery(transport, cardHash, syncedPasskeyBackupId);
+      const newDevice = makeNewDevice('step25-new-device-attestation', 'step25-new-device-credential');
+      const initiation = await initiateRecovery(transport, cardHash, syncedPasskeyBackupId, newDevice);
       forceExpire(initiation.recoveryId);
       const released = await releaseRecoveryKey(transport, initiation.recoveryId);
       if (released.status !== 'released') throw new Error('unreachable');
@@ -756,16 +878,11 @@ describe('recovery', () => {
       const appASubCard = mlDsa44GenerateKeypair();
       const appBSubCard = mlDsa44GenerateKeypair();
 
-      const syncedPasskeyPrfOutput = new TextEncoder().encode('fixed-synced-prf-output');
-      const newDevicePasskeyProvider = makeFakePasskeyProvider(
-        new TextEncoder().encode('step25-new-device-attestation'),
-        new TextEncoder().encode('step25-new-device-credential'),
-        syncedPasskeyPrfOutput
-      );
+      const newDevicePasskeyProvider = newDevice.passkeyProvider;
 
       const recovered = await recoverWallet({
         transport,
-        storageProvider: makeFakeStorageProvider(),
+        storageProvider: newDevice.storageProvider,
         secureKeyProvider: makeFakeSecureKeyProvider(),
         passkeyProvider: newDevicePasskeyProvider,
         walletAppCard: makeFakeWalletAppCard(),
@@ -806,20 +923,17 @@ describe('recovery', () => {
 
     it('omits subCardDeregistrations entirely when no previously-active sub-cards are supplied', async () => {
       const { result: originalSetup, transport, forceExpire, cardVerifier } = await performSetup();
-      const initiation = await initiateRecovery(transport, originalSetup.cardHash, originalSetup.syncedPasskeyBackupId);
+      const newDevice = makeNewDevice('no-subcards-new-device-attestation', 'no-subcards-new-device-credential');
+      const initiation = await initiateRecovery(transport, originalSetup.cardHash, originalSetup.syncedPasskeyBackupId, newDevice);
       forceExpire(initiation.recoveryId);
       const released = await releaseRecoveryKey(transport, initiation.recoveryId);
       if (released.status !== 'released') throw new Error('unreachable');
 
       const recovered = await recoverWallet({
         transport,
-        storageProvider: makeFakeStorageProvider(),
+        storageProvider: newDevice.storageProvider,
         secureKeyProvider: makeFakeSecureKeyProvider(),
-        passkeyProvider: makeFakePasskeyProvider(
-          new TextEncoder().encode('no-subcards-new-device-attestation'),
-          new TextEncoder().encode('no-subcards-new-device-credential'),
-          new TextEncoder().encode('fixed-synced-prf-output')
-        ),
+        passkeyProvider: newDevice.passkeyProvider,
         walletAppCard: makeFakeWalletAppCard(),
         registerSubCard: makeFakeRegisterSubCard().fn,
         cardVerifier,
@@ -867,18 +981,19 @@ describe('recovery', () => {
       if (opts.saveDetails !== false) {
         await uploadDetailsBackup({ transport, sessionToken: 'session-token-1', cardHash: result.cardHash, profiles: PROFILES(result.cardHash), decryptionKey: oldDecryptionKey });
       }
-      const initiation = await initiateRecovery(transport, result.cardHash, result.syncedPasskeyBackupId);
+      const newDevice = makeNewDevice();
+      const initiation = await initiateRecovery(transport, result.cardHash, result.syncedPasskeyBackupId, newDevice);
       forceExpire(initiation.recoveryId);
       const released = await releaseRecoveryKey(transport, initiation.recoveryId);
       if (released.status !== 'released') throw new Error('unreachable');
-      const newAttestation = new TextEncoder().encode('new-device-attestation');
-      const storageProvider = makeFakeStorageProvider();
+      const newAttestation = newDevice.attestationObject;
+      const storageProvider = newDevice.storageProvider;
       const recover = (extra: { sessionToken?: string } = {}) =>
         recoverWallet({
           transport,
           storageProvider,
           secureKeyProvider: makeFakeSecureKeyProvider(),
-          passkeyProvider: makeFakePasskeyProvider(newAttestation, new TextEncoder().encode('new-device-credential'), new TextEncoder().encode('fixed-synced-prf-output')),
+          passkeyProvider: newDevice.passkeyProvider,
           walletAppCard: makeFakeWalletAppCard(),
           registerSubCard: makeFakeRegisterSubCard().fn,
           cardVerifier,

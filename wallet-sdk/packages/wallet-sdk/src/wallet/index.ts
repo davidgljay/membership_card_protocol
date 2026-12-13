@@ -29,6 +29,7 @@ export {
   recoverWallet,
   type RecoveryMethod,
   type InitiateRecoveryResult,
+  type RecoveringDeviceOptions,
   type CancelRecoveryResult,
   type ReleaseRecoveryKeyOutcome,
   type RecoverWalletOptions,

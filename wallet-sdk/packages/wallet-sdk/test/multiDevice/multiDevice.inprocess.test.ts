@@ -162,6 +162,7 @@ async function secretsOf(unlock: Wallet['unlock']) {
     serviceSecret: w.serviceSecret.slice(),
     devicePasskeyOutput: w.devicePasskeyOutput.slice(),
     keyringId: w.keyringId,
+    sessionToken: w.sessionToken,
   }));
 }
 
@@ -693,7 +694,8 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
       {
         method: 'PUT',
         path: `/accounts/${w.cardHash}/keyring`,
-        headers: { 'content-type': 'application/json' },
+        // Review 2 (H4): a keyring-only PUT needs a device session.
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${s.sessionToken}` },
         body: utf8(JSON.stringify(signedBody)),
       }
     );
