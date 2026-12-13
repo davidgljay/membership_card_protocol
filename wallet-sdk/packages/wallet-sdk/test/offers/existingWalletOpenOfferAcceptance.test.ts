@@ -162,14 +162,14 @@ function makeAlwaysTrustingCardVerifier(): CardVerifier {
 /** Stub wallet-service (for the setupWallet call) + press, sharing one transport. */
 function makeCombinedTransport() {
   const state = {
-    accounts: new Map<string, { keyringId: string; serviceSecret: Uint8Array; deviceWrapper?: string }>(),
+    accounts: new Map<string, { keyringId: string; serviceSecret: Uint8Array; deviceWrapper?: string; deviceCredentialId?: string }>(),
     keyringBlobsById: new Map<string, string>(),
     openOfferClaims: [] as Array<{ baseUrl: string; body: Record<string, unknown> }>,
     challengeCounter: 0,
   };
   const nextChallenge = () => {
     state.challengeCounter += 1;
-    return bytesToBase64Url(new TextEncoder().encode(`challenge-${state.challengeCounter}`));
+    return bytesToBase64Url(new TextEncoder().encode(`challenge-${state.challengeCounter}`.padEnd(32, '.')));
   };
 
   const transport: ObliviousProtocolTransport = {
@@ -227,9 +227,10 @@ function makeCombinedTransport() {
         const serviceSecret = rotate ? crypto.getRandomValues(new Uint8Array(32)) : existing!.serviceSecret;
         state.keyringBlobsById.set(newKeyringId, newBlob);
         // v0.5: `device` installs this device's wrapper; a PUT without one keeps it (no rotation).
-        const device = body.device as { device_wrapper: string } | undefined;
+        const device = body.device as { device_wrapper: string; webauthn_credential_id: string } | undefined;
         const deviceWrapper = device ? device.device_wrapper : rotate ? undefined : existing?.deviceWrapper;
-        state.accounts.set(cardHash, { keyringId: newKeyringId, serviceSecret, ...(deviceWrapper ? { deviceWrapper } : {}) });
+        const deviceCredentialId = device ? device.webauthn_credential_id : rotate ? undefined : existing?.deviceCredentialId;
+        state.accounts.set(cardHash, { keyringId: newKeyringId, serviceSecret, ...(deviceWrapper ? { deviceWrapper } : {}), ...(deviceCredentialId ? { deviceCredentialId } : {}) });
         return jsonResponse(200, { service_secret: bytesToBase64Url(serviceSecret), keyring_id: newKeyringId });
       }
       const backupsMatch = path.match(/^\/accounts\/([^/]+)\/backups$/);
@@ -283,7 +284,7 @@ describe('acceptOpenOfferForExistingWallet', () => {
     // (via its own existing-credential unlock flow) — this SDK function
     // never derives it itself.
     const account = state.accounts.get(walletSetup.cardHash)!;
-    const decryptionKey = unwrapDeviceWrapper(passkeyOutputFromPrf(attestationObject), account.serviceSecret, base64UrlToBytes(account.deviceWrapper!));
+    const decryptionKey = unwrapDeviceWrapper(passkeyOutputFromPrf(attestationObject), account.serviceSecret, base64UrlToBytes(account.deviceWrapper!), { cardHash: walletSetup.cardHash, credentialId: base64UrlToBytes(account.deviceCredentialId!) });
 
     // --- Now accept an open offer into that SAME existing wallet. ---
     const issuer = mlDsa44GenerateKeypair();
@@ -330,7 +331,7 @@ describe('acceptOpenOfferForExistingWallet', () => {
 
     // The keyring now holds both the original primary key and the new card's key.
     const finalAccount = state.accounts.get(walletSetup.cardHash)!;
-    const finalDecryptionKey = unwrapDeviceWrapper(passkeyOutputFromPrf(attestationObject), finalAccount.serviceSecret, base64UrlToBytes(finalAccount.deviceWrapper!));
+    const finalDecryptionKey = unwrapDeviceWrapper(passkeyOutputFromPrf(attestationObject), finalAccount.serviceSecret, base64UrlToBytes(finalAccount.deviceWrapper!), { cardHash: walletSetup.cardHash, credentialId: base64UrlToBytes(finalAccount.deviceCredentialId!) });
     // Adding a card never touches the device wrapper or decryption_key (§Keyring Key and Device Wrappers).
     expect(finalAccount.deviceWrapper).toBe(account.deviceWrapper);
     expect(finalDecryptionKey).toEqual(decryptionKey);

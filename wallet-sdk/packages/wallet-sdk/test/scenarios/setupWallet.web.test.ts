@@ -144,7 +144,7 @@ describe('setupWallet against real web providers (Step 3.2c)', () => {
       request: vi.fn(async (_destination, options) => {
         calls.push({ path: options.path ?? '', options });
         if (options.path === '/accounts/challenge') {
-          return jsonResponse(200, { challenge: bytesToBase64Url(new Uint8Array(16).fill(1)), expires_at: '2099-01-01T00:00:00Z' });
+          return jsonResponse(200, { challenge: bytesToBase64Url(new Uint8Array(32).fill(1)), expires_at: '2099-01-01T00:00:00Z' });
         }
         throw new Error(`unexpected request in this scenario: ${options.method} ${options.path}`);
       }),

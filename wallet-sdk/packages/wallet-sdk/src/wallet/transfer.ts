@@ -23,7 +23,7 @@ import type {
 } from '@membership-card-protocol/app-sdk';
 import { passkeyOutputFromPrf } from './kdf.js';
 import { decryptKeyring, computeKeyringId, type KeyringEntry } from './keyring.js';
-import { wrapForDevice, KEYRING_KEY_LENGTH } from './deviceWrapper.js';
+import { wrapForDevice, unwrapDeviceWrapper, KEYRING_KEY_LENGTH } from './deviceWrapper.js';
 import { coseKeyFromAttestationObject, bytesEqual } from './webauthn.js';
 import { entropyToWords, wordsToEntropy } from './bip39.js';
 import { requestOutcome, isOk } from './httpJson.js';
@@ -33,6 +33,7 @@ import {
   withUnlockedWallet,
   signAction,
   saveDeviceCredentialId,
+  passkeyLogin,
   type UnlockOptions,
 } from './deviceSession.js';
 import { restoreDetailsBackup, type RestoreDetailsOutcome } from '../details/backup.js';
@@ -263,6 +264,23 @@ interface PendingRecord {
   transfer_id: string;
   expires_at: string;
   sealed: string;
+  /**
+   * Set once the mailbox was read (H3): the opened hand-off, re-sealed under the
+   * same PRF-derived key (aad "handoff:" + credential_id). From then on `sealed`
+   * no longer holds the KEM private key or `transfer_secret`. Deleted only after
+   * the device registration succeeded.
+   */
+  handoff?: string;
+}
+
+function sealUnder(key: Uint8Array, plaintext: Uint8Array, aad: Uint8Array): string {
+  const nonce = randomBytes(NONCE);
+  return bytesToBase64Url(concat(nonce, gcm(key, nonce, aad).encrypt(plaintext)));
+}
+
+function openUnder(key: Uint8Array, sealedB64: string, aad: Uint8Array): Uint8Array {
+  const sealed = base64UrlToBytes(sealedB64);
+  return gcm(key, sealed.slice(0, NONCE), aad).decrypt(sealed.slice(NONCE));
 }
 
 function pendingKey(prfOutput: Uint8Array, credentialId: string): Uint8Array {
@@ -608,11 +626,22 @@ export type AuthorizeDeviceAddOutcome =
   | {
       ok: true;
       transferId: string;
-      /** 'immediate' only when the service consumed the transfer window; otherwise the 72-hour delayed path. */
+      /**
+       * 'immediate' only when the response proves it: a transfer window was
+       * sent, the service returned no `security_action_id`, and `releasesAt` is
+       * now (within clock skew). Anything else is reported 'delayed'.
+       */
       path: 'immediate' | 'delayed';
       releasesAt: string;
       /** Delayed path: cancel with `cancelSecurityAction` until `releasesAt`. */
       securityActionId?: string;
+      /**
+       * Set when the service's answer did not add up (a future `releases_at`
+       * without a `security_action_id`, or an unreadable `releases_at`): the
+       * add is treated as delayed, but the holder has no cancel handle from
+       * this response. Show it; a backup factor can still reverse the add.
+       */
+      inconsistentResponse?: string;
     }
   | {
       ok: false;
@@ -698,14 +727,45 @@ export async function authorizeDeviceAdd(options: AuthorizeDeviceAddOptions): Pr
         ...(securityActionId ? { securityActionId } : {}),
       };
     }
+    const outcome = classifyAuthorization({
+      windowSent: Boolean(options.transferWindowId),
+      securityActionId,
+      releasesAt: auth.body.releases_at,
+    });
     return {
       ok: true,
       transferId: target.transferId,
-      path: securityActionId ? 'delayed' : 'immediate',
+      path: outcome.path,
       releasesAt: auth.body.releases_at,
       ...(securityActionId ? { securityActionId } : {}),
+      ...(outcome.inconsistent ? { inconsistentResponse: outcome.inconsistent } : {}),
     };
   });
+}
+
+/** Clock skew allowed between this device and the service when judging "released now" (the service's own signed-action skew). */
+const RELEASE_SKEW_MS = 5 * 60 * 1000;
+
+/**
+ * Never reports 'immediate' unless the service's answer proves it (L-finding):
+ * a service that drops `security_action_id` from a delayed add must not make
+ * the holder believe the add already happened and lose the cancel handle.
+ */
+export function classifyAuthorization(r: {
+  windowSent: boolean;
+  securityActionId: string | undefined;
+  releasesAt: unknown;
+  now?: number;
+}): { path: 'immediate' | 'delayed'; inconsistent?: string } {
+  const now = r.now ?? Date.now();
+  const at = typeof r.releasesAt === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(r.releasesAt) ? Date.parse(r.releasesAt) : NaN;
+  if (r.securityActionId) return { path: 'delayed' };
+  if (!Number.isFinite(at)) return { path: 'delayed', inconsistent: 'The service returned no security_action_id and an unreadable releases_at.' };
+  if (at > now + RELEASE_SKEW_MS) {
+    return { path: 'delayed', inconsistent: 'The service returned no security_action_id, but releases_at is in the future.' };
+  }
+  if (!r.windowSent) return { path: 'delayed', inconsistent: 'The service reported an immediate add, but no transfer window was used.' };
+  return { path: 'immediate' };
 }
 
 // ─── Target: complete ───────────────────────────────────────────────────────
@@ -745,9 +805,16 @@ export type CompleteDeviceAddOutcome =
 /**
  * Process 4 steps 10–13 on the target. Safe to call repeatedly: until the
  * service releases the hand-off it returns `'waiting'` (425, with Retry-After).
- * The passkey prompt here unlocks the sealed KEM key (step 10). The mailbox is
- * deleted on first read, so the sealed state is destroyed as soon as it has
- * been read: an add interrupted after that point must be started again.
+ * The passkey prompt here unlocks the sealed KEM key (step 10).
+ *
+ * The mailbox is deleted on first read, so the hand-off is re-sealed locally
+ * at once (H3): under the same key derived from this device passkey's PRF
+ * output, with the KEM private key and `transfer_secret` dropped from the
+ * record. If anything after the read fails (the keyring fetch, the device
+ * registration, the app closing), calling this again finishes from the
+ * re-sealed hand-off. The record is deleted only after the device
+ * registration succeeded; a hand-off that does not open, or a transfer that
+ * is gone, is abandoned.
  */
 export async function completeDeviceAddAsTarget(options: CompleteDeviceAddOptions): Promise<CompleteDeviceAddOutcome> {
   const { transport, passkeyProvider, storageProvider } = options;
@@ -755,64 +822,85 @@ export async function completeDeviceAddAsTarget(options: CompleteDeviceAddOption
   if (!raw) throw new DeviceTransferError('no_pending_add', 'No device add is pending on this device.');
   const record = JSON.parse(new TextDecoder().decode(raw)) as PendingRecord;
   const credentialId = base64UrlToBytes(record.credential_id);
+  const stateAad = utf8(record.credential_id);
+  const handoffAad = utf8(`handoff:${record.credential_id}`);
 
-  // Cheap check first: no biometric prompt while the source has not finished.
-  const probe = await requestOutcome<{ status: string }>(transport, 'GET', `/transfer/${record.transfer_id}/target`);
-  if (probe.status === 410 || probe.status === 404) {
-    await abandonDeviceAdd(storageProvider);
-    return { status: 'gone', message: probe.body.error ?? 'The transfer expired or was cancelled.' };
-  }
-  if (isOk(probe.status) && probe.body.status === 'open') {
-    return { status: 'waiting', retryAfterSeconds: 5, message: 'The source has not authorized this device yet.' };
+  if (!record.handoff) {
+    // Cheap check first: no biometric prompt while the source has not finished.
+    const probe = await requestOutcome<{ status: string }>(transport, 'GET', `/transfer/${record.transfer_id}/target`);
+    if (probe.status === 410 || probe.status === 404) {
+      await abandonDeviceAdd(storageProvider);
+      return { status: 'gone', message: probe.body.error ?? 'The transfer expired or was cancelled.' };
+    }
+    if (isOk(probe.status) && probe.body.status === 'open') {
+      return { status: 'waiting', retryAfterSeconds: 5, message: 'The source has not authorized this device yet.' };
+    }
   }
 
   const assertion = await passkeyProvider.assert(randomBytes(32), credentialId);
   if (!assertion.prfOutput) throw new DeviceTransferError('prf_unavailable', 'The device passkey returned no PRF output.');
   const prf = assertion.prfOutput;
   let state: PendingSecretState;
+  let payloadBytes: Uint8Array;
   const key = pendingKey(prf, record.credential_id);
   try {
-    const sealed = base64UrlToBytes(record.sealed);
-    const plain = gcm(key, sealed.slice(0, NONCE), utf8(record.credential_id)).decrypt(sealed.slice(NONCE));
-    state = JSON.parse(new TextDecoder().decode(plain)) as PendingSecretState;
-    plain.fill(0);
-  } catch {
-    prf.fill(0);
-    throw new DeviceTransferError('handoff_invalid', 'The pending device add could not be opened with this passkey.');
+    try {
+      const plain = openUnder(key, record.sealed, stateAad);
+      state = JSON.parse(new TextDecoder().decode(plain)) as PendingSecretState;
+      plain.fill(0);
+    } catch {
+      prf.fill(0);
+      throw new DeviceTransferError('handoff_invalid', 'The pending device add could not be opened with this passkey.');
+    }
+
+    if (record.handoff) {
+      // Resuming after the mailbox was read.
+      try {
+        payloadBytes = openUnder(key, record.handoff, handoffAad);
+      } catch {
+        prf.fill(0);
+        throw new DeviceTransferError('handoff_invalid', 'The saved hand-off could not be opened with this passkey.');
+      }
+    } else {
+      const mailbox = await requestOutcome<{ mailbox_blob: string }>(transport, 'GET', `/transfer/${state.transfer_id}/payload`);
+      if (mailbox.status === 425) {
+        prf.fill(0);
+        return { status: 'waiting', retryAfterSeconds: mailbox.retryAfterSeconds ?? 5, message: mailbox.body.error ?? 'Not released yet.' };
+      }
+      if (mailbox.status === 410 || mailbox.status === 404) {
+        prf.fill(0);
+        await abandonDeviceAdd(storageProvider);
+        return { status: 'gone', message: mailbox.body.error ?? 'The transfer is gone.' };
+      }
+      if (!isOk(mailbox.status)) {
+        prf.fill(0);
+        throw new DeviceTransferError('mailbox_failed', `GET payload returned status ${mailbox.status}`);
+      }
+
+      const kemSk = base64UrlToBytes(state.kem_sk);
+      const transferSecret = base64UrlToBytes(state.transfer_secret);
+      try {
+        payloadBytes = openHandoff(base64UrlToBytes(mailbox.body.mailbox_blob), kemSk, transferSecret, state.transfer_id);
+      } catch {
+        prf.fill(0);
+        // The service deleted the blob on this read: nothing left that could open.
+        await abandonDeviceAdd(storageProvider);
+        throw new DeviceTransferError('handoff_invalid', 'The hand-off did not decrypt for this device: start the add again.');
+      } finally {
+        kemSk.fill(0);
+        transferSecret.fill(0);
+        state.kem_sk = '';
+        state.transfer_secret = '';
+      }
+      // Re-seal before anything else can fail: the KEM key and transfer_secret
+      // are gone from the record, the hand-off is kept until registration succeeds.
+      const resealedState = utf8(JSON.stringify(state));
+      const updated: PendingRecord = { ...record, sealed: sealUnder(key, resealedState, stateAad), handoff: sealUnder(key, payloadBytes, handoffAad) };
+      resealedState.fill(0);
+      await storageProvider.set(PENDING_STORAGE_KEY, utf8(JSON.stringify(updated)));
+    }
   } finally {
     key.fill(0);
-  }
-
-  const mailbox = await requestOutcome<{ mailbox_blob: string }>(transport, 'GET', `/transfer/${state.transfer_id}/payload`);
-  if (mailbox.status === 425) {
-    prf.fill(0);
-    return { status: 'waiting', retryAfterSeconds: mailbox.retryAfterSeconds ?? 5, message: mailbox.body.error ?? 'Not released yet.' };
-  }
-  if (mailbox.status === 410 || mailbox.status === 404) {
-    prf.fill(0);
-    await abandonDeviceAdd(storageProvider);
-    return { status: 'gone', message: mailbox.body.error ?? 'The transfer is gone.' };
-  }
-  if (!isOk(mailbox.status)) {
-    prf.fill(0);
-    throw new DeviceTransferError('mailbox_failed', `GET payload returned status ${mailbox.status}`);
-  }
-  // The service deleted the blob on this read: the sealed KEM key has nothing left to open.
-  await abandonDeviceAdd(storageProvider);
-
-  const kemSk = base64UrlToBytes(state.kem_sk);
-  const transferSecret = base64UrlToBytes(state.transfer_secret);
-  let payloadBytes: Uint8Array;
-  try {
-    payloadBytes = openHandoff(base64UrlToBytes(mailbox.body.mailbox_blob), kemSk, transferSecret, state.transfer_id);
-  } catch {
-    prf.fill(0);
-    throw new DeviceTransferError('handoff_invalid', 'The hand-off did not decrypt for this device: start the add again.');
-  } finally {
-    kemSk.fill(0);
-    transferSecret.fill(0);
-    state.kem_sk = '';
-    state.transfer_secret = '';
   }
 
   let decryptionKey: Uint8Array | undefined;
@@ -820,10 +908,16 @@ export async function completeDeviceAddAsTarget(options: CompleteDeviceAddOption
   let devicePasskeyOutput: Uint8Array | undefined;
   let entries: KeyringEntry[] = [];
   try {
-    const payload = JSON.parse(new TextDecoder().decode(payloadBytes)) as HandoffPayload;
-    payloadBytes.fill(0);
-    decryptionKey = base64UrlToBytes(payload.decryption_key);
-    serviceSecret = base64UrlToBytes(payload.service_secret);
+    let payload: HandoffPayload;
+    try {
+      payload = JSON.parse(new TextDecoder().decode(payloadBytes)) as HandoffPayload;
+      decryptionKey = base64UrlToBytes(payload.decryption_key);
+      serviceSecret = base64UrlToBytes(payload.service_secret);
+    } catch {
+      throw new DeviceTransferError('handoff_invalid', 'The hand-off payload is malformed.');
+    } finally {
+      payloadBytes.fill(0);
+    }
     if (typeof payload.card_hash !== 'string' || typeof payload.keyring_id !== 'string' || decryptionKey.length !== KEYRING_KEY_LENGTH || serviceSecret.length === 0) {
       throw new DeviceTransferError('handoff_invalid', 'The hand-off payload is malformed.');
     }
@@ -846,7 +940,7 @@ export async function completeDeviceAddAsTarget(options: CompleteDeviceAddOption
     const primaryPublicKey = mlDsa44GetPublicKey(primary.privateKey);
     if (keccak256(primaryPublicKey) !== cardHash) throw new DeviceTransferError('keyring_mismatch', 'The keyring primary key does not match card_hash.');
 
-    const deviceWrapper = bytesToBase64Url(wrapForDevice(decryptionKey, devicePasskeyOutput, serviceSecret));
+    const deviceWrapper = bytesToBase64Url(wrapForDevice(decryptionKey, devicePasskeyOutput, serviceSecret, { cardHash, credentialId }));
     const registration = {
       card_hash: cardHash,
       transfer_id: state.transfer_id,
@@ -869,20 +963,45 @@ export async function completeDeviceAddAsTarget(options: CompleteDeviceAddOption
       `/accounts/${cardHash}/devices`,
       { ...signed, ...fields }
     );
-    if (!isOk(registered.status)) {
+
+    let device: { deviceId: string; sessionToken: string; expiresAt: string; wrapper: string | null };
+    if (isOk(registered.status)) {
+      device = { deviceId: registered.body.device_id, sessionToken: registered.body.session_token, expiresAt: registered.body.expires_at, wrapper: deviceWrapper };
+    } else if (registered.status === 409) {
+      // A run interrupted after this very registration succeeded: the device
+      // exists. Its stored wrapper is the one that run made, so it is checked
+      // by unwrapping below rather than by comparing bytes.
+      const resumed = await resumeRegisteredDevice(transport, passkeyProvider, cardHash, credentialId).catch(() => null);
+      if (!resumed) {
+        throw new DeviceTransferError('register_failed', `POST devices returned status ${registered.status}: ${registered.body.error ?? ''}`);
+      }
+      device = { ...resumed, wrapper: null };
+    } else {
       throw new DeviceTransferError('register_failed', `POST devices returned status ${registered.status}: ${registered.body.error ?? ''}`);
     }
 
     // The wrapper is only useful under the account's CURRENT service_secret:
-    // confirm the service hands back the same secret and this wrapper.
+    // confirm the service hands back the same secret and a wrapper that opens to this key.
     const check = await requestOutcome<{ service_secret: string; device_wrapper: string | null }>(
       transport,
       'GET',
       `/accounts/${cardHash}/service-secret`,
       undefined,
-      { authorization: `Bearer ${registered.body.session_token}` }
+      { authorization: `Bearer ${device.sessionToken}` }
     );
-    if (!isOk(check.status) || check.body.device_wrapper !== deviceWrapper || !bytesEqual(base64UrlToBytes(check.body.service_secret), serviceSecret)) {
+    const wrapperMatches = (stored: string | null): boolean => {
+      if (!stored) return false;
+      if (device.wrapper !== null) return stored === device.wrapper;
+      try {
+        const k = unwrapDeviceWrapper(devicePasskeyOutput!, serviceSecret!, base64UrlToBytes(stored), { cardHash, credentialId });
+        const same = bytesEqual(k, decryptionKey!);
+        k.fill(0);
+        return same;
+      } catch {
+        return false;
+      }
+    };
+    if (!isOk(check.status) || !bytesEqual(base64UrlToBytes(check.body.service_secret), serviceSecret) || !wrapperMatches(check.body.device_wrapper)) {
       throw new DeviceTransferError(
         'service_secret_mismatch',
         'The service secret changed since the source authorized this add (a recovery completed?): remove this device and add it again.'
@@ -891,6 +1010,8 @@ export async function completeDeviceAddAsTarget(options: CompleteDeviceAddOption
 
     await storageProvider.set(options.storageKey ?? 'keyring', keyringBlob);
     await saveDeviceCredentialId(storageProvider, credentialId);
+    // Registered, checked and cached: only now is the hand-off forgotten.
+    await abandonDeviceAdd(storageProvider);
 
     const detailsRestore = await restoreDetailsBackup({ transport, cardHash, decryptionKey });
     if (detailsRestore.status === 'restored') await new DetailsProfileStore(storageProvider).save(detailsRestore.profiles);
@@ -917,9 +1038,9 @@ export async function completeDeviceAddAsTarget(options: CompleteDeviceAddOption
     return {
       status: 'completed',
       cardHash,
-      deviceId: registered.body.device_id,
-      sessionToken: registered.body.session_token,
-      sessionExpiresAt: registered.body.expires_at,
+      deviceId: device.deviceId,
+      sessionToken: device.sessionToken,
+      sessionExpiresAt: device.expiresAt,
       keyringId: payload.keyring_id,
       credentialId,
       detailsRestore: detailsRestore.status,
@@ -933,6 +1054,22 @@ export async function completeDeviceAddAsTarget(options: CompleteDeviceAddOption
     serviceSecret?.fill(0);
     devicePasskeyOutput?.fill(0);
   }
+}
+
+/** After a registration that already succeeded (409 on retry): a passkey login with this device, and its device id. */
+async function resumeRegisteredDevice(
+  transport: ObliviousProtocolTransport,
+  passkeyProvider: PasskeyProvider,
+  cardHash: string,
+  credentialId: Uint8Array
+): Promise<{ deviceId: string; sessionToken: string; expiresAt: string }> {
+  const login = await passkeyLogin({ transport, passkeyProvider, cardHash, credentialId });
+  const list = await requestOutcome<{ devices: Array<{ id: string; is_current: boolean }> }>(transport, 'GET', `/accounts/${cardHash}/devices`, undefined, {
+    authorization: `Bearer ${login.sessionToken}`,
+  });
+  const me = isOk(list.status) ? list.body.devices.find((d) => d.is_current) : undefined;
+  if (!me) throw new Error('resumeRegisteredDevice: the service does not list this device.');
+  return { deviceId: me.id, sessionToken: login.sessionToken, expiresAt: login.expiresAt };
 }
 
 /** Re-exported for the tests and for hosts that render the add's timing. */

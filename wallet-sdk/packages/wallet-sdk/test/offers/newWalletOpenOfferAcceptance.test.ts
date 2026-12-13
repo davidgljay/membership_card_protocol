@@ -166,7 +166,7 @@ function makeAlwaysTrustingCardVerifier(): CardVerifier {
 /** Combined stub wallet-service + press transport, matching how a single ObliviousProtocolTransport instance handles both destination kinds. */
 function makeCombinedTransport() {
   const state = {
-    accounts: new Map<string, { keyringId: string; serviceSecret: Uint8Array; deviceWrapper?: string }>(),
+    accounts: new Map<string, { keyringId: string; serviceSecret: Uint8Array; deviceWrapper?: string; deviceCredentialId?: string }>(),
     keyringBlobsById: new Map<string, string>(),
     backupRegistrations: 0,
     openOfferClaims: [] as Array<{ baseUrl: string; body: Record<string, unknown> }>,
@@ -174,7 +174,7 @@ function makeCombinedTransport() {
   };
   const nextChallenge = () => {
     state.challengeCounter += 1;
-    return bytesToBase64Url(new TextEncoder().encode(`challenge-${state.challengeCounter}`));
+    return bytesToBase64Url(new TextEncoder().encode(`challenge-${state.challengeCounter}`.padEnd(32, '.')));
   };
 
   const transport: ObliviousProtocolTransport = {
@@ -232,9 +232,10 @@ function makeCombinedTransport() {
         const serviceSecret = rotate ? crypto.getRandomValues(new Uint8Array(32)) : existing!.serviceSecret;
         state.keyringBlobsById.set(newKeyringId, newBlob);
         // v0.5: `device` installs this device's wrapper; a PUT without one keeps it (no rotation).
-        const device = body.device as { device_wrapper: string } | undefined;
+        const device = body.device as { device_wrapper: string; webauthn_credential_id: string } | undefined;
         const deviceWrapper = device ? device.device_wrapper : rotate ? undefined : existing?.deviceWrapper;
-        state.accounts.set(cardHash, { keyringId: newKeyringId, serviceSecret, ...(deviceWrapper ? { deviceWrapper } : {}) });
+        const deviceCredentialId = device ? device.webauthn_credential_id : rotate ? undefined : existing?.deviceCredentialId;
+        state.accounts.set(cardHash, { keyringId: newKeyringId, serviceSecret, ...(deviceWrapper ? { deviceWrapper } : {}), ...(deviceCredentialId ? { deviceCredentialId } : {}) });
         return jsonResponse(200, { service_secret: bytesToBase64Url(serviceSecret), keyring_id: newKeyringId });
       }
       const backupsMatch = path.match(/^\/accounts\/([^/]+)\/backups$/);
@@ -322,7 +323,7 @@ describe('acceptOpenOfferForNewWallet', () => {
     // The keyring now holds both the wallet's primary key and the new card's key.
     const account = state.accounts.get(result.walletSetup.cardHash)!;
     const devicePasskeyOutput = passkeyOutputFromPrf(attestationObject);
-    const decryptionKey = unwrapDeviceWrapper(devicePasskeyOutput, account.serviceSecret, base64UrlToBytes(account.deviceWrapper!));
+    const decryptionKey = unwrapDeviceWrapper(devicePasskeyOutput, account.serviceSecret, base64UrlToBytes(account.deviceWrapper!), { cardHash: result.walletSetup.cardHash, credentialId: base64UrlToBytes(account.deviceCredentialId!) });
     const storedBlob = storageProvider.store.get('keyring')!;
     const entries = decryptKeyring(storedBlob, decryptionKey);
     expect(entries).toHaveLength(2);

@@ -49,7 +49,7 @@ import {
   sealHandoff,
   DeviceTransferError,
 } from '../../src/wallet/transfer.js';
-import { removeDevice, approveRecovery, cancelRecoveryFromDevice, cancelSecurityAction, migrateToDeviceWrappers } from '../../src/wallet/devices.js';
+import { removeDevice, approveRecovery, cancelRecoveryFromDevice, cancelSecurityAction, migrateToDeviceWrappers, recoveryApprovalMessage } from '../../src/wallet/devices.js';
 import { coseKeyFromAttestationObject } from '../../src/wallet/webauthn.js';
 import { entropyToWords, wordsToEntropy } from '../../src/wallet/bip39.js';
 
@@ -68,7 +68,7 @@ async function seedWallet(svc: FakeWalletService) {
   const blob = encryptKeyring([{ cardAddress: cardHash, privateKey: primary.secretKey.slice() }], decryptionKey);
   const keyringId = computeKeyringId(blob);
   const devicePasskeyOutput = passkeyOutputFromPrf(reg.prfOutput!);
-  const wrapper = wrapForDevice(decryptionKey, devicePasskeyOutput, serviceSecret);
+  const wrapper = wrapForDevice(decryptionKey, devicePasskeyOutput, serviceSecret, { cardHash, credentialId: reg.credentialId });
   const device = svc.addAccount(
     {
       cardHash,
@@ -555,7 +555,7 @@ describe('P. the primary card key never signs bytes an outsider chose', () => {
       const body = JSON.parse(posted.bodyText) as { approval: Record<string, unknown>; signature: string };
       expect(Object.keys(body.approval).sort()).toEqual(['approved_at', 'card_hash', 'recovery_id', 'transfer_window_id']);
       expect(body.approval['card_hash']).toBe(w.cardHash);
-      expect(mlDsa44Verify(w.primary.publicKey, canonicalize(body.approval), base64UrlToBytes(body.signature))).toBe(true);
+      expect(mlDsa44Verify(w.primary.publicKey, recoveryApprovalMessage(body.approval), base64UrlToBytes(body.signature))).toBe(true);
       // the path id is percent-encoded, never a path traversal
       expect(posted.path).not.toMatch(/\/\.\.\//);
     }

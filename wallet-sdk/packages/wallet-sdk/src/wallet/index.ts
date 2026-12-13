@@ -35,7 +35,19 @@ export {
   type RecoverWalletResult,
 } from './recovery.js';
 // v0.5 multi-device wallets (wallet_backup_and_recovery.md Processes 2d, 4, 5; wallet_sdk.md §5.8)
-export { generateKeyringKey, deriveDeviceWrapKey, wrapForDevice, unwrapDeviceWrapper } from './deviceWrapper.js';
+// M6: generateKeyringKey, deriveDeviceWrapKey and unwrapDeviceWrapper stay module-internal (a host never needs a
+// raw keyring key, a wrap key or an unwrapped decryption_key); tests import them from './deviceWrapper.js'.
+export { wrapForDevice, type DeviceWrapperBinding } from './deviceWrapper.js';
+export {
+  resumePendingKeyring,
+  getPendingKeyring,
+  discardPendingKeyring,
+  PendingKeyringError,
+  type PendingKeyringFlow,
+  type PendingKeyringInfo,
+  type ResumePendingKeyringOptions,
+  type ResumePendingKeyringResult,
+} from './pendingKeyring.js';
 export {
   passkeyLogin,
   saveDeviceCredentialId,

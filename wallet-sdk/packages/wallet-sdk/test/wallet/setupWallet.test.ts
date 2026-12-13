@@ -3,7 +3,7 @@ import { setupWallet } from '../../src/wallet/setupWallet.js';
 import { decryptKeyring } from '../../src/wallet/keyring.js';
 import { deriveDecryptionKey, passkeyOutputFromPrf } from '../../src/wallet/kdf.js';
 import { unwrapDecryptionKey } from '../../src/wallet/backupRegistration.js';
-import { unwrapDeviceWrapper } from '../../src/wallet/deviceWrapper.js';
+import { unwrapDeviceWrapper, type DeviceWrapperBinding } from '../../src/wallet/deviceWrapper.js';
 import { coseKeyFromAttestationObject } from '../../src/wallet/webauthn.js';
 import { fakeAttestationObject } from '../helpers/webauthn.js';
 import type { NotificationChannels } from '../../src/wallet/backupRegistration.js';
@@ -232,7 +232,7 @@ function makeStubWalletService(options: { fixedServiceSecret: Uint8Array }) {
   let challengeCounter = 0;
   const nextChallenge = () => {
     challengeCounter += 1;
-    return bytesToBase64Url(new TextEncoder().encode(`challenge-${challengeCounter}`));
+    return bytesToBase64Url(new TextEncoder().encode(`challenge-${challengeCounter}`.padEnd(32, '.')));
   };
 
   const transport: ObliviousProtocolTransport = {
@@ -303,9 +303,17 @@ function makeStubWalletService(options: { fixedServiceSecret: Uint8Array }) {
  * device's wrapper (from the PUT body) opened with the device passkey output
  * and service_secret — exactly what a later unlock does.
  */
-function decryptionKeyOf(state: { lastKeyringPutBody?: Record<string, unknown> }, devicePrfOutput: Uint8Array, serviceSecret: Uint8Array): Uint8Array {
+type PutState = { lastKeyringPutBody?: Record<string, unknown>; lastAccountsCreateBody?: Record<string, unknown> };
+
+/** The AAD binding of the wrapper in the last keyring PUT: this card and this device's credential. */
+function bindingOf(state: PutState): DeviceWrapperBinding {
+  const device = state.lastKeyringPutBody!.device as { webauthn_credential_id: string };
+  return { cardHash: state.lastAccountsCreateBody!.card_hash as string, credentialId: base64UrlToBytes(device.webauthn_credential_id) };
+}
+
+function decryptionKeyOf(state: PutState, devicePrfOutput: Uint8Array, serviceSecret: Uint8Array): Uint8Array {
   const device = state.lastKeyringPutBody!.device as { device_wrapper: string };
-  return unwrapDeviceWrapper(passkeyOutputFromPrf(devicePrfOutput), serviceSecret, base64UrlToBytes(device.device_wrapper));
+  return unwrapDeviceWrapper(passkeyOutputFromPrf(devicePrfOutput), serviceSecret, base64UrlToBytes(device.device_wrapper), bindingOf(state));
 }
 
 /** Assembles the common set of fixtures every test below needs. */
@@ -388,8 +396,12 @@ describe('setupWallet', () => {
     // Neither factor alone opens the wrapper or decrypts the keyring, and
     // neither does the v0.4 derivation (the wrap key has its own HKDF label).
     const wrapper = base64UrlToBytes((put.device as Record<string, string>).device_wrapper);
-    expect(() => unwrapDeviceWrapper(devicePasskeyOutput, new Uint8Array(32), wrapper)).toThrow();
-    expect(() => unwrapDeviceWrapper(new Uint8Array(32), fixedServiceSecret, wrapper)).toThrow();
+    expect(() => unwrapDeviceWrapper(devicePasskeyOutput, new Uint8Array(32), wrapper, bindingOf(state))).toThrow();
+    expect(() => unwrapDeviceWrapper(new Uint8Array(32), fixedServiceSecret, wrapper, bindingOf(state))).toThrow();
+    // The right factors under another card or another credential do not open it either (AAD).
+    expect(() => unwrapDeviceWrapper(devicePasskeyOutput, fixedServiceSecret, wrapper, { ...bindingOf(state), cardHash: '00'.repeat(32) })).toThrow();
+    expect(() => unwrapDeviceWrapper(devicePasskeyOutput, fixedServiceSecret, wrapper, { ...bindingOf(state), credentialId: new Uint8Array(16) })).toThrow();
+    expect(unwrapDeviceWrapper(devicePasskeyOutput, fixedServiceSecret, wrapper, bindingOf(state))).toHaveLength(32);
     expect(() => decryptKeyring(stored!, devicePasskeyOutput)).toThrow();
     expect(() => decryptKeyring(stored!, deriveDecryptionKey(devicePasskeyOutput, fixedServiceSecret))).toThrow();
     // Both the provisional POST /accounts blob and the final one are under decryption_key, never a single factor.
@@ -481,7 +493,7 @@ describe('setupWallet', () => {
     // The server's best guesses at device_passkey_output: anything derived from what it was sent.
     for (const guess of [serverKnownPublicKey, attestation.attestationObject, attestationObject]) {
       const guessedOutput = passkeyOutputFromPrf(guess);
-      expect(() => unwrapDeviceWrapper(guessedOutput, fixedServiceSecret, serverKnownWrapper)).toThrow();
+      expect(() => unwrapDeviceWrapper(guessedOutput, fixedServiceSecret, serverKnownWrapper, bindingOf(state))).toThrow();
       expect(() => decryptKeyring(stored, deriveDecryptionKey(guessedOutput, fixedServiceSecret))).toThrow();
     }
     // The wire bodies never carry the PRF output or anything derived from it.
@@ -494,7 +506,7 @@ describe('setupWallet', () => {
 
     // Meanwhile the real path (the never-transmitted prfOutput + service_secret
     // opening the wrapper) does decrypt it.
-    const realDecryptionKey = unwrapDeviceWrapper(devicePasskeyOutput, fixedServiceSecret, serverKnownWrapper);
+    const realDecryptionKey = unwrapDeviceWrapper(devicePasskeyOutput, fixedServiceSecret, serverKnownWrapper, bindingOf(state));
     expect(decryptKeyring(stored, realDecryptionKey)[0]!.cardAddress).toBe(result.cardHash);
   });
 

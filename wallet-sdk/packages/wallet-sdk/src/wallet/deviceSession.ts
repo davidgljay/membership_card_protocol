@@ -12,6 +12,7 @@ import { decryptKeyring, computeKeyringId, type KeyringEntry } from './keyring.j
 import { unwrapDeviceWrapper } from './deviceWrapper.js';
 import { assertionToJson, bytesEqual } from './webauthn.js';
 import { requestJson, requestOutcome, isOk } from './httpJson.js';
+import { serviceChallengeBytes } from './signingGuards.js';
 
 /**
  * Unlocking the wallet on an active device (`wallet_backup_and_recovery.md`
@@ -99,7 +100,7 @@ export interface PasskeyLoginResult {
   credentialId: Uint8Array;
 }
 
-interface LoginInternal extends PasskeyLoginResult {
+export interface LoginInternal extends PasskeyLoginResult {
   /** Only ever held inside this module and the unlock callback's scope. */
   prfOutput: Uint8Array | undefined;
 }
@@ -111,7 +112,12 @@ async function resolveCredentialId(options: PasskeyLoginOptions): Promise<Uint8A
   return stored;
 }
 
-async function passkeyLoginInternal(options: PasskeyLoginOptions): Promise<LoginInternal> {
+/**
+ * Login that keeps the assertion's PRF output, for this package's own
+ * resumable flows (`pendingKeyring.ts`). Not exported from the package; the
+ * caller wipes `prfOutput`.
+ */
+export async function passkeyLoginInternal(options: PasskeyLoginOptions): Promise<LoginInternal> {
   const { transport, passkeyProvider, cardHash } = options;
   const credentialId = await resolveCredentialId(options);
   const credentialB64 = bytesToBase64Url(credentialId);
@@ -271,7 +277,10 @@ export async function withUnlockedWallet<T>(options: UnlockOptions, fn: (wallet:
   try {
     if (!opened.deviceWrapper) throw new WalletMigrationRequiredError();
     try {
-      decryptionKey = unwrapDeviceWrapper(opened.devicePasskeyOutput, opened.serviceSecret, opened.deviceWrapper);
+      decryptionKey = unwrapDeviceWrapper(opened.devicePasskeyOutput, opened.serviceSecret, opened.deviceWrapper, {
+        cardHash: options.cardHash,
+        credentialId: opened.login.credentialId,
+      });
     } catch {
       throw new DeviceAccessError('wrapper_invalid', 'This device wrapper does not open with this passkey and service secret.');
     }
@@ -365,12 +374,19 @@ export async function signAction(
   return { challenge, signature: bytesToBase64Url(mlDsa44Sign(primarySecretKey, message)) };
 }
 
-/** `PUT /accounts/{card_hash}/keyring` signs the raw challenge bytes (`keyring-put.ts`), not a signed-action message. */
+/**
+ * `PUT /accounts/{card_hash}/keyring` signs the raw challenge bytes
+ * (`keyring-put.ts`), not a signed-action message. Raw bytes chosen by the
+ * service would make the primary key a signing oracle, so only a challenge of
+ * exactly the shape the service issues (32 random bytes, canonical base64url)
+ * is ever signed; anything else throws before signing.
+ */
 export async function keyringChallengeSignature(
   transport: ObliviousProtocolTransport,
   cardHash: string,
   primarySecretKey: Uint8Array
 ): Promise<{ challenge: string; signature: string }> {
   const { challenge } = await requestJson<{ challenge: string }>(transport, 'POST', `/accounts/${cardHash}/keyring/challenge`);
-  return { challenge, signature: bytesToBase64Url(mlDsa44Sign(primarySecretKey, base64UrlToBytes(challenge))) };
+  const bytes = serviceChallengeBytes(challenge, 'keyringChallengeSignature');
+  return { challenge, signature: bytesToBase64Url(mlDsa44Sign(primarySecretKey, bytes)) };
 }

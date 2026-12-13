@@ -186,7 +186,7 @@ export class FakeWalletService {
       if (!r) return fail(404, 'No recovery window found.');
       const approval = body?.['approval'] as Record<string, unknown>;
       const a = this.accounts.get(r.cardHash)!;
-      if (!mlDsa44Verify(a.primaryPublicKey, canonicalize(approval), base64UrlToBytes(String(body?.['signature'])))) return fail(401, 'Invalid signature.');
+      if (!mlDsa44Verify(a.primaryPublicKey, canonicalize({ purpose: 'recovery-approval', payload: approval }), base64UrlToBytes(String(body?.['signature'])))) return fail(401, 'Invalid signature.');
       if (r.cancelled || r.approved) return fail(410, 'Recovery window is closed.');
       const w = this.windows.get(String(approval['transfer_window_id']));
       if (!w || w.cardHash !== r.cardHash || w.consumedBy || w.expiresAt < Date.now()) return fail(403, 'No open transfer window.');

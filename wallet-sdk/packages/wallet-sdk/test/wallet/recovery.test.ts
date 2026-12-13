@@ -214,7 +214,7 @@ function makeStubWalletService() {
   const state = {
     accounts: new Map<
       string,
-      { keyringId: string; serviceSecret: Uint8Array; deviceWrapper?: string; devices?: Array<{ credentialId: string; publicKey?: string }> }
+      { keyringId: string; serviceSecret: Uint8Array; deviceWrapper?: string; deviceCredentialId?: string; devices?: Array<{ credentialId: string; publicKey?: string }> }
     >(),
     keyringPutBodies: [] as Array<Record<string, unknown>>,
     keyringBlobsById: new Map<string, string>(),
@@ -247,7 +247,7 @@ function makeStubWalletService() {
 
   const nextChallenge = () => {
     state.challengeCounter += 1;
-    return bytesToBase64Url(new TextEncoder().encode(`challenge-${state.challengeCounter}`));
+    return bytesToBase64Url(new TextEncoder().encode(`challenge-${state.challengeCounter}`.padEnd(32, '.')));
   };
 
   const transport: ObliviousProtocolTransport = {
@@ -327,7 +327,11 @@ function makeStubWalletService() {
           keyringId: newKeyringId,
           serviceSecret,
           devices,
-          ...(device ? { deviceWrapper: device.device_wrapper } : rotateServiceSecret ? {} : { deviceWrapper: existingAccount?.deviceWrapper }),
+          ...(device
+            ? { deviceWrapper: device.device_wrapper, deviceCredentialId: device.webauthn_credential_id }
+            : rotateServiceSecret
+              ? {}
+              : { deviceWrapper: existingAccount?.deviceWrapper, deviceCredentialId: existingAccount?.deviceCredentialId }),
         });
         return jsonResponse(200, { service_secret: bytesToBase64Url(serviceSecret), keyring_id: newKeyringId });
       }
@@ -354,7 +358,7 @@ function makeStubWalletService() {
         const body = readJsonBody(requestOptions);
         const backupId = body.backup_id as string;
         state.recoveryIdCounter += 1;
-        const recoveryId = `recovery-${state.recoveryIdCounter}`;
+        const recoveryId = `00000000-0000-4000-8000-${String(state.recoveryIdCounter).padStart(12, '0')}`;
         state.recoveryWindows.set(recoveryId, { backupId, status: 'pending', releasable: false });
         return jsonResponse(200, {
           recovery_id: recoveryId,
@@ -469,8 +473,11 @@ async function performSetup(overrides?: { yubiKeyProvider?: YubiKeyProvider; yub
 }
 
 /** v0.5: this device's `decryption_key` is its wrapper opened with its passkey output and the current service_secret. */
-function decryptionKeyFor(account: { serviceSecret: Uint8Array; deviceWrapper?: string }, devicePrfSeed: Uint8Array): Uint8Array {
-  return unwrapDeviceWrapper(passkeyOutputFromPrf(devicePrfSeed), account.serviceSecret, base64UrlToBytes(account.deviceWrapper!));
+function decryptionKeyFor(account: { serviceSecret: Uint8Array; deviceWrapper?: string; deviceCredentialId?: string }, devicePrfSeed: Uint8Array, cardHash: string): Uint8Array {
+  return unwrapDeviceWrapper(passkeyOutputFromPrf(devicePrfSeed), account.serviceSecret, base64UrlToBytes(account.deviceWrapper!), {
+    cardHash,
+    credentialId: base64UrlToBytes(account.deviceCredentialId!),
+  });
 }
 
 describe('recovery', () => {
@@ -486,9 +493,8 @@ describe('recovery', () => {
     // derivation `setupWallet.test.ts`'s first test already relies on) to
     // recover the primary key and sign the cancellation.
     const attestationObject = new TextEncoder().encode('device-bound-attestation');
-    const devicePasskeyOutput = passkeyOutputFromPrf(attestationObject);
     const account = state.accounts.get(result.cardHash)!;
-    const decryptionKey = unwrapDeviceWrapper(devicePasskeyOutput, account.serviceSecret, base64UrlToBytes(account.deviceWrapper!));
+    const decryptionKey = decryptionKeyFor(account, attestationObject, result.cardHash);
     const storedBlob = state.keyringBlobsById.get(account.keyringId)!;
     const entries = decryptKeyring(base64UrlToBytes(storedBlob), decryptionKey);
     const primarySecretKey = entries.find((e) => e.cardAddress === result.cardHash)!.privateKey;
@@ -557,7 +563,7 @@ describe('recovery', () => {
     const recoveredEntriesBeforeReEncryption = decryptKeyring(fetchedBlob, recoveredDecryptionKey);
 
     const originalAccount = state.accounts.get(cardHash)!;
-    const originalDecryptionKey = decryptionKeyFor(originalAccount, new TextEncoder().encode('device-bound-attestation'));
+    const originalDecryptionKey = decryptionKeyFor(originalAccount, new TextEncoder().encode('device-bound-attestation'), cardHash);
     // Note: by this point in the real flow the original account's
     // serviceSecret has NOT changed yet (recovery/release never mutate
     // `accounts`), so this is still the correct comparison baseline.
@@ -603,7 +609,7 @@ describe('recovery', () => {
     // The new authoritative account state decrypts to the same entries the
     // pre-re-encryption snapshot above already confirmed matched bit-for-bit.
     const newAccount = state.accounts.get(cardHash)!;
-    const newDecryptionKey = decryptionKeyFor(newAccount, newDeviceAttestation);
+    const newDecryptionKey = decryptionKeyFor(newAccount, newDeviceAttestation, cardHash);
     const finalEntries = decryptKeyring(base64UrlToBytes(state.keyringBlobsById.get(newAccount.keyringId)!), newDecryptionKey);
     expect(finalEntries).toEqual(originalEntries);
 
@@ -829,7 +835,7 @@ describe('recovery', () => {
       const setup = await performSetup();
       const { result, transport, state, forceExpire, cardVerifier } = setup;
       const account = state.accounts.get(result.cardHash)!;
-      const oldDecryptionKey = decryptionKeyFor(account, new TextEncoder().encode('device-bound-attestation'));
+      const oldDecryptionKey = decryptionKeyFor(account, new TextEncoder().encode('device-bound-attestation'), result.cardHash);
       if (opts.saveDetails !== false) {
         await uploadDetailsBackup({ transport, sessionToken: 'session-token-1', cardHash: result.cardHash, profiles: PROFILES(result.cardHash), decryptionKey: oldDecryptionKey });
       }
@@ -855,7 +861,7 @@ describe('recovery', () => {
           keyringId: released.keyringId,
           ...extra,
         });
-      const newKeyOf = () => decryptionKeyFor(state.accounts.get(result.cardHash)!, newAttestation);
+      const newKeyOf = () => decryptionKeyFor(state.accounts.get(result.cardHash)!, newAttestation, result.cardHash);
       return { ...setup, cardHash: result.cardHash, oldDecryptionKey, storageProvider, recover, newKeyOf };
     }
 

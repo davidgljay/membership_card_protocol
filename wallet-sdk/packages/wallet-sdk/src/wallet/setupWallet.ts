@@ -8,6 +8,8 @@ import { bytesToBase64Url, base64UrlToBytes } from '@membership-card-protocol/ap
 import { passkeyOutputFromPrf } from './kdf.js';
 import { encryptKeyring, computeKeyringId } from './keyring.js';
 import { generateKeyringKey, wrapForDevice } from './deviceWrapper.js';
+import { serviceChallengeBytes } from './signingGuards.js';
+import { assertNoPendingKeyring, savePendingKeyring, stagePendingBlob, clearPendingKeyring } from './pendingKeyring.js';
 import { coseKeyFromAttestationObject } from './webauthn.js';
 import { saveDeviceCredentialId } from './deviceSession.js';
 import { requestJson } from './httpJson.js';
@@ -238,13 +240,18 @@ export async function setupWallet<T = void>(options: WalletSetupOptions<T>): Pro
   let devicePasskeyOutputForWipe: Uint8Array | undefined;
 
   try {
+    // An unfinished setup / recovery / migration on this device holds the only
+    // copy of its key: never overwrite it (H3).
+    await assertNoPendingKeyring(storageProvider, 'setupWallet');
+
     // --- Step 2: device-bound passkey (spec Step 2). ---
     const accountsChallenge = await requestJson<AccountsChallengeResponseBody>(
       transport,
       'POST',
       '/accounts/challenge'
     );
-    const accountsChallengeBytes = base64UrlToBytes(accountsChallenge.challenge);
+    // The primary key signs these bytes raw: only ever 32 service-random bytes.
+    const accountsChallengeBytes = serviceChallengeBytes(accountsChallenge.challenge, 'setupWallet');
 
     const registration = await passkeyProvider.register(accountsChallengeBytes);
     // CP-1 finding: device_passkey_output must NOT be derived from
@@ -282,6 +289,20 @@ export async function setupWallet<T = void>(options: WalletSetupOptions<T>): Pro
       decryptionKey
     );
 
+    // H3: POST /accounts is the first irreversible call. Before it, seal the
+    // new decryption_key under this device passkey's PRF output and stage the
+    // blob, so an interruption anywhere until the keyring is finalized can be
+    // finished with `resumePendingKeyring` instead of losing the wallet.
+    await savePendingKeyring(storageProvider, {
+      flow: 'setup',
+      cardHash,
+      credentialId: registration.credentialId,
+      webauthnPublicKey: devicePublicKey,
+      devicePasskeyOutput,
+      decryptionKey,
+      stagedBlob: provisionalKeyringBlob,
+    });
+
     const accountsCreateResponse = await requestJson<AccountsCreateResponseBody>(
       transport,
       'POST',
@@ -314,7 +335,10 @@ export async function setupWallet<T = void>(options: WalletSetupOptions<T>): Pro
     // this device. ---
     const serviceSecret = base64UrlToBytes(accountsCreateResponse.service_secret);
     serviceSecretForWipe = serviceSecret;
-    const deviceWrapper = wrapForDevice(decryptionKey, devicePasskeyOutput, serviceSecret);
+    const deviceWrapper = wrapForDevice(decryptionKey, devicePasskeyOutput, serviceSecret, {
+      cardHash,
+      credentialId: registration.credentialId,
+    });
 
     // --- Step 5: re-encrypt the keyring under the real `decryption_key`
     // and replace the provisional blob via the keyring-rotation endpoint
@@ -330,8 +354,9 @@ export async function setupWallet<T = void>(options: WalletSetupOptions<T>): Pro
       'POST',
       `/accounts/${cardHash}/keyring/challenge`
     );
-    const keyringChallengeBytes = base64UrlToBytes(keyringChallenge.challenge);
+    const keyringChallengeBytes = serviceChallengeBytes(keyringChallenge.challenge, 'setupWallet');
     const keyringSignature = mlDsa44Sign(primarySecretKey, keyringChallengeBytes);
+    await stagePendingBlob(storageProvider, finalKeyringBlob);
 
     const keyringUpdateResponse = await requestJson<KeyringUpdateResponseBody>(
       transport,
@@ -362,6 +387,7 @@ export async function setupWallet<T = void>(options: WalletSetupOptions<T>): Pro
     // StorageProvider. ---
     await storageProvider.set(storageKey, finalKeyringBlob);
     await saveDeviceCredentialId(storageProvider, registration.credentialId);
+    await clearPendingKeyring(storageProvider);
 
     // --- Steps 7–9: device sub-card generation and registration
     // (`deviceSubCard.ts`). Uses `primarySecretKey` while it's still in

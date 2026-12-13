@@ -58,7 +58,7 @@ async function seedWallet(svc: FakeWalletService) {
   const serviceSecret = new Uint8Array(randomBytes(32));
   const blob = encryptKeyring([{ cardAddress: cardHash, privateKey: primary.secretKey.slice() }], decryptionKey);
   const keyringId = computeKeyringId(blob);
-  const wrapper = wrapForDevice(decryptionKey, passkeyOutputFromPrf(reg.prfOutput!), serviceSecret);
+  const wrapper = wrapForDevice(decryptionKey, passkeyOutputFromPrf(reg.prfOutput!), serviceSecret, { cardHash, credentialId: reg.credentialId });
   const device = svc.addAccount(
     {
       cardHash,

@@ -33,6 +33,8 @@ import {
   type UnlockOptions,
 } from './deviceSession.js';
 import { revokeSubCard, type SubCardRevocationCode } from '../subcards/revocation.js';
+import { assertCanonicalRecoveryId } from './signingGuards.js';
+import { assertNoPendingKeyring, savePendingKeyring, stagePendingBlob, clearPendingKeyring } from './pendingKeyring.js';
 import {
   restoreDetailsBackup,
   encryptDetailsProfiles,
@@ -119,9 +121,19 @@ export interface DeviceAuth extends Omit<UnlockOptions, 'transport' | 'cardHash'
   kind: 'device';
 }
 
-/** `POST /accounts/{card_hash}/security-challenge`, then an assertion over it. */
-async function securityChallengeAssertion(transport: ObliviousProtocolTransport, cardHash: string, auth: BackupFactorAuth) {
-  const c = await requestJson<{ challenge: string; allowed_credentials: string[] }>(transport, 'POST', `/accounts/${cardHash}/security-challenge`);
+/**
+ * `POST /accounts/{card_hash}/security-challenge` for ONE action, then an
+ * assertion over it. The service binds the challenge to `{ kind, target_id }`
+ * and only that action accepts it (M4): an assertion obtained to restore one
+ * device can never cancel a security action or touch another device.
+ */
+async function securityChallengeAssertion(
+  transport: ObliviousProtocolTransport,
+  cardHash: string,
+  auth: BackupFactorAuth,
+  binding: { kind: 'device' | 'security_action'; target_id: string }
+) {
+  const c = await requestJson<{ challenge: string; allowed_credentials: string[] }>(transport, 'POST', `/accounts/${cardHash}/security-challenge`, binding);
   const pinned =
     auth.credentialId ?? (c.allowed_credentials.length === 1 ? base64UrlToBytes(c.allowed_credentials[0]!) : undefined);
   const assertion = await auth.passkeyProvider.assert(base64UrlToBytes(c.challenge), pinned);
@@ -227,7 +239,7 @@ export async function removeDevice(options: RemoveDeviceOptions): Promise<Remove
   const path = `/accounts/${cardHash}/devices/${encodeURIComponent(deviceId)}`;
 
   if (auth.kind === 'backup_factor') {
-    const { challenge, assertion } = await securityChallengeAssertion(transport, cardHash, auth);
+    const { challenge, assertion } = await securityChallengeAssertion(transport, cardHash, auth, { kind: 'device', target_id: deviceId });
     const res = await requestOutcome<DeleteWire>(transport, 'DELETE', path, { challenge, assertion });
     if (!isOk(res.status)) return failureFor(res.status, res.body.error ?? '');
     return {
@@ -338,7 +350,9 @@ export async function cancelSecurityAction(options: {
               : 'rejected';
     return { ok: false, status: res.status, reason, message };
   };
-  if (auth.kind === 'backup_factor') return send(await securityChallengeAssertion(transport, cardHash, auth));
+  if (auth.kind === 'backup_factor') {
+    return send(await securityChallengeAssertion(transport, cardHash, auth, { kind: 'security_action', target_id: securityActionId }));
+  }
   const { kind, ...unlock } = auth;
   void kind;
   return withUnlockedWallet({ ...unlock, transport, cardHash }, async (w) =>
@@ -353,10 +367,20 @@ export type ApproveRecoveryOutcome =
   | { ok: false; status: number; reason: 'window_not_open' | 'recovery_closed' | 'not_found' | 'rejected'; message: string };
 
 /**
+ * The bytes the primary card key signs to approve a recovery (L4): the
+ * approval under a fixed purpose label, `canonicalize({ purpose:
+ * 'recovery-approval', payload: approval })`, the same domain separation as
+ * every signed action (wallet-service `recoveryApprovalMessage`).
+ */
+export function recoveryApprovalMessage(approval: { recovery_id: string; card_hash: string; transfer_window_id: string; approved_at: string }): Uint8Array {
+  return canonicalize({ purpose: 'recovery-approval', payload: approval });
+}
+
+/**
  * Process 2d steps 3–4. Needs a transfer window this account opened with
  * `openTransferWindow` (the service consumes it). Unlocks with fresh user
- * verification and signs `canonical({ recovery_id, card_hash,
- * transfer_window_id, approved_at })` with the primary card key. Approving
+ * verification and signs {@link recoveryApprovalMessage} of `{ recovery_id,
+ * card_hash, transfer_window_id, approved_at }` with the primary card key. Approving
  * hands the recovering device the whole wallet: show the holder the warning
  * first.
  *
@@ -370,7 +394,7 @@ export async function approveRecovery(
   const { transport, cardHash, recoveryId, transferWindowId } = options;
   return withUnlockedWallet(options, async (w) => {
     const approval = { recovery_id: recoveryId, card_hash: cardHash, transfer_window_id: transferWindowId, approved_at: new Date().toISOString() };
-    const signature = bytesToBase64Url(mlDsa44Sign(w.primarySecretKey, canonicalize(approval)));
+    const signature = bytesToBase64Url(mlDsa44Sign(w.primarySecretKey, recoveryApprovalMessage(approval)));
     const res = await requestOutcome<{ approved: boolean; approved_at: string }>(transport, 'POST', `/recovery/${encodeURIComponent(recoveryId)}/approve`, {
       approval,
       signature,
@@ -397,9 +421,15 @@ function recoveryCancelOutcome(res: { status: number; body: { error?: string } }
  * signs the `recovery_id`'s bytes. Refused (`not_allowed`) for a recovery
  * started with a YubiKey (OQ-DEVICE-2): only a different backup factor can
  * cancel that one.
+ *
+ * The id usually arrives from a QR code or a notification the holder did not
+ * make, and the primary key signs its raw bytes: anything but a canonical
+ * lowercase UUID throws before the wallet is unlocked, so the call can never
+ * be turned into a signature over a message some other verifier accepts.
  */
 export async function cancelRecoveryFromDevice(options: UnlockOptions & { recoveryId: string }): Promise<CancelRecoveryOutcome> {
   const { transport, recoveryId } = options;
+  assertCanonicalRecoveryId(recoveryId, 'cancelRecoveryFromDevice');
   return withUnlockedWallet(options, async (w) => {
     const challengeBytes = new TextEncoder().encode(recoveryId);
     const res = await requestOutcome(transport, 'POST', `/recovery/${encodeURIComponent(recoveryId)}/cancel`, {
@@ -424,6 +454,7 @@ export async function cancelRecoveryWithBackupFactor(options: {
   credentialId?: Uint8Array;
 }): Promise<CancelRecoveryOutcome> {
   const { transport, recoveryId } = options;
+  assertCanonicalRecoveryId(recoveryId, 'cancelRecoveryWithBackupFactor');
   const assertion = await options.passkeyProvider.assert(new TextEncoder().encode(recoveryId), options.credentialId);
   const res = await requestOutcome(transport, 'POST', `/recovery/${encodeURIComponent(recoveryId)}/cancel`, {
     assertion: assertionToJson(assertion),
@@ -578,6 +609,8 @@ export interface MigrateResult {
  */
 export async function migrateToDeviceWrappers(options: MigrateOptions): Promise<MigrateResult> {
   const { transport, storageProvider } = options;
+  // An unfinished migration holds the only copy of its new key (H3): resume it, never start another.
+  await assertNoPendingKeyring(storageProvider, 'migrateToDeviceWrappers');
   const factors = await prepareFactors(options.passkeyProvider, options);
   try {
     return await withLegacyUnlockedWallet(options, async (w) => {
@@ -585,9 +618,24 @@ export async function migrateToDeviceWrappers(options: MigrateOptions): Promise<
       try {
         const newBlob = encryptKeyring(w.entries, newKey);
         const newKeyringId = computeKeyringId(newBlob);
-        const wrapper = wrapForDevice(newKey, w.devicePasskeyOutput, w.serviceSecret);
+        const wrapper = wrapForDevice(newKey, w.devicePasskeyOutput, w.serviceSecret, { cardHash: w.cardHash, credentialId: w.credentialId });
 
         const details = await restoreDetailsBackup({ transport, cardHash: w.cardHash, decryptionKey: w.legacyDecryptionKey });
+
+        // H3: the backup registrations below are the first irreversible calls
+        // and they wrap newKey. Seal it (under this passkey's PRF output) and
+        // stage the blob first: if the keyring PUT never happens, or its answer
+        // is lost, `resumePendingKeyring` installs this same key and wrapper,
+        // so the backups just registered stay valid.
+        await savePendingKeyring(storageProvider, {
+          flow: 'migration',
+          cardHash: w.cardHash,
+          credentialId: w.credentialId,
+          webauthnPublicKey: null,
+          devicePasskeyOutput: w.devicePasskeyOutput,
+          decryptionKey: newKey,
+          stagedBlob: newBlob,
+        });
 
         const backups = await registerPrepared({
           transport,
@@ -601,6 +649,7 @@ export async function migrateToDeviceWrappers(options: MigrateOptions): Promise<
         });
 
         const signed = await keyringChallengeSignature(transport, w.cardHash, w.primarySecretKey);
+        await stagePendingBlob(storageProvider, newBlob);
         const put = await requestJson<{ keyring_id: string }>(transport, 'PUT', `/accounts/${w.cardHash}/keyring`, {
           ...signed,
           new_encrypted_keyring_blob: bytesToBase64Url(newBlob),
@@ -609,6 +658,7 @@ export async function migrateToDeviceWrappers(options: MigrateOptions): Promise<
         });
         if (put.keyring_id !== newKeyringId) throw new Error('migrateToDeviceWrappers: server keyring_id does not match keccak256(blob).');
         await storageProvider.set(options.storageKey ?? 'keyring', newBlob);
+        await clearPendingKeyring(storageProvider);
 
         let detailsState: MigrateResult['details'] = details.status === 'restored' ? 'pending' : details.status === 'none' ? 'none' : 'unreadable';
         if (details.status === 'restored') {
