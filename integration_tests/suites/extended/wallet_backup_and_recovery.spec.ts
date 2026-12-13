@@ -60,25 +60,23 @@
  *     (§Process 3's real `recoverWallet` call) runs last.
  *   - `POST /accounts/{card_hash}/recovery` (recovery initiation) is
  *     separately capped at 3 per `card_hash` per 24 hours
- *     (`wallet-service/server/routes/accounts/[card_hash]/recovery.post.ts`'s
- *     `RECOVERY_RATE_LIMIT`/`_WINDOW_SECONDS` — checked before the
- *     backup/account lookup, so even a request that 404s later still
- *     consumes the budget). Every call counts: a same-device retry that gets
- *     the pending window back (200) and a second device's refused attempt
- *     (409) each spend one. `sharedSetup.cardHash` gets exactly 3: §Process
- *     2a's first test (initiation, same-device retry, second device's 409),
- *     and §Process 3 spends that same pending recovery rather than starting
- *     another. A second recovery of the same backup from another device
- *     would be refused with 409 anyway (one window per backup, bound to the
- *     device that started it). The cancellation tests need two more
- *     windows (one synced-passkey-started, one YubiKey-started), so they run
- *     on a second account (`cancelSetup`), which has its own 3-per-day
- *     budget. That second `setupWallet()` brings this file to 4 of the 5
- *     account-creation calls per IP per hour (2 per setup: challenge +
- *     create). The web/rn harnesses go through the OHTTP relay, so their
- *     calls are counted against the relay's address, not this one. The
- *     "unknown card_hash" error-path test uses a throwaway random
- *     `card_hash`, so it doesn't compete for either budget.
+ *     (`wallet-service/src/routes/recovery-initiate.ts`'s
+ *     `RECOVERY_RATE_LIMIT`). Since the third security review only calls
+ *     with a valid proof of the backup factor count (wallet.md §7.4); a
+ *     refused proof (401) is counted separately, 20 per `card_hash` per
+ *     hour, and never uses up the 3. `sharedSetup.cardHash` gets exactly 3
+ *     valid calls: §Process 2a's first test (initiation, same-device retry,
+ *     a third device's replacement; the forged attempt in between is a 401)
+ *     and §Process 3 spends the replacement window rather than starting
+ *     another. The cancellation tests need three more windows (synced
+ *     passkey, YubiKey, paper), so they run on a second account
+ *     (`cancelSetup`), which has its own 3-per-day budget. That second
+ *     `setupWallet()` brings this file to 4 account-creation calls per IP per
+ *     hour (2 per setup: challenge + create); production allows 5, and the
+ *     integration stack raises it (ACCOUNT_CREATION_RATE_LIMIT in
+ *     `env/wallet-service/.dev.vars`) because every harness here shares one
+ *     address. The "unknown card_hash" error-path test uses a throwaway
+ *     random `card_hash`, so it doesn't compete for either budget.
  *
  * **Other environment limits, confirmed against the actual code, not
  * assumed**:
@@ -130,12 +128,16 @@ import {
   releaseRecoveryKey,
   fetchKeyringBlob,
   registerBackup,
+  registerPaperBackup,
+  generatePaperSecret,
+  RecoveryInitiationError,
   wrapDecryptionKey,
   openTransferWindow,
   approveRecovery,
   type WalletSetupResult,
   type InitiateRecoveryResult,
   type RecoveringDeviceOptions,
+  type RecoveryFactorProof,
 } from '@membership-card-protocol/wallet-sdk';
 import {
   HpkeObliviousProtocolTransport,
@@ -174,6 +176,13 @@ const newPasskeyProvider = () => new FakeAuthenticator({ rpId: 'localhost', orig
  * can later spend the recovery in the `service_secret` rotation.
  */
 const newRecoveringDevice = () => ({ passkeyProvider: newPasskeyProvider(), storageProvider: new InMemoryStorageProvider() });
+
+/**
+ * The proof of the backup factor `initiateRecovery` needs (review 3): an
+ * assertion by the backup's own WebAuthn credential, which `authenticator`
+ * must hold (a synced passkey, or the YubiKey).
+ */
+const viaPasskey = (authenticator: FakeAuthenticator): RecoveryFactorProof => ({ kind: 'webauthn', passkeyProvider: authenticator });
 
 /** Minimal in-memory `StorageProvider`. */
 class InMemoryStorageProvider implements StorageProvider {
@@ -316,14 +325,14 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
   const syncedPasskeyRecoveringDevice = () => {
     if (!recoveringDevice) {
       const passkeyProvider = newPasskeyProvider();
-      const synced = sharedPasskeyProvider.credentials[1]!;
-      passkeyProvider.credentials.push(synced);
-      passkeyProvider.discoverable = synced.id;
+      sharedPasskeyProvider.syncTo(passkeyProvider, syncedBackupCredentialId());
       recoveringDevice = { passkeyProvider, storageProvider: new InMemoryStorageProvider() };
     }
     return recoveringDevice;
   };
-  /** The recovery §Process 2a's first test starts (on sharedSetup's synced-passkey backup) and §Process 3 spends. */
+  /** sharedSetup's synced passkey: the synced backup's own credential (setupWallet registers the device-bound one first). */
+  const syncedBackupCredentialId = () => sharedPasskeyProvider.credentials[1]!.id;
+  /** The recovery §Process 2a's first test ends with (on sharedSetup's synced-passkey backup) and §Process 3 spends. */
   let pendingRecovery: InitiateRecoveryResult | undefined;
 
   describe('§Process 1: Initial Wallet Setup', () => {
@@ -527,19 +536,26 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
   });
 
   describe('§Process 2a: Synced Passkey Recovery — Initiation and Cancellation Window', () => {
-    // The first test makes exactly 3 calls to POST /accounts/{card_hash}/recovery
-    // against sharedSetup.cardHash, this account's entire 24-hour
-    // recovery-initiation budget (see the file-level doc comment): the
-    // initiation, the same device's retry and a second device's refused
-    // attempt each count. Its window stays pending for §Process 3, which
-    // spends it rather than starting another. The cancellation tests use
-    // their own account.
+    // The first test makes exactly 3 valid calls to POST
+    // /accounts/{card_hash}/recovery against sharedSetup.cardHash, this
+    // account's entire 24-hour recovery-initiation budget (see the file-level
+    // doc comment): the initiation, the same device's retry and a third
+    // device's replacement. The forged attempt between them is refused (401)
+    // and not counted. The replacement window stays pending for §Process 3,
+    // which spends it rather than starting another. The cancellation tests
+    // use their own account.
 
-    it('Steps 1-3 + Step 4 ("too early") + one window per backup: initiates recovery, reports ~72h/notified_channels, gates release before the window closes, a retry from the same device gets the same window, and a second device\'s initiation attempt is rejected rather than silently returning the existing window', async () => {
+    it('Steps 1-3 + Step 4 ("too early") + one window per backup: initiates recovery with a proof of the synced passkey, reports ~72h/notified_channels, gates release before the window closes, a retry from the same device gets the same window, a forged passkey is refused, and a fresh proof from another device replaces the window', async () => {
       const before = Date.now();
       const device = syncedPasskeyRecoveringDevice();
-      const initiation = await initiateRecovery(bypassTransport(), sharedSetup.cardHash, sharedSetup.syncedPasskeyBackupId, device);
-      pendingRecovery = initiation;
+      const initiation = await initiateRecovery(
+        bypassTransport(),
+        sharedSetup.cardHash,
+        sharedSetup.syncedPasskeyBackupId,
+        device,
+        viaPasskey(device.passkeyProvider)
+      );
+      expect(initiation.replacedRecoveryIds).toBeUndefined(); // nothing was pending
 
       expect(initiation.recoveryId).toBeTruthy();
       expect(initiation.expiresAt).toBeTruthy();
@@ -557,17 +573,55 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
 
       // A retry from the same device (a client that lost the response) gets
       // the same window back, bound to the same credential.
-      const retry = await initiateRecovery(bypassTransport(), sharedSetup.cardHash, sharedSetup.syncedPasskeyBackupId, device);
+      const retry = await initiateRecovery(
+        bypassTransport(),
+        sharedSetup.cardHash,
+        sharedSetup.syncedPasskeyBackupId,
+        device,
+        viaPasskey(device.passkeyProvider)
+      );
       expect(retry.recoveryId).toBe(initiation.recoveryId);
       expect(bytesToBase64Url(retry.credentialId)).toBe(bytesToBase64Url(initiation.credentialId));
 
-      // A second device starting a recovery of the same backup while this
-      // window is pending is refused with 409 (wallet.md §7.4: the window is
-      // bound to the device that started it; only that device's retry gets
-      // the same window back). wallet-sdk's `initiateRecovery` throws on it.
-      await expect(
-        initiateRecovery(bypassTransport(), sharedSetup.cardHash, sharedSetup.syncedPasskeyBackupId, newRecoveringDevice())
-      ).rejects.toThrow(/returned status 409/);
+      // Review 3, part 1: a device that only claims the synced passkey's
+      // credential id, signing with its own key, is refused (401) and starts
+      // nothing; the pending window is untouched.
+      const forger = newRecoveringDevice();
+      forger.passkeyProvider.impersonate(syncedBackupCredentialId());
+      const forged = initiateRecovery(
+        bypassTransport(),
+        sharedSetup.cardHash,
+        sharedSetup.syncedPasskeyBackupId,
+        forger,
+        viaPasskey(forger.passkeyProvider)
+      );
+      await expect(forged).rejects.toBeInstanceOf(RecoveryInitiationError);
+      await expect(forged).rejects.toMatchObject({ code: 'backup_proof_rejected', status: 401 });
+      expect((await releaseRecoveryKey(bypassTransport(), initiation.recoveryId)).status).toBe('too_early');
+
+      // Review 3, part 3: another device that really holds the synced
+      // passkey replaces the pending window (wallet.md §7.4): a new window,
+      // bound to that device, with the 72 hours restarted; the old one is
+      // cancelled. A thief's window cannot lock the holder out.
+      const third = newRecoveringDevice();
+      sharedPasskeyProvider.syncTo(third.passkeyProvider, syncedBackupCredentialId());
+      const replacement = await initiateRecovery(
+        bypassTransport(),
+        sharedSetup.cardHash,
+        sharedSetup.syncedPasskeyBackupId,
+        third,
+        viaPasskey(third.passkeyProvider)
+      );
+      expect(replacement.recoveryId).not.toBe(initiation.recoveryId);
+      expect(replacement.replacedRecoveryIds).toEqual([initiation.recoveryId]);
+      expect(bytesToBase64Url(replacement.credentialId)).not.toBe(bytesToBase64Url(initiation.credentialId));
+      expect(replacement.notifiedChannels).toContain('email');
+      expect((await releaseRecoveryKey(bypassTransport(), initiation.recoveryId)).status).toBe('cancelled');
+      expect((await releaseRecoveryKey(bypassTransport(), replacement.recoveryId)).status).toBe('too_early');
+
+      // §Process 3 recovers on the device whose window is live.
+      pendingRecovery = replacement;
+      recoveringDevice = third;
     }, 30_000);
 
     describe('Steps 4-5 cancellation (own account: two more recovery windows than sharedSetup\'s budget allows)', () => {
@@ -579,8 +633,15 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
       // of Process 2a's Security notes.
       let cancelSetup: WalletSetupResult<void>;
       const primaryKeypair = mlDsa44GenerateKeypair();
-      const registerCancellableBackup = (type: 'synced_passkey' | 'yubikey') =>
-        registerBackup({
+      /**
+       * A backup with its own WebAuthn credential (`cancel_credential`), held
+       * by the returned authenticator: since review 3 that credential's
+       * assertion is what starts a recovery of the backup.
+       */
+      const registerCancellableBackup = async (type: 'synced_passkey' | 'yubikey') => {
+        const backupFactor = newPasskeyProvider();
+        const reg = await backupFactor.register(crypto.getRandomValues(new Uint8Array(32)));
+        const backup = await registerBackup({
           transport: bypassTransport(),
           sessionToken: cancelSetup.sessionToken,
           cardHash: cancelSetup.cardHash,
@@ -590,7 +651,10 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
           keyringId: cancelSetup.keyringId,
           notificationChannels: { email: `holder-cancel-${type}-${Date.now()}@example.com` },
           cancellationPubkey: primaryKeypair.publicKey,
+          cancelCredential: { credentialId: reg.credentialId, publicKey: backupFactor.coseFor(reg.credentialId) },
         });
+        return { ...backup, backupFactor };
+      };
 
       beforeAll(async () => {
         cancelSetup = await setupTestWallet(newPasskeyProvider(), new InMemoryStorageProvider(), 'holder-cancel');
@@ -599,7 +663,13 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
       it('Steps 4-5: a cancellation signed by the registered primary card key aborts a synced-passkey-started recovery; a wrong-key attempt is rejected and leaves the window pending', async () => {
         const backup = await registerCancellableBackup('synced_passkey');
         expect(backup.status).toBe('active');
-        const initiation = await initiateRecovery(bypassTransport(), cancelSetup.cardHash, backup.backupId, newRecoveringDevice());
+        const initiation = await initiateRecovery(
+          bypassTransport(),
+          cancelSetup.cardHash,
+          backup.backupId,
+          newRecoveringDevice(),
+          viaPasskey(backup.backupFactor)
+        );
 
         // Error path: wrong key rejected (401), window still pending.
         const wrongKeypair = mlDsa44GenerateKeypair();
@@ -626,13 +696,61 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
         // (wallet-service src/recovery/cancellation-policy.ts).
         const backup = await registerCancellableBackup('yubikey');
         expect(backup.status).toBe('active');
-        const initiation = await initiateRecovery(bypassTransport(), cancelSetup.cardHash, backup.backupId, newRecoveringDevice());
+        // The YubiKey itself proves the backup: a recovery needs it (review 3).
+        const initiation = await initiateRecovery(
+          bypassTransport(),
+          cancelSetup.cardHash,
+          backup.backupId,
+          newRecoveringDevice(),
+          viaPasskey(backup.backupFactor)
+        );
 
         await expect(cancelRecovery(bypassTransport(), initiation.recoveryId, primaryKeypair.secretKey)).rejects.toThrow(
           /returned status 403/
         );
         const stillPending = await releaseRecoveryKey(bypassTransport(), initiation.recoveryId);
         expect(stillPending.status).toBe('too_early');
+      }, 30_000);
+
+      it('Review 3: a paper backup starts a recovery only with the right words (the HMAC proof), and the secret never reaches the service', async () => {
+        const paperSecret = generatePaperSecret();
+        const wrongSecret = generatePaperSecret();
+        try {
+          const backup = await registerPaperBackup({
+            transport: bypassTransport(),
+            sessionToken: cancelSetup.sessionToken,
+            cardHash: cancelSetup.cardHash,
+            decryptionKey: crypto.getRandomValues(new Uint8Array(32)),
+            keyringId: cancelSetup.keyringId,
+            notificationChannels: { email: `holder-cancel-paper-${Date.now()}@example.com` },
+            cancellationPubkey: primaryKeypair.publicKey,
+            paperSecret,
+          });
+          expect(backup.status).toBe('active');
+
+          // Wrong words: 401, no window (and not counted toward the 3 a day).
+          await expect(
+            initiateRecovery(bypassTransport(), cancelSetup.cardHash, backup.backupId, newRecoveringDevice(), {
+              kind: 'paper',
+              paperSecret: wrongSecret,
+            })
+          ).rejects.toMatchObject({ code: 'backup_proof_rejected', status: 401 });
+
+          // A passkey is not a proof for a paper backup.
+          await expect(
+            initiateRecovery(bypassTransport(), cancelSetup.cardHash, backup.backupId, newRecoveringDevice(), viaPasskey(newPasskeyProvider()))
+          ).rejects.toMatchObject({ code: 'wrong_factor' });
+
+          const initiation = await initiateRecovery(bypassTransport(), cancelSetup.cardHash, backup.backupId, newRecoveringDevice(), {
+            kind: 'paper',
+            paperSecret,
+          });
+          expect(initiation.notifiedChannels).toContain('email');
+          expect((await releaseRecoveryKey(bypassTransport(), initiation.recoveryId)).status).toBe('too_early');
+        } finally {
+          paperSecret.fill(0);
+          wrongSecret.fill(0);
+        }
       }, 30_000);
     });
 
@@ -641,9 +759,12 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
       // from sharedSetup.cardHash, so this doesn't compete for that
       // account's 3-per-24h recovery-initiation budget.
       const randomCardHash = '0x' + keccak256(mlDsa44GenerateKeypair().publicKey);
-      await expect(initiateRecovery(bypassTransport(), randomCardHash, 'any-backup-id', newRecoveringDevice())).rejects.toThrow(
-        /returned status 404/
-      );
+      // A well-formed backup id: the security-challenge route refuses a
+      // malformed one with 400 before it looks up the account.
+      const device = newRecoveringDevice();
+      await expect(
+        initiateRecovery(bypassTransport(), randomCardHash, crypto.randomUUID(), device, viaPasskey(device.passkeyProvider))
+      ).rejects.toMatchObject({ code: 'not_found', status: 404 });
     });
 
     it.todo(
@@ -673,10 +794,11 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
       // The new device is the one §Process 2a's first test started the
       // recovery on (its platform offers the synced passkey, and the
       // recovery is bound to its own device-bound passkey, review 2 H1).
-      // That recovery is still pending and is spent here: starting another
-      // would exceed sharedSetup.cardHash's 3-per-24h initiation budget, and
-      // from any other device would be refused with 409 (one window per
-      // backup).
+      // Strictly, the device that replaced that recovery (review 3: a fresh
+      // proof from another device replaces a pending window), so this is the
+      // replacement window, bound to that device's own passkey. It is still
+      // pending and is spent here: starting another would exceed
+      // sharedSetup.cardHash's 3-per-24h initiation budget.
       if (!pendingRecovery || !recoveringDevice) throw new Error('§Process 2a\'s first test did not start the recovery this test spends');
       const initiation = pendingRecovery;
       const { passkeyProvider: newDeviceAuth, storageProvider: newDeviceStorage } = recoveringDevice;
