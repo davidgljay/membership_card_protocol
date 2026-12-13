@@ -82,9 +82,14 @@ export async function cancelPendingRecoveriesOfBackup(
 }
 
 /**
- * Review 3 (part 4): a `service_secret` rotation cancels every other pending
- * recovery window of the account (running, approved early, or past its 72
- * hours and never released), in the rotation's own transaction.
+ * Review 3 (part 4): a `service_secret` rotation cancels every other open
+ * recovery window of the account, in the rotation's own transaction: pending
+ * (running, approved early, or past its 72 hours and never released) and,
+ * since review 4 (M1), released but not yet spent on a rotation. Otherwise a
+ * second released recovery outlives the holder's recovery and evicts the
+ * holder with its own rotation (wallet.md §7.3: "no other recovery stays
+ * open after the holder recovers"). A cancelled window no longer hands out
+ * the wrapped blob either (GET release answers 410).
  */
 export async function cancelOtherPendingRecoveriesOfHolder(
   db: Pick<Pool, 'query'>,
@@ -94,7 +99,8 @@ export async function cancelOtherPendingRecoveriesOfHolder(
   const { rows } = await db.query<RecoveryWindowRow>(
     `UPDATE recovery_windows r SET status = 'cancelled', cancelled_at = now()
      FROM backup_registrations b
-     WHERE b.id = r.backup_reg_id AND b.holder_id = $1 AND r.status = 'pending' AND r.id <> $2
+     WHERE b.id = r.backup_reg_id AND b.holder_id = $1 AND r.id <> $2
+       AND (r.status = 'pending' OR (r.status = 'released' AND r.rotation_used_at IS NULL))
      RETURNING r.*`,
     [holderId, exceptRecoveryId]
   );
