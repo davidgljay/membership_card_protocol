@@ -16,7 +16,7 @@
  * is a confirmed attack, kept red on purpose (see the report).
  */
 import { describe, it, expect } from 'vitest';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, createHash } from 'node:crypto';
 import {
   keccak256,
   mlDsa44GenerateKeypair,
@@ -53,6 +53,10 @@ import {
 import { removeDevice, approveRecovery, cancelRecoveryFromDevice, cancelSecurityAction, migrateToDeviceWrappers, recoveryApprovalMessage } from '../../src/wallet/devices.js';
 import { coseKeyFromAttestationObject } from '../../src/wallet/webauthn.js';
 import { entropyToWords, wordsToEntropy } from '../../src/wallet/bip39.js';
+import { BIP39_ENGLISH } from '../../src/wallet/bip39English.js';
+import { hkdf } from '@noble/hashes/hkdf.js';
+import { hmac } from '@noble/hashes/hmac.js';
+import { sha3_256 } from '@noble/hashes/sha3.js';
 
 const utf8 = (s: string) => new TextEncoder().encode(s);
 const NOTIFY = { email: 'holder@example.com' };
@@ -701,49 +705,126 @@ describe('Q. pairing payloads (QR and typed words)', () => {
     }
   });
 
-  // Fixed vectors, not a random transfer_secret: for positions 0-22 the number of
-  // substitutions the 8-bit checksum lets through depends on the code itself
-  // (about 1 in 256 of the candidates), so a random code made this test flaky.
-  // Position 23 is exact (3 entropy bits: at most 7 other words can pass).
+  // A single-word typo is caught by the checksum with probability ~255/256;
+  // the rest fail at the entry MAC or the transfer lookup.
+  //
+  // 24 words = 256 bits of transfer_id || transfer_secret + an 8-bit checksum
+  // (the first byte of SHA-256 over the 32 bytes). Position 23 holds the last
+  // 3 entropy bits and the 8 checksum bits: of the 2047 other words there,
+  // exactly 7 (one per other value of those 3 bits) carry the right checksum.
+  // At positions 0-22 a substitution changes 11 entropy bits, and the new
+  // checksum matches word 23 for about 1 in 256 of them: the count per
+  // position is roughly Binomial(2047, 1/256) (mean 8, often more), so no fixed
+  // per-position bound holds; the rate over all 23 x 2047 is checked instead.
+  // Fixed vectors keep it deterministic.
   const TYPED_WORD_VECTORS: Array<[string, Uint8Array]> = [
     ['zeros', new Uint8Array(32)],
     ['0x00..0x1f', Uint8Array.from({ length: 32 }, (_, i) => i)],
     ['0xff', new Uint8Array(32).fill(0xff)],
     ['0xa5', new Uint8Array(32).fill(0xa5)],
     ['0xff..0xe0', Uint8Array.from({ length: 32 }, (_, i) => 255 - i)],
+    // 16 checksum-passing substitutions at position 13: the vector that broke the old "at most 8 per position" claim
+    ['0x10', new Uint8Array(32).fill(0x10)],
   ];
+  const WORD_INDEX = new Map(BIP39_ENGLISH.map((w, i) => [w, i] as const));
 
-  it.each(TYPED_WORD_VECTORS)('typed words (%s): any word substitution is caught by the checksum except at most 8 of 2048 per position; the wrong lengths and unknown words are refused', (_name, code) => {
-    const words = encodeTransferWords({ transferId: bytesToBase64Url(code.slice(0, 16)), transferSecret: code.slice(16) });
-    expect(words).toHaveLength(24);
-    for (const position of [0, 11, 23]) {
-      let accepted = 0;
-      const bip = wordsToEntropy(words.join(' '));
-      if (!bip.ok) throw new Error('control failed');
-      const list = entropyToWords(new Uint8Array(32)); // only to import the list indirectly
-      void list;
-      const dict = new Set<string>();
-      // enumerate every word by decoding all-possible 11-bit groups through entropy words (2048 distinct words appear across 256 crafted entropies)
-      for (let k = 0; k < 2048 / 24 + 2; k++) {
-        const e = new Uint8Array(32);
-        for (let i = 0; i < 32; i++) e[i] = (k * 37 + i * 11) & 0xff;
-        for (const w of entropyToWords(e)) dict.add(w);
+  /** Reference decoder: does the BIP-39 checksum accept `indices` (24 x 11 bits)? Independent of bip39.ts. */
+  function referenceChecksumOk(indices: number[]): boolean {
+    const bits = new Uint8Array(33);
+    for (let w = 0; w < 24; w++) {
+      for (let b = 0; b < 11; b++) {
+        if ((indices[w]! >> (10 - b)) & 1) {
+          const at = w * 11 + b;
+          bits[at >> 3]! |= 0x80 >> (at & 7);
+        }
       }
-      for (const candidate of dict) {
-        if (candidate === words[position]) continue;
-        const mutated = [...words];
-        mutated[position] = candidate;
-        const r = wordsToEntropy(mutated);
-        if (r.ok) accepted++;
+    }
+    return createHash('sha256').update(bits.subarray(0, 32)).digest()[0] === bits[32];
+  }
+
+  /** The source's view of a typed pairing: a genuine transfer is open on the service under `code`'s id and secret. */
+  function serviceWithTransfer(code: Uint8Array) {
+    const fake = new FakeWalletService();
+    const transferId = bytesToBase64Url(code.slice(0, 16));
+    const kem = ml_kem768.keygen(new Uint8Array(64).fill(7));
+    const body = {
+      v: 1,
+      kem_pk: bytesToBase64Url(kem.publicKey),
+      webauthn_credential_id: bytesToBase64Url(new Uint8Array(16).fill(3)),
+      webauthn_public_key: bytesToBase64Url(new Uint8Array(77).fill(4)),
+      description: 'Laptop',
+      capabilities: { prf: true, hardware_key_storage: true },
+    };
+    // The entry MAC exactly as the target computes it (wallet_backup_and_recovery.md Process 4).
+    const macKey = hkdf(sha3_256, code.slice(16), undefined, utf8('card-protocol-transfer-entry-mac-v1'), 32);
+    const mac = bytesToBase64Url(hmac(sha3_256, macKey, canonicalize(body)));
+    fake.transfers.set(transferId, { entry: { body, mac }, status: 'open', expiresAt: new Date(Date.now() + 10 * 60_000).toISOString() });
+    return { fake, transferId };
+  }
+
+  it.each(TYPED_WORD_VECTORS)(
+    'typed words (%s): a single-word typo is caught by the checksum with probability ~255/256; the rest fail at the entry MAC or the transfer lookup, never pairing',
+    async (_name, code) => {
+      const words = encodeTransferWords({ transferId: bytesToBase64Url(code.slice(0, 16)), transferSecret: code.slice(16) });
+      expect(words).toHaveLength(24);
+      const indices = words.map((w) => WORD_INDEX.get(w)!);
+      expect(indices.every((i) => i !== undefined)).toBe(true);
+      expect(referenceChecksumOk(indices)).toBe(true);
+
+      const { fake, transferId } = serviceWithTransfer(code);
+      // control: the genuine words pair
+      expect(await previewDeviceAdd({ transport: fake.transport, pairing: words })).toMatchObject({ ok: true, transferId });
+
+      const accepted: Array<{ position: number; mutated: string[] }> = [];
+      let disagreements = 0;
+      let checkedBySdk = 0;
+      let counter = 0;
+      for (let position = 0; position < 24; position++) {
+        for (let candidate = 0; candidate < 2048; candidate++) {
+          if (candidate === indices[position]) continue;
+          const mutatedIdx = [...indices];
+          mutatedIdx[position] = candidate;
+          const ref = referenceChecksumOk(mutatedIdx);
+          // The SDK decoder must agree on every accepted substitution, on all of
+          // position 23, and on a deterministic 1-in-16 sample of the rest.
+          if (ref || position === 23 || counter++ % 16 === 0) {
+            const mutated = [...words];
+            mutated[position] = BIP39_ENGLISH[candidate]!;
+            checkedBySdk++;
+            const sdk = wordsToEntropy(mutated);
+            if (sdk.ok !== ref) disagreements++;
+            if (sdk.ok) accepted.push({ position, mutated });
+          }
+        }
       }
-      expect(accepted, `position ${position}`).toBeLessThanOrEqual(8);
+      expect(disagreements).toBe(0);
+      expect(checkedBySdk).toBeGreaterThan(23 * 2047 / 16);
+
+      // Position 23: exactly 7 other words pass.
+      expect(accepted.filter((a) => a.position === 23)).toHaveLength(7);
+      // Positions 0-22: the acceptance rate over all 23 x 2047 substitutions is about 1/256.
+      const rate = accepted.filter((a) => a.position < 23).length / (23 * 2047);
+      expect(rate).toBeGreaterThanOrEqual(1 / 512);
+      expect(rate).toBeLessThanOrEqual(1 / 128);
+
+      // What matters: every substitution that passes the checksum still fails
+      // closed: a changed transfer_id is unknown to the service, a changed
+      // transfer_secret fails the entry MAC. None ever yields a pairing.
+      for (const a of accepted) {
+        const parsed = parseTransferPairing(a.mutated);
+        if (!parsed.ok) throw new Error(`position ${a.position}: the checksum passed but the pairing did not parse`);
+        const out = await previewDeviceAdd({ transport: fake.transport, pairing: a.mutated });
+        const expected = parsed.pairing.transferId !== transferId ? 'not_found' : 'mac_mismatch';
+        expect(out, `position ${a.position}`).toEqual({ ok: false, reason: expected });
+      }
+
+      for (const bad of [words.slice(0, 23), [...words, 'abandon'], [], [''], words.map((w, i) => (i === 3 ? 'notaword' : w)), words.map((w, i) => (i === 3 ? `${w}\u200b` : w))]) {
+        expect(parseTransferPairing(bad as string[]).ok).toBe(false);
+      }
+      // 12 words (the old spec length) decode to 16 bytes and must not parse as a pairing
+      expect(parseTransferPairing(entropyToWords(new Uint8Array(16)).join(' ')).ok).toBe(false);
     }
-    for (const bad of [words.slice(0, 23), [...words, 'abandon'], [], [''], words.map((w, i) => (i === 3 ? 'notaword' : w)), words.map((w, i) => (i === 3 ? `${w}​` : w))]) {
-      expect(parseTransferPairing(bad as string[]).ok).toBe(false);
-    }
-    // 12 words (the old spec length) decode to 16 bytes and must not parse as a pairing
-    expect(parseTransferPairing(entropyToWords(new Uint8Array(16)).join(' ')).ok).toBe(false);
-  });
+  );
 
   it('random garbage and mutated QR strings never throw', () => {
     let seed = 12345;
@@ -759,8 +840,13 @@ describe('Q. pairing payloads (QR and typed words)', () => {
   });
 
   it('the confirmation code is bound to the KEM key and transfer id: any change yields a different code (to 1e-6), and the code is always six digits', () => {
-    const kemA = ml_kem768.keygen().publicKey;
-    const kemB = ml_kem768.keygen().publicKey;
+    const kemA = ml_kem768.keygen(new Uint8Array(64).fill(1)).publicKey;
+    const kemB = ml_kem768.keygen(new Uint8Array(64).fill(2)).publicKey;
+    // A fixed pair of keys, secret and id: the two codes are fixed values, so the
+    // assertion below is deterministic.
+    const fixedSecret = Uint8Array.from({ length: 16 }, (_, i) => i);
+    const fixedId = bytesToBase64Url(Uint8Array.from({ length: 16 }, (_, i) => 0x10 + i));
+    expect(deriveConfirmationCode(fixedSecret, fixedId, kemB)).not.toBe(deriveConfirmationCode(fixedSecret, fixedId, kemA));
     const base = deriveConfirmationCode(secret, id, kemA);
     expect(base).toMatch(/^\d{6}$/);
     let collisions = 0;
@@ -770,7 +856,6 @@ describe('Q. pairing payloads (QR and typed words)', () => {
       if (c === base) collisions++;
     }
     expect(collisions).toBeLessThanOrEqual(2);
-    expect(deriveConfirmationCode(secret, id, kemB)).not.toBe(base === deriveConfirmationCode(secret, id, kemB) ? '' : base);
     expect(deriveConfirmationCode(secret, bytesToBase64Url(randomBytes(16)), kemA)).toMatch(/^\d{6}$/);
   });
 });
