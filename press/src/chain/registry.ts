@@ -241,6 +241,18 @@ export interface BatchUpdateParams {
   updates: BatchUpdate[];
 }
 
+/**
+ * registry_contract.md §6.0: the two fields every signed payload carries so a
+ * signature authorizes nothing on another chain or another deployment. `chain_id`
+ * is a JSON number (the chain's block.chainid); `registry` is the STORAGE
+ * contract's 20-byte address as unpadded base64url (not the logic contract's).
+ */
+export function deploymentBinding(chainId: number, storageAddress: Hex): { chain_id: number; registry: string } {
+  const raw = hexToBytes(storageAddress);
+  if (raw.length !== 20) throw new Error('STORAGE_CONTRACT_ADDRESS must be a 20-byte address');
+  return { chain_id: chainId, registry: toBase64url(raw) };
+}
+
 // ---------------------------------------------------------------------------
 // Factory
 // ---------------------------------------------------------------------------
@@ -373,9 +385,14 @@ export function createRegistryClient(config: PressConfig): RegistryClient {
     fields: Record<string, unknown>,
     sequence: bigint
   ): { payloadBytes: Uint8Array; pressSignature: Uint8Array } {
+    // registry_contract.md §6.0: every signed payload names the chain and the
+    // storage contract (the protocol's permanent identifier), or the contract
+    // reverts with E-49. EXPECTED_CHAIN_ID is checked against the RPC's
+    // eth_chainId at startup (server/plugins/startup.ts).
     const payload: Record<string, unknown> = {
       op,
       ...fields,
+      ...deploymentBinding(config.EXPECTED_CHAIN_ID, storageAddress),
       press_address: toBase64url(hexToBytes(pressAddress)),
       sequence: Number(sequence),
       timestamp: new Date().toISOString(),

@@ -18,6 +18,7 @@
  *   GET  /headers?after=N            → [{ number, hash, header_rlp, timestamp }]   GET /block/:number → one header
  *   POST /eas                        { scope_id, seq, record_cid } → { tx_hash, block, timestamp }   GET /eas/:scope
  *   POST /tx                         chain_submit payloads, recorded → { tx_hash }
+ *   GET  /registry/deployment        → { chain_id, registry } (§6.0: what every signed registry payload names)
  *   GET  /world                      the registry and IPFS as a `CardWorld`
  */
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -33,6 +34,10 @@ const iso = (ms: number) => new Date(ms).toISOString();
 export interface Block { number: number; hash: string; header_rlp: string; timestamp: number }
 interface RegEvent { kind: "CardRegistered" | "CardHeadUpdated"; policyAddress: string; cardAddress: string; headCid: string; pressAddress: string; block: number; timestamp: string }
 interface SubEvent { primaryCard: string; subCard: string; subCardDocCid: string; active: boolean; block: number }
+
+/** The simulated chain's ID and storage contract (registry_contract §6.0): the sim's own, like the devnode's. */
+export const SIM_CHAIN_ID = 421614;
+export const SIM_REGISTRY = b64u(new Uint8Array(20).fill(0x78));
 
 export function createSimChain(o: { blockMs?: number; startMs?: number } = {}) {
   const ipfs = new Map<string, Uint8Array>();
@@ -76,6 +81,7 @@ export function createSimChain(o: { blockMs?: number; startMs?: number } = {}) {
     const same = (a: unknown, b: unknown) => Buffer.from(canonicalNotary(a as never)).equals(Buffer.from(canonicalNotary(b as never)));
     try {
       if (pl["op"] !== "batch_update_card_heads") return { failed: "OP_MISMATCH" };
+      if (pl["chain_id"] !== SIM_CHAIN_ID || pl["registry"] !== SIM_REGISTRY) return { failed: "PAYLOAD_CALLDATA_MISMATCH" };
       const policyHex = hexOf(pl["policy_address"]), pressHex = hexOf(pl["press_address"]);
       const auth = pressAuths.get(`${policyHex}:${pressHex}`);
       if (!auth || !auth.active) return { failed: "PRESS_NOT_AUTHORIZED" };
@@ -166,6 +172,8 @@ export function createSimChain(o: { blockMs?: number; startMs?: number } = {}) {
       const hexOf = (s: unknown) => Buffer.from(b64uDecode(String(s))).toString("hex");
       try {
         if (pl["op"] !== "register_card") return { failed: "OP_MISMATCH" };
+        // §6.0: the payload names this chain (a JSON number) and the storage contract
+        if (pl["chain_id"] !== SIM_CHAIN_ID || pl["registry"] !== SIM_REGISTRY) return { failed: "PAYLOAD_CALLDATA_MISMATCH" };
         const policyHex = hexOf(pl["policy_address"]), pressHex = hexOf(pl["press_address"]);
         const auth = pressAuths.get(`${policyHex}:${pressHex}`);
         if (!auth || !auth.active) return { failed: "PRESS_NOT_AUTHORIZED" };
@@ -237,6 +245,7 @@ export function serveSimChain(chain: SimChain, port: number, host = "0.0.0.0") {
       if (m === "GET" && p[0] === "registry" && p[1] === "press" && p[2] && p[3]) { const a = chain.pressAuth(p[2], p[3]); return a ? send(res, 200, a) : send(res, 404, { error: "not found" }); }
       if (m === "GET" && p[0] === "registry" && p[1] === "policies") return send(res, 200, Object.fromEntries(chain.policyCards));
       if (m === "GET" && p[0] === "txs") return send(res, 200, chain.txs);
+      if (m === "GET" && p[0] === "registry" && p[1] === "deployment") return send(res, 200, { chain_id: SIM_CHAIN_ID, registry: SIM_REGISTRY });
       if (m === "GET" && p[0] === "registry" && p[1] === "protocol-version") return send(res, 200, { version: "0.1" });
       return send(res, 404, { error: "no route" });
     } catch (e) { return send(res, 500, { error: (e as Error).message }); }

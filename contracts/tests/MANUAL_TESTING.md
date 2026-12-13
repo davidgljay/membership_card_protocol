@@ -174,6 +174,10 @@ GOV_VER=$(cast call $LOGIC "get_governance_keyset(uint8)(bytes,uint8,uint8,uint3
 
 NONCE=$(xxd -p -l 32 /dev/urandom | tr -d '\n')
 
+# §6.0: every signed payload names the chain and the STORAGE contract (E-49 otherwise).
+export PAYLOAD_CHAIN_ID=$(cast chain-id --rpc-url "$ARBITRUM_SEPOLIA_RPC")
+export PAYLOAD_REGISTRY=$STORAGE   # storage contract address, not logic
+
 PAYLOAD=$(cargo run --manifest-path contracts/scripts/Cargo.toml --bin build_governance_payload --quiet -- \
   --op register_policy --version $GOV_VER --nonce $NONCE)
 echo $PAYLOAD
@@ -386,7 +390,7 @@ cast send $LOGIC \
 ## Card Write Functions
 
 Card writes use the **press write gate** (§6.1):
-- Payload must contain `"op"` and `"sequence"` fields
+- Payload must contain `"op"`, `"sequence"`, `"chain_id"` (the chain's `block.chainid`, a JSON number) and `"registry"` (the storage contract address, unpadded base64url) fields, plus every field bound to the calldata (§6.0, §6.1 step 8)
 - Signature is over `keccak256(press_payload_json)`
 - Sequence must match `get_next_sequence(policy, press)` on-chain
 

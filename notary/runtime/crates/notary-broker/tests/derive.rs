@@ -825,6 +825,10 @@ fn registration_payloads_are_bound_to_their_calldata_in_the_registrys_encodings(
         let cid = String::from_utf8(b64u::decode(pl["initial_log_cid"].as_str().unwrap()).unwrap()).unwrap();
         assert!(w.net.ipfs.contains_key(&cid), "the pinned card");
         assert_eq!(pl["card_address"].as_str().unwrap().len(), 43);
+        // §6.0: the chain (a JSON number) and the registry's storage contract (20 bytes, base64url)
+        assert_eq!(pl["chain_id"].as_u64(), Some(w.net.registry.chain_id));
+        assert_eq!(pl["registry"], w.net.registry.registry.as_str());
+        assert_eq!(b64u::decode(pl["registry"].as_str().unwrap()).unwrap().len(), 20);
         for f in ["card_address", "initial_log_cid", "policy_address", "press_address"] {
             assert_eq!(pl[f], m["calldata"][f], "{f}");
         }
@@ -833,6 +837,49 @@ fn registration_payloads_are_bound_to_their_calldata_in_the_registrys_encodings(
     let mut forged = subs[0].clone();
     forged["calldata"]["initial_log_cid"] = json!(b64u::encode(b"bafkreijunk"));
     assert_ne!(forged["payload"]["initial_log_cid"], forged["calldata"]["initial_log_cid"]);
+}
+
+/// §6.0: a payload signed for another chain or another registry is refused by the registry (E-49), so a host that reports
+/// the wrong deployment gets nothing registered; and a host that reports an implausible one gets nothing signed at all.
+#[test]
+fn registrations_name_the_deployment_the_host_reports_and_a_wrong_one_registers_nothing() {
+    for reported in [
+        json!({ "chain_id": 42161, "registry": b64u::encode(&[0x78u8; 20]) }), // another chain
+        json!({ "chain_id": 412346, "registry": b64u::encode(&[0x79u8; 20]) }), // another deployment
+    ] {
+        let mut w = World::new();
+        let p = w.period();
+        for m in 1..=3 {
+            w.obtain(&Holder::new(m), p);
+        }
+        w.net.registry.reported_deployment = Some(reported.clone());
+        let b = w.boundary_after(w.net.now);
+        w.net.advance(b - w.net.now + 1000, 300_000);
+        assert!(!w.net.registry.submissions.is_empty(), "signed for what the host reported");
+        for m in &w.net.registry.submissions {
+            assert_eq!(m["payload"]["chain_id"], reported["chain_id"]);
+            assert_eq!(m["payload"]["registry"], reported["registry"]);
+        }
+        assert!(w.net.registry.cards.is_empty(), "the registry refuses another deployment's payload: {reported}");
+    }
+    // not a number, not 20 bytes, zero: nothing is signed
+    for reported in [
+        json!({ "chain_id": "412346", "registry": b64u::encode(&[0x78u8; 20]) }),
+        json!({ "chain_id": 412346, "registry": b64u::encode(&[0x78u8; 32]) }),
+        json!({ "chain_id": 0, "registry": b64u::encode(&[0x78u8; 20]) }),
+        json!({ "chain_id": 412346 }),
+        json!({ "registry": b64u::encode(&[0x78u8; 20]) }),
+    ] {
+        let mut w = World::new();
+        let p = w.period();
+        for m in 1..=3 {
+            w.obtain(&Holder::new(m), p);
+        }
+        w.net.registry.reported_deployment = Some(reported.clone());
+        let b = w.boundary_after(w.net.now);
+        w.net.advance(b - w.net.now + 1000, 300_000);
+        assert!(w.net.registry.submissions.is_empty() && w.net.registry.cards.is_empty(), "nothing signed for {reported}");
+    }
 }
 
 fn hex_bytes(s: &str) -> Vec<u8> {
@@ -1094,6 +1141,9 @@ fn a_source_revocation_is_propagated_within_the_batching_window_with_the_mapped_
     let pb = &sub["propagation_batch"];
     assert_eq!((pb["type"].as_str(), pb["policy_id"].as_str(), pb["notary_card"].as_str()), (Some("notary.propagation_batch.v1"), Some(T), Some(card.as_str())));
     assert_eq!(pb["chain_payload"], sub["payload"]);
+    // §6.0: the batch payload names the chain and the registry's storage contract, like every registry payload
+    assert_eq!(sub["payload"]["chain_id"].as_u64(), Some(w.net.registry.chain_id));
+    assert_eq!(sub["payload"]["registry"], w.net.registry.registry.as_str());
 
     let kid = w.net.nodes[0].broker.identity_pubkey_for_tests(&card).unwrap();
     for (h, (want, g)) in hs.iter().zip([(Some(820), &genesis[0]), (Some(920), &genesis[1]), (None, &genesis[2]), (None, &genesis[3])]) {

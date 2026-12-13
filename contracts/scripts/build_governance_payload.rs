@@ -12,9 +12,17 @@
 //!
 //! # Usage
 //!
-//!   build_governance_payload --op <op> --version <governance_version> [--nonce <s>] \
+//!   build_governance_payload --op <op> --version <governance_version> \
+//!     --chain-id <n> --registry 0x<20-byte storage address> [--nonce <s>] \
 //!     [--b64 name=0x<hex>]... [--num name=<n>]... [--str name=<text>]... \
 //!     [--keys name=0x<flat hex>:<count>] [--strs name=<a>,<b>,...]
+//!
+//! §6.0: every payload also carries `chain_id` (the chain's `block.chainid`, a JSON
+//! number) and `registry` (the storage contract's address, base64url). Both are
+//! required, from `--chain-id` / `--registry` or, failing those, from the
+//! `PAYLOAD_CHAIN_ID` / `PAYLOAD_REGISTRY` environment variables (so shell scripts
+//! export them once). There is no default: a payload for the wrong chain or
+//! deployment is refused on chain (E-49), so guessing would only hide the mistake.
 //!
 //! Examples:
 //!   build_governance_payload --op register_policy --version 0 \
@@ -76,6 +84,17 @@ fn plain(s: &str, what: &str) -> String {
     s.to_string()
 }
 
+/// The storage contract's address: 20 bytes of hex. A 32-byte left-padded form is
+/// accepted and trimmed, since the shell scripts also hold bytes32 addresses.
+fn registry_bytes(s: &str) -> Vec<u8> {
+    let b = hex_bytes(s, "registry");
+    match b.len() {
+        20 => b,
+        32 if b[..12].iter().all(|x| *x == 0) => b[12..].to_vec(),
+        n => die(&format!("registry must be a 20-byte address, got {n} bytes")),
+    }
+}
+
 fn split_kv(s: &str) -> (&str, &str) {
     s.split_once('=').unwrap_or_else(|| die(&format!("expected name=value, got {s}")))
 }
@@ -111,6 +130,8 @@ fn main() {
     let mut op = String::new();
     let mut version: Option<u64> = None;
     let mut nonce: Option<String> = None;
+    let mut chain_id: Option<u64> = env::var("PAYLOAD_CHAIN_ID").ok().filter(|v| !v.is_empty()).map(|v| v.parse().unwrap_or_else(|_| die("PAYLOAD_CHAIN_ID must be a number")));
+    let mut registry: Option<Vec<u8>> = env::var("PAYLOAD_REGISTRY").ok().filter(|v| !v.is_empty()).map(|v| registry_bytes(&v));
     let mut fields = Map::new();
     let mut it = raw.iter();
     while let Some(flag) = it.next() {
@@ -118,6 +139,8 @@ fn main() {
         match flag.as_str() {
             "--op" => op = val.clone(),
             "--version" => version = Some(val.parse().unwrap_or_else(|_| die("--version must be a number"))),
+            "--chain-id" => chain_id = Some(val.parse().unwrap_or_else(|_| die("--chain-id must be a number"))),
+            "--registry" => registry = Some(registry_bytes(val)),
             "--nonce" => nonce = Some(plain(val, "--nonce")),
             "--b64" => {
                 let (k, v) = split_kv(val);
@@ -172,6 +195,10 @@ fn main() {
         OsRng.fill_bytes(&mut b);
         b64url(&b)
     });
+    let chain_id = chain_id.unwrap_or_else(|| die("--chain-id (or PAYLOAD_CHAIN_ID) is required (§6.0)"));
+    let registry = registry.unwrap_or_else(|| die("--registry (or PAYLOAD_REGISTRY) is required (§6.0)"));
+    fields.insert("chain_id".into(), Value::from(chain_id));
+    fields.insert("registry".into(), Value::String(b64url(&registry)));
     fields.insert("op".into(), Value::String(op));
     fields.insert("governance_version".into(), Value::from(version));
     fields.insert("nonce".into(), Value::String(nonce));

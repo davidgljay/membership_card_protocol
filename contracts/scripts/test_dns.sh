@@ -43,6 +43,8 @@ source "$SCRIPT_DIR/contract_helpers.sh"
 
 # Storage contract address (for reads not exposed on logic contract)
 STORAGE_ADDR=$(python3 -c "import json; print(json.load(open('$SCRIPT_DIR/../deployments/sepolia.json'))['contracts']['storage_contract'])" 2>/dev/null || echo "")
+# §6.0: every signed payload binds the chain and the STORAGE contract.
+payload_binding_env "$RPC" "$STORAGE_ADDR"
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -57,6 +59,8 @@ build_gov_payload() {
 }
 
 hex_encode() { echo -n "$1" | xxd -p | tr -d '\n'; }
+# Signed payloads carry bytes as unpadded base64url (§4.19; E-49 compares them with the calldata).
+b64url() { echo -n "${1#0x}" | xxd -r -p | base64 | tr '+/' '-_' | tr -d '=\n'; }
 to_uint8_array() { hex_to_uint8_array "$1"; }
 
 # Convert a plain ASCII string to a Stylus uint8[] literal "[0x74,0x65,0x73,0x74,...]"
@@ -150,8 +154,8 @@ CARD_EXISTS=$(cast call "$STORAGE_ADDR" "cardExists(bytes32)(bool)" "$ADMIN_CARD
 if [[ "$CARD_EXISTS" == "true" ]]; then
     pass "Admin card already registered (skip)"
 else
-    REG_PAYLOAD=$(printf '{"card_address":"%s","initial_log_cid":"%s","op":"register_card","policy_address":"%s","press_address":"%s","sequence":%s,"timestamp":"2026-01-01T00:00:00Z"}' \
-        "$ADMIN_CARD_ADDR" "$TEST_LOG_CID" "$DNS_POLICY_ADDR" "$DNS_PRESS_ADDR" "$DNS_PRESS_SEQ")
+    REG_PAYLOAD=$(printf '{"card_address":"%s","chain_id":%s,"initial_log_cid":"%s","op":"register_card","policy_address":"%s","press_address":"%s","registry":"%s","sequence":%s,"timestamp":"2026-01-01T00:00:00Z"}' \
+        "$(b64url "$ADMIN_CARD_ADDR")" "$PAYLOAD_CHAIN_ID" "$(b64url "$TEST_LOG_CID")" "$(b64url "$DNS_POLICY_ADDR")" "$(b64url "$DNS_PRESS_ADDR")" "$REGISTRY_B64" "$DNS_PRESS_SEQ")
     REG_SIG=$(sign_payload_with "$REG_PAYLOAD")
     PAYLOAD_ARR=$(to_uint8_array "0x$(hex_encode "$REG_PAYLOAD")")
     SIG_ARR=$(to_uint8_array "$REG_SIG")
@@ -168,8 +172,8 @@ fi
 POLICY_CARD_EXISTS=$(cast call "$STORAGE_ADDR" "cardExists(bytes32)(bool)" "$POLICY_CARD_ADDR" \
     --rpc-url "$RPC" 2>/dev/null || echo "false")
 if [[ "$POLICY_CARD_EXISTS" != "true" ]]; then
-    REG_PAYLOAD2=$(printf '{"card_address":"%s","initial_log_cid":"%s","op":"register_card","policy_address":"%s","press_address":"%s","sequence":%s,"timestamp":"2026-01-01T00:00:01Z"}' \
-        "$POLICY_CARD_ADDR" "$TEST_LOG_CID" "$DNS_POLICY_ADDR" "$DNS_PRESS_ADDR" "$DNS_PRESS_SEQ")
+    REG_PAYLOAD2=$(printf '{"card_address":"%s","chain_id":%s,"initial_log_cid":"%s","op":"register_card","policy_address":"%s","press_address":"%s","registry":"%s","sequence":%s,"timestamp":"2026-01-01T00:00:01Z"}' \
+        "$(b64url "$POLICY_CARD_ADDR")" "$PAYLOAD_CHAIN_ID" "$(b64url "$TEST_LOG_CID")" "$(b64url "$DNS_POLICY_ADDR")" "$(b64url "$DNS_PRESS_ADDR")" "$REGISTRY_B64" "$DNS_PRESS_SEQ")
     REG_SIG2=$(sign_payload_with "$REG_PAYLOAD2")
     PAYLOAD_ARR2=$(to_uint8_array "0x$(hex_encode "$REG_PAYLOAD2")")
     SIG_ARR2=$(to_uint8_array "$REG_SIG2")
@@ -220,9 +224,8 @@ echo "[3/6] SetPolicyAddress — $TEST_DOMAIN/$TEST_PATH → $POLICY_CARD_ADDR"
 
 # bytes32 values are unpadded base64url in the signed payload (§4.19); write-gate
 # step 8 (E-49) compares each with the calldata.
-b64url() { echo -n "${1#0x}" | xxd -r -p | base64 | tr '+/' '-_' | tr -d '=\n'; }
-SET_PAYLOAD=$(printf '{"admin_card_address":"%s","domain":"%s","op":"set_policy_address","path":"%s","policy_card_address":"%s","press_address":"%s","sequence":%s,"sub_card_address":"%s","timestamp":"2026-01-01T00:00:01Z"}' \
-    "$(b64url "$ADMIN_CARD_ADDR")" "$TEST_DOMAIN" "$TEST_PATH" "$(b64url "$POLICY_CARD_ADDR")" "$(b64url "$DNS_PRESS_ADDR")" "$DNS_PRESS_SEQ" "$(b64url "$ZERO32")")
+SET_PAYLOAD=$(printf '{"admin_card_address":"%s","chain_id":%s,"domain":"%s","op":"set_policy_address","path":"%s","policy_card_address":"%s","press_address":"%s","registry":"%s","sequence":%s,"sub_card_address":"%s","timestamp":"2026-01-01T00:00:01Z"}' \
+    "$(b64url "$ADMIN_CARD_ADDR")" "$PAYLOAD_CHAIN_ID" "$TEST_DOMAIN" "$TEST_PATH" "$(b64url "$POLICY_CARD_ADDR")" "$(b64url "$DNS_PRESS_ADDR")" "$REGISTRY_B64" "$DNS_PRESS_SEQ" "$(b64url "$ZERO32")")
 SET_SIG=$(sign_payload_with "$SET_PAYLOAD")
 SET_PAYLOAD_ARR=$(to_uint8_array "0x$(hex_encode "$SET_PAYLOAD")")
 SET_SIG_ARR=$(to_uint8_array "$SET_SIG")

@@ -127,7 +127,10 @@ echo ""
 # The verifier module uses an EVM precompile (RIP-7212) internally, not a
 # cross-contract call, so cast call (STATICCALL) works fine here.
 
-PAYLOAD="{\"op\":\"update_card_head\",\"sequence\":${SEQ}}"
+# Every field is bound to the calldata (E-49), and chain_id/registry to this deployment (§6.0).
+b64url() { echo -n "${1#0x}" | xxd -r -p | base64 | tr '+/' '-_' | tr -d '=\n'; }
+payload_binding_env "$ARBITRUM_SEPOLIA_RPC" "$STORAGE"
+PAYLOAD="{\"card_address\":\"$(b64url "$CARD_ADDR")\",\"chain_id\":${PAYLOAD_CHAIN_ID},\"new_log_cid\":\"$(b64url "$NEW_CID")\",\"op\":\"update_card_head\",\"press_address\":\"$(b64url "$PRESS_ADDR")\",\"prev_log_cid\":\"$(b64url "$CURRENT_CID")\",\"registry\":\"${REGISTRY_B64}\",\"sequence\":${SEQ}}"
 PAYLOAD_HEX="0x$(echo -n "$PAYLOAD" | xxd -p | tr -d '\n')"
 
 echo "--- Step A: Direct Verifier Check ---"

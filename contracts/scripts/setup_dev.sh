@@ -68,6 +68,11 @@ echo "Dev policy addr:  $DEV_POLICY_ADDR"
 echo "Dev press addr:   $DEV_PRESS_ADDR"
 echo ""
 
+# §6.0: governance payloads bind the chain and the STORAGE contract.
+export PAYLOAD_CHAIN_ID
+PAYLOAD_CHAIN_ID=$(cast chain-id --rpc-url "$ARBITRUM_SEPOLIA_RPC")
+export PAYLOAD_REGISTRY="$STORAGE"
+
 # ── Helper: sign a governance payload ────────────────────────────────────────
 
 sign_payload() {

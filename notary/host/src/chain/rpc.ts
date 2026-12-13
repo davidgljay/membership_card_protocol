@@ -97,6 +97,8 @@ export function rpcChain(c: RpcChainConfig, injected?: { publicClient?: PublicCl
         { press_public_key: readonly number[]; active: boolean; next_sequence: bigint; authorized_at: bigint };
       return r.authorized_at === 0n ? null : { next_sequence: Number(r.next_sequence), active: r.active, press_public_key: b64uEncode(Uint8Array.from(r.press_public_key)) };
     },
+    // registry_contract.md §6.0: the chain the RPC reports and the storage contract (the registry's permanent identifier)
+    async deployment() { try { return { chain_id: await publicClient.getChainId(), registry: b64uEncode(Buffer.from(storage.slice(2), "hex")) }; } catch { return null; } },
     async protocolVersion() { try { return (await publicClient.readContract({ address: logic, abi: LOGIC_ABI, functionName: "getProtocolVersion" })) as string; } catch { return null; } },
     async subcard(address) {
       const r = (await publicClient.readContract({ address: storage, abi: STORAGE_ABI, functionName: "getSubCardEntry", args: [hex32(address)] })) as unknown as

@@ -108,14 +108,21 @@ describe('registry write gate step 8 (E-49) on the devnode', () => {
   const policy = bytes32();
   const press = bytes32();
   const pressKey = p256.utils.randomPrivateKey();
+  // §6.0: every signed payload names the chain (the devnode's own chain id, read via
+  // eth_chainId) and the registry (the STORAGE contract, base64url). Set in beforeAll.
+  let chainId: number;
+  let deployment: () => { chain_id: number; registry: string };
 
   async function nextSequence(): Promise<number> {
     const r = (await publicClient.readContract({ address: storage, abi: STORAGE_ABI, functionName: 'getPressAuthorization', args: [policy, press] })) as { next_sequence: bigint };
     return Number(r.next_sequence);
   }
 
-  async function sign(op: string, fields: Record<string, unknown>) {
-    const payload = enc.encode(canonicalize({ op, ...fields, press_address: b64h(press), sequence: await nextSequence(), timestamp: new Date().toISOString() }));
+  /** `bind` overrides chain_id / registry (use `undefined` to drop one) to build a payload for another deployment. */
+  async function sign(op: string, fields: Record<string, unknown>, bind: Record<string, unknown> = {}) {
+    const body = { op, ...fields, ...deployment(), ...bind, press_address: b64h(press), sequence: await nextSequence(), timestamp: new Date().toISOString() };
+    for (const k of Object.keys(body)) if ((body as Record<string, unknown>)[k] === undefined) delete (body as Record<string, unknown>)[k];
+    const payload = enc.encode(canonicalize(body));
     const sig = p256.sign(keccak_256(payload), pressKey, { lowS: true, prehash: false }).toCompactRawBytes();
     return { payload: Array.from(payload), sig: Array.from(sig) };
   }
@@ -142,13 +149,15 @@ describe('registry write gate step 8 (E-49) on the devnode', () => {
   }
 
   beforeAll(async () => {
-    const deployment = JSON.parse(readFileSync(join(REPO_ROOT, 'contracts/deployments/local.json'), 'utf-8')) as {
+    const local = JSON.parse(readFileSync(join(REPO_ROOT, 'contracts/deployments/local.json'), 'utf-8')) as {
       contracts: { logic_contract: Hex; storage_contract: Hex };
       dev_governance_keypair: GovernanceKeypair;
     };
-    logic = deployment.contracts.logic_contract;
-    storage = deployment.contracts.storage_contract;
-    deploymentKeypair = deployment.dev_governance_keypair;
+    logic = local.contracts.logic_contract;
+    storage = local.contracts.storage_contract;
+    deploymentKeypair = local.dev_governance_keypair;
+    chainId = await publicClient.getChainId();
+    deployment = () => ({ chain_id: chainId, registry: b64h(storage) });
     const vars = parseDevVars(join(REPO_ROOT, 'integration_tests/env/press/.dev.vars'));
     const rawGas = vars.PRESS_GAS_WALLET_PRIVATE_KEY!;
     const gasKey = (rawGas.startsWith('0x') ? rawGas : `0x${rawGas}`) as Hex;
@@ -162,7 +171,7 @@ describe('registry write gate step 8 (E-49) on the devnode', () => {
       pressAddress: press,
       pressSecp256r1PrivateKey: Buffer.from(pressKey).toString('hex'),
       pressMlDsa44PrivateKey: base64UrlToBytes(vars.PRESS_MLDSA44_PRIVATE_KEY!),
-      governanceKeypair: deployment.dev_governance_keypair,
+      governanceKeypair: local.dev_governance_keypair,
       pressGasWalletPrivateKey: gasKey,
       contractsScriptsDir: join(REPO_ROOT, 'contracts/scripts'),
     });
@@ -188,7 +197,7 @@ describe('registry write gate step 8 (E-49) on the devnode', () => {
 
   it('RegisterCard: a payload carrying only op and sequence (accepted before step 8) is refused', async () => {
     const seq = await nextSequence();
-    const payload = enc.encode(canonicalize({ op: 'register_card', sequence: seq, timestamp: new Date().toISOString() }));
+    const payload = enc.encode(canonicalize({ op: 'register_card', ...deployment(), sequence: seq, timestamp: new Date().toISOString() }));
     const sig = p256.sign(keccak_256(payload), pressKey, { lowS: true, prehash: false }).toCompactRawBytes();
     expect(await tryCall('registerCard', [cardB, Array.from(genesisB), policy, press, Array.from(payload), Array.from(sig)])).toBe(E49);
   }, 120_000);
@@ -340,7 +349,7 @@ describe('registry write gate step 8 (E-49) on the devnode', () => {
     const [oldCard, newCard, otherCard] = [await registerFresh('fwd-old'), await registerFresh('fwd-new'), await registerFresh('fwd-other')];
     // The holder payload (§4.13): the press co-signs it; it carries no sequence or press_address.
     const payload = Array.from(enc.encode(canonicalize({
-      op: 'register_address_forward', old_address: b64h(oldCard.card), new_address: b64h(newCard.card),
+      op: 'register_address_forward', old_address: b64h(oldCard.card), new_address: b64h(newCard.card), ...deployment(),
       nonce: b64(randomBytes(32)), deadline_block: 999_999_999,
     })));
     const sig = Array.from(p256.sign(keccak_256(Uint8Array.from(payload)), pressKey, { lowS: true, prehash: false }).toCompactRawBytes());
@@ -356,6 +365,98 @@ describe('registry write gate step 8 (E-49) on the devnode', () => {
     expect(entry.forward_to.toLowerCase()).toBe(newCard.card.toLowerCase());
     // A forward is set once: replaying the signed payload is refused.
     expect(await tryCall('registerAddressForward', args(oldCard.card, newCard.card))).toBe(E_FORWARD_SET);
+  }, 240_000);
+
+  // ── Chain and registry binding (registry_contract.md §6.0) ─────────────────
+  //
+  // Every payload the contract verifies names the chain and the storage contract. A signature made for
+  // Sepolia, for mainnet, for an abandoned deployment, or naming the logic contract by mistake must
+  // authorize nothing here, even when every calldata-bound field is right. Each case is an otherwise
+  // honest register_card, simulated first against the wrong binding (E-49), then the honest one is sent.
+
+  it('RegisterCard: a payload for another chain or another registry is refused with E-49, and the honest one lands', async () => {
+    const card = bytes32();
+    const genesis = cid('deploy-bind');
+    const fields = { card_address: b64h(card), initial_log_cid: b64(genesis), policy_address: b64h(policy) };
+    const call = async (bind: Record<string, unknown>) => {
+      const { payload, sig } = await sign('register_card', fields, bind);
+      return tryCall('registerCard', [card, Array.from(genesis), policy, press, payload, sig]);
+    };
+    const seq = await nextSequence();
+
+    // chain_id
+    expect(await call({ chain_id: 421614 === chainId ? 42161 : 421614 })).toBe(E49); // Arbitrum Sepolia / One
+    expect(await call({ chain_id: chainId + 1 })).toBe(E49); // off by one
+    expect(await call({ chain_id: chainId - 1 })).toBe(E49);
+    expect(await call({ chain_id: String(chainId) })).toBe(E49); // a string, not a number
+    expect(await call({ chain_id: undefined })).toBe(E49); // missing
+    // registry
+    expect(await call({ registry: b64h(logic) })).toBe(E49); // the LOGIC contract, not the registry
+    expect(await call({ registry: b64h(bytes32()).slice(0, 27) })).toBe(E49); // wrong length
+    expect(await call({ registry: b64h(storage).toUpperCase() })).toBe(E49); // not the same bytes
+    expect(await call({ registry: storage })).toBe(E49); // hex, not base64url
+    expect(await call({ registry: `${b64h(storage)}=` })).toBe(E49); // padded
+    expect(await call({ registry: undefined })).toBe(E49); // missing
+    expect(await call({ chain_id: chainId + 1, registry: b64h(logic) })).toBe(E49); // both wrong
+    expect(await nextSequence()).toBe(seq);
+
+    // The honest binding: same everything else.
+    expect(await call({})).toBeUndefined();
+    const { payload, sig } = await sign('register_card', fields);
+    await send('registerCard', [card, Array.from(genesis), policy, press, payload, sig]);
+    expect(await nextSequence()).toBe(seq + 1);
+  }, 240_000);
+
+  it('every other press operation refuses a payload for another chain or registry (E-49)', async () => {
+    const a = await registerFresh('deploy-a');
+    const other = [{ chain_id: chainId + 1 }, { registry: b64h(logic) }];
+    const next = cid('deploy-next');
+    for (const bind of other) {
+      const upd = await sign('update_card_head', { card_address: b64h(a.card), prev_log_cid: b64(a.genesis), new_log_cid: b64(next) }, bind);
+      expect(await tryCall('updateCardHead', [a.card, Array.from(next), Array.from(a.genesis), press, upd.payload, upd.sig])).toBe(E49);
+
+      const batch = await sign('batch_update_card_heads', { policy_address: b64h(policy), updates: [{ card_address: b64h(a.card), prev_log_cid: b64(a.genesis), new_log_cid: b64(next) }] }, bind);
+      expect(await tryCall('batchUpdateCardHeads', [policy, press, [a.card], [Array.from(a.genesis)], [Array.from(next)], batch.payload, batch.sig])).toBe(E49);
+
+      const offer = bytes32();
+      const card = bytes32();
+      const genesis = cid('deploy-claim');
+      const claim = await sign('claim_open_offer', { offer_id: b64h(offer), card_address: b64h(card), initial_log_cid: b64(genesis), policy_address: b64h(policy), max_acceptances: 10, expires_at: null }, bind);
+      expect(await tryCall('claimOpenOffer', [offer, 10n, 0n, card, Array.from(genesis), policy, press, claim.payload, claim.sig])).toBe(E49);
+
+      const sub = bytes32();
+      const doc = cid('deploy-doc');
+      const reg = await sign('register_sub_card', { sub_card_address: b64h(sub), primary_card_address: b64h(a.card), registration_log_head: b64(a.genesis), sub_card_doc_cid: b64(doc) }, bind);
+      expect(await tryCall('registerSubCard', [sub, a.card, Array.from(a.genesis), Array.from(doc), press, reg.payload, reg.sig, [], Array(64).fill(0)])).toBe(E49);
+
+      const dereg = await sign('deregister_sub_card', { sub_card_address: b64h(sub) }, bind);
+      expect(await tryCall('deregisterSubCard', [sub, press, dereg.payload, dereg.sig, [1, 2, 3], [1, 2, 3]])).toBe(E49);
+
+      const setPol = await sign('set_policy_address', { domain: 'x.test', path: '/p', policy_card_address: b64h(a.card), admin_card_address: b64h(a.card), sub_card_address: b64h(ZERO32) }, bind);
+      expect(await tryCall('setPolicyAddress', [utf8('x.test'), utf8('/p'), a.card, a.card, ZERO32, press, setPol.payload, setPol.sig])).toBe(E49);
+
+      const rem = await sign('remove_policy_address', { domain: 'x.test', path: '/p', card_address: b64h(a.card) }, bind);
+      expect(await tryCall('removePolicyAddress', [utf8('x.test'), utf8('/p'), a.card, press, rem.payload, rem.sig, [], []])).toBe(E49);
+    }
+  }, 300_000);
+
+  it('RegisterAddressForward: a holder payload for another chain or registry cannot be co-signed into a forward (E-49)', async () => {
+    const [oldCard, newCard] = [await registerFresh('fwd-bind-old'), await registerFresh('fwd-bind-new')];
+    const forward = (bind: Record<string, unknown>) => {
+      const body: Record<string, unknown> = {
+        op: 'register_address_forward', old_address: b64h(oldCard.card), new_address: b64h(newCard.card), ...deployment(), ...bind,
+        nonce: b64(randomBytes(32)), deadline_block: 999_999_999,
+      };
+      for (const k of Object.keys(body)) if (body[k] === undefined) delete body[k];
+      const payload = Uint8Array.from(enc.encode(canonicalize(body)));
+      const sig = Array.from(p256.sign(keccak_256(payload), pressKey, { lowS: true, prehash: false }).toCompactRawBytes());
+      return [oldCard.card, newCard.card, press, Array.from(payload), [1, 2, 3], sig] as const;
+    };
+    expect(await tryCall('registerAddressForward', forward({ chain_id: chainId + 1 }))).toBe(E49);
+    expect(await tryCall('registerAddressForward', forward({ registry: b64h(logic) }))).toBe(E49);
+    expect(await tryCall('registerAddressForward', forward({ chain_id: undefined }))).toBe(E49);
+    expect(await tryCall('registerAddressForward', forward({ registry: undefined }))).toBe(E49);
+    expect(await tryCall('registerAddressForward', forward({}))).toBeUndefined();
   }, 240_000);
 
   describe('DNS operations and the admin payload (own domain, own admin key)', () => {
@@ -418,11 +519,13 @@ describe('registry write gate step 8 (E-49) on the devnode', () => {
     it('RegisterSubCard (DNS admin primary): an admin authorization for sub-card X cannot register Y, another document or another primary (E-47)', async () => {
       const sub = bytes32();
       const doc = cid('admin-doc');
-      const adminPayload = (o: { op?: string; sub?: Hex; primary?: Hex; doc?: Uint8Array }) => {
-        const bytes = enc.encode(canonicalize({
+      const adminPayload = (o: { op?: string; sub?: Hex; primary?: Hex; doc?: Uint8Array; bind?: Record<string, unknown> }) => {
+        const body: Record<string, unknown> = {
           op: o.op ?? 'admin_authorize_sub_card', sub_card_address: b64h(o.sub ?? sub), primary_card_address: b64h(o.primary ?? admin.card),
-          sub_card_doc_cid: b64(o.doc ?? doc), timestamp: new Date().toISOString(),
-        }));
+          sub_card_doc_cid: b64(o.doc ?? doc), ...deployment(), ...o.bind, timestamp: new Date().toISOString(),
+        };
+        for (const k of Object.keys(body)) if (body[k] === undefined) delete body[k];
+        const bytes = enc.encode(canonicalize(body));
         const signature = p256.sign(keccak_256(bytes), adminKey, { lowS: true, prehash: false }).toCompactRawBytes();
         return { payload: Array.from(bytes), sig: Array.from(signature) };
       };
@@ -442,6 +545,14 @@ describe('registry write gate step 8 (E-49) on the devnode', () => {
       // An authorization written for a different primary card, or as a different operation.
       expect(await call(sub, doc, adminPayload({ primary: bytes32() }))).toBe(E47);
       expect(await call(sub, doc, adminPayload({ op: 'register_sub_card' }))).toBe(E47);
+      // §6.0: an authorization signed for another chain or another registry (the logic contract's address is
+      // not the registry) or without either field authorizes nothing here, even with every other field right.
+      expect(await call(sub, doc, adminPayload({ bind: { chain_id: chainId + 1 } }))).toBe(E47);
+      expect(await call(sub, doc, adminPayload({ bind: { chain_id: 421614 === chainId ? 42161 : 421614 } }))).toBe(E47);
+      expect(await call(sub, doc, adminPayload({ bind: { registry: b64h(logic) } }))).toBe(E47);
+      expect(await call(sub, doc, adminPayload({ bind: { registry: b64h(bytes32()) } }))).toBe(E47);
+      expect(await call(sub, doc, adminPayload({ bind: { chain_id: undefined } }))).toBe(E47);
+      expect(await call(sub, doc, adminPayload({ bind: { registry: undefined } }))).toBe(E47);
       // No admin payload at all for a DNS admin primary.
       expect(await call(sub, doc, { payload: [], sig: Array(64).fill(0) })).toBe(E47);
       // The admin's own signature over bytes the attacker edited does not verify.

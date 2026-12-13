@@ -65,6 +65,8 @@ fi
 if [[ "$ARBITRUM_SEPOLIA_RPC" != *"sepolia"* ]]; then
     echo "ERROR: These test scripts only run on Sepolia." >&2; exit 1
 fi
+# §6.0: every signed payload binds the chain and the STORAGE contract.
+payload_binding_env "$ARBITRUM_SEPOLIA_RPC" "$STORAGE"
 for VAR in PRIVATE_KEY SECP256R1_PRIVKEY; do
     [[ -z "${!VAR:-}" ]] && { echo "ERROR: $VAR is not set." >&2; exit 1; }
 done
@@ -242,7 +244,7 @@ PYEOF
 
     # Write-gate step 8 (registry_contract.md §6.1, E-49): every field equals the calldata.
     b64url() { echo -n "${1#0x}" | xxd -r -p | base64 | tr '+/' '-_' | tr -d '=\n'; }
-    PRESS_PAYLOAD="{\"card_address\":\"$(b64url "$CARD_ADDR")\",\"initial_log_cid\":\"$(b64url "$INITIAL_CID")\",\"op\":\"register_card\",\"policy_address\":\"$(b64url "$POLICY_ADDR")\",\"press_address\":\"$(b64url "$PRESS_ADDR")\",\"sequence\":${SEQ}}"
+    PRESS_PAYLOAD="{\"card_address\":\"$(b64url "$CARD_ADDR")\",\"chain_id\":${PAYLOAD_CHAIN_ID},\"initial_log_cid\":\"$(b64url "$INITIAL_CID")\",\"op\":\"register_card\",\"policy_address\":\"$(b64url "$POLICY_ADDR")\",\"press_address\":\"$(b64url "$PRESS_ADDR")\",\"registry\":\"${REGISTRY_B64}\",\"sequence\":${SEQ}}"
     PRESS_PAYLOAD_HEX="0x$(echo -n "$PRESS_PAYLOAD" | xxd -p | tr -d '\n')"
     PRESS_SIG=$(cargo run --manifest-path "$CARGO_MANIFEST" --bin sign_payload --quiet -- \
         --key-hex "$PRESS_PRIVKEY" --payload "$PRESS_PAYLOAD")

@@ -73,6 +73,9 @@ echo "Policy address: $POLICY_ADDR"
 echo "Gov version:    $ROOT_GOV_VER  (RootPolicyBody)"
 echo ""
 
+# §6.0: every signed payload binds the chain and the STORAGE contract.
+payload_binding_env "$ARBITRUM_SEPOLIA_RPC" "$STORAGE"
+
 # ── Check if already registered (read from storage directly) ──────────────────
 
 POLICY_EXISTS=$(cast call "$STORAGE" "policyExists(bytes32)(bool)" "$POLICY_ADDR" \

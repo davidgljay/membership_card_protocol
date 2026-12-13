@@ -260,6 +260,8 @@ struct Io<'a> {
     /// next sequence. `None` simulates a host that doesn't answer.
     version: Option<&'a str>,
     next_sequence: Option<u64>,
+    /// The registry deployment (registry_contract §6.0) the host reports: `{ chain_id, registry }`.
+    deployment: Option<Vec<u8>>,
 }
 
 impl HostIo for Io<'_> {
@@ -269,6 +271,9 @@ impl HostIo for Io<'_> {
     fn fetch(&mut self, what: &str) -> Option<Vec<u8>> {
         if what == "protocol_version" {
             return self.version.map(|v| v.as_bytes().to_vec());
+        }
+        if what == "deployment" {
+            return self.deployment.clone();
         }
         if what.starts_with("press_auth:") {
             return self.next_sequence.map(|n| format!("{{\"next_sequence\":{n}}}").into_bytes());
@@ -290,6 +295,11 @@ pub struct Registry {
     pub submissions: Vec<Value>,
     /// Withhold the version / sequence reads (a host that doesn't answer).
     pub silent: bool,
+    /// The chain and storage contract (b64u) the gate expects every payload to name (§6.0), and what the host reports.
+    pub chain_id: u64,
+    pub registry: String,
+    /// The deployment the host *reports* to the enclave, when it differs from the one the gate enforces (a lying host).
+    pub reported_deployment: Option<Value>,
     /// Accepted `BatchUpdateCardHeads` payloads (step 6.5).
     pub batches: Vec<Value>,
 }
@@ -354,7 +364,7 @@ impl Net {
         }
         let mut ipfs = BTreeMap::new();
         ipfs.insert(program_cid.clone(), program.clone());
-        let mut net = Net { nodes: vec![], oracle, gov, ipfs, anchors: vec![], headers: vec![], queue: VecDeque::new(), held: vec![], fault: None, now: T0, program, program_cid, policy_notary: notary, outbox: vec![], registry: Registry { next_sequence: 0, ..Default::default() }, geneses: BTreeMap::new() };
+        let mut net = Net { nodes: vec![], oracle, gov, ipfs, anchors: vec![], headers: vec![], queue: VecDeque::new(), held: vec![], fault: None, now: T0, program, program_cid, policy_notary: notary, outbox: vec![], registry: Registry { next_sequence: 0, chain_id: 421614, registry: b64u::encode(&[0x78u8; 20]), ..Default::default() }, geneses: BTreeMap::new() };
         net.push_header(T0);
         net
     }
@@ -450,6 +460,8 @@ impl Net {
         if payload["sequence"].as_u64() != Some(self.registry.next_sequence) {
             return Err("SEQUENCE_MISMATCH".into());
         }
+        // §6.0: the chain and the storage contract (E-49)
+        self.registry_deployment(payload)?;
         // step 8: every signed field equals the calldata (E-49)
         for f in ["card_address", "initial_log_cid", "policy_address", "press_address"] {
             if payload[f] != calldata[f] {
@@ -466,12 +478,21 @@ impl Net {
         Ok(())
     }
 
+    /// §6.0: `chain_id` is this chain's, as a JSON number, and `registry` is the storage contract's address.
+    fn registry_deployment(&self, payload: &Value) -> Result<(), String> {
+        if payload["chain_id"].as_u64() != Some(self.registry.chain_id) || payload["registry"].as_str() != Some(self.registry.registry.as_str()) {
+            return Err("PAYLOAD_CALLDATA_MISMATCH".into());
+        }
+        Ok(())
+    }
+
     /// `BatchUpdateCardHeads` (registry_contract §4.15, §6.1): the sequence, every signed field equal to the calldata
     /// (the `updates` list in order), each card registered and its `prev_log_cid` its current head; then every head moves.
     fn registry_batch(&mut self, payload: &Value, calldata: &Value) -> Result<(), String> {
         if payload["sequence"].as_u64() != Some(self.registry.next_sequence) {
             return Err("SEQUENCE_MISMATCH".into());
         }
+        self.registry_deployment(payload)?;
         for f in ["policy_address", "press_address", "updates"] {
             if payload[f] != calldata[f] {
                 return Err("PAYLOAD_CALLDATA_MISMATCH".into());
@@ -513,7 +534,14 @@ impl Net {
             return vec![];
         }
         let silent = self.registry.silent;
-        let mut io = Io { out: vec![], ipfs: &self.ipfs, version: (!silent).then_some("0.1"), next_sequence: (!silent).then_some(self.registry.next_sequence) };
+        let reported = self.registry.reported_deployment.clone().unwrap_or_else(|| json!({ "chain_id": self.registry.chain_id, "registry": self.registry.registry }));
+        let mut io = Io {
+            out: vec![],
+            ipfs: &self.ipfs,
+            version: (!silent).then_some("0.1"),
+            next_sequence: (!silent).then_some(self.registry.next_sequence),
+            deployment: (!silent).then(|| serde_json::to_vec(&reported).unwrap()),
+        };
         self.nodes[i].broker.handle(&mut io, &msg);
         let out = io.out;
         let mut replies = vec![];

@@ -133,11 +133,18 @@ function utf8BytesArg(s: string): number[] {
   return Array.from(new TextEncoder().encode(s));
 }
 
+/**
+ * registry_contract.md §6.0: every governance payload names the chain
+ * (`--chain-id`, read via eth_chainId) and the registry (`--registry`, the
+ * STORAGE contract). Filled in by beforeAll.
+ */
+let payloadBindingArgs: string[] = [];
+
 /** Build a canonical governance-payload JSON string via the tested Rust binary (see doc comment). */
 function buildGovernancePayload(args: string[]): string {
   return execFileSync(
     'cargo',
-    ['run', '--manifest-path', `${CONTRACTS_SCRIPTS_DIR}/Cargo.toml`, '--bin', 'build_governance_payload', '--quiet', '--', ...args],
+    ['run', '--manifest-path', `${CONTRACTS_SCRIPTS_DIR}/Cargo.toml`, '--bin', 'build_governance_payload', '--quiet', '--', ...payloadBindingArgs, ...args],
     { encoding: 'utf-8' }
   ).trim();
 }
@@ -244,6 +251,8 @@ describe('dns_governance_verifier.md (live stack)', () => {
   }
 
   beforeAll(async () => {
+    payloadBindingArgs = ['--chain-id', String(await publicClient.getChainId()), '--registry', deployment.contracts.storage_contract];
+
     // ── Fresh DnsGovernancePolicyAddress-eligible policy, distinct from the
     // shared fixtures policy (per this suite's own Fix #36 scope note: DNS
     // governance uses its own policy address, not the shared permissive
@@ -410,6 +419,9 @@ describe('dns_governance_verifier.md (live stack)', () => {
       admin_card_address: b64(adminCardAddress),
       sub_card_address: b64(zero32),
       press_address: b64(pressAddress),
+      // §6.0: the chain (the devnode's own ID) and the STORAGE contract
+      chain_id: await publicClient.getChainId(),
+      registry: b64(deployment.contracts.storage_contract),
       sequence: Number(nextSequence),
       timestamp: new Date().toISOString(),
     };

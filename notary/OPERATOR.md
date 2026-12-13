@@ -66,7 +66,7 @@ startup and reports every problem at once**, and refuses to start rather than fa
 | Group | Variables |
 |---|---|
 | Keys | `NOTARY_HOST_MLDSA44_PRIVATE_KEY` (a 32-byte ML-DSA-44 seed, base64url; its public key must equal `operator_host_pubkey` on each notary card), `NOTARY_OHTTP_PRIVATE_KEY` (X25519, 32 bytes base64url), `NOTARY_GAS_WALLET_PRIVATE_KEY` (hex), `NOTARY_ADMIN_TOKEN` (at least 32 characters; guards `/genesis`, `/operator/*` and `/jobs/{hash}/restart`) |
-| Chain (production) | `CHAIN_PROVIDER=rpc`, `ARBITRUM_RPC_URL`, `EXPECTED_CHAIN_ID` (the host refuses to start if the RPC reports another chain), `REGISTRY_CONTRACT_ADDRESS` (the logic contract), `REGISTRY_STORAGE_ADDRESS`, `EAS_CONTRACT_ADDRESS`, `NOTARY_EAS_SCHEMA_UID`, `NOTARY_DELIVERY_URL` |
+| Chain (production) | `CHAIN_PROVIDER=rpc`, `ARBITRUM_RPC_URL`, `EXPECTED_CHAIN_ID` (the host refuses to start if the RPC reports another chain), `REGISTRY_CONTRACT_ADDRESS` (the logic contract), `REGISTRY_STORAGE_ADDRESS` (with `EXPECTED_CHAIN_ID`, this is what the host reports to the enclave as `deployment`, and what every `register_card` / `batch_update_card_heads` payload it signs names as `chain_id` and `registry`, registry_contract.md §6.0; set both exactly, or the registry refuses the registrations with E-49), `EAS_CONTRACT_ADDRESS`, `NOTARY_EAS_SCHEMA_UID`, `NOTARY_DELIVERY_URL` |
 | Storage | `IPFS_PROVIDER=kubo` with `KUBO_API_URL` (required with `rpc`), `EXTERNAL_KV_URL` (Redis) |
 | Enclaves | `ENCLAVE_CIDS`, `ENCLAVE_ENDPOINTS` (how to reach each: the vsock proxy in production, a socket in the simulator) |
 | Public face | `NOTARY_RELAY_TARGET_ID`, `NOTARY_PUBLIC_BASE_URL` |

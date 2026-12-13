@@ -106,3 +106,19 @@ def word_int(n): return int(raw[n*64:(n+1)*64], 16)
 print("true" if word_int(5) == 1 else "false")
 PYEOF
 }
+
+# ── Chain and registry binding (registry_contract.md §6.0) ───────────────────
+
+# payload_binding_env <rpc_url> <storage_contract_address>
+# Every signed payload names the chain (`chain_id`) and the registry (`registry`,
+# the STORAGE contract's address as unpadded base64url), or the contract reverts
+# with E-49. Reads the chain id from the RPC (never hardcoded), exports
+# PAYLOAD_CHAIN_ID / PAYLOAD_REGISTRY for build_governance_payload (which
+# requires them), and sets REGISTRY_B64 for hand-built press payloads.
+payload_binding_env() {
+    local rpc="$1" storage="$2" id
+    id=$(cast chain-id --rpc-url "$rpc") || { echo "ERROR: eth_chainId failed against $rpc" >&2; return 1; }
+    export PAYLOAD_CHAIN_ID="$id"
+    export PAYLOAD_REGISTRY="$storage"
+    REGISTRY_B64=$(echo -n "${storage#0x}" | xxd -r -p | base64 | tr '+/' '-_' | tr -d '=\n')
+}

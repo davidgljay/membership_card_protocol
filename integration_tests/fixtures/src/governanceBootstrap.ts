@@ -114,16 +114,27 @@ function hexToBytesArg(hex: string): number[] {
   return bytesToUint8Array(bytes);
 }
 
-/** `fields` are the builder's field flags, e.g. `['--b64', 'policy_address=0x…']`. */
+/**
+ * registry_contract.md §6.0: every governance payload names the chain
+ * (`chain_id`, read from the RPC, so it follows the local devnode's own chain
+ * id) and the registry (`registry`, the STORAGE contract). Without both the
+ * contract reverts with E-49.
+ */
+async function bindingArgs(publicClient: { getChainId(): Promise<number> }, storageAddress: string): Promise<string[]> {
+  return ['--chain-id', String(await publicClient.getChainId()), '--registry', storageAddress];
+}
+
+/** `fields` are the builder's field flags, e.g. `['--b64', 'policy_address=0x…']`; `binding` is `bindingArgs()`. */
 function buildGovernancePayload(
   scriptsDir: string,
   op: 'register_policy' | 'authorize_press' | 'set_dns_governance_policy_address' | 'register_domain' | 'flag_domain_fraud_risk',
   version: number,
-  fields: string[]
+  fields: string[],
+  binding: string[]
 ): string {
   return execFileSync(
     'cargo',
-    ['run', '--manifest-path', `${scriptsDir}/Cargo.toml`, '--bin', 'build_governance_payload', '--quiet', '--', '--op', op, '--version', String(version), ...fields],
+    ['run', '--manifest-path', `${scriptsDir}/Cargo.toml`, '--bin', 'build_governance_payload', '--quiet', '--', '--op', op, '--version', String(version), ...binding, ...fields],
     { encoding: 'utf-8' }
   ).trim();
 }
@@ -181,7 +192,7 @@ export async function ensureGovernanceBootstrap(options: EnsureGovernanceBootstr
     const payload = buildGovernancePayload(options.contractsScriptsDir, 'register_policy', version, [
       '--b64', `policy_address=${policyAddressHex}`,
       '--b64', `authorizer_pubkey=${normalizeHexKey(options.governanceKeypair.public_key)}`,
-    ]);
+    ], await bindingArgs(publicClient, options.storageAddress));
     const sigHex = signPayload(options.contractsScriptsDir, options.governanceKeypair.private_key, payload);
 
     const hash = await walletClient.writeContract({
@@ -223,7 +234,7 @@ export async function ensureGovernanceBootstrap(options: EnsureGovernanceBootstr
       '--b64', `press_address=${options.pressAddress}`,
       '--b64', `press_pubkey=${hexOf(pressPubkeyXY)}`,
       '--b64', `mldsa44_key_hash=${mldsa44KeyHash}`,
-    ]);
+    ], await bindingArgs(publicClient, options.storageAddress));
     const sigHex = signPayload(options.contractsScriptsDir, options.governanceKeypair.private_key, payload);
 
     const hash = await walletClient.writeContract({
@@ -263,7 +274,7 @@ function clients(rpcUrl: string) {
 async function dnsQuorum(options: DnsGovernanceOptions, op: 'set_dns_governance_policy_address' | 'register_domain' | 'flag_domain_fraud_risk', fields: string[]) {
   const { publicClient } = clients(options.rpcUrl);
   const keyset = await publicClient.readContract({ address: options.storageAddress, abi: STORAGE_ABI, functionName: 'getGovernanceKeyset', args: [DNS_GOVERNANCE_BODY] });
-  const payload = buildGovernancePayload(options.contractsScriptsDir, op, keyset.version, fields);
+  const payload = buildGovernancePayload(options.contractsScriptsDir, op, keyset.version, fields, await bindingArgs(publicClient, options.storageAddress));
   const sigHex = signPayload(options.contractsScriptsDir, options.governanceKeypair.private_key, payload);
   return { payload: Array.from(new TextEncoder().encode(payload)), sigs: [hexToBytesArg(sigHex)] };
 }
