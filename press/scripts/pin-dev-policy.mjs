@@ -18,12 +18,14 @@
 //   node scripts/pin-dev-policy.mjs
 //
 // Prints the resulting policy CID (this is DEV_TESTS_POLICY_ID) and its
-// keccak256-derived on-chain address (DEV_TESTS_POLICY_ADDRESS) -- see
+// on-chain address (keccak256 of the policy card's recipient_pubkey, G7) (DEV_TESTS_POLICY_ADDRESS) -- see
 // dev-tests/.env.example and dev-tests/README.md's "Dev governance
 // prerequisite".
 
 import { S3Client, PutObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3';
 import { keccak_256 } from '@noble/hashes/sha3.js';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { ml_dsa44 } from '@noble/post-quantum/ml-dsa.js';
 
 const FILEBASE_KEY = process.env.FILEBASE_KEY;
 const FILEBASE_SECRET = process.env.FILEBASE_SECRET;
@@ -45,8 +47,18 @@ for (const [name, val] of Object.entries({ FILEBASE_KEY, FILEBASE_SECRET, FILEBA
   }
 }
 
+// G7/F13: a policy's on-chain address is keccak256 of the policy card's
+// recipient_pubkey (1312-byte ML-DSA-44, base64url), NOT of the CID, so the
+// policy document must carry one (press rejects keyless policies with P-01).
+// This dev policy card key is derived deterministically from a fixed seed so
+// re-running the script (or editing the policy and re-pinning) keeps the same
+// address. It is a public test key; its secret half is never used or stored.
+const policyKeypair = ml_dsa44.keygen(sha256(new TextEncoder().encode('card-protocol-dev-testing-policy:policy-card-key')));
+const policyPubkeyB64 = Buffer.from(policyKeypair.publicKey).toString('base64url');
+
 const policyDocument = {
   policy_id: 'card-protocol-dev-testing-policy',
+  recipient_pubkey: policyPubkeyB64,
   field_definitions: {
     display_name: { type: 'string', required: false },
   },
@@ -93,19 +105,14 @@ if (!matches) {
   process.exit(1);
 }
 
-// keccak256 of the CID string, not the document bytes -- matches
-// press's own derivation (src/handlers/issue.ts, open-offer.ts:
-// keccak256(new TextEncoder().encode(offer.policy_id))), which is the
-// address press will actually look up at issuance time. Confirmed live:
-// an earlier keccak256(content)-based registration caused every
-// registerCard call to revert with UnrecognizedPolicy() because press
-// computed a different address than what was registered on-chain.
-const policyAddress = '0x' + Buffer.from(keccak_256(new TextEncoder().encode(cid))).toString('hex');
+// keccak256 of the decoded recipient_pubkey -- matches press's own
+// policyAddressOf (src/functions/issuance.ts).
+const policyAddress = '0x' + Buffer.from(keccak_256(policyKeypair.publicKey)).toString('hex');
 
 console.log('Pinned and verified.');
 console.log();
 console.log('DEV_TESTS_POLICY_ID (the CID):', cid);
-console.log('DEV_TESTS_POLICY_ADDRESS (keccak256 of the pinned bytes):', policyAddress);
+console.log('DEV_TESTS_POLICY_ADDRESS (keccak256 of recipient_pubkey):', policyAddress);
 console.log();
 console.log('PRESS_CARD_CID to use in press config:', PRESS_CARD_CID_PLACEHOLDER);
 console.log('(this exact string is already in the pinned policy\'s approved_presses list)');

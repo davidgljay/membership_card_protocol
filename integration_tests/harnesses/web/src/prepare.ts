@@ -28,6 +28,7 @@ import {
   InMemorySecureKeyProvider,
   buildPermissiveTestPolicy,
   pinJsonToKubo,
+  policyAddressOf,
   mintCard,
   ensureGovernanceBootstrap,
   type GovernanceKeypair,
@@ -105,7 +106,7 @@ export async function prepare(options: PrepareOptions): Promise<HarnessConfig> {
   };
   const policy = buildPermissiveTestPolicy(pressInfo.press_card_cid);
   const policyId = await pinJsonToKubo(options.kuboApiUrl, policy);
-  const policyAddress = '0x' + keccak256(new TextEncoder().encode(policyId));
+  const policyAddress = policyAddressOf(policy); // G7: keccak256(recipient_pubkey)
 
   // Local nitro-devnode resets all chain state on every restart, so —
   // unlike Sepolia, where this was already done once by hand — this

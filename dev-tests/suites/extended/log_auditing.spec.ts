@@ -44,6 +44,7 @@ import {
 import { deriveKeypair, InMemorySecureKeyProvider } from '../../support/keys.js';
 import { mintLiveCard, type LiveIdentity, getPressCardCid, PRESS_BASE_URL } from '../../support/liveCard.js';
 import { registerAndAuthorizeDevPolicy } from '../../support/devPolicy.js';
+import { withPolicyKey } from '../../support/pinPolicy.js';
 
 interface PolicyCardDocument {
   policy_id: string;
@@ -121,7 +122,7 @@ describe('log_auditing.md (live dev deployment)', () => {
       approved_presses: [pressCardCid],
       // auditors omitted — should skip auditor notification.
     };
-    const { policyId } = await registerAndAuthorizeDevPolicy(policyDoc);
+    const { policyId } = await registerAndAuthorizeDevPolicy(withPolicyKey(policyDoc, policyDoc.policy_id));
 
     const { finalizeRes, cardCid } = await issueAndFinalizeUnderPolicy(policyId, pressCardCid, 'no-auditors', {
       test_field: 'no-auditors',
@@ -140,7 +141,7 @@ describe('log_auditing.md (live dev deployment)', () => {
       auditors: [auditor.address],
       allow_open_offers: false,
     };
-    const { policyId } = await registerAndAuthorizeDevPolicy(policyDoc);
+    const { policyId } = await registerAndAuthorizeDevPolicy(withPolicyKey(policyDoc, policyDoc.policy_id));
 
     // Per spec §Process 1 step 6: auditor delivery failure must NOT block
     // issuance. The auditor's endpoint (${auditorAddress}/notify-issuance)
@@ -161,7 +162,7 @@ describe('log_auditing.md (live dev deployment)', () => {
       approved_presses: [pressCardCid],
       auditors: [auditor.address],
     };
-    const { policyId } = await registerAndAuthorizeDevPolicy(policyDoc);
+    const { policyId } = await registerAndAuthorizeDevPolicy(withPolicyKey(policyDoc, policyDoc.policy_id));
 
     const { finalizeRes, cardCid } = await issueAndFinalizeUnderPolicy(policyId, pressCardCid, 'onchain', {
       check_field: 'on-chain',
@@ -193,7 +194,7 @@ describe('log_auditing.md (live dev deployment)', () => {
       approved_presses: [pressCardCid],
       auditors: [auditor.address],
     };
-    const { policyId } = await registerAndAuthorizeDevPolicy(policyDoc);
+    const { policyId } = await registerAndAuthorizeDevPolicy(withPolicyKey(policyDoc, policyDoc.policy_id));
 
     const { finalizeRes, cardCid } = await issueAndFinalizeUnderPolicy(policyId, pressCardCid, 'error-path', {
       error_test_field: 'error-path',

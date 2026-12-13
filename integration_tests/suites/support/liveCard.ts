@@ -17,6 +17,7 @@ import { join, dirname } from 'node:path';
 import {
   buildPermissiveTestPolicy,
   pinJsonToKubo,
+  policyAddressOf,
   mintCard,
   deriveKeypair,
   ensureGovernanceBootstrap,
@@ -68,7 +69,8 @@ export function ensureLiveGovernance(): Promise<LiveGovernance> {
       };
       const policy = buildPermissiveTestPolicy(pressInfo.press_card_cid);
       const policyId = await pinJsonToKubo(KUBO_API_URL, policy);
-      const policyAddress = '0x' + keccak256(new TextEncoder().encode(policyId));
+      // G7: address = keccak256(policy card's recipient_pubkey), stable across policy edits.
+      const policyAddress = policyAddressOf(policy);
 
       const deploymentFile = join(REPO_ROOT, 'contracts/deployments/local.json');
       const deployment = JSON.parse(readFileSync(deploymentFile, 'utf-8')) as {

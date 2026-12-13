@@ -118,3 +118,11 @@ Post "Sepolia redeployed" in the thread. Claude will then:
 
 - **`deploy.sh` stops part-way:** nothing points at the half-deployed contracts yet. Restore the old record with `cp deployments/sepolia-2026-08-08-superseded.json deployments/sepolia.json` and re-run step 3.
 - **E-49 on a setup transaction:** the signer's `chain_id` or `registry` doesn't match. `registry` must be the **storage** address, not the logic one. `setup_dev.sh` reads both from `sepolia.json`.
+
+## Dev data migration (G7)
+
+Press commit 549b0c2 changed a policy's on-chain address from `keccak256(utf8(policy CID))` to `keccak256(base64url-decode(policy.recipient_pubkey))` (the policy card's 1312-byte ML-DSA-44 key). A policy snapshot without a `recipient_pubkey` is now rejected by the press with P-01.
+
+- Existing dev/Sepolia policies registered at `keccak256(CID)` are not found by the press any more. Re-register each one at the key-derived address: re-pin the policy document with a `recipient_pubkey`, then run `registerPolicy` and `authorizePress` under the new address (e.g. `press/scripts/pin-dev-policy.mjs`, `contracts/scripts/register_dev_policy.sh <new address>`, `contracts/scripts/authorize_dev_press.sh <new address> ...`), and update `DEV_TESTS_POLICY_ID` / `DEV_TESTS_POLICY_ADDRESS` in dev-tests.
+- Cards issued before the change keep their old `policy_address` on-chain; it is not rewritten. They stay valid against the old registration but are not covered by the new address.
+- After the migration, editing a policy (new CID, same `recipient_pubkey`) keeps the same address and the same press authorization.

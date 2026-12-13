@@ -105,7 +105,7 @@ export interface LoginWorld {
   verifier: CardVerifier;
   chain: { rpc: EthersRpcProvider; ipfs: FilebaseIpfsProvider };
   policyId: string;
-  /** keccak256(policyId) — the on-chain policy address of every card here. */
+  /** keccak256(policy card recipient_pubkey) (G7) — the on-chain policy address of every card here. */
   policyAddress: string;
   domain: string;
   origin: string;

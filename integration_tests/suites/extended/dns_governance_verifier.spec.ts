@@ -77,6 +77,8 @@ import { p256 } from '@noble/curves/p256';
 import { keccak_256 } from '@noble/hashes/sha3';
 import {
   pinJsonToKubo,
+  withPolicyKey,
+  policyAddressOf,
   ensureGovernanceBootstrap,
   mintCard,
   deriveKeypair,
@@ -269,8 +271,10 @@ describe('dns_governance_verifier.md (live stack)', () => {
       field_definitions: { display_name: { type: 'string', required: false } },
       approved_presses: [pressInfo.press_card_cid],
     };
-    const dnsPolicyId = await pinJsonToKubo(KUBO_API_URL, policyDoc);
-    dnsPolicyAddress = ('0x' + appSdkKeccak256(new TextEncoder().encode(dnsPolicyId))) as Hex;
+    const keyedDnsPolicyDoc = withPolicyKey(policyDoc, policyDoc.policy_id);
+    const dnsPolicyId = await pinJsonToKubo(KUBO_API_URL, keyedDnsPolicyDoc);
+    // G7: policy address = keccak256(recipient_pubkey), not of the CID.
+    dnsPolicyAddress = policyAddressOf(keyedDnsPolicyDoc) as Hex;
 
     const pressDevVars = parseDevVars(join(REPO_ROOT, 'integration_tests/env/press/.dev.vars'));
     pressSecp256r1PrivateKey = pressDevVars.PRESS_SECP256R1_PRIVATE_KEY!;

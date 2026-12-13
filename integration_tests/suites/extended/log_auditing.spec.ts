@@ -37,7 +37,7 @@ import {
   keccak256,
 } from '@membership-card-protocol/app-sdk';
 import { canonicalize as verifierCanonicalize, mlDsa44Verify as verifierMlDsa44Verify } from '@membership-card-protocol/verifier';
-import { deriveKeypair, InMemorySecureKeyProvider, pinJsonToKubo, ensureGovernanceBootstrap, type GovernanceKeypair } from '@membership-card-protocol/integration-fixtures';
+import { deriveKeypair, InMemorySecureKeyProvider, pinJsonToKubo, withPolicyKey, policyAddressOf, ensureGovernanceBootstrap, type GovernanceKeypair } from '@membership-card-protocol/integration-fixtures';
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -95,8 +95,10 @@ describe('log_auditing.md (live stack)', () => {
     };
 
     // Pin the policy to IPFS
-    const policyId = await pinJsonToKubo(KUBO_API_URL, policyDoc);
-    const policyAddress = '0x' + keccak256(new TextEncoder().encode(policyId));
+    const keyedPolicyDoc = withPolicyKey(policyDoc, policyDoc.policy_id);
+    const policyId = await pinJsonToKubo(KUBO_API_URL, keyedPolicyDoc);
+    // G7: the policy's address is keccak256 of its recipient_pubkey, not of its CID.
+    const policyAddress = policyAddressOf(keyedPolicyDoc);
 
     // Bootstrap governance for this policy
     const deploymentFile = join(REPO_ROOT, 'contracts/deployments/local.json');
@@ -205,8 +207,10 @@ describe('log_auditing.md (live stack)', () => {
     };
 
     // Pin the policy
-    const policyId = await pinJsonToKubo(KUBO_API_URL, policyDoc);
-    const policyAddress = '0x' + keccak256(new TextEncoder().encode(policyId));
+    const keyedPolicyDoc = withPolicyKey(policyDoc, policyDoc.policy_id);
+    const policyId = await pinJsonToKubo(KUBO_API_URL, keyedPolicyDoc);
+    // G7: the policy's address is keccak256 of its recipient_pubkey, not of its CID.
+    const policyAddress = policyAddressOf(keyedPolicyDoc);
 
     // Bootstrap governance
     const deploymentFile = join(REPO_ROOT, 'contracts/deployments/local.json');
@@ -317,8 +321,10 @@ describe('log_auditing.md (live stack)', () => {
       auditors: [auditor.address],
     };
 
-    const policyId = await pinJsonToKubo(KUBO_API_URL, policyDoc);
-    const policyAddress = '0x' + keccak256(new TextEncoder().encode(policyId));
+    const keyedPolicyDoc = withPolicyKey(policyDoc, policyDoc.policy_id);
+    const policyId = await pinJsonToKubo(KUBO_API_URL, keyedPolicyDoc);
+    // G7: the policy's address is keccak256 of its recipient_pubkey, not of its CID.
+    const policyAddress = policyAddressOf(keyedPolicyDoc);
 
     const deploymentFile = join(REPO_ROOT, 'contracts/deployments/local.json');
     const deployment = JSON.parse(readFileSync(deploymentFile, 'utf-8')) as {
@@ -466,8 +472,10 @@ describe('log_auditing.md (live stack)', () => {
       auditors: [auditor.address], // Auditor endpoint is not running
     };
 
-    const policyId = await pinJsonToKubo(KUBO_API_URL, policyDoc);
-    const policyAddress = '0x' + keccak256(new TextEncoder().encode(policyId));
+    const keyedPolicyDoc = withPolicyKey(policyDoc, policyDoc.policy_id);
+    const policyId = await pinJsonToKubo(KUBO_API_URL, keyedPolicyDoc);
+    // G7: the policy's address is keccak256 of its recipient_pubkey, not of its CID.
+    const policyAddress = policyAddressOf(keyedPolicyDoc);
 
     const deploymentFile = join(REPO_ROOT, 'contracts/deployments/local.json');
     const deployment = JSON.parse(readFileSync(deploymentFile, 'utf-8')) as {
