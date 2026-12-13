@@ -262,6 +262,13 @@ accumulate_tx_cost() {
 }
 
 # ─── Build all WASM contracts (release profile) ───────────────────────────────
+# Audit D1: `initialize` on the storage and logic contracts only accepts the
+# deployer, whose address is compiled into the WASM from PROTOCOL_INITIALIZER.
+# It must be the account that signs the two initialize() calls below.
+PROTOCOL_INITIALIZER="$(cast wallet address $SIGN_ARGS_CAST)"
+export PROTOCOL_INITIALIZER
+echo "Initializer (compiled in): $PROTOCOL_INITIALIZER"
+
 echo "[1/7] Building contracts..."
 cd "$CONTRACTS_DIR"
 cargo build --release --target wasm32-unknown-unknown

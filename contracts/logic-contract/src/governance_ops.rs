@@ -176,7 +176,7 @@ pub fn deregister_policy(
 /// This operation can be called again with the same press_address to rotate
 /// the secp256r1 signing key (key rotation per §4.7 note).
 /// In that case: press_public_key is overwritten, active is reset to true,
-/// next_sequence is reset to 0 (per spec — "Resets to 0 on key rotation").
+/// next_sequence is KEPT (audit D3; the earlier spec text said it reset to 0).
 pub fn authorize_press(
     contract: &mut LogicContract,
     policy_address: B256,
@@ -207,8 +207,14 @@ pub fn authorize_press(
     require_bound(bind::gov_authorize_press(&governance_payload, policy_address.as_slice(), press_address.as_slice(), &press_pubkey, mldsa44_key_hash.as_slice()))?;
     verify_governance_quorum(contract, PRESS_REGISTRY_BODY, &governance_payload, &governance_sigs)?;
 
+    // Audit D3 (2026-12-13): never reset next_sequence. A reset let every
+    // payload an earlier authorisation of this key had signed be replayed
+    // (revoke then re-authorise, or rotate A -> B -> A). A new press starts at 0.
+    let (_k, _h, _s, _active, existing_sequence, _auth_at, _rev_at) = storage
+        .get_press_authorization(static_call_ctx(), policy_address, press_address)
+        .map_err(|e| e.encode())?;
+
     // Write the press authorization entry.
-    // next_sequence = 0 (new authorization or key rotation reset).
     let ts = current_timestamp();
     let mut storage_mut = IStorage::new(storage_addr);
     storage_mut
@@ -220,7 +226,7 @@ pub fn authorize_press(
             mldsa44_key_hash,
             0,      // key_scheme = secp256r1 (Phase 1)
             true,   // active = true
-            0,      // next_sequence = 0 (reset on authorize/re-authorize)
+            existing_sequence, // next_sequence kept on re-authorize (0 for a new press)
             ts,     // authorized_at = now
             0,      // revoked_at = 0 (not revoked)
         )

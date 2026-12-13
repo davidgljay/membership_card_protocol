@@ -64,6 +64,10 @@ echo ""
 
 # ── Build ─────────────────────────────────────────────────────────────────────
 
+# Audit D1: initialize() accepts only the deployer compiled into the WASM.
+PROTOCOL_INITIALIZER="$(cast wallet address --private-key "$PRIVATE_KEY")"
+export PROTOCOL_INITIALIZER
+
 echo "[1/5] Building contracts (WASM)..."
 cd "$CONTRACTS_DIR"
 cargo build --release --target wasm32-unknown-unknown -p storage-contract -p logic-contract 2>&1 | tail -5

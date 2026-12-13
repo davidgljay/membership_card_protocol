@@ -345,6 +345,10 @@ impl StorageContract {
         initial_logic_address: Address,
         deployer_secp256r1_pubkey: Vec<u8>,
     ) -> Result<(), Vec<u8>> {
+        // Audit D1: only the deployer compiled into this build may initialise.
+        if !protocol_types::is_initializer(msg::sender().as_slice()) {
+            return Err(b"NotInitializer()".to_vec());
+        }
         // Prevent re-initialization: if logic_contract is already set, reject.
         let current = self.logic_contract.get();
         if current != Address::ZERO {

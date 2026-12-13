@@ -380,6 +380,9 @@ export function createRegistryClient(config: PressConfig): RegistryClient {
     };
   }
 
+  /** How long a signed payload stays valid on chain: the receipt wait in submitWithRetry (300 s). */
+  const PAYLOAD_VALIDITY_SECS = 300;
+
   function buildAndSignPayload(
     op: string,
     fields: Record<string, unknown>,
@@ -396,6 +399,9 @@ export function createRegistryClient(config: PressConfig): RegistryClient {
       press_address: toBase64url(hexToBytes(pressAddress)),
       sequence: Number(sequence),
       timestamp: new Date().toISOString(),
+      // Audit D2: the contract refuses this payload after `valid_until`, so a
+      // write this press has given up on (receipt wait below) cannot land later.
+      valid_until: Math.floor(Date.now() / 1000) + PAYLOAD_VALIDITY_SECS,
     };
     const payloadBytes = canonicalize(payload);
     const hash = keccak256(payloadBytes);

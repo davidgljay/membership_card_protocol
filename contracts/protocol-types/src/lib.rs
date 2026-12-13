@@ -526,6 +526,46 @@ pub struct UpdateItem {
 /// from replaying a valid signature from one operation type in a different
 /// operation. For example, a "register_card" payload cannot be accepted
 /// as a valid "update_card_head" payload even if all other fields match.
+/// Audit D1 (2026-12-13): who may call `initialize` on the storage and logic
+/// contracts. Stylus SDK 0.8 has no constructor, so without this the first
+/// caller after deployment would win. The deployer's address is compiled in
+/// from the `PROTOCOL_INITIALIZER` environment variable (`deploy.sh` sets it to
+/// the signing account before it builds). A build without it can never be
+/// initialised, so the check fails closed.
+pub const INITIALIZER_ENV: Option<&str> = option_env!("PROTOCOL_INITIALIZER");
+
+/// Parse a 20-byte address from 40 hex digits, with an optional `0x` prefix.
+pub fn parse_address_hex(s: &str) -> Option<[u8; 20]> {
+    let h = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")).unwrap_or(s).as_bytes();
+    if h.len() != 40 {
+        return None;
+    }
+    let nib = |c: u8| match c {
+        b'0'..=b'9' => Some(c - b'0'),
+        b'a'..=b'f' => Some(c - b'a' + 10),
+        b'A'..=b'F' => Some(c - b'A' + 10),
+        _ => None,
+    };
+    let mut out = [0u8; 20];
+    for i in 0..20 {
+        out[i] = nib(h[2 * i])? << 4 | nib(h[2 * i + 1])?;
+    }
+    Some(out)
+}
+
+/// The address allowed to call `initialize`, if this build has one.
+pub fn initializer() -> Option<[u8; 20]> {
+    INITIALIZER_ENV.and_then(parse_address_hex)
+}
+
+/// True iff `caller` is this build's initializer. An all-zero address never is.
+pub fn is_initializer(caller: &[u8]) -> bool {
+    match initializer() {
+        Some(a) => a != [0u8; 20] && caller == a,
+        None => false,
+    }
+}
+
 pub mod payload_parser {
     /// The JSON type of a top-level value.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -758,6 +798,53 @@ pub mod payload_parser {
         match find_member(payload, b"deadline_block")? {
             (Kind::Bare, bytes) => parse_u64(bytes),
             _ => None,
+        }
+    }
+
+    /// Why a `valid_until` field was refused.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum ExpiryError {
+        /// The field is present but is not exactly one shortest-form decimal number.
+        Malformed,
+        /// The block time is past the field's value.
+        Expired,
+    }
+
+    /// Read the optional `"valid_until"` field: a unix time in seconds after
+    /// which the signed payload must not be accepted (audit D2, 2026-12-13).
+    ///
+    /// `Ok(None)` if the member is absent. A duplicate or non-numeric member,
+    /// or a malformed payload, is `Err(Malformed)`: a field that is there must
+    /// be exactly one well-formed number, so it can't be hidden.
+    pub fn valid_until(payload: &[u8]) -> Result<Option<u64>, ExpiryError> {
+        let mut count = 0usize;
+        let mut value: Option<u64> = None;
+        let mut bad = false;
+        for_each_member(payload, |key, kind, v| {
+            if key == b"valid_until" {
+                count += 1;
+                match (kind, parse_u64(v)) {
+                    (Kind::Bare, Some(n)) => value = Some(n),
+                    _ => bad = true,
+                }
+            }
+            true
+        })
+        .ok_or(ExpiryError::Malformed)?;
+        if bad || count > 1 {
+            return Err(ExpiryError::Malformed);
+        }
+        Ok(value)
+    }
+
+    /// Check `valid_until` against the block time `now`. When `required` is
+    /// false an absent field passes. `valid_until == now` is still valid.
+    pub fn check_expiry(payload: &[u8], now: u64, required: bool) -> Result<(), ExpiryError> {
+        match valid_until(payload)? {
+            Some(t) if now > t => Err(ExpiryError::Expired),
+            Some(_) => Ok(()),
+            None if required => Err(ExpiryError::Malformed),
+            None => Ok(()),
         }
     }
 
@@ -1196,6 +1283,17 @@ pub fn dns_path_chars_ok(path: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     extern crate std;
+
+    #[test]
+    fn parse_address_hex_accepts_only_20_bytes_of_hex() {
+        let a = super::parse_address_hex("0x00000000000000000000000000000000000000ff").unwrap();
+        assert_eq!(a[19], 0xff);
+        assert!(super::parse_address_hex("00000000000000000000000000000000000000FF").is_some());
+        assert!(super::parse_address_hex("0x00").is_none());
+        assert!(super::parse_address_hex("0xzz00000000000000000000000000000000000000").is_none());
+        assert!(super::parse_address_hex("").is_none());
+    }
+
     use super::calldata_binding as cb;
     use super::payload_parser as pp;
     use std::format;
