@@ -372,9 +372,16 @@ describe('Process 4 against the fake service', () => {
         bytes[bytes.length - 1]! ^= 1;
         return bytesToBase64Url(bytes);
       };
-      await expect(t.complete()).rejects.toMatchObject({ code: 'handoff_invalid' });
+      await expect(t.complete()).rejects.toMatchObject({ code: 'handoff_invalid', retryable: true });
       expect(await t.storage.get('keyring')).toBeUndefined();
       expect(svc.accounts.get(w.cardHash)!.devices).toHaveLength(1);
+      // Review 2 L4: the add is kept (the mailbox is re-readable), and a later
+      // call that reads the genuine blob completes it.
+      expect(await getPendingDeviceAdd(t.storage)).not.toBeNull();
+      await expect(t.complete()).rejects.toMatchObject({ code: 'handoff_invalid', retryable: true });
+      delete svc.overrides.mailbox;
+      expect((await t.complete()).status).toBe('completed');
+      expect(svc.accounts.get(w.cardHash)!.devices).toHaveLength(2);
     }
     // (b) the keyring served under keyring_id is not the one hashed
     {
@@ -411,6 +418,76 @@ describe('Process 4 against the fake service', () => {
     const out = await authorizeDeviceAdd({ ...w.unlock, pairing: p.qrPayload, confirmationCode: p.confirmationCode });
     expect(out).toMatchObject({ ok: false, reason: 'keyring_stale' });
     expect(svc.log.some((r) => r.path === `/accounts/${w.cardHash}/transfer`)).toBe(false);
+  });
+});
+
+describe('Process 4: a mailbox read refused for clock skew (review 2 L4)', () => {
+  async function pairedTarget() {
+    const svc = new FakeWalletService();
+    const w = await seedWallet(svc);
+    const t = target(svc);
+    const p = await t.begin();
+    await authorizeDeviceAdd({ ...w.unlock, pairing: p.qrPayload, confirmationCode: p.confirmationCode, transferWindowId: (await openTransferWindow(w.unlock)).transferWindowId });
+    return { svc, w, t };
+  }
+  function skewedService(inner: ObliviousProtocolTransport, body: Record<string, unknown>) {
+    const state = { refusals: 1 };
+    const transport: ObliviousProtocolTransport = {
+      request: async (dest, options) => {
+        if (state.refusals > 0 && options.method === 'GET' && /\/transfer\/[^/]+\/payload$/.test(options.path ?? '')) {
+          state.refusals -= 1;
+          return { status: 401, headers: {}, body: new TextEncoder().encode(JSON.stringify(body)) };
+        }
+        return inner.request(dest, options);
+      },
+    };
+    return transport;
+  }
+  const completeWith = (t: ReturnType<typeof target>, transport: ObliviousProtocolTransport) =>
+    completeDeviceAddAsTarget({
+      transport,
+      passkeyProvider: t.auth,
+      storageProvider: t.storage,
+      secureKeyProvider: t.secureKeyProvider,
+      walletAppCard: makeWalletAppCard(),
+      registerSubCard: t.registerSubCard.fn,
+      cardVerifier: makeTrustingCardVerifier(),
+      capabilities: ['auth_response'],
+    });
+
+  it('a 401 carrying server_time is mailbox_clock_skew with the skew, retryable; the add is kept and completes on the next call', async () => {
+    const { svc, w, t } = await pairedTarget();
+    const serverTime = Date.now() - 10 * 60_000;
+    const transport = skewedService(svc.transport, { error: 'The mailbox read proof is too old or from the future.', server_time: serverTime });
+    const err = await completeWith(t, transport).then(
+      () => null,
+      (e: unknown) => e as DeviceTransferError
+    );
+    expect(err).toBeInstanceOf(DeviceTransferError);
+    expect(err).toMatchObject({ code: 'mailbox_clock_skew', retryable: true, serverTime });
+    expect(err!.clockSkewMs!).toBeGreaterThanOrEqual(10 * 60_000);
+    expect(err!.clockSkewMs!).toBeLessThan(11 * 60_000);
+    expect(await getPendingDeviceAdd(t.storage)).not.toBeNull();
+    expect((await completeWith(t, transport)).status).toBe('completed');
+    expect(svc.accounts.get(w.cardHash)!.devices).toHaveLength(2);
+  });
+
+  it('the H3 error shape (server_time under data) and a stale message without a time are also mailbox_clock_skew; any other 401 is mailbox_failed', async () => {
+    {
+      const { svc, t } = await pairedTarget();
+      await expect(completeWith(t, skewedService(svc.transport, { error: 'x', data: { server_time: 5 } }))).rejects.toMatchObject({ code: 'mailbox_clock_skew', serverTime: 5 });
+    }
+    {
+      const { svc, t } = await pairedTarget();
+      const e = await completeWith(t, skewedService(svc.transport, { error: 'The mailbox read proof is too old or from the future.' })).catch((x: unknown) => x as DeviceTransferError);
+      expect(e).toMatchObject({ code: 'mailbox_clock_skew', retryable: true });
+      expect(e).not.toHaveProperty('serverTime');
+    }
+    {
+      const { svc, t } = await pairedTarget();
+      await expect(completeWith(t, skewedService(svc.transport, { error: 'A valid mailbox read proof is required.' }))).rejects.toMatchObject({ code: 'mailbox_failed', retryable: true });
+      expect(await getPendingDeviceAdd(t.storage)).not.toBeNull();
+    }
   });
 });
 

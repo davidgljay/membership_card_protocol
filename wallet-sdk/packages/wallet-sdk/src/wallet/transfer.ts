@@ -348,11 +348,37 @@ export async function abandonDeviceAdd(storage: StorageProvider): Promise<void> 
 }
 
 export class DeviceTransferError extends Error {
-  readonly code: 'prf_unavailable' | 'software_key_storage' | 'pending_exists' | 'no_pending_add' | 'bad_description' | 'handoff_invalid' | 'keyring_mismatch' | 'service_secret_mismatch' | 'register_failed' | 'mailbox_failed';
-  constructor(code: DeviceTransferError['code'], message: string) {
+  readonly code:
+    | 'prf_unavailable'
+    | 'software_key_storage'
+    | 'pending_exists'
+    | 'no_pending_add'
+    | 'bad_description'
+    | 'handoff_invalid'
+    | 'keyring_mismatch'
+    | 'service_secret_mismatch'
+    | 'register_failed'
+    | 'mailbox_failed'
+    /**
+     * The service refused the mailbox read proof as too old or from the
+     * future: this device's clock is more than 5 minutes off the service's.
+     * `serverTime` / `clockSkewMs` say by how much when the service reports
+     * its time. Nothing was discarded: fix the clock and call again.
+     */
+    | 'mailbox_clock_skew';
+  /** True when calling the same function again may succeed: the pending add was kept. */
+  readonly retryable: boolean;
+  /** `mailbox_clock_skew`: the service clock (ms since the epoch), when it reported one. */
+  declare readonly serverTime?: number;
+  /** `mailbox_clock_skew`: this device's clock minus the service's, in ms, when known. */
+  declare readonly clockSkewMs?: number;
+  constructor(code: DeviceTransferError['code'], message: string, extra: { retryable?: boolean; serverTime?: number; clockSkewMs?: number } = {}) {
     super(message);
     this.name = 'DeviceTransferError';
     this.code = code;
+    this.retryable = extra.retryable ?? false;
+    if (extra.serverTime !== undefined) this.serverTime = extra.serverTime;
+    if (extra.clockSkewMs !== undefined) this.clockSkewMs = extra.clockSkewMs;
   }
 }
 
@@ -854,8 +880,14 @@ export type CompleteDeviceAddOutcome =
  * `transfer_secret` dropped from the record. If anything after that fails (the
  * keyring fetch, the device registration, the app closing), calling this again
  * finishes from the re-sealed hand-off. The record is deleted only after the
- * device registration succeeded; a hand-off that does not open, or a transfer
- * that is gone, is abandoned.
+ * device registration succeeded, or when the transfer is gone.
+ *
+ * A mailbox blob that does not open for this device throws
+ * {@link DeviceTransferError} `handoff_invalid` with `retryable: true`: the add
+ * is kept and the next call reads the mailbox again (a blob corrupted on the
+ * way then succeeds; a substituted one keeps failing and never registers
+ * anything). A read proof refused as stale throws `mailbox_clock_skew` (also
+ * retryable), with the service's time when it reports it.
  */
 export async function completeDeviceAddAsTarget(options: CompleteDeviceAddOptions): Promise<CompleteDeviceAddOutcome> {
   const { transport, passkeyProvider, storageProvider } = options;
@@ -910,9 +942,14 @@ export async function completeDeviceAddAsTarget(options: CompleteDeviceAddOption
       } finally {
         readSecret.fill(0);
       }
-      const mailbox = await requestOutcome<{ mailbox_blob: string }>(transport, 'GET', `/transfer/${state.transfer_id}/payload`, undefined, {
-        authorization: readAuthorization,
-      });
+      const readAt = Date.now();
+      const mailbox = await requestOutcome<{ mailbox_blob: string; server_time?: unknown; data?: { server_time?: unknown } }>(
+        transport,
+        'GET',
+        `/transfer/${state.transfer_id}/payload`,
+        undefined,
+        { authorization: readAuthorization }
+      );
       if (mailbox.status === 425 || mailbox.status === 429) {
         prf.fill(0);
         return { status: 'waiting', retryAfterSeconds: mailbox.retryAfterSeconds ?? 5, message: mailbox.body.error ?? 'Not released yet.' };
@@ -922,9 +959,28 @@ export async function completeDeviceAddAsTarget(options: CompleteDeviceAddOption
         await abandonDeviceAdd(storageProvider);
         return { status: 'gone', message: mailbox.body.error ?? 'The transfer is gone.' };
       }
+      if (mailbox.status === 401) {
+        // A stale proof (the service reports its clock) is this device's clock,
+        // not a wrong secret: say so, and keep the add for another try.
+        const reported = mailbox.body.server_time ?? mailbox.body.data?.server_time;
+        const staleText = /too old or from the future/i.test(mailbox.body.error ?? '');
+        if (typeof reported === 'number' && Number.isFinite(reported)) {
+          prf.fill(0);
+          const clockSkewMs = readAt - reported;
+          throw new DeviceTransferError(
+            'mailbox_clock_skew',
+            `The mailbox read was refused: this device's clock is ${Math.round(clockSkewMs / 1000)} s off the wallet service's. Correct the clock and try again.`,
+            { retryable: true, serverTime: reported, clockSkewMs }
+          );
+        }
+        if (staleText) {
+          prf.fill(0);
+          throw new DeviceTransferError('mailbox_clock_skew', "The mailbox read was refused as too old or from the future: check this device's clock and try again.", { retryable: true });
+        }
+      }
       if (!isOk(mailbox.status)) {
         prf.fill(0);
-        throw new DeviceTransferError('mailbox_failed', `GET payload returned status ${mailbox.status}`);
+        throw new DeviceTransferError('mailbox_failed', `GET payload returned status ${mailbox.status}`, { retryable: true });
       }
 
       const kemSk = base64UrlToBytes(state.kem_sk);
@@ -933,10 +989,17 @@ export async function completeDeviceAddAsTarget(options: CompleteDeviceAddOption
         payloadBytes = openHandoff(base64UrlToBytes(mailbox.body.mailbox_blob), kemSk, transferSecret, state.transfer_id);
       } catch {
         prf.fill(0);
-        // The blob is not for this device's KEM key and secret (a substituted or
-        // corrupted hand-off): reading it again cannot help.
-        await abandonDeviceAdd(storageProvider);
-        throw new DeviceTransferError('handoff_invalid', 'The hand-off did not decrypt for this device: start the add again.');
+        // The blob is not for this device's KEM key and secret (corrupted on the
+        // way, or substituted). The service keeps the mailbox until this device
+        // registers, so nothing is discarded: the next call reads it again. A
+        // substitution that persists fails the same way every time and nothing
+        // is ever registered from it; the transfer then expires ('gone'), or the
+        // host gives up with abandonDeviceAdd.
+        throw new DeviceTransferError(
+          'handoff_invalid',
+          'The hand-off did not decrypt for this device. Nothing was discarded: call completeDeviceAddAsTarget again to re-read the mailbox, or abandonDeviceAdd to give up.',
+          { retryable: true }
+        );
       } finally {
         kemSk.fill(0);
         transferSecret.fill(0);
