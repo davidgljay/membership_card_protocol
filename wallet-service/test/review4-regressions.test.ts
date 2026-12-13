@@ -5,15 +5,21 @@
  *      other recovery stays open after the holder recovers");
  *  L2. the `recovery_initiated` notices of POST /recovery are enqueued in the
  *      new window's own transaction (outbox) and dispatched after COMMIT;
+ *  L3. migration 1772401900000 voids recovery windows opened under the old
+ *      no-proof rule and flags WebAuthn backups that have no cancel_credential
+ *      (surfaced by GET /accounts/{card_hash}/backups/{backup_id}).
  */
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { Pool, type PoolClient } from 'pg';
+import { createRequire } from 'node:module';
 import { randomBytes } from 'node:crypto';
 import { handleRecoveryInitiate } from '../src/routes/recovery-initiate.js';
 import { handleRecoveryRelease } from '../src/routes/recovery-actions.js';
 import { handleKeyringUpdate } from '../src/routes/keyring-put.js';
-import { findRecoveryWindowById } from '../server/db/recovery.js';
+import { backupView } from '../src/routes/backup-view.js';
+import { findBackupRegistrationById } from '../server/db/backups.js';
+import { consumeRecoveryForRotation, createRecoveryWindow, findRecoveryWindowById } from '../server/db/recovery.js';
 import { findDueJobs } from '../server/db/notification-jobs.js';
 import { DATABASE_URL, FakeAuthenticator, makeHolder, releasedRecovery, signedKeyringBody } from './helpers/multi-device.js';
 
@@ -209,5 +215,109 @@ describe('L2: recovery_initiated notices are enqueued in the initiation transact
     }
     const due = new Set((await findDueJobs(pool, 100_000)).map((j) => j.id));
     for (const r of rows) expect(due.has(r.id)).toBe(true);
+  });
+});
+
+// ===========================================================================
+
+describe('migration 1772401900000: voids no-proof recovery windows, flags WebAuthn backups without a credential', () => {
+  const migration = createRequire(import.meta.url)('../server/db/migrations/1772401900000_void-unproven-recoveries.cjs') as {
+    up: (pgm: { sql: (q: string) => void; addColumns: (t: string, cols: Record<string, unknown>) => void }) => void;
+    VOID_SQL: string;
+    FLAG_SQL: string;
+  };
+
+  it('adds the flag column, then runs FLAG_SQL and VOID_SQL', () => {
+    const statements: string[] = [];
+    const columns: Array<[string, Record<string, unknown>]> = [];
+    migration.up({ sql: (q) => statements.push(q), addColumns: (t, c) => columns.push([t, c]) });
+    expect(columns).toEqual([['backup_registrations', { needs_reregistration: { type: 'boolean', notNull: true, default: false } }]]);
+    expect(statements).toEqual([migration.FLAG_SQL, migration.VOID_SQL]);
+  });
+
+  it('cancels open windows initiated before the proof rule; leaves later, closed and spent ones alone', async () => {
+    const h = await makeHolder(pool, { backups: [{ channels: uniqueChannels() }, { type: 'yubikey', channels: uniqueChannels() }] });
+    const dev = new FakeAuthenticator();
+    const device = { credentialId: dev.credentialId, publicKey: dev.publicKeyCose };
+    const OLD = "'2026-01-01T00:00:00Z'";
+    const at = async (id: string, set: string) => pool.query(`UPDATE recovery_windows SET ${set} WHERE id = $1`, [id]);
+
+    const oldPending = (await createRecoveryWindow(pool, h.backups[0]!.id, device)).id;
+    await at(oldPending, `initiated_at = ${OLD}`);
+    const oldApproved = (await createRecoveryWindow(pool, h.backups[1]!.id, device)).id;
+    await at(oldApproved, `initiated_at = ${OLD}, approved_at = ${OLD}`);
+    const oldReleased = await releasedRecovery(pool, h, 0, dev);
+    await at(oldReleased, `initiated_at = ${OLD}`);
+    const oldSpent = await releasedRecovery(pool, h, 1, dev);
+    await at(oldSpent, `initiated_at = ${OLD}, rotation_used_at = now()`);
+    const oldCancelled = (await createRecoveryWindow(pool, h.backups[0]!.id, device)).id;
+    await at(oldCancelled, `initiated_at = ${OLD}, status = 'cancelled', cancelled_at = ${OLD}`);
+    const newPending = (await createRecoveryWindow(pool, h.backups[1]!.id, device)).id;
+    const newReleased = await releasedRecovery(pool, h, 0, dev);
+
+    // In a transaction that is rolled back: the shared test database never sees it.
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(migration.VOID_SQL);
+      const get = async (id: string) =>
+        (await client.query<{ status: string; cancelled_at: Date | null; rotation_used_at: Date | null }>(
+          'SELECT status, cancelled_at, rotation_used_at FROM recovery_windows WHERE id = $1',
+          [id]
+        )).rows[0]!;
+      for (const id of [oldPending, oldApproved, oldReleased]) {
+        const row = await get(id);
+        expect([row.status, row.cancelled_at !== null]).toEqual(['cancelled', true]);
+      }
+      expect((await get(oldSpent)).status).toBe('released');
+      expect((await get(oldCancelled)).cancelled_at?.toISOString()).toBe('2026-01-01T00:00:00.000Z');
+      expect((await get(newPending)).status).toBe('pending');
+      expect((await get(newReleased)).status).toBe('released');
+      // The voided windows can no longer spend a rotation; a window under the new rule still can.
+      expect(await consumeRecoveryForRotation(client, oldReleased, h.holderId, dev.credentialId)).toBeNull();
+      expect(await consumeRecoveryForRotation(client, oldApproved, h.holderId, dev.credentialId)).toBeNull();
+      expect(await consumeRecoveryForRotation(client, newReleased, h.holderId, dev.credentialId)).not.toBeNull();
+    } finally {
+      await client.query('ROLLBACK');
+      client.release();
+    }
+    expect((await findRecoveryWindowById(pool, oldPending))!.status).toBe('pending');
+  });
+
+  it('flags live synced_passkey and YubiKey backups with no cancel_credential, and GET backup returns the flag', async () => {
+    const h = await makeHolder(pool, {
+      backups: [
+        { type: 'yubikey', cancel: false, channels: uniqueChannels() },
+        { type: 'synced_passkey', cancel: false, channels: uniqueChannels() },
+        { type: 'yubikey', channels: uniqueChannels() },
+        { type: 'paper', channels: uniqueChannels() },
+        { type: 'synced_passkey', cancel: false, channels: uniqueChannels() },
+      ],
+    });
+    const [ykBare, spBare, ykOk, paper, removed] = h.backups.map((b) => b.id);
+    await pool.query("UPDATE backup_registrations SET removed_at = now(), wrapped_blob = '' WHERE id = $1", [removed]);
+
+    expect(backupView((await findBackupRegistrationById(pool, ykBare!))!).needs_reregistration).toBe(false);
+
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(migration.FLAG_SQL);
+      const flag = async (id: string) =>
+        (await client.query<{ needs_reregistration: boolean }>('SELECT needs_reregistration FROM backup_registrations WHERE id = $1', [id])).rows[0]!
+          .needs_reregistration;
+      expect(await flag(ykBare!)).toBe(true);
+      expect(await flag(spBare!)).toBe(true);
+      expect(await flag(ykOk!)).toBe(false);
+      expect(await flag(paper!)).toBe(false);
+      expect(await flag(removed!)).toBe(false);
+      // What GET /accounts/{card_hash}/backups/{backup_id} answers.
+      const view = backupView((await findBackupRegistrationById(client as unknown as Pool, ykBare!))!);
+      expect(view).toMatchObject({ backup_id: ykBare, type: 'yubikey', needs_reregistration: true });
+      expect(view).not.toHaveProperty('wrapped_blob');
+    } finally {
+      await client.query('ROLLBACK');
+      client.release();
+    }
   });
 });

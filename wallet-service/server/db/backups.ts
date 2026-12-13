@@ -39,6 +39,12 @@ export interface BackupRegistrationRow {
    * MACs its challenge with it (`src/auth/recovery-proof.ts`). Null otherwise.
    */
   paper_verifier: string | null;
+  /**
+   * Review 4 (L3): a synced_passkey or YubiKey backup registered before
+   * review 3 without a cancel_credential. It cannot prove the backup factor,
+   * so it can never start a recovery; the holder must register it again.
+   */
+  needs_reregistration: boolean;
   removed_at: Date | null;
   created_at: Date;
 }
