@@ -58,14 +58,15 @@ test('card_login: same-device form_post login through the router logs the user i
     fetch: siteFetch,
   });
 
-  // Playwright's WebKit build on Linux doesn't send the site's SameSite=None
-  // state cookie (card_login.md step 4) on the wallet's cross-site form_post,
-  // although Chromium and Firefox do and Safari is expected to. Decided
-  // 2026-12-13 (David): in WebKit only, the harness resends the state cookie
-  // the site set, and logs that it did; a login on a real iPhone checks the
-  // real behaviour (implementation plan step 1.8). Every other step, including
-  // the cookie's value matching the response, is still checked.
-  let lastStateCookie: string | undefined;
+  // Playwright's WebKit build on Linux loses the site's cookies around the
+  // wallet's cross-site form_post: the SameSite=None state cookie
+  // (card_login.md step 4) isn't sent on the POST, and the session cookie set
+  // in its response isn't sent afterwards. Chromium and Firefox keep both, and
+  // Safari is expected to. Decided 2026-12-13 (David): in WebKit only, the
+  // harness resends cookies the site set that the browser left out, and logs
+  // each time; a login on a real iPhone checks the real behaviour
+  // (implementation plan step 1.8). Every other step is still checked.
+  const siteCookies = new Map<string, { value: string; path: string }>();
 
   // The site.
   await page.context().route(`${origin}/**`, async (route) => {
@@ -73,13 +74,22 @@ test('card_login: same-device form_post login through the router logs the user i
     try {
       const path = new URL(req.url()).pathname;
       const headers = await req.allHeaders();
-      if (browserName === 'webkit' && req.method() === 'POST' && path === '/login/cb' && !headers['cookie'] && lastStateCookie) {
-        console.warn('[harness] WebKit sent no state cookie on the form_post; resending the one the site set');
-        headers['cookie'] = lastStateCookie;
+      if (browserName === 'webkit') {
+        const sent = new Set((headers['cookie'] ?? '').split(/;\s*/).filter(Boolean).map((c) => c.split('=')[0]));
+        const missing = [...siteCookies].filter(([name, c]) => !sent.has(name) && path.startsWith(c.path));
+        if (missing.length) {
+          console.warn(`[harness] WebKit left out ${missing.map(([n]) => n).join(', ')} on ${req.method()} ${path}; resending`);
+          headers['cookie'] = [headers['cookie'], ...missing.map(([n, c]) => `${n}=${c.value}`)].filter(Boolean).join('; ');
+        }
       }
       const r = await site.handle({ method: req.method(), url: req.url(), headers, body: req.postData() ?? undefined });
-      const setState = r.headers['set-cookie']?.match(/^(mcard_login_state=[^;]*)/);
-      if (setState) lastStateCookie = setState[1];
+      for (const line of (r.headers['set-cookie'] ?? '').split(/\n/).filter(Boolean)) {
+        const [pair, ...attrs] = line.split(/;\s*/);
+        const [name, value] = [pair!.slice(0, pair!.indexOf('=')), pair!.slice(pair!.indexOf('=') + 1)];
+        const pathAttr = attrs.find((a) => /^path=/i.test(a))?.slice(5) ?? '/';
+        if (/max-age=0/i.test(line) || !value) siteCookies.delete(name);
+        else siteCookies.set(name, { value, path: pathAttr });
+      }
       if (r.status >= 400) console.warn(`[harness] site ${req.method()} ${new URL(req.url()).pathname} → ${r.status}: ${String(r.body).slice(0, 200)}`);
       if (r.status >= 301 && r.status <= 303 && r.headers['location']) {
         // Chromium does not follow redirects that a Playwright route fulfills for a
