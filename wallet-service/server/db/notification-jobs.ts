@@ -47,9 +47,14 @@ export async function enqueueNotificationJob(
   return row;
 }
 
-/** A notification not tied to a recovery window (transfer window opened, device added...). */
+/**
+ * A notification not tied to a recovery window (transfer window opened, device
+ * added...). Takes a transaction client too: a row enqueued inside a
+ * transaction is the outbox entry of what it commits, sent by the inline
+ * attempt after COMMIT or, failing that, by the retry sweep.
+ */
 export async function enqueueHolderNotificationJob(
-  pool: Pool,
+  pool: Pick<Pool, 'query'>,
   holderId: string,
   recoveryId: string | null,
   channel: NotificationChannel,

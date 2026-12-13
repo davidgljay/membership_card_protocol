@@ -13,6 +13,7 @@ import {
   markJobSent,
   markJobFailed,
   type NotificationChannel,
+  type NotificationJobRow,
 } from '../db/notification-jobs.js';
 import { dispatchNotificationJob, type NotificationJobPayload } from '../../src/notifications/dispatch.js';
 import type { SecurityNotificationKind, SecurityNoticeDetails } from '../../src/notifications/templates.js';
@@ -44,15 +45,22 @@ export function targetsFromChannels(all: NotificationChannels[]): Target[] {
   return out;
 }
 
-export async function notifyHolderChannels(
-  pool: Pool,
+/**
+ * Enqueues one pending notification_jobs row per channel and sends nothing.
+ * Given a transaction client, the rows commit or roll back with the change
+ * they announce: once it commits, the notice cannot be lost (a crash before
+ * `dispatchHolderNotifications` leaves the rows pending, and the retry sweep
+ * `sweep-notification-retries` sends them).
+ */
+export async function enqueueHolderChannelNotifications(
+  db: Pick<Pool, 'query'>,
   holderId: string,
   kind: SecurityNotificationKind,
   details: Omit<SecurityNoticeDetails, 'occurred_at'>,
   opts: { recoveryId?: string; channels?: NotificationChannels[] } = {}
-): Promise<NotificationChannel[]> {
+): Promise<NotificationJobRow[]> {
   const sources =
-    opts.channels ?? (await listBackupRegistrationsForHolder(pool, holderId)).map((b) => b.notification_channels);
+    opts.channels ?? (await listBackupRegistrationsForHolder(db, holderId)).map((b) => b.notification_channels);
   const targets = targetsFromChannels(sources);
   const full: SecurityNoticeDetails = { occurred_at: new Date().toISOString(), ...details };
   // A device description is attacker-chosen (the target names itself). Whatever
@@ -63,21 +71,27 @@ export async function notifyHolderChannels(
     if (clean) full.device_description = clean;
     else delete full.device_description;
   }
+  // Sequential: a transaction client runs one query at a time anyway.
+  const rows: NotificationJobRow[] = [];
+  for (const t of targets) {
+    const payload: NotificationJobPayload = {
+      kind,
+      details: full,
+      to: t.to,
+      ...(t.name ? { name: t.name } : {}),
+      ...(opts.recoveryId ? { recovery_id: opts.recoveryId } : {}),
+    };
+    rows.push(await enqueueHolderNotificationJob(db, holderId, opts.recoveryId ?? null, t.channel, payload));
+  }
+  return rows;
+}
+
+/**
+ * The inline delivery attempt for enqueued rows (after their transaction
+ * committed). A failure is left pending for the retry sweep.
+ */
+export async function dispatchHolderNotifications(pool: Pool, rows: NotificationJobRow[]): Promise<NotificationChannel[]> {
   const deps = getDispatchDeps();
-
-  const rows = await Promise.all(
-    targets.map((t) => {
-      const payload: NotificationJobPayload = {
-        kind,
-        details: full,
-        to: t.to,
-        ...(t.name ? { name: t.name } : {}),
-        ...(opts.recoveryId ? { recovery_id: opts.recoveryId } : {}),
-      };
-      return enqueueHolderNotificationJob(pool, holderId, opts.recoveryId ?? null, t.channel, payload);
-    })
-  );
-
   await Promise.all(
     rows.map(async (row) => {
       try {
@@ -89,5 +103,15 @@ export async function notifyHolderChannels(
       }
     })
   );
-  return targets.map((t) => t.channel);
+  return rows.map((r) => r.channel);
+}
+
+export async function notifyHolderChannels(
+  pool: Pool,
+  holderId: string,
+  kind: SecurityNotificationKind,
+  details: Omit<SecurityNoticeDetails, 'occurred_at'>,
+  opts: { recoveryId?: string; channels?: NotificationChannels[] } = {}
+): Promise<NotificationChannel[]> {
+  return dispatchHolderNotifications(pool, await enqueueHolderChannelNotifications(pool, holderId, kind, details, opts));
 }

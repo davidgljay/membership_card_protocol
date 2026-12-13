@@ -9,8 +9,9 @@
  */
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { Pool } from 'pg';
+import { Pool, type PoolClient } from 'pg';
 import { createHash, randomBytes } from 'node:crypto';
+import { handleKeyringUpdate } from '../src/routes/keyring-put.js';
 import { handleRecoveryInitiate } from '../src/routes/recovery-initiate.js';
 import {
   checkSecurityChallenge,
@@ -19,8 +20,10 @@ import {
   SECURITY_CHALLENGE_TTL_MS,
   SPENT_CHALLENGE_RETENTION_MARGIN_MS,
 } from '../src/auth/security-challenge.js';
+import { findAccountByCardHash } from '../server/db/accounts.js';
 import { findRecoveryWindowById } from '../server/db/recovery.js';
-import { DATABASE_URL, FakeAuthenticator, makeHolder } from './helpers/multi-device.js';
+import { findDueJobs } from '../server/db/notification-jobs.js';
+import { DATABASE_URL, FakeAuthenticator, makeHolder, recoveringDevice, signedKeyringBody, type Holder } from './helpers/multi-device.js';
 
 let pool: Pool;
 beforeAll(() => {
@@ -30,6 +33,7 @@ afterAll(async () => {
   await pool.end();
 });
 
+const blob = () => randomBytes(96).toString('base64url');
 const channels = { email: 'holder@example.com', sms: '+15550002222', webhook: 'https://hooks.example.com/h' };
 
 // ===========================================================================
@@ -108,3 +112,127 @@ describe('2: spent security challenges are pruned by the app clock, with a margi
   });
 });
 
+// ===========================================================================
+
+describe('3: keyring notices are enqueued in the update transaction (outbox)', () => {
+  /**
+   * A dedicated pool whose clients log every query and can be told to fail
+   * COMMIT, or to "crash" (throw) right after COMMIT, before anything else runs.
+   */
+  function instrumentedPool(mode: 'normal' | 'fail-commit' | 'crash-after-commit') {
+    const p = new Pool({ connectionString: DATABASE_URL, max: 2 });
+    const log: string[] = [];
+    const origConnect = p.connect.bind(p) as (...a: unknown[]) => Promise<PoolClient> | undefined;
+    // Only `await pool.connect()` (the handler's transaction) is instrumented;
+    // pg's own `pool.query` calls `connect(callback)` and is left alone.
+    (p as unknown as { connect: (...a: unknown[]) => unknown }).connect = (...a: unknown[]) =>
+      a.length > 0 ? origConnect(...a) : instrument();
+    const instrument = async () => {
+      const c = (await origConnect())!;
+      const q = c.query.bind(c) as (...a: unknown[]) => Promise<unknown>;
+      const rel = c.release.bind(c);
+      let committed = false;
+      (c as unknown as { query: (...a: unknown[]) => Promise<unknown> }).query = async (...args: unknown[]) => {
+        const text = typeof args[0] === 'string' ? args[0] : String((args[0] as { text?: string }).text);
+        log.push(text.trim().split(/\s+/).slice(0, 3).join(' '));
+        if (text === 'COMMIT' && mode === 'fail-commit') throw new Error('simulated COMMIT failure');
+        const r = await q(...args);
+        if (text === 'COMMIT') committed = true;
+        return r;
+      };
+      (c as unknown as { release: (e?: Error) => void }).release = (e?: Error) => {
+        // pg clients are reused: restore them before they go back to the pool.
+        (c as unknown as { query: unknown }).query = q;
+        (c as unknown as { release: unknown }).release = rel;
+        rel(e);
+        if (committed && mode === 'crash-after-commit') throw new Error('simulated crash after COMMIT');
+      };
+      return c;
+    };
+    return { p, log };
+  }
+
+  const rotationOf = async (h: Holder) => {
+    const rec = await recoveringDevice(pool, h);
+    return (await signedKeyringBody(h, { new_encrypted_keyring_blob: blob(), recovery_id: rec.recoveryId, device: rec.device })) as never;
+  };
+  const jobRows = async (h: Holder, kind: string) =>
+    (
+      await pool.query<{ id: string; status: string; attempts: number }>(
+        `SELECT id, status, attempts FROM notification_jobs WHERE holder_id = $1 AND payload->>'kind' = $2`,
+        [h.holderId, kind]
+      )
+    ).rows;
+
+  it('a rotation inserts its service_secret_rotated jobs between BEGIN and COMMIT on the transaction client', async () => {
+    const h = await makeHolder(pool, { backups: [{ channels }] });
+    const body = await rotationOf(h);
+    const { p, log } = instrumentedPool('normal');
+    try {
+      expect((await handleKeyringUpdate({ pool: p, cardHash: h.cardHash, body })).ok).toBe(true);
+    } finally {
+      await p.end();
+    }
+    const begin = log.indexOf('BEGIN');
+    const commit = log.indexOf('COMMIT');
+    const inserts = log.map((l, i) => (l.startsWith('INSERT INTO notification_jobs') ? i : -1)).filter((i) => i >= 0);
+    expect(inserts).toHaveLength(3);
+    for (const i of inserts) expect(i > begin && i < commit).toBe(true);
+    expect((await h.jobs('service_secret_rotated')).length).toBe(3);
+  });
+
+  it('a rotation whose COMMIT fails leaves no notice behind (the enqueue rolled back with it)', async () => {
+    const h = await makeHolder(pool, { backups: [{ channels }] });
+    const before = (await findAccountByCardHash(pool, h.cardHash))!;
+    const body = await rotationOf(h);
+    const { p } = instrumentedPool('fail-commit');
+    try {
+      await expect(handleKeyringUpdate({ pool: p, cardHash: h.cardHash, body })).rejects.toThrow('simulated COMMIT failure');
+    } finally {
+      await p.end();
+    }
+    expect((await findAccountByCardHash(pool, h.cardHash))!.keyring_id).toBe(before.keyring_id);
+    expect(await jobRows(h, 'service_secret_rotated')).toHaveLength(0);
+  });
+
+  it('a crash right after the rotation COMMIT leaves the notices pending and due for the retry sweep', async () => {
+    const h = await makeHolder(pool, { backups: [{ channels }] });
+    const before = (await findAccountByCardHash(pool, h.cardHash))!;
+    const body = await rotationOf(h);
+    const { p } = instrumentedPool('crash-after-commit');
+    try {
+      await expect(handleKeyringUpdate({ pool: p, cardHash: h.cardHash, body })).rejects.toThrow('simulated crash after COMMIT');
+    } finally {
+      await p.end();
+    }
+    // The rotation committed...
+    expect((await findAccountByCardHash(pool, h.cardHash))!.keyring_id).not.toBe(before.keyring_id);
+    // ...and so did its notices, untouched by any dispatch attempt and due now.
+    const rows = await jobRows(h, 'service_secret_rotated');
+    expect(rows).toHaveLength(3);
+    for (const r of rows) expect([r.status, r.attempts]).toEqual(['pending', 0]);
+    const due = new Set((await findDueJobs(pool, 100_000)).map((j) => j.id));
+    for (const r of rows) expect(due.has(r.id)).toBe(true);
+  });
+
+  it('a keyring-only PUT enqueues keyring_replaced inside its transaction, and a crash after COMMIT keeps them pending', async () => {
+    const h = await makeHolder(pool, { extraDevices: 1, backups: [{ channels }] });
+    const body = (await signedKeyringBody(h, { new_encrypted_keyring_blob: blob(), rotate_service_secret: false })) as never;
+    const { p, log } = instrumentedPool('crash-after-commit');
+    try {
+      await expect(handleKeyringUpdate({ pool: p, cardHash: h.cardHash, authorizationHeader: h.bearer(1), body })).rejects.toThrow(
+        'simulated crash after COMMIT'
+      );
+    } finally {
+      await p.end();
+    }
+    const begin = log.indexOf('BEGIN');
+    const commit = log.indexOf('COMMIT');
+    const inserts = log.map((l, i) => (l.startsWith('INSERT INTO notification_jobs') ? i : -1)).filter((i) => i >= 0);
+    expect(inserts).toHaveLength(3);
+    for (const i of inserts) expect(i > begin && i < commit).toBe(true);
+    const rows = await jobRows(h, 'keyring_replaced');
+    expect(rows).toHaveLength(3);
+    for (const r of rows) expect([r.status, r.attempts]).toEqual(['pending', 0]);
+  });
+});

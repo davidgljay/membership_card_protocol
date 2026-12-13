@@ -21,7 +21,10 @@
  *    credential): no device can overwrite another device's wrapper.
  *  - A removed device is never revived: a rotation naming a removed
  *    credential is refused.
- *  - Every rotation notifies every channel.
+ *  - Every rotation notifies every channel. The notices are enqueued in
+ *    notification_jobs inside the update's own transaction (an outbox): they
+ *    commit with it, and are sent after COMMIT, inline or by the retry sweep,
+ *    so a crash between the two cannot lose them.
  *
  * Review 2 (spec-change-1.10-review2.md, approved by David 2026-12-13):
  *  - H1: the recovery records the credential of the device that started it
@@ -62,7 +65,8 @@ import { loadConfig } from '../config.js';
 import { getSecretsService } from '../../server/utils/secrets.js';
 import { createKvStore } from '../../server/utils/kv-store.js';
 import { replicateKeyringBlob, replicateKeyringDelete } from '../../server/utils/federation-self.js';
-import { notifyHolderChannels } from '../../server/utils/security-notifications.js';
+import { enqueueHolderChannelNotifications, dispatchHolderNotifications } from '../../server/utils/security-notifications.js';
+import type { NotificationJobRow } from '../../server/db/notification-jobs.js';
 import { auditLog } from '../../server/utils/audit-log.js';
 import {
   findDeviceByCredentialId,
@@ -317,6 +321,8 @@ export async function handleKeyringUpdate(params: {
   let responseServiceSecretPlain: Uint8Array | undefined;
   let keptDeviceId: string | null = null;
   let cancelledActions = 0;
+  // The outbox rows enqueued in the update's transaction, sent after COMMIT.
+  let notices: NotificationJobRow[] = [];
   try {
     if (rotateServiceSecret) {
       const serviceSecretPlain = crypto.getRandomValues(new Uint8Array(SERVICE_SECRET_BYTES));
@@ -382,6 +388,9 @@ export async function handleKeyringUpdate(params: {
           return { ok: false, statusCode: 409, statusMessage: 'That device was removed; a removed device is never revived.' };
         }
         keptDeviceId = keep.id;
+        notices = await enqueueHolderChannelNotifications(client, account.id, 'service_secret_rotated', {
+          ...(devicePlan ? { device_description: devicePlan.description } : {}),
+        });
         await client.query('COMMIT');
       } catch (err) {
         await client.query('ROLLBACK').catch(() => {});
@@ -401,6 +410,12 @@ export async function handleKeyringUpdate(params: {
         await insertKeyringBlob(client, newKeyringId, cardHash, newEncryptedKeyringBlob);
         await updateKeyringOnly(client, cardHash, newKeyringId);
         if (devicePlan && deviceTarget) await setDeviceWrapper(client, deviceTarget.id, devicePlan.deviceWrapper);
+        // H4: replacing only the keyring is visible on every channel.
+        if (keyringOnlyBy) {
+          notices = await enqueueHolderChannelNotifications(client, account.id, 'keyring_replaced', {
+            device_description: keyringOnlyBy.description,
+          });
+        }
         await client.query('COMMIT');
       } catch (err) {
         await client.query('ROLLBACK').catch(() => {});
@@ -418,6 +433,11 @@ export async function handleKeyringUpdate(params: {
       responseServiceSecretPlain = new Uint8Array(plaintext);
       plaintext.fill(0);
     }
+
+    // The inline attempt for the notices committed above. Failures stay
+    // pending for the retry sweep, and so does every notice if the process
+    // dies before this line.
+    await dispatchHolderNotifications(pool, notices);
 
     // Replicate the new blob and instruct peers to delete superseded versions
     // (Step 4.1a). Best-effort; does not block or fail rotation.
@@ -455,13 +475,7 @@ export async function handleKeyringUpdate(params: {
         const issued = issueSessionToken(cardHash, loadConfig().SESSION_TOKEN_SECRET, keptDeviceId);
         session = { session_token: issued.token, expires_at: new Date(issued.payload.expires_at).toISOString() };
       }
-      await notifyHolderChannels(pool, account.id, 'service_secret_rotated', {
-        ...(devicePlan ? { device_description: devicePlan.description } : {}),
-      });
       auditLog('info', 'security_actions_cancelled_by_rotation', { card_hash: cardHash, count: cancelledActions });
-    } else if (keyringOnlyBy) {
-      // H4: replacing only the keyring is visible on every channel.
-      await notifyHolderChannels(pool, account.id, 'keyring_replaced', { device_description: keyringOnlyBy.description });
     }
 
     auditLog('info', 'keyring_rotated', { card_hash: cardHash });

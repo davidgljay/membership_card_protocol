@@ -89,7 +89,7 @@ export async function findBackupRegistrationById(
 }
 
 /** Live (not removed) backup registrations of an account. */
-export async function listBackupRegistrationsForHolder(pool: Pool, holderId: string): Promise<BackupRegistrationRow[]> {
+export async function listBackupRegistrationsForHolder(pool: Pick<Pool, 'query'>, holderId: string): Promise<BackupRegistrationRow[]> {
   const { rows } = await pool.query<BackupRegistrationRow>(
     'SELECT * FROM backup_registrations WHERE holder_id = $1 AND removed_at IS NULL ORDER BY created_at, id',
     [holderId]
