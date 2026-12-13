@@ -358,6 +358,13 @@ pub fn register_address_forward(
     let storage_addr = contract.storage_contract.get();
     let storage = IStorage::new(storage_addr);
 
+    // Audit 2026-12-13: a forward is write-once, so a self-forward (A -> A)
+    // would permanently burn the card's only forward slot and make address
+    // resolution loop. Refuse it.
+    if old_address == new_address {
+        return Err(errors::make_error(errors::INVALID_PAYLOAD));
+    }
+
     // Pre-check 1: old_address must exist (E-02).
     let (_old_cid, old_policy, _old_last_press, old_forward, old_exists) = storage
         .get_card_entry(static_call_ctx(), old_address)
