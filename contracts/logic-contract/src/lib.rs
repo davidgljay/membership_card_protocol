@@ -506,6 +506,12 @@ pub fn current_timestamp() -> u64 {
     block::timestamp()
 }
 
+/// The current chain ID (§6.0).
+#[allow(deprecated)]
+pub fn current_chain_id() -> u64 {
+    block::chainid()
+}
+
 /// Get the current block number as u64.
 #[allow(deprecated)]
 pub fn current_block_number() -> u64 {

@@ -407,6 +407,9 @@ pub fn register_address_forward(
         return Err(errors::make_error(errors::INVALID_PRESS_SIGNATURE));
     }
 
+    // §6.0 (E-49): the payload names this chain and this registry.
+    crate::write_gate::require_deployment(contract, &holder_sig_payload)?;
+
     // Write-gate step 8 (E-49): the forward written is the one the holder signed.
     require_bound(bind::register_address_forward(
         &holder_sig_payload,

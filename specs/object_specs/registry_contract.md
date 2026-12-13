@@ -522,6 +522,8 @@ All write operations are implemented in the **logic contract** (§6.3). From a c
 
 All write operations emit a corresponding event (§7) on success.
 
+Every signed payload in this section also carries `chain_id` and `registry` (§6.0), even where its JSON definition below doesn't list them. *Added 2026-12-12 (wallet plan step 1.7, decided by David).*
+
 ---
 
 ### 4.1 RegisterCard
@@ -2120,6 +2122,20 @@ These are view functions — no state change, no fee beyond RPC costs.
 
 ## 6. Authorization Model
 
+### 6.0 Chain and Registry Binding
+
+*Added 2026-12-12 (wallet plan step 1.7, decided by David).* Every payload whose signature the contract verifies carries two more top-level fields:
+
+- `chain_id`: the chain's ID (`block.chainid`), as a JSON number in shortest decimal form. Arbitrum One is 42161 and Arbitrum Sepolia is 421614.
+- `registry`: the storage contract's 20-byte address, as unpadded base64url. The storage address is the protocol's permanent identifier (§6.3), so a logic or verifier upgrade leaves signed payloads valid, but a new deployment or another chain does not.
+
+The contract checks both against its own chain and storage address. This covers press payloads (§6.1), governance payloads (§6.2), the holder payload of `RegisterAddressForward` (§4.13) and `AdminAuthorizeSubCardPayload` (§4.3).
+
+Why: press sequences and governance versions start again from zero on a new deployment, and a press's sequence restarts when it is re-authorized. Without these fields, every payload ever signed on Sepolia is public calldata that can be replayed in order on a fresh deployment that reuses a key, and a key used on both Sepolia and mainnet would make its signatures valid on both.
+
+- **Press and governance payloads:** the check is part of §6.1 step 8 and §6.2 step 0. Error: PAYLOAD_CALLDATA_MISMATCH (E-49).
+- **`AdminAuthorizeSubCardPayload`:** the error is INVALID_ADMIN_CARD_SIGNATURE (E-47), like the payload's other fields.
+
 ### 6.1 Card Write Gate
 
 The following check is applied on every call to `RegisterCard`, `UpdateCardHead`, and `ClaimOpenOffer`. Failure at any step reverts the transaction with the corresponding error code (§8).
@@ -2522,7 +2538,7 @@ ProtocolVersionUpdated(
 | E-46 | `ADMIN_CARD_MISMATCH` | `admin_card_address` in `SetPolicyAddress` does not match `DomainRegistrations[domain].admin_card_address`. The caller supplied an admin card that is not the registered admin for this domain. |
 | E-47 | `INVALID_ADMIN_CARD_SIGNATURE` | `RegisterSubCard` failed the admin card secp256r1 check (§4.3 precondition 5). Covers: missing signature when primary card is a DNS admin card; payload field mismatch (`sub_card_address` or `sub_card_doc_cid` inconsistent with calldata); RIP-7212 signature verification failure; and spurious non-zero signature when primary card is not a DNS admin card. |
 | E-48 | `SUB_CARD_ADDRESS_RETIRED` | `RegisterSubCard` called for a `sub_card_address` that was previously registered and later deregistered (`SubCardRegistrations[sub_card_address].deregistered_at != 0`). Deregistered sub-card addresses can never be reused — `deregistered_at` is write-once-non-zero (§3.7), so a fresh registration attempt (which would write `deregistered_at = 0`) is rejected by the storage contract's invariant check before it can silently resurrect a retired entry. Added 2026-07-16, Phase 3 Tier 1 item 3 — this behavior was already implemented and intentional (audit-trail preserving); this error code was previously undocumented. |
-| E-49 | `PAYLOAD_CALLDATA_MISMATCH` | A signed payload's `op` or operation-specific fields don't equal the calldata: a press payload (§6.1 step 8) or, from 2026-11-20, a governance payload (§6.2 step 0, notary step 6.4b). Added 2026-11-11 as required (notaries, ADR-013). Implemented 2026-11-15 (notary step 6.4a); deployed only to the local devnode. |
+| E-49 | `PAYLOAD_CALLDATA_MISMATCH` | A signed payload's `chain_id` or `registry` doesn't name this chain and storage contract (§6.0, from 2026-12-12), or its `op` or operation-specific fields don't equal the calldata: a press payload (§6.1 step 8) or, from 2026-11-20, a governance payload (§6.2 step 0, notary step 6.4b). Added 2026-11-11 as required (notaries, ADR-013). Implemented 2026-11-15 (notary step 6.4a); deployed only to the local devnode. |
 
 ---
 

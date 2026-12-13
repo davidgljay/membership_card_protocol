@@ -849,6 +849,16 @@ pub mod calldata_binding {
         find_string(payload, name).map_or(false, |v| !v.contains(&b'\\') && v == raw)
     }
 
+    /// §6.0 chain and registry binding (step 1.7, decided by David 2026-12-12).
+    /// Every payload the contract verifies names the chain (`chain_id`, a JSON
+    /// number in shortest decimal form) and the registry (`registry`, the
+    /// storage contract's 20-byte address as unpadded base64url). The storage
+    /// address is the protocol's permanent identifier, so a logic upgrade
+    /// doesn't invalidate signed payloads, but a redeploy or another chain does.
+    pub fn deployment(payload: &[u8], chain_id: u64, registry: &[u8]) -> bool {
+        num_field(payload, b"chain_id", chain_id) && b64_field(payload, b"registry", registry)
+    }
+
     /// §4.1 RegisterCard.
     pub fn register_card(payload: &[u8], card_address: &[u8], initial_log_cid: &[u8], policy_address: &[u8], press_address: &[u8]) -> bool {
         b64_field(payload, b"card_address", card_address)
