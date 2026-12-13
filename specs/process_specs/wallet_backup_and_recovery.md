@@ -6,6 +6,8 @@
 
 > **Terminology note.** This spec now uses "card" as the canonical term per the Naming Convention.
 
+**Changelog (2026-12-13, David, step 1.10):** OQ-DEVICE-3, 4 and 5 resolved. The delay is fixed at 72 hours in v1. A backup-factor restore of a removed device also suspends the device that issued the removal (Process 5). v0.4 accounts migrate on first unlock, with no period where the service supports both models.
+
 **Changelog (2026-12-06, wallet v1 D20):** New **paper backup** (a printed recovery code): Process 1 step 14b registers it, new Process 2c recovers with it, and §Recovery Code defines the code and its derived keys. Security properties and error paths updated.
 
 **Changelog (2026-12-06, wallet v1 D19):** The synced recovery passkey is discoverable and its WebAuthn user handle is an **account locator** (Process 1 step 11a). Backup registration sends the locator's `account_tag` and the passkey credential (step 13). Passkey recovery is started by a passkey assertion, not by `card_hash` and `backup_id` (Process 2a step 2). New §Account Locator and §Recovery and Wallet Apps.
@@ -68,7 +70,7 @@ device_wrapper_i        = AES-256-GCM.Encrypt(device_wrap_key_i, decryption_key)
 - Paper backups (Process 1 step 14b) also wrap `decryption_key`, so adding or removing a device leaves them valid. Anything that replaces `decryption_key` (Process 3, Process 5 step 4, the migration below) voids them, as recovery already does.
 - Rotating `service_secret` (Process 3) invalidates every device wrapper. After recovery the account has one device, the recovering one; others are added again through Process 4.
 
-**Migration from v0.4.** A v0.4 account has one credential and `decryption_key = KDF(passkey_output, service_secret)`. On first unlock after upgrading, the client generates a random `decryption_key`, re-encrypts the keyring and the holder details blob under it (`PUT /accounts/{card_hash}/keyring`, `rotate_service_secret: false`), stores its own wrapper, and re-registers backups under the new key. Existing paper backups are void after the migration; the client prompts the holder to print a new sheet. See OQ-DEVICE-5.
+**Migration from v0.4.** A v0.4 account has one credential and `decryption_key = KDF(passkey_output, service_secret)`. On first unlock after upgrading, the client generates a random `decryption_key`, re-encrypts the keyring and the holder details blob under it (`PUT /accounts/{card_hash}/keyring`, `rotate_service_secret: false`), stores its own wrapper, and re-registers backups under the new key. Existing paper backups are void after the migration; the client prompts the holder to print a new sheet. There is no transition period: only development accounts used v0.4, so the wallet service supports the v0.5 model only, and a v0.4 account is migrated on its first unlock (or reset). *(OQ-DEVICE-5, resolved 2026-12-13.)*
 
 ---
 
@@ -586,7 +588,7 @@ This flow stops a device from unlocking the wallet: a device being retired after
 | Path | Who signs | Effect |
 |---|---|---|
 | **Retire** (removing *this* device, from itself) | Primary card key, on the device being removed | Immediate and final |
-| **Remove another device** | Primary card key, on any other active device | The removed device is **suspended immediately** (it can no longer fetch its wrapper or `service_secret`). The removal becomes final after 72 hours. Until then, any backup factor can restore it, and every channel is notified. |
+| **Remove another device** | Primary card key, on any other active device | The removed device is **suspended immediately** (it can no longer fetch its wrapper or `service_secret`). The removal becomes final after 72 hours. Until then, any backup factor can restore it, and every channel is notified. A restore also **suspends the device that issued the removal**, under the same rules (final after 72 hours unless a backup factor restores it), so a thief holding one device cannot keep re-suspending the holder's others. *(OQ-DEVICE-4, resolved 2026-12-13.)* |
 | **Reversal** (within 7 days of the device being added, Process 4 Step 14) | Any backup factor (WebAuthn assertion against a `cancel_credential`) | Immediate and final |
 
 Suspending at once protects against a thief who holds a lost device and can pass its user verification. The 72-hour restore window protects against the opposite case: a thief who holds one of the holder's devices removing all the others.
@@ -649,9 +651,9 @@ The same window also allows early approval of a pending recovery (Process 2d), s
 
 - **OQ-DEVICE-1 (resolved 2026-12-10): Should opening a transfer window require a backup factor?** No. Opening the window requires the card-use check, the same user verification as signing with a card, and nothing more. The consequence (a thief who can pass that check can skip the delay) is recorded in Device Security Trade-offs item 1.
 - **OQ-DEVICE-2: Recovery cancellation by a thief.** The primary card key can cancel any recovery, so a thief holding an unlocked device can block every recovery attempt. Should a recovery started with a YubiKey be cancellable only by a backup factor (or not by the primary card key alone)?
-- **OQ-DEVICE-3: Delay length.** 72 hours matches recovery. Should holders be able to choose a different delay (for example 24 hours or 7 days)?
-- **OQ-DEVICE-4: Suspend/restore loops.** A thief holding one device can suspend a holder's other device; the holder restores it with a backup factor; the thief suspends it again. Should a backup-factor restore also suspend the device that issued the removal?
-- **OQ-DEVICE-5: Migrating existing accounts.** See "Keyring Key and Device Wrappers": the one-time migration from v0.4 accounts re-encrypts the keyring and re-registers backups. Should the wallet service support both models during a transition period, and for how long?
+- **OQ-DEVICE-3 (resolved 2026-12-13): Delay length.** Fixed at 72 hours in v1, matching recovery. Holders can't choose another delay.
+- **OQ-DEVICE-4 (resolved 2026-12-13): Suspend/restore loops.** Yes: a backup-factor restore also suspends the device that issued the removal (Process 5).
+- **OQ-DEVICE-5 (resolved 2026-12-13): Migrating existing accounts.** No transition period. Only development accounts exist, so they migrate on first unlock (§Keyring Key and Device Wrappers).
 
 ---
 
