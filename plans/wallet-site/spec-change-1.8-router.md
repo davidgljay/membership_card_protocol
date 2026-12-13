@@ -1,6 +1,6 @@
 # Spec change proposal: login router default wallet (D8) and native hand-off (step 1.8)
 
-**Status:** proposed 2026-12-13, waiting for David (Checkpoint B). Touches `specs/object_specs/login_router.md` §3, §3a, §4, §5, §6, §8, §10.
+**Status:** approved by David 2026-12-13 ("Use my phone" in the wallet; the rest as drafted). Applied to `login_router.md`. Touches `specs/object_specs/login_router.md` §3, §3a, §4, §5, §6, §8, §10.
 
 ## 1. Default wallet (D8)
 

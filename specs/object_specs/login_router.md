@@ -6,7 +6,8 @@
 **Package:** `login-router/` (static site; to be built — `plans/card-login-implementation-plan.md` step 4.7)
 
 **Amended 2026-12-06 (wallet v1 D21):** `/register` with a valid token and no `next` ends on the registered wallet's own page: the onboarding screen's single button continues to the token's `handler_url` with no fragment (§4 step 3, §8). The tap is kept because it counts as Safari interaction (§11).  
-**Amended 2026-12-06 (open-offer links, wallet v1 D18):** new §3a `/offer` routes open-offer claim links to the user's registered wallet the same way `/login` routes login requests. Certified wallets handle `#offer=` on their existing `handler_url`. §6, §9 and §10 updated.
+**Amended 2026-12-06 (open-offer links, wallet v1 D18):** new §3a `/offer` routes open-offer claim links to the user's registered wallet the same way `/login` routes login requests. Certified wallets handle `#offer=` on their existing `handler_url`. §6, §9 and §10 updated.  
+**Amended 2026-12-13 (step 1.8, wallet v1 D8; approved by David):** new §5a **default wallet**, a build-configured entry the router forwards to when this browser has no stored wallet (`/login` and `/offer`), passing `fallback_uri` so the default wallet can offer "Use my phone". `/login` gains `choose=1`. New §3b **hand-off page**: a wallet whose entry lists the current mobile platform is opened by a one-tap link instead of a scripted redirect, because iOS and Android open universal links and App Links only from a user gesture. §3, §3a, §5, §6, §8, §9 and §10 updated. Proposal: `plans/wallet-site/spec-change-1.8-router.md`.
 
 > Process: `process_specs/card_login.md` (Phases 2 and 7, §Router Registration); `process_specs/open_offer_creation.md` step 8 (claim links). Objects: `protocol-objects.md §19` (`WalletRegistrationToken`).
 
@@ -43,18 +44,20 @@ The router replaces CHAPI (removed from `card_protocol_spec.md §8`). It uses on
 |---|---|---|
 | `request_uri` | Yes | Percent-encoded `https:` URL of an `AuthenticationRequest`. The router checks only that it is an `https:` URL. |
 | `wallet_hint` | No | App card pointer of the wallet that should handle this request (wallet-initiated logins, `card_login.md` Phase 7). |
-| `fallback_uri` | No | `https:` URL on the site that starts a cross-device (QR) login. Enables the "use my phone" recovery option (§6). |
+| `fallback_uri` | No | `https:` URL on the site that starts a cross-device (QR) login. Enables the "use my phone" recovery option (§6), and is passed on to the default wallet (§5a). |
+| `choose` | No | `1` to skip automatic forwarding and show the picker or recovery screen (used by the default wallet's "I already have a wallet" link). *(Added 2026-12-13.)* |
 
 **Behavior**
 
 1. Parse the fragment. If `request_uri` is missing or not `https:`, show an error page ("This login link is broken — go back to the site and try again").
-2. Load storage (§7). Drop any stored wallet whose `app_card` is not on the current certified wallet list (§5).
+2. Load storage (§7). Drop any stored wallet whose `app_card` is neither on the current certified wallet list (§5) nor the default wallet (§5a).
 3. Choose:
+   - `choose=1` → the picker if any wallet is stored, else the recovery screen (§6).
    - `wallet_hint` names a stored wallet → that wallet.
    - Exactly one stored wallet → that wallet.
    - Two or more → show the **picker**: each wallet's name and icon, default first and pre-selected, plus "My wallet isn't here" (→ §6). One click continues.
-   - None → the **recovery screen** (§6).
-4. Forward with `location.replace(handler_url + "#request_uri=" + encodeURIComponent(request_uri))`. `handler_url` never contains a fragment (§4).
+   - None → the **default wallet** (§5a). *(Changed 2026-12-13, D8: previously the recovery screen.)* If the build has no default wallet, the recovery screen (§6).
+4. Forward to `handler_url + "#request_uri=" + encodeURIComponent(request_uri)`. When forwarding to the default wallet because none is stored, also append `&fallback_uri=` + the encoded `fallback_uri`, if the site supplied one. `handler_url` never contains a fragment (§4). The forward is `location.replace(...)`, except where §3b requires the hand-off page.
 
 A new request that arrives while `/login` (or `/register`) is already open in the tab is a same-document `hashchange`, not a page load; the router handles it the same way. *(Added 2026-11-10 after the browser tests.)*
 
@@ -81,12 +84,23 @@ A new request that arrives while `/login` (or `/register`) is already open in th
    - Exactly one stored wallet → that wallet.
    - Two or more → the picker, default first and pre-selected.
    - None, and `wallet_hint` names a wallet on the certified list → that wallet's listed `handler_url`.
-   - None otherwise → the recovery screen (§6).
+   - None otherwise → the default wallet (§5a). *(Changed 2026-12-13, D8.)* If the build has no default wallet, the recovery screen (§6).
 
    Unlike `/login`, `wallet_hint` never overrides a stored wallet: the recipient's own wallet always wins over the issuer's.
-4. Forward with `location.replace(handler_url + "#offer=" + encodeURIComponent(<the received fragment without choose>))`.
+4. Forward to `handler_url + "#offer=" + encodeURIComponent(<the received fragment without choose>)`, with `location.replace(...)` or, where §3b requires it, the hand-off page.
 
 The router never fetches the offer. A wallet reached through `wallet_hint` for a recipient who already has a wallet elsewhere should offer "I already have a wallet", linking back to this route with `choose=1`.
+
+---
+
+## 3b. Hand-off page for native wallets *(added 2026-12-13)*
+
+iOS opens a universal link only from a user tap, never from a scripted or HTTP redirect, and Android browsers often require a gesture for App Links too. So when the wallet being forwarded to lists the current platform (`ios` or `android`) in its certified entry or the default wallet entry (§5a), `/login` and `/offer` don't call `location.replace`. They show a **hand-off page** instead, with the wallet's name and icon and one button, "Continue in <wallet name>", whose link is the forward URL. One tap opens the app, or, if it isn't installed, the web page at the same URL.
+
+- Wallets that are web-only, or whose entry doesn't list the current platform, keep the silent `location.replace`.
+- The forward URL is put in the button's `href` only. The fragment is still cleared from `location` and history before the page renders (§2).
+- The tap counts as first-party interaction for Safari's storage rules (§11).
+- **Wallet obligation (certification):** a native wallet's `handler_url` must be on a domain the app has associated (`apple-app-site-association`, `assetlinks.json`), and the page served at that URL must work for a user who doesn't have the app.
 
 ---
 
@@ -123,7 +137,7 @@ Each entry: `{ app_card, app_card_pubkey, name, icon, handler_url, platforms: ["
 **Token validation** (used by `/register` and by the address lookup in §6):
 
 1. `token.version == "1"`; all required fields present.
-2. `token.app_card` is on the certified wallet list, and `token.app_card_pubkey` equals the listed pubkey. (This also covers the `keccak256` binding check, done at build time.)
+2. `token.app_card` is on the certified wallet list or is the default wallet (§5a), and `token.app_card_pubkey` equals the listed pubkey. (This also covers the `keccak256` binding check, done at build time.)
 3. `signature` verifies over the canonical JSON of `token` with `app_card_pubkey` (ML-DSA-44, in the browser).
 4. `token.router_origin == location.origin`.
 5. `token.expires_at` is in the future and no more than 1 year after `issued_at`.
@@ -133,9 +147,20 @@ Using a build-time list rather than walking the chain in the browser keeps the r
 
 ---
 
+## 5a. Default wallet *(added 2026-12-13, D8)*
+
+The first wallet isn't certified yet, so `wallets.json` can be empty. The router build therefore takes one **default wallet** entry, in the same shape as a certified entry (`{ app_card, app_card_pubkey, name, icon, handler_url, platforms, store_urls? }`). For v1 it is the my.membershipcard.io wallet.
+
+- The default wallet is treated as listed for token validation (§5 step 2) and for the delisting check (§3 step 2, §3a step 2). It is not written into `wallets.json`, and it is shown on the recovery screen's wallet list (§6 option 1) alongside certified wallets.
+- `/login` and `/offer` forward to it only when no wallet is stored in this browser (and, for `/offer`, no certified `wallet_hint` applies). A stored wallet always wins.
+- **Registration is unchanged.** It is add-only, and the default wallet entry is never written over a stored default. A user whose stored wallet is a different wallet is never sent to the default wallet.
+- The default wallet's no-wallet screen should offer "I already have a wallet", linking back to `/login` or `/offer` with `choose=1` and the same parameters, and, when `fallback_uri` was passed, "Use my phone", which navigates to it. It must accept `fallback_uri` only as an `https:` URL.
+
+---
+
 ## 6. Recovery screen
 
-Shown by `/login` and `/offer` when no wallet is stored (and, for `/offer`, `wallet_hint` gives none), or when the user picks "My wallet isn't here." It never dead-ends. For `/offer` it forwards the offer instead of a login request and omits "Use my phone". Options:
+Shown by `/login` and `/offer` when no wallet is stored and the build has no default wallet (§5a), with `choose=1` when no wallet is stored, or when the user picks "My wallet isn't here." It never dead-ends. For `/offer` it forwards the offer instead of a login request and omits "Use my phone". Options:
 
 1. **Pick your wallet** — the certified wallet list, filtered to the current platform. Choosing one forwards the request to that wallet's listed `handler_url`. The wallet re-registers itself afterwards by passing the user through `/register` once the login finishes (wallet-sdk does this when it sees it was reached without a router registration).
 2. **Use my phone** — shown only when the site supplied `fallback_uri`. Navigates to it; the site starts a cross-device (`mcard_message`) login with a QR code.
@@ -167,6 +192,7 @@ Shown by `/login` and `/offer` when no wallet is stored (and, for `/offer`, `wal
 ## 8. Pages
 
 - **Onboarding** ("Your wallet is set up for logging in") — shown by `/register` when there's no `next`. One button, "Continue to <wallet name>", which navigates to the wallet's `handler_url` with no fragment. The click is deliberate: it counts as first-party interaction for Safari's storage rules (§11).
+- **Hand-off** ("Continue in <wallet name>") — §3b. One button whose link is the forward URL.
 - **Settings** (`/settings`) — lists registered wallets; lets the user change the default or remove a wallet. The only way to replace a default.
 - **Picker** and **recovery** — §3, §6.
 
@@ -185,6 +211,7 @@ All pages are plain, accessible, and readable at phone width.
 | Router learns who logs in where | No: fragments aren't sent to the host; nothing about requests is stored. |
 | Router host misroutes an offer link | It can send the link to the wrong wallet or drop it. It cannot alter the offer: the wallet fetches it from the press and verifies the offer ID and issuer signature itself. |
 | Issuer steers a recipient to the issuer's wallet | Only when no wallet is registered in this browser; a registered wallet always wins, and `choose=1` reaches the picker. |
+| Router sends everyone without a wallet to the default wallet | Accepted (D8, §5a). The default wallet is still a wallet: it cannot answer for a card it doesn't hold, and a stored wallet always wins. |
 | Open redirect via `/register#next=` | Accepted for v1 (§4). |
 | Storage wiped (see §11) | Recovery screen; no security impact. |
 
@@ -196,7 +223,9 @@ Run in headless Chromium, Firefox, and WebKit.
 
 - [ ] `/login` with one registered wallet forwards to `handler_url#request_uri=…` without any user action.
 - [ ] `/login` with two registered wallets shows the picker with the default first; `wallet_hint` naming a registered wallet bypasses the picker.
-- [ ] `/login` with no registered wallet shows the recovery screen, including "Use my phone" only when `fallback_uri` is present.
+- [ ] `/login` with no registered wallet forwards to the default wallet, passing `fallback_uri` when present. With `choose=1`, or with no default wallet in the build, it shows the recovery screen, including "Use my phone" only when `fallback_uri` is present.
+- [ ] `/register` accepts a valid token from the default wallet, which isn't in `wallets.json`.
+- [ ] A wallet whose entry lists the current mobile platform gets the hand-off page, whose button links to the forward URL. A web-only wallet still forwards silently.
 - [ ] `/register` with a valid token and no stored wallets stores it as default and forwards to `next` with no visible page.
 - [ ] `/register` for a second wallet adds it without changing the default.
 - [ ] `/register` with a valid token and no `next` shows the onboarding screen, and its button opens the wallet's `handler_url` with no fragment.
@@ -208,7 +237,7 @@ Run in headless Chromium, Firefox, and WebKit.
 - [ ] The address lookup registers a wallet from a valid `/.well-known/membership-wallet` and rejects an invalid one.
 - [ ] Changing the default is possible only from `/settings`.
 - [ ] `/offer` with one registered wallet forwards to `handler_url#offer=…` without any user action, even when `wallet_hint` names a different wallet.
-- [ ] `/offer` with no registered wallet and a certified `wallet_hint` forwards to that wallet; with no usable `wallet_hint` it shows the recovery screen without "Use my phone".
+- [ ] `/offer` with no registered wallet and a certified `wallet_hint` forwards to that wallet; with no usable `wallet_hint` it forwards to the default wallet, or with no default wallet in the build shows the recovery screen without "Use my phone".
 - [ ] `/offer` with `choose=1` shows the picker or recovery screen and never forwards automatically.
 - [ ] `/offer` makes no network request, and its fragment is removed from `location.href` and history.
 
