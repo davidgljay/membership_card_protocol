@@ -150,7 +150,8 @@ describe('A. mailbox read proof', () => {
     const before = Date.now();
     const stale = await get(t.transferId, readProof(t.transferId, TEST_READ_KEY, Date.now() - 6 * MIN));
     expect(stale).toMatchObject({ ok: false, statusCode: 401, extra: { server_time: expect.any(Number) } });
-    const serverTime = (stale as { extra: { server_time: number } }).extra.server_time;
+    if (stale.ok) throw new Error('expected a refusal');
+    const serverTime = stale.extra!['server_time'] as number;
     expect(serverTime).toBeGreaterThanOrEqual(before);
     expect(serverTime).toBeLessThanOrEqual(Date.now());
     const wrong = await get(t.transferId, readProof(t.transferId, Buffer.alloc(32, 1).toString('base64url')));
