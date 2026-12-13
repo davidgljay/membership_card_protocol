@@ -54,6 +54,16 @@ cast call $L "getStorageContract()(address)" --rpc-url $ARBITRUM_SEPOLIA_RPC   #
 cast chain-id --rpc-url $ARBITRUM_SEPOLIA_RPC                                  # 421614
 ```
 
+Also confirm nobody initialised the contracts before `deploy.sh` did (security audit F1: both `initialize` calls are open to anyone until first use). Each value below must be what you expect, and `deploy.sh` must not have printed a revert for either init transaction:
+
+```bash
+V=$(jq -r .contracts.verifier_module deployments/sepolia.json)
+cast call $L "getVerifierModule()(address)" --rpc-url $ARBITRUM_SEPOLIA_RPC    # = $V
+cast call $S "getGovernanceKeyset(uint8)" 0 --rpc-url $ARBITRUM_SEPOLIA_RPC    # key = DEPLOYER_SECP256R1_PUBKEY, count 1, quorum 1, version 0
+```
+
+If any value is wrong, abandon this deployment and redeploy.
+
 ## 4. Re-bootstrap dev state
 
 ```bash

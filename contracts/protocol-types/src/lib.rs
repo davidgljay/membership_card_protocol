@@ -625,6 +625,11 @@ pub mod payload_parser {
             }
             let key_end = skip_string(p, i)?;
             let key = &p[i + 1..key_end - 1];
+            // A key written with an escape (`\u006fp` for `op`) would be a
+            // different key here but the same key to any JSON library. Refuse it.
+            if key.contains(&b'\\') {
+                return None;
+            }
             i = skip_ws(p, key_end);
             if p.get(i) != Some(&b':') {
                 return None;
@@ -737,7 +742,7 @@ pub mod payload_parser {
     /// Extract the `"governance_version"` field as a u32.
     pub fn extract_governance_version(payload: &[u8]) -> Option<u32> {
         match find_member(payload, b"governance_version")? {
-            (Kind::Bare, bytes) => parse_u64(bytes).map(|v| v as u32),
+            (Kind::Bare, bytes) => parse_u64(bytes).and_then(|v| u32::try_from(v).ok()),
             _ => None,
         }
     }
@@ -758,7 +763,8 @@ pub mod payload_parser {
 
     /// Parse a decimal u64 from ASCII bytes.
     fn parse_u64(bytes: &[u8]) -> Option<u64> {
-        if bytes.is_empty() {
+        // Shortest decimal form only: one value, one spelling.
+        if bytes.is_empty() || (bytes.len() > 1 && bytes[0] == b'0') {
             return None;
         }
         let mut val: u64 = 0;
