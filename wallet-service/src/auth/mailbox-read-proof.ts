@@ -17,8 +17,9 @@
  * use other HKDF labels.
  */
 
-import { createHmac, timingSafeEqual } from 'node:crypto';
+import { timingSafeEqual } from 'node:crypto';
 import { canonicalize } from '../canonicalize.js';
+import { hmacSha3_256 } from '../crypto.js';
 
 export const MAILBOX_READ_SKEW_MS = 5 * 60 * 1000;
 export const MAILBOX_READ_KEY_BYTES = 32;
@@ -50,7 +51,8 @@ export function verifyMailboxReadProof(params: {
   const given = Buffer.from(m[2]!, 'base64url');
   const key = Buffer.from(params.readKeyB64, 'base64url');
   try {
-    const expected = createHmac('sha3-256', key).update(mailboxReadMessage(params.transferId, issuedAt)).digest();
+    // Portable HMAC-SHA3-256: workerd's node:crypto has no SHA-3 (see crypto.ts).
+    const expected = hmacSha3_256(key, mailboxReadMessage(params.transferId, issuedAt));
     if (given.length !== expected.length || !timingSafeEqual(given, expected)) return { ok: false, reason: 'mismatch' };
     return { ok: true };
   } finally {

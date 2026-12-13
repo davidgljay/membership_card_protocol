@@ -28,10 +28,11 @@
 
 import type { AuthenticationResponseJSON } from '@simplewebauthn/server';
 import type { Pool } from 'pg';
-import { createHmac, timingSafeEqual } from 'node:crypto';
+import { timingSafeEqual } from 'node:crypto';
 import { updateCancelSignCount, type BackupRegistrationRow } from '../../server/db/backups.js';
 import { canonicalize } from '../canonicalize.js';
 import { loadConfig } from '../config.js';
+import { hmacSha3_256 } from '../crypto.js';
 import { securityChallengeBinding } from './backup-factor.js';
 import { checkSecurityChallenge, spendSecurityChallenge } from './security-challenge.js';
 import { verifyWebAuthnLogin } from './webauthn.js';
@@ -100,9 +101,8 @@ export async function verifyRecoveryProof(params: {
     if (!PROOF_RE.test(paperProof as string)) return { ok: false, statusMessage: 'Paper proof failed.' };
     const key = Buffer.from(backup.paper_verifier, 'base64url');
     try {
-      const expected = createHmac('sha3-256', key)
-        .update(paperRecoveryProofMessage({ cardHash, backupId: backup.id, credentialId, challenge }))
-        .digest();
+      // Portable HMAC-SHA3-256: workerd's node:crypto has no SHA-3 (see crypto.ts).
+      const expected = hmacSha3_256(key, paperRecoveryProofMessage({ cardHash, backupId: backup.id, credentialId, challenge }));
       const given = Buffer.from(paperProof as string, 'base64url');
       if (given.length !== expected.length || !timingSafeEqual(given, expected)) {
         return { ok: false, statusMessage: 'Paper proof failed.' };
