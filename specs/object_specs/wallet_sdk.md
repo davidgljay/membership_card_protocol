@@ -24,7 +24,7 @@
    - 5.5 [Backup Registration](#55-backup-registration)
    - 5.6 [Recovery and Re-Registration](#56-recovery-and-re-registration)
    - 5.7 [Post-Recovery Sub-Card Deregistration](#57-post-recovery-sub-card-deregistration)
-   - 5.8 [Multiple Devices, Device Transfer and Early Recovery Approval (Proposed)](#58-multiple-devices-device-transfer-and-early-recovery-approval-proposed)
+   - 5.8 [Multiple Devices, Device Transfer and Early Recovery Approval](#58-multiple-devices-device-transfer-and-early-recovery-approval)
 6. [Sub-Card Authorization (Granter-Side)](#6-sub-card-authorization-granter-side)
    - 6.1 [Wallet-Side Validation](#61-wallet-side-validation-implemented)
    - 6.2 [Consent Assembly](#62-consent-assembly-implemented)
@@ -190,6 +190,14 @@ Uses `attestation_level: 'T1'` (wallet v1 decision D17): a device-bound key with
 
 `wallet/backupRegistration.ts`: `wrapDecryptionKey`/`unwrapDecryptionKey` (AES-256-GCM, self-contained-blob shape) and `registerBackup(options): Promise<BackupRegistrationResult>` — `POST /accounts/{card_hash}/backups`, Bearer-session-token-authenticated. Both synced-passkey and YubiKey paths wrap `decryption_key` under a wrapping key the wallet service never sees.
 
+```ts
+type BackupRegistrationResult =
+  | { backupId: string; status: 'active' }                                            // initial setup
+  | { backupId: string; status: 'pending'; securityActionId: string; executeAt: string }; // later: 72-hour delayed action
+```
+
+`RegisterBackupOptions` also takes `cancelCredential?: { credentialId, publicKey }` (the backup factor's own WebAuthn credential, `wallet_backup_and_recovery.md` Process 1 steps 13–14) and `signBody?`. After the wallet's first setup, adding a backup is a delayed security action (`wallet.md §7.4`) that the primary card key signs as the action `backup-add`; `signBody` signs the request body. Omit it only during initial setup. Hosts normally call `addBackupsFromDevice` (§5.8), which unlocks the wallet, signs and wipes the key itself.
+
 **Paper backup (added 2026-12-06, D20).** `wallet/paperBackup.ts`:
 
 ```ts
@@ -208,12 +216,14 @@ function startPasskeyRecovery(providers, knownServices: string[]): Promise<Initi
 function startPaperRecovery(code: string[] | string, knownServices: string[]): Promise<InitiateRecoveryResult & { unwrap: PaperUnwrap }>;
 function initiateRecovery(transport, cardHash, backupId): Promise<InitiateRecoveryResult>;
 function cancelRecovery(transport, recoveryId, primarySecretKey): Promise<CancelRecoveryResult>;
-function releaseRecoveryKey(transport, recoveryId): Promise<ReleaseRecoveryKeyOutcome>;
+function releaseRecoveryKey(transport, recoveryId): Promise<ReleaseRecoveryKeyOutcome>; // 'released': { wrappedBlob, keyringId, currentKeyringId? }
 function fetchKeyringBlob(transport, keyringId): Promise<Uint8Array>;
 function recoverWallet(options: RecoverWalletOptions): Promise<RecoverWalletResult>;
 ```
 
 `recoverWallet` is the large orchestrator, mirroring `setupWallet`'s structure: unwrap the released `wrapped_blob` → fetch keyring by ID → decrypt → (optionally) batch-deregister previously-active sub-cards (§5.7) → re-register (new device-bound passkey, new `decryption_key`, new `keyring_id`, via the same provisional/final two-call bootstrap §5.3 uses) → new device sub-card.
+
+`RecoverWalletOptions` requires `recoveryId`: the released (or early-approved) recovery this re-registration completes. The `service_secret` rotation names it, and the service accepts each recovery for one rotation only (`wallet.md §7.3`). Before it changes anything, `recoverWallet` reads the account's current `keyring_id` from `GET /recovery/{id}/release` (`current_keyring_id`, also returned as `releaseRecoveryKey`'s `currentKeyringId`) and seals it into the pending-keyring record (§5.8, Interrupted keyring flows) as the keyring it replaces. Both keyring PUTs send `expected_keyring_id`: the rotation names the keyring seen at staging, and the final PUT names the provisional keyring, which `recoverWallet` checks is `keccak256` of the provisional blob it uploaded. If another recovery of the same card finishes first, the service answers 409 and `recoverWallet` throws `PendingKeyringError('stale_pending_keyring')`.
 
 `startPasskeyRecovery` (added 2026-12-06, D19) is how passkey recovery starts on a fresh device. It needs no identifiers from the caller: it fetches a challenge from `POST /recovery/passkey/challenge`, runs a credential-less `assert()`, reads the account locator from `userHandle`, picks the backup service whose origin hashes to the locator's `service_tag` among `knownServices` (the wallet app's default service plus the federation peer list), and calls `POST /recovery/passkey` (`wallet.md §7.4`). It returns the `recovery_id`, `card_hash` and `backup_id`, which `recoverWallet` then uses as before. `initiateRecovery(transport, cardHash, backupId)` remains for YubiKey recovery only.
 
@@ -227,40 +237,63 @@ function recoverWallet(options: RecoverWalletOptions): Promise<RecoverWalletResu
 
 ---
 
-### 5.8 Multiple Devices, Device Transfer and Early Recovery Approval (Proposed)
+### 5.8 Multiple Devices, Device Transfer and Early Recovery Approval
 
-*Proposed, not implemented.* `wallet/devices.ts` and `wallet/transfer.ts`, implementing `wallet_backup_and_recovery.md` v0.5 §Keyring Key and Device Wrappers, Process 4 (add a device), Process 5 (remove a device) and Process 2d (early approval):
+*Implemented (2026-12, wallet v1 steps 1.9–1.10).* `wallet/devices.ts`, `wallet/transfer.ts`, `wallet/deviceSession.ts` and `wallet/pendingKeyring.ts`, implementing `wallet_backup_and_recovery.md` v0.5 §Keyring Key and Device Wrappers, Process 4 (add a device), Process 5 (remove a device) and Process 2d (early approval). The signatures below are the exported ones; options types are in the source.
 
 ```typescript
-// Unlock (replaces the single-passkey derivation in §5.1 for v0.5 accounts)
-function unwrapDecryptionKey(passkeyOutput, serviceSecret, deviceWrapper): Uint8Array;
-function migrateToDeviceWrappers(options: MigrateOptions): Promise<MigrateResult>;           // one-time v0.4 → v0.5 re-key
+// Unlock. Every function that takes UnlockOptions ({ transport, cardHash, passkeyProvider,
+// storageProvider, credentialId?, storageKey? }) prompts for a fresh passkey assertion,
+// unwraps this device's wrapper, holds the primary card key only inside the call and wipes
+// it in a finally block. No caller ever passes in, or gets back, a key.
+function migrateToDeviceWrappers(options: MigrateOptions): Promise<MigrateResult>;          // one-time v0.4 → v0.5 re-key
 
 // Settings → Transfer to a new device
-function openTransferWindow(options: OpenTransferWindowOptions): Promise<TransferWindow>;    // fresh passkey assertion inside
+function openTransferWindow(options: OpenTransferWindowOptions): Promise<TransferWindow>;
 
 // Target side
-function beginDeviceAddAsTarget(options: BeginDeviceAddOptions): Promise<DeviceAddPairing>; // passkey + PRF check, ML-KEM keypair, POST /transfer
-function completeDeviceAddAsTarget(pairing: DeviceAddPairing, options: CompleteDeviceAddOptions): Promise<CompleteDeviceAddResult>; // waits for release (425 → retry), registers device + sub-card
+function beginDeviceAddAsTarget(options: BeginDeviceAddOptions): Promise<DeviceAddPairing>;  // passkey + PRF check, ML-KEM keypair, POST /transfer
+function completeDeviceAddAsTarget(options: CompleteDeviceAddOptions): Promise<CompleteDeviceAddOutcome>; // 'waiting' | 'completed' | failure
+function getPendingDeviceAdd(storage): Promise<PendingDeviceAdd | null>;
+function abandonDeviceAdd(storage): Promise<void>;
 
 // Source side
-function previewDeviceAdd(transport, pairingPayload): Promise<DeviceAddPreview>;            // MAC check, confirmation code
-function authorizeDeviceAdd(options: AuthorizeDeviceAddOptions): Promise<AuthorizeDeviceAddResult>; // { releasesAt, securityActionId? }
+function parseTransferPairing(input: string | string[]): ParsePairingResult;               // QR payload or typed words
+function previewDeviceAdd(options): Promise<DeviceAddPreview>;                             // MAC check, confirmation code
+function authorizeDeviceAdd(options: AuthorizeDeviceAddOptions): Promise<AuthorizeDeviceAddOutcome>; // { releasesAt, securityActionId? }
 
-// Removal, cancel, reversal
-function listDevices(transport, session): Promise<DeviceSummary[]>;
-function removeDevice(options: RemoveDeviceOptions): Promise<RemoveDeviceResult>;           // primary card key or backup-factor assertion
-function cancelSecurityAction(options: CancelSecurityActionOptions): Promise<void>;          // primary card key or backup-factor assertion
+// Devices, removal, delayed actions
+function listDevices(options: { transport, cardHash, sessionToken }): Promise<DeviceSummary[]>;
+function removeDevice(options: RemoveDeviceOptions): Promise<RemoveDeviceOutcome>;
+function revokeRemovedDeviceSubCard(options: UnlockOptions & { deviceId, reason, lostKeyCompromise?, subCardRevocation }): Promise<RevokeRemovedDeviceSubCardOutcome>;
+function cancelSecurityAction(options): Promise<CancelSecurityActionOutcome>;              // { auth: DeviceAuth | BackupFactorAuth }
+function addBackupsFromDevice(options: UnlockOptions & BackupFactorsInput): Promise<RegisteredBackups>;
+function registerDeviceSubCardFromDevice(options: UnlockOptions & { … }): Promise<{ subCardPublicKey, subCardKeyId, subCardDocument, registered }>;
 
-// Early approval (requires an open transfer window)
-function approveRecovery(transport, recoveryId, cardHash, transferWindowId, primarySecretKey): Promise<ApproveRecoveryResult>;
+// Recovery from an active device
+function approveRecovery(options: UnlockOptions & { recoveryId, transferWindowId }): Promise<ApproveRecoveryOutcome>; // needs an open transfer window
+function cancelRecoveryFromDevice(options: UnlockOptions & { recoveryId }): Promise<CancelRecoveryOutcome>;
+function cancelRecoveryWithBackupFactor(options: { transport, recoveryId, passkeyProvider, credentialId? }): Promise<CancelRecoveryOutcome>;
+
+// Interrupted keyring flows (setupWallet, recoverWallet, migrateToDeviceWrappers)
+function getPendingKeyring(storage): Promise<PendingKeyringInfo | null>;
+function resumePendingKeyring(options: ResumePendingKeyringOptions): Promise<ResumePendingKeyringResult>;
+function discardPendingKeyring(storage): Promise<void>;
 ```
 
-`authorizeDeviceAdd`, `completeDeviceAddAsTarget` and `migrateToDeviceWrappers` hold the primary card key, joining `setupWallet` and `recoverWallet` (§10). Like them, each holds it as a local variable cleared in a `finally` block and never returns it. `openTransferWindow` and `authorizeDeviceAdd` take the device's `PasskeyProvider` and perform the fresh assertion themselves, so a caller cannot skip user verification by passing in an already-unlocked key.
+Every function that signs with the primary card key (`authorizeDeviceAdd`, `completeDeviceAddAsTarget`, `migrateToDeviceWrappers`, `removeDevice` on the device path, `revokeRemovedDeviceSubCard`, `cancelSecurityAction` on the device path, `addBackupsFromDevice`, `registerDeviceSubCardFromDevice`, `approveRecovery`, `cancelRecoveryFromDevice`) holds it as a local variable cleared in a `finally` block and never returns it (§10). `approveRecovery` deviates from the earlier proposed signature: it takes no `primarySecretKey` and unlocks the wallet itself, so a caller cannot skip user verification.
+
+**removeDevice.** `auth` is `DeviceAuth` (`{ kind: 'device', ...UnlockOptions }`, with a required `reason`: `'retired' | 'lost' | 'not_mine'`) or `BackupFactorAuth` (`{ kind: 'backup_factor', passkeyProvider, credentialId? }`). A backup factor must name `backupFactorAction`: `'reverse'` removes a device added through a transfer in the last 7 days, and `'restore'` brings back a suspended device (and suspends the device that removed it). The service binds the backup factor's challenge to `{ kind: 'device', target_id, action }`, so an assertion obtained for one action and device works for nothing else. Retiring this device removes it at once: the result has `status: 'removed'`, the sub-card in `subCardRevocation` is revoked (code 811), and with `retire` the UUID pool is deregistered and local state is deleted. Removing another device only suspends it for 72 hours (`status: 'suspended'`, `suspendedUntil`). A suspension can be undone and a revocation cannot, so the result says `subCardRevocationDeferred`. Once the removal is final, `revokeRemovedDeviceSubCard` revokes the sub-card (810 or 811 by `reason` and `lostKeyCompromise`). It refuses with `removal_not_final` while the service still lists the device as active or suspended. A backup-factor reversal returns `subCardStillActive: true`, because a backup factor holds no key to sign a revocation.
+
+**Transfer mailbox.** `authorizeDeviceAdd` derives `read_key = HKDF-SHA3-256(transfer_secret, salt = transfer_id, info = "card-protocol-transfer-mailbox-read-v1")` and uploads it with the sealed hand-off (`PUT /transfer/{id}/payload` `{ mailbox_blob, mailbox_read_key }`), then wipes it. The service never receives `transfer_secret`. `completeDeviceAddAsTarget` reads the mailbox with an `Authorization: TransferRead <issued_at>.<mac>` header, which proves it knows `transfer_secret` (`wallet_backup_and_recovery.md §Byte Formats`, Mailbox read proof). The mailbox is not deleted on read. It stays until this device registers, or the transfer expires or is cancelled. So a crash after the read but before registration is safe: the resumed call reads it again. A 425 (not yet released) or 429 (too many failed proofs against this transfer) answers `'waiting'`. A 410 means the hand-off is gone (registered, cancelled or expired). Someone who only photographed the QR code can neither read nor delete the mailbox. `deriveMailboxReadKey` and `mailboxReadAuthorization` are exported from `wallet/transfer.ts` for tests and are not part of the package index.
 
 `completeDeviceAddAsTarget` persists `target_kem_sk` encrypted under the new passkey's PRF output through `StorageProvider`, so that a delayed add survives the app being closed, and resumes from it. It changes nothing about the keyring, `decryption_key` or backups.
 
-`setupWallet` (§5.3) and `recoverWallet` (§5.6) change for v0.5 accounts: `decryption_key` is random and stored as a per-device wrapper, and backup registration (§5.5) also sends the backup factor's `cancel_credential`. `addPaperBackup` (§5.5) likewise gets `decryption_key` by unwrapping this device's wrapper rather than re-deriving it, and `completeDeviceAddAsTarget` fetches the holder details blob after registering, as `recoverWallet` does.
+**Keyring PUTs (`expected_keyring_id`).** Every `PUT /accounts/{card_hash}/keyring` this package sends names the keyring it replaces as `expected_keyring_id`, inside the signed body (`wallet.md §7.3`). The service answers 409 `stale_keyring` if that is not the account's current keyring, checked in the same transaction under a row lock, so of two concurrent PUTs only one succeeds. The current id comes from the login response (`keyring_id`), `GET /accounts/{card_hash}/service-secret` (`keyring_id`) or, during recovery, `GET /recovery/{id}/release` (`current_keyring_id`).
+
+**Interrupted keyring flows.** Before its first keyring PUT, `setupWallet`, `recoverWallet` and `migrateToDeviceWrappers` save a pending record that seals the new keyring key to this device's passkey (`wallet_backup_and_recovery.md §Byte Formats`). The record names the keyring the flow replaces (`replaces_keyring_id`, bound into the seal's AAD), and the keyring the next PUT replaces once the flow's own earlier PUT took effect. `resumePendingKeyring` finishes the flow and sends that id as `expected_keyring_id`. If the service's keyring has moved on since (for an interrupted recovery: a later recovery of the same card finished on another device), the service refuses with 409. `resumePendingKeyring` then throws `PendingKeyringError('stale_pending_keyring')` and changes nothing: the newer keyring and its device stay intact, and the pending record stays on this device. Nothing is rolled back. Whether to give the record up is the host's decision, with the holder: `discardPendingKeyring`. `getPendingKeyring` returns the flow, card hash and `replacesKeyringId` so the host can explain the choice.
+
+`setupWallet` (§5.3) and `recoverWallet` (§5.6) for v0.5 accounts: `decryption_key` is random and stored as a per-device wrapper, and backup registration (§5.5) also sends the backup factor's `cancel_credential`. `addPaperBackup` (§5.5) likewise gets `decryption_key` by unwrapping this device's wrapper rather than re-deriving it, and `completeDeviceAddAsTarget` fetches the holder details blob after registering, as `recoverWallet` does.
 
 ## 6. Sub-Card Authorization (Granter-Side)
 
@@ -678,7 +711,7 @@ Covered: cross-platform scenario tests against real (non-stub) `SecureKeyProvide
 
 Cross-cutting properties this package maintains:
 
-- **`decryption_key` and the primary card private key never cross a function's return boundary.** `setupWallet` and `recoverWallet` are the *only* functions that ever hold them (plus `addPaperBackup`, which re-derives `decryption_key` in its own scope and clears it before returning, and never touches the primary card key), and both clear the primary card key in a `finally` block. Every other function that needs `decryption_key` or `primarySecretKey` (e.g., offer countersigning, sub-card authorization) receives it as a direct parameter from a caller that obtained it some other way — this package has no general "unlock the wallet again after initial setup" primitive (documented gap, not silently assumed away). (Proposed §5.8 would add `authorizeDeviceAdd`, `completeDeviceAddAsTarget` and `migrateToDeviceWrappers` to this list under the same rule.)
+- **`decryption_key` and the primary card private key never cross a function's return boundary.** `setupWallet` and `recoverWallet` are the *only* functions that ever hold them (plus `addPaperBackup`, which re-derives `decryption_key` in its own scope and clears it before returning, and never touches the primary card key), and both clear the primary card key in a `finally` block. Every other function that needs `decryption_key` or `primarySecretKey` (e.g., offer countersigning, sub-card authorization) receives it as a direct parameter from a caller that obtained it some other way — this package has no general "unlock the wallet again after initial setup" primitive (documented gap, not silently assumed away). (§5.8's unlocking functions join this list under the same rule: each unwraps the keys inside the call and wipes them in a `finally` block.)
 - **Persist before sign**, for every per-card keypair generated during offer acceptance — structurally enforced via a non-exported helper in this package's own `offers/countersign.ts` (§7.2), not a call-site convention and not imported from App SDK.
 - **No verification logic is re-derived outside `CardVerifier` calls** (one stated exception: enclave attestation verification for notaries lives in per-platform `AttestationVerifier` modules, §7b — it is not card-chain logic) — chain walking, revocation checking, and policy-compliance evaluation are delegated to the shared verifier instance inherited from App SDK.
 - **No key derivation input is ever also transmitted to a party the derivation must stay secret from.** The `passkeyOutputFromPrf` correction from the unified spec's CP-1 security review — neither the device passkey's PRF output nor the synced-passkey PRF output is ever sent to the wallet service or any other server (§5.1 reiterates this property).
@@ -725,7 +758,7 @@ Functions that gate on a verification step return a discriminated union (`{ appr
 | 6 | 6.2 Real deployed OHTTP endpoint validation | **Not started** — out of this split's scope; belongs to the follow-on wallet-service/press/relay integration plan |
 | 6 | 6.3 Integrator documentation | **Implemented** — `wallet-sdk/README.md` |
 | 6 | CP-2 pre-production security review | **Done** — see `plans/sdk-split/milestones/cp2-security-review.md`; no CRITICAL/HIGH finding, one MEDIUM finding resolved, one LOW finding tracked and accepted as-is (§10) |
-| — | §5.8 Multiple devices, device transfer and early recovery approval (`wallet_backup_and_recovery.md` v0.5 Processes 2d, 4, 5) | **Proposed** — spec only |
+| — | §5.8 Multiple devices, device transfer and early recovery approval (`wallet_backup_and_recovery.md` v0.5 Processes 2d, 4, 5) | **Implemented** — including the mailbox read proof and `expected_keyring_id` (spec change 1.10) |
 | — | §6.6 `active_subcards` directory maintenance (code-510/511 posting, caller-composed) | **Implemented** |
 | — | §8.1 `resolveActiveSubCardTargets` helper (read side) | **Implemented** — salvaged during Step 2.4 platform-package reconciliation |
 | — | Card migration, client-side initiation (`process_specs/card_migration.md`) | **Not started** — no module in this package's `src/` tree implements it yet. Client-side initiation (the cardholder's half of the dual-signature migration announcement, and the challenge-response authentication to the new wallet service, `card_migration.md` Steps 1 and 3) requires primary-card-key or device-sub-card-key signing over a `CardBindingAnnouncement` payload — the same shape of operation (direct `primarySecretKey`/device-sub-card-key parameter, no provider abstraction) this package already performs for recovery (§5.6) and offer countersigning (§7.2). No other object spec claims this capability, so pending an explicit decision otherwise, this package is the natural owner; tracked here as an unimplemented gap rather than silently out of scope. |
@@ -793,6 +826,7 @@ Carried forward from `plans/sdk-split-strategic-plan.md`'s resolved decisions an
 
 ## Changelog
 
+- §5.5, §5.6, §5.8, §10, §12 (2026-12-13, spec change 1.10): §5.8 is implemented and documents the real signatures (`removeDevice` with `DeviceAuth`/`BackupFactorAuth` and `backupFactorAction`, `revokeRemovedDeviceSubCard`, `cancelRecoveryFromDevice`/`WithBackupFactor`, `addBackupsFromDevice`, `registerDeviceSubCardFromDevice`, `approveRecovery` without a key parameter, pending keyring functions). `registerBackup` returns `active` or a pending delayed action and takes `signBody`. `recoverWallet` requires `recoveryId`. The transfer mailbox is read with a proof of `transfer_secret` and is not deleted on read; the target re-reads it on resume. Every keyring PUT sends `expected_keyring_id`; a stale resume throws `stale_pending_keyring`.
 - §5.8 (new, proposed): multi-device unlock, device add/remove, transfer window, security-action cancel and early recovery approval functions for `wallet_backup_and_recovery.md` v0.5.
 - §5.5 and §5.6: paper backup — `addPaperBackup`, `confirmPaperWords`, `startPaperRecovery`; §10 invariant notes `addPaperBackup` (2026-12-06, wallet v1 D20).
 - §4/§5.3/§5.6: account locator for the synced recovery passkey and `startPasskeyRecovery` (2026-12-06, wallet v1 D19).

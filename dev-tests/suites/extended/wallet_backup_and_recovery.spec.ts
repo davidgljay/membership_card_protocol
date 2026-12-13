@@ -34,8 +34,8 @@ import {
   fetchKeyringBlob,
   registerBackup,
   wrapDecryptionKey,
-  deriveDecryptionKey,
-  passkeyOutputFromPrf,
+  openTransferWindow,
+  approveRecovery,
   type WalletSetupResult,
 } from '@membership-card-protocol/wallet-sdk';
 import {
@@ -194,15 +194,18 @@ function bypassTransport(): HpkeObliviousProtocolTransport {
 describe('wallet_backup_and_recovery.md (live dev deployment)', () => {
   let sharedPasskeyProvider: FakePasskeyProvider;
   let sharedSetup: WalletSetupResult<void>;
+  /** The original device's storage (its keyring cache and credential id): Process 2d approves from that device. */
+  let sharedStorage: InMemoryStorageProvider;
 
   beforeAll(async () => {
     const health = await fetch(`${WALLET_SERVICE_BASE_URL}/ohttp/key-config`);
     expect(health.status).toBe(200);
 
     sharedPasskeyProvider = new FakePasskeyProvider();
+    sharedStorage = new InMemoryStorageProvider();
     sharedSetup = await setupWallet({
       passkeyProvider: sharedPasskeyProvider,
-      storageProvider: new InMemoryStorageProvider(),
+      storageProvider: sharedStorage,
       transport: bypassTransport(),
       secureKeyProvider: new InMemorySecureKeyProvider(),
       walletAppCard: makeStubWalletAppCard(),
@@ -459,18 +462,33 @@ describe('wallet_backup_and_recovery.md (live dev deployment)', () => {
   });
 
   describe('§Process 3: Post-Recovery Re-registration', () => {
-    it('Steps 6-12: recovers sharedSetup\'s wallet from a manually-released blob, re-registers with a rotated service_secret/keyring_id, issues a new device sub-card, and batch-deregisters a previously-active sub-card', async () => {
-      const deviceCredential = sharedPasskeyProvider.credentialAt(0);
-      const syncedCredential = sharedPasskeyProvider.credentialAt(1);
-      const devicePasskeyOutput = passkeyOutputFromPrf(deviceCredential.prfOutput);
-      const syncedPasskeyOutput = passkeyOutputFromPrf(syncedCredential.prfOutput);
-      const serviceSecretRes = await fetch(`${WALLET_SERVICE_BASE_URL}/accounts/${sharedSetup.cardHash}/service-secret`, {
-        headers: { authorization: `Bearer ${sharedSetup.sessionToken}` },
-      });
-      expect(serviceSecretRes.status).toBe(200);
-      const { service_secret: serviceSecretB64 } = (await serviceSecretRes.json()) as { service_secret: string };
-      const decryptionKey = deriveDecryptionKey(devicePasskeyOutput, base64UrlToBytes(serviceSecretB64));
-      const wrappedBlob = wrapDecryptionKey(decryptionKey, syncedPasskeyOutput);
+    it('Steps 6-12: recovers sharedSetup\'s wallet from a recovery approved early (Process 2d), re-registers with a rotated service_secret/keyring_id, issues a new device sub-card, and batch-deregisters a previously-active sub-card', async () => {
+      // Since step 1.10 (wallet.md §7.3) the re-registration rotation names a
+      // released or approved recovery, and since the 2026-12-13 spec change it
+      // also names the keyring it replaces (recoverWallet reads that from the
+      // release). This environment cannot make the 72-hour window elapse, so
+      // the recovery is approved early from the original device (Process 2d:
+      // a transfer window opened from that device, then a primary-key
+      // approval), released, and recovered with the real released blob. With
+      // v0.5's random keyring key there is no way to re-derive the wrapped
+      // blob by hand any more.
+      //
+      // This is the one test in this file that mutates sharedSetup's
+      // account state (rotates service_secret/keyring_id and invalidates
+      // its session token) — it must run last within this file, hence
+      // §Process 3 is the final describe block.
+      const initiation = await initiateRecovery(bypassTransport(), sharedSetup.cardHash, sharedSetup.syncedPasskeyBackupId);
+      const originalDevice = {
+        transport: bypassTransport(),
+        passkeyProvider: sharedPasskeyProvider,
+        cardHash: sharedSetup.cardHash,
+        storageProvider: sharedStorage,
+      };
+      const transferWindow = await openTransferWindow(originalDevice);
+      const approval = await approveRecovery({ ...originalDevice, recoveryId: initiation.recoveryId, transferWindowId: transferWindow.transferWindowId });
+      expect(approval.ok).toBe(true);
+      const released = await releaseRecoveryKey(bypassTransport(), initiation.recoveryId);
+      if (released.status !== 'released') throw new Error(`recovery not released: ${released.status}`);
 
       const lostSecureKeyProvider = new InMemorySecureKeyProvider();
       const lostSubCardPubkey = await lostSecureKeyProvider.generateKey('lost-device-sub-card');
@@ -487,8 +505,9 @@ describe('wallet_backup_and_recovery.md (live dev deployment)', () => {
         capabilities: ['text', 'edit'],
         cardHash: sharedSetup.cardHash,
         method: 'synced_passkey',
-        wrappedBlob,
-        keyringId: sharedSetup.keyringId,
+        wrappedBlob: released.wrappedBlob,
+        keyringId: released.keyringId,
+        recoveryId: initiation.recoveryId,
         previouslyActiveSubCards: [{ subCardPublicKey: lostSubCardPubkey, press: { baseUrl: PRESS_BASE_URL } }],
       });
 
