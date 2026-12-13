@@ -142,12 +142,14 @@ export async function verifyBackupFactorWithSecurityChallenge(params: {
     return { ok: false as const, statusCode, statusMessage };
   };
 
-  const checked = checkSecurityChallenge(challenge, cardHash, securityChallengeBinding(binding));
+  // One app-clock instant for the expiry check and the spent-row pruning.
+  const now = Date.now();
+  const checked = checkSecurityChallenge(challenge, cardHash, securityChallengeBinding(binding), now);
   if (!checked.ok) return failed(401, 'Invalid or expired challenge.');
   // Spent on any attempt that names a genuine, unexpired challenge, whether
   // or not the assertion verifies (as before): only whoever asked for it
   // knows it, so nobody else can burn the holder's challenge.
-  if (!(await spendSecurityChallenge(pool, challenge, checked.expiresAt))) return failed(401, 'Invalid or expired challenge.');
+  if (!(await spendSecurityChallenge(pool, challenge, checked.expiresAt, now))) return failed(401, 'Invalid or expired challenge.');
   const factor = await verifyBackupFactorAssertion({ pool, holderId, assertion, expectedChallenge: challenge });
   if (!factor.ok) return factor.statusCode === 400 ? factor : failed(factor.statusCode, factor.statusMessage);
   return factor;

@@ -81,12 +81,29 @@ export function checkSecurityChallenge(challenge: string, cardHash: string, bind
 }
 
 /**
+ * How long a spent row outlives its challenge's expiry before it may be
+ * pruned. Expiry is judged by the app clock (`checkSecurityChallenge`), and so
+ * is pruning (never the database's `now()`), and this margin covers skew
+ * between the clocks of the service's instances: a spent challenge is only
+ * forgotten once no instance can still accept it.
+ */
+export const SPENT_CHALLENGE_RETENTION_MARGIN_MS = 60 * 60 * 1000;
+
+/**
  * Makes a challenge single-use: true the first time it is spent, false ever
  * after. Atomic (primary-key insert), so of two concurrent assertions over one
- * challenge exactly one succeeds. Expired rows are pruned on the way.
+ * challenge exactly one succeeds. Rows past their expiry plus
+ * `SPENT_CHALLENGE_RETENTION_MARGIN_MS`, by the app clock, are pruned on the way.
  */
-export async function spendSecurityChallenge(pool: Pick<Pool, 'query'>, challenge: string, expiresAt: Date): Promise<boolean> {
-  await pool.query('DELETE FROM spent_security_challenges WHERE expires_at < now()');
+export async function spendSecurityChallenge(
+  pool: Pick<Pool, 'query'>,
+  challenge: string,
+  expiresAt: Date,
+  now = Date.now()
+): Promise<boolean> {
+  await pool.query('DELETE FROM spent_security_challenges WHERE expires_at < $1', [
+    new Date(now - SPENT_CHALLENGE_RETENTION_MARGIN_MS),
+  ]);
   const hash = createHash('sha256').update(challenge, 'utf8').digest('hex');
   const { rows } = await pool.query(
     `INSERT INTO spent_security_challenges (challenge_hash, expires_at) VALUES ($1, $2)
