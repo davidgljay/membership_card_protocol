@@ -351,6 +351,13 @@ services:
     volumes:
       - ./env/wallet-service/.dev.vars:/repo/wallet-service/.dev.vars:ro
       - ../contracts/deployments:/repo/contracts/deployments:ro
+    environment:
+      # Integration-only: every harness shares one client address here (the
+      # relay, or the host port mapping), so the production limit of 5 account
+      # creations per IP per hour runs out mid-run (429 on /accounts and
+      # /accounts/challenge). entrypoint.sh hands this to wrangler as --var.
+      # The service's own unit tests keep the default.
+      ACCOUNT_CREATION_RATE_LIMIT: ${ACCOUNT_CREATION_RATE_LIMIT:-1000}
     ports:
       - "3002:3000"
     depends_on:

@@ -27,7 +27,6 @@ import { createKvStore } from '../../server/utils/kv-store.js';
 import { kvKeys } from '../kv.js';
 import { auditLog } from '../../server/utils/audit-log.js';
 
-const ACCOUNT_CREATION_RATE_LIMIT = 5;
 const ACCOUNT_CREATION_RATE_WINDOW_SECONDS = 60 * 60;
 const SERVICE_SECRET_BYTES = 32;
 
@@ -61,17 +60,14 @@ export async function handleAccountsCreate(params: {
   const { pool, ip, rawBody } = params;
   const config = params.config ?? loadConfig();
 
+  // Per hashed IP per hour, shared with POST /accounts/challenge (config, default 5).
+  const limit = config.ACCOUNT_CREATION_RATE_LIMIT;
   const rateKey = kvKeys.accountCreationRate(hashIp(ip));
-  const rate = await checkSlidingWindow(
-    createKvStore(),
-    rateKey,
-    ACCOUNT_CREATION_RATE_LIMIT,
-    ACCOUNT_CREATION_RATE_WINDOW_SECONDS
-  );
+  const rate = await checkSlidingWindow(createKvStore(), rateKey, limit, ACCOUNT_CREATION_RATE_WINDOW_SECONDS);
   if (!rate.allowed) {
     auditLog('warn', 'rate_limit_exceeded', {
       key: rateKey,
-      limit: ACCOUNT_CREATION_RATE_LIMIT,
+      limit,
       window_seconds: ACCOUNT_CREATION_RATE_WINDOW_SECONDS,
     });
     return {
