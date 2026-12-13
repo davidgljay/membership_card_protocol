@@ -58,11 +58,22 @@ test('card_login: same-device form_post login through the router logs the user i
     fetch: siteFetch,
   });
 
+  // The form fields the wallet's handler page last submitted. Playwright's
+  // WebKit doesn't expose the body of a form-submission navigation to a route
+  // (request.postData() is null), so the site route falls back to these.
+  let lastFormPost: string | undefined;
+
   // The site.
   await page.context().route(`${origin}/**`, async (route) => {
     const req = route.request();
     try {
-      const r = await site.handle({ method: req.method(), url: req.url(), headers: await req.allHeaders(), body: req.postData() ?? undefined });
+      let body = req.postData() ?? undefined;
+      if (body === undefined && req.method() === 'POST' && lastFormPost !== undefined) {
+        console.warn('[harness] form_post body not exposed to the route; using the fields the wallet page submitted');
+        body = lastFormPost;
+      }
+      const r = await site.handle({ method: req.method(), url: req.url(), headers: await req.allHeaders(), body });
+      if (r.status >= 400) console.warn(`[harness] site ${req.method()} ${new URL(req.url()).pathname} → ${r.status}: ${String(r.body).slice(0, 200)}`);
       if (r.status >= 301 && r.status <= 303 && r.headers['location']) {
         // Chromium does not follow redirects that a Playwright route fulfills for a
         // navigation; redirect by script instead (cookies still set from the header).
@@ -91,6 +102,8 @@ test('card_login: same-device form_post login through the router logs the user i
     if (url.pathname === '/login') return route.fulfill({ status: 200, headers: { 'content-type': 'text/html' }, body: HANDLER_PAGE });
     if (url.pathname === '/api/handle') {
       const out = await wallet(JSON.parse(route.request().postData() ?? '{}'));
+      const fields = (out as { fields?: Record<string, string> }).fields;
+      if (fields) lastFormPost = new URLSearchParams(fields).toString();
       return route.fulfill({ status: 200, headers: { 'content-type': 'application/json' }, body: JSON.stringify(out) });
     }
     return route.fulfill({ status: 404, body: 'not found' });
