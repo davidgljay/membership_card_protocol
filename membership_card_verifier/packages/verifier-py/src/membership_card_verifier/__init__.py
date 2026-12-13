@@ -4,6 +4,14 @@ from .constants import KNOWN_PROTOCOL_VERSIONS, PROTOCOL_VERSION_0_1, ProtocolVe
 from .crypto import ml_dsa44_verify
 from .errors import CardProtocolError
 from .head import decrypt_card_head
+from .holder_details import (
+    HolderDetailsResult,
+    check_holder_details,
+    details_allowed_for,
+    holder_details_fields_problem,
+    holder_details_message_id,
+    without_holder_details,
+)
 from .login import (
     check_domain_binding,
     check_domain_binding_signature,
@@ -50,6 +58,12 @@ from .types import (
 from .version import extract_protocol_version
 
 __all__ = [
+    "HolderDetailsResult",
+    "check_holder_details",
+    "details_allowed_for",
+    "holder_details_fields_problem",
+    "holder_details_message_id",
+    "without_holder_details",
     "CardVerifier",
     "CardProtocolError",
     "canonicalize",

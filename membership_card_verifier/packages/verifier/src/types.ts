@@ -1,4 +1,5 @@
 import type { AttestationVerifier } from "./notary/types.js";
+import type { HolderDetailsResult } from "./holderDetails.js";
 
 // ─── Provider Interfaces ────────────────────────────────────────────────────
 
@@ -291,6 +292,8 @@ export interface SignedMessageEnvelope {
     [key: string]: unknown;
   };
   signatures: SignatureEntry[];
+  /** Optional holder-signed attachment outside the signed payload (protocol-objects.md §36). */
+  holder_details?: unknown;
 }
 
 export interface SignatureEntry {
@@ -343,6 +346,12 @@ export interface SignatureVerificationResult {
   addressed_to_verifier: boolean;
   errors: VerificationError[];
   annotations: EasAnnotation[];
+  /**
+   * card_protocol_spec.md §7 step 9: the signer's holder details attachment, checked after
+   * the signature. Self-asserted; a bad attachment is `verified: false` and never fails the
+   * message. Set by `verifyEnvelope` (absent from `verifyCard` results).
+   */
+  holder_details?: HolderDetailsResult;
   chain?: ChainLink[];
   /** Stage 5 step 3a (card_verifier.md §7.5): present for a notary-issued (derived) card, or a card that looks derived with no notary config (warning `NOTARY_CONFIG_MISSING`). `dup_tag` is returned, not checked. */
   notary?: { warnings: string[]; derived: Record<string, string | undefined> };

@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from typing import Any, Awaitable, Callable, Optional
 
 from ..crypto import keccak256
+from ..holder_details import HolderDetailsResult
 from ..stages.stage2 import verify_stage2
 from ..types import (
     CardVerificationResult,
@@ -165,6 +166,9 @@ class LoginVerificationResult:
     login_service_card: Optional[str] = None
     matched_policy: Optional[str] = None
     verification: Optional[SignatureVerificationResult] = None
+    # card_login.md step 24a: the response's details attachment, checked against signed_statement
+    # (a `HolderDetailsResult`). Self-asserted; a bad one is discarded and never fails the login.
+    holder_details: Any = None
 
 
 _REQUEST_MAX_LIFETIME_MS = 10 * 60 * 1000
@@ -192,7 +196,10 @@ async def verify_login_response(
 
     wrapped = "signed_statement" in response
     wrapper_state = response.get("state") if wrapped else None
-    envelope = response["signed_statement"] if wrapped else response
+    received = response["signed_statement"] if wrapped else response
+    # form_post: the attachment is a sibling of signed_statement on the wrapper; mcard_message: of the envelope.
+    attached = response.get("holder_details") if wrapped else received.get("holder_details")
+    envelope = {**received, "holder_details": attached} if attached is not None else received
     payload = envelope.get("payload") or {}
     content = payload.get("content") or {}
 
@@ -267,6 +274,7 @@ async def verify_login_response(
         login_service_card=login_service_card,
         matched_policy=match.policy,
         verification=sig,
+        holder_details=sig.holder_details or HolderDetailsResult(present=False, verified=False),
     )
 
 

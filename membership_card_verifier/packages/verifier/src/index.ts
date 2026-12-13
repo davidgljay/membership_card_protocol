@@ -3,6 +3,8 @@ export { CardProtocolError } from "./errors.js";
 export { canonicalize } from "./canonicalize.js";
 export { mlDsa44Verify } from "./crypto.js";
 export { evaluatePolicyMatch } from "./policy-match.js";
+export { checkHolderDetails, detailsAllowedFor, holderDetailsFieldsProblem, holderDetailsMessageId, withoutHolderDetails } from "./holderDetails.js";
+export type { HolderDetailsResult } from "./holderDetails.js";
 export {
   PROTOCOL_VERSION_0_1,
   KNOWN_PROTOCOL_VERSIONS,
