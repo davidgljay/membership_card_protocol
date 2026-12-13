@@ -46,9 +46,27 @@ describe('paper recovery code (wallet_backup_and_recovery.md §Byte Formats, Rec
     expect(words).toHaveLength(12);
     const back = wordsToPaperSecret(words.join(' '));
     expect(back.ok && hex(back.entropy)).toBe(hex(s));
-    const swapped = [...words];
-    [swapped[0], swapped[1]] = [swapped[1]!, swapped[0]!];
-    if (swapped[0] !== words[0]) expect(wordsToPaperSecret(swapped).ok).toBe(false);
+    // A 12-word code has a 4-bit checksum, so a random swap slips through about
+    // 1 time in 16 (and then fails at the recovery proof). Check the checksum on
+    // fixed secrets whose swapped code is known to be caught, not on a random one.
+    const codeFor = (fill: number) =>
+      paperSecretToWords(new Uint8Array(16).fill(fill).map((b, i) => (b + i * 37) & 0xff));
+    for (const fill of [0x02, 0x03, 0x04]) {
+      const fixed = codeFor(fill);
+      const sw = [...fixed];
+      [sw[0], sw[1]] = [sw[1]!, sw[0]!];
+      expect(sw[0]).not.toBe(fixed[0]);
+      expect(wordsToPaperSecret(sw).ok).toBe(false);
+    }
+    // Over 64 fixed codes, the swaps that slip through stay near 1 in 16 (4 today).
+    let slips = 0;
+    for (let fill = 0; fill < 64; fill++) {
+      const c = codeFor(fill);
+      const sw = [...c];
+      [sw[0], sw[1]] = [sw[1]!, sw[0]!];
+      if (sw[0] !== c[0] && wordsToPaperSecret(sw).ok) slips++;
+    }
+    expect(slips).toBe(4);
     expect(wordsToPaperSecret([...words, ...words])).toMatchObject({ ok: false });
     expect(() => paperSecretToWords(new Uint8Array(32))).toThrow();
   });
