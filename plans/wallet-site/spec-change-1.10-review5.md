@@ -1,6 +1,6 @@
 # Spec change proposal: findings from the fifth 1.10 review
 
-**Status:** proposed 2026-12-14. Waiting for David (Checkpoint B).
+**Status:** approved by David as drafted, 2026-12-14.
 
 **What the review found.** The fifth Opus review confirmed that the stolen-phone fixes work. An early-approved recovery can no longer evict anyone, by any sequence of calls. Two problems remain.
 
