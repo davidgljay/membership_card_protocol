@@ -13,7 +13,8 @@ export type SecurityActionKind =
   | 'notification_channels_change'
   | 'backup_removal'
   | 'backup_add';
-export type SecurityActionStatus = 'pending' | 'executed' | 'cancelled';
+/** `failed` (review 5): the effect raised when it came due; it never took effect, and is not retried. */
+export type SecurityActionStatus = 'pending' | 'executed' | 'cancelled' | 'failed';
 
 export interface SecurityActionRow {
   id: string;
@@ -27,6 +28,8 @@ export interface SecurityActionRow {
   created_at: Date;
   executed_at: Date | null;
   cancelled_at: Date | null;
+  failed_at: Date | null;
+  failure_reason: string | null;
 }
 
 /** The delay for every delayed security action. Fixed at 72 hours in v1 (OQ-DEVICE-3, resolved): no caller can pick another. */
@@ -97,6 +100,18 @@ export async function claimDueActions(db: Queryable, holderId: string | null): P
     [holderId]
   );
   return rows;
+}
+
+/**
+ * Marks a claimed action failed (review 5): its effect raised, so it was rolled
+ * back to its savepoint, and it stays failed rather than being claimed again
+ * on every run. Run it in the executing transaction, after the rollback.
+ */
+export async function markSecurityActionFailed(db: Queryable, id: string, reason: string): Promise<void> {
+  await db.query(
+    `UPDATE pending_security_actions SET status = 'failed', executed_at = NULL, failed_at = now(), failure_reason = $2 WHERE id = $1`,
+    [id, reason.slice(0, 500)]
+  );
 }
 
 /**

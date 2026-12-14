@@ -61,6 +61,8 @@ export interface CreateBackupRegistrationInput {
   cancelCredential?: CancelCredential | null;
   /** Required for type 'paper', refused for the others. */
   paperVerifier?: string | null;
+  /** Review 5 (L2): a queued paper add that still carries a pre-review-4 MAC key is registered flagged. */
+  needsReregistration?: boolean;
 }
 
 export async function createBackupRegistration(
@@ -69,9 +71,10 @@ export async function createBackupRegistration(
 ): Promise<BackupRegistrationRow> {
   const { rows } = await pool.query<BackupRegistrationRow>(
     `INSERT INTO backup_registrations (
-       id, holder_id, type, wrapped_blob, keyring_id, notification_channels, cancellation_pubkey, cancel_credential, paper_verifier
+       id, holder_id, type, wrapped_blob, keyring_id, notification_channels, cancellation_pubkey, cancel_credential, paper_verifier,
+       needs_reregistration
      )
-     VALUES (COALESCE($8::uuid, gen_random_uuid()), $1, $2, $3, $4, $5, $6, $7, $9)
+     VALUES (COALESCE($8::uuid, gen_random_uuid()), $1, $2, $3, $4, $5, $6, $7, $9, $10)
      RETURNING *`,
     [
       input.holderId,
@@ -83,6 +86,7 @@ export async function createBackupRegistration(
       input.cancelCredential ? JSON.stringify(input.cancelCredential) : null,
       input.id ?? null,
       input.paperVerifier ?? null,
+      input.needsReregistration === true,
     ]
   );
   const row = rows[0];

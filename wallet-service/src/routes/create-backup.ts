@@ -18,7 +18,8 @@
  * the gateway extracts it from `OhttpEnvelope.headers.authorization`.
  */
 
-import type { Pool } from 'pg';
+import type { Pool, PoolClient } from 'pg';
+import type { Queryable } from '../../server/db/transfers.js';
 import { randomUUID } from 'node:crypto';
 import { createBackupRegistration, type BackupType, type NotificationChannels, type CancelCredential } from '../../server/db/backups.js';
 import { createSecurityAction } from '../../server/db/security-actions.js';
@@ -49,7 +50,8 @@ export interface CreateBackupBody {
    * Review 4 (part 4): optional, the `backup_id` the client chose (a
    * lowercase UUID), so it can be written into the synced passkey's user
    * handle and onto the paper sheet before the backup is registered. `409` if
-   * it is taken. Without it the service picks one.
+   * it is taken. Without it the service picks one. Review 5: the same body
+   * sent again (a retry after a lost response) gets the original success.
    */
   backup_id?: unknown;
   /** After first setup: a keyring challenge and the primary card key's `backup-add` signature over the rest of this body. */
@@ -72,6 +74,11 @@ export interface PendingBackupRegistration {
   cancel_credential: CancelCredential | null;
   /** Paper only. Absent from actions queued before review 3 (none can be paper). */
   paper_verifier?: string | null;
+  /**
+   * Review 5 (L2): set by migration 1772402200000 on a paper add queued before
+   * review 4 (part 5), whose verifier is a MAC key: it registers flagged.
+   */
+  needs_reregistration?: boolean;
 }
 
 const TYPE_LABEL: Record<BackupType, string> = { synced_passkey: 'synced passkey', yubikey: 'YubiKey', paper: 'paper' };
@@ -90,16 +97,83 @@ function isEd25519PublicKey(v: string): boolean {
   }
 }
 
-/** A chosen backup_id that is already a registration or a pending backup add. */
-async function backupIdTaken(pool: Pool, id: string): Promise<boolean> {
-  const { rows } = await pool.query(
-    `SELECT 1 FROM backup_registrations WHERE id = $1
+/** A chosen backup_id that is already a registration or a live (not cancelled) backup add. */
+async function backupIdTaken(db: Queryable, id: string): Promise<boolean> {
+  const { rows } = await db.query(
+    `SELECT 1 FROM backup_registrations WHERE id = $1::uuid
      UNION ALL
      SELECT 1 FROM pending_security_actions WHERE kind = 'backup_add' AND ref = $2 AND status <> 'cancelled'
      LIMIT 1`,
     [id, id]
   );
   return rows.length > 0;
+}
+
+const idTaken = () => ({ ok: false as const, statusCode: 409 as const, statusMessage: 'That backup_id is already taken; choose another.' });
+
+/** Postgres unique_violation. */
+function isUniqueViolation(err: unknown): boolean {
+  return err instanceof Error && 'code' in err && err.code === '23505';
+}
+
+/**
+ * What a chosen backup_id already answers, or null when it is free.
+ *
+ * Review 5 (L1): a request whose response was lost is sent again with the
+ * same body. If the id is this account's live registration, or its pending
+ * `backup_add`, with an identical registration, the retry gets the original
+ * success, not `409` for its own id. Anything else holding the id is `409`.
+ */
+async function chosenIdAnswer(db: Queryable, holderId: string, id: string, reg: PendingBackupRegistration): Promise<CreateBackupOutcome | null> {
+  const { rows: same } = await db.query(
+    `SELECT 1 FROM backup_registrations
+     WHERE id = $1::uuid AND holder_id = $2 AND removed_at IS NULL
+       AND type = $3 AND wrapped_blob = $4 AND keyring_id = $5 AND notification_channels = $6::jsonb
+       AND cancellation_pubkey = $7 AND cancel_credential IS NOT DISTINCT FROM $8::jsonb AND paper_verifier IS NOT DISTINCT FROM $9`,
+    [
+      id,
+      holderId,
+      reg.type,
+      reg.wrapped_blob,
+      reg.keyring_id,
+      JSON.stringify(reg.notification_channels),
+      reg.cancellation_pubkey,
+      reg.cancel_credential ? JSON.stringify(reg.cancel_credential) : null,
+      reg.paper_verifier ?? null,
+    ]
+  );
+  if (same.length > 0) return { ok: true, backup_id: id, status: 'active' };
+  const { rows: queued } = await db.query<{ id: string; execute_at: Date }>(
+    `SELECT id, execute_at FROM pending_security_actions
+     WHERE kind = 'backup_add' AND ref = $1 AND holder_id = $2 AND status = 'pending' AND payload -> 'backup' = $3::jsonb`,
+    [id, holderId, JSON.stringify(reg)]
+  );
+  const action = queued[0];
+  if (action) return { ok: true, backup_id: id, status: 'pending', security_action_id: action.id, execute_at: action.execute_at.toISOString() };
+  return (await backupIdTaken(db, id)) ? idTaken() : null;
+}
+
+/**
+ * Runs `fn` in a transaction holding a lock on one chosen backup_id (review 5,
+ * M1), so a check by `chosenIdAnswer` and the insert that follows it cannot
+ * interleave with another request's for the same id. The unique keys
+ * (backup_registrations' primary key, the partial unique index on a live
+ * `backup_add`'s ref) back it up; their 23505 becomes `409` at the caller.
+ */
+async function withBackupIdLock<T>(pool: Pool, id: string, fn: (db: PoolClient) => Promise<T>): Promise<T> {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query("SELECT pg_advisory_xact_lock(hashtextextended('backup_id:' || $1, 0))", [id]);
+    const result = await fn(client);
+    await client.query('COMMIT');
+    return result;
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
 }
 
 /**
@@ -220,14 +294,17 @@ export async function handleCreateBackup(params: {
     ...(paperVerifier ? { paper_verifier: paperVerifier } : {}),
   };
 
-  const idTaken = () => ({ ok: false as const, statusCode: 409 as const, statusMessage: 'That backup_id is already taken; choose another.' });
-  if (chosenId !== undefined && (await backupIdTaken(pool, chosenId))) return idTaken();
+  // A quick answer before any signature is checked: a retry gets its
+  // original success, a taken id 409. Checked again under the id's lock below.
+  if (chosenId !== undefined) {
+    const answer = await chosenIdAnswer(pool, account.id, chosenId, registration);
+    if (answer) return answer;
+  }
 
   // ---- initial setup: immediate
   if (session.setup && (await deviceCountEver(pool, account.id)) === 1) {
-    let backup;
-    try {
-      backup = await createBackupRegistration(pool, {
+    const create = async (db: Queryable): Promise<CreateBackupOutcome> => {
+      const backup = await createBackupRegistration(db, {
         holderId: account.id,
         type,
         wrappedBlob,
@@ -238,12 +315,16 @@ export async function handleCreateBackup(params: {
         paperVerifier,
         ...(chosenId !== undefined ? { id: chosenId } : {}),
       });
+      auditLog('info', 'backup_registration_created', { card_hash: cardHash, type, backup_id: backup.id });
+      return { ok: true, backup_id: backup.id, status: 'active' };
+    };
+    try {
+      if (chosenId === undefined) return await create(pool);
+      return await withBackupIdLock(pool, chosenId, async (db) => (await chosenIdAnswer(db, account.id, chosenId, registration)) ?? create(db));
     } catch (err) {
-      if (err instanceof Error && 'code' in err && err.code === '23505') return idTaken();
+      if (isUniqueViolation(err)) return idTaken();
       throw err;
     }
-    auditLog('info', 'backup_registration_created', { card_hash: cardHash, type, backup_id: backup.id });
-    return { ok: true, backup_id: backup.id, status: 'active' };
   }
 
   // ---- after first setup: a 72-hour delayed security action
@@ -260,12 +341,29 @@ export async function handleCreateBackup(params: {
 
   await executeDueActions(pool, account.id);
   const backupId = chosenId ?? randomUUID();
-  const action = await createSecurityAction(pool, {
-    holderId: account.id,
-    kind: 'backup_add',
-    ref: backupId,
-    payload: { backup: registration },
-  });
+  const queue = (db: Queryable) =>
+    createSecurityAction(db, {
+      holderId: account.id,
+      kind: 'backup_add',
+      ref: backupId,
+      payload: { backup: registration },
+    });
+  let action;
+  try {
+    if (chosenId === undefined) {
+      action = await queue(pool);
+    } else {
+      const queued = await withBackupIdLock(pool, chosenId, async (db) => {
+        const answer = await chosenIdAnswer(db, account.id, chosenId, registration);
+        return answer ? { answer } : { action: await queue(db) };
+      });
+      if ('answer' in queued) return queued.answer;
+      action = queued.action;
+    }
+  } catch (err) {
+    if (isUniqueViolation(err)) return idTaken();
+    throw err;
+  }
   // The channels as they stand now: the new factor's own channels are not told
   // until it exists.
   await notifyHolderChannels(pool, account.id, 'security_action_pending', {
