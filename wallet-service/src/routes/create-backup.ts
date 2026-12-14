@@ -111,9 +111,50 @@ async function backupIdTaken(db: Queryable, id: string): Promise<boolean> {
 
 const idTaken = () => ({ ok: false as const, statusCode: 409 as const, statusMessage: 'That backup_id is already taken; choose another.' });
 
+/** Review 7: the `409` for a cancel_credential already on this account. Message prefix `cancel_credential_taken`. */
+export const CANCEL_CREDENTIAL_TAKEN_MESSAGE =
+  'cancel_credential_taken: this webauthn_credential_id is already the cancel_credential of a live backup registration, or of a pending backup_add, of this account; each backup needs its own credential.';
+const credentialTaken = () => ({ ok: false as const, statusCode: 409 as const, statusMessage: CANCEL_CREDENTIAL_TAKEN_MESSAGE });
+
+/**
+ * The partial unique indexes of migration 1772402300000 (review 7): one live
+ * registration, and one pending `backup_add`, per (account, cancel credential).
+ */
+export const CANCEL_CREDENTIAL_INDEXES: ReadonlySet<string> = new Set([
+  'backup_registrations_cancel_credential_key',
+  'pending_security_actions_backup_add_cancel_credential_key',
+]);
+
 /** Postgres unique_violation. */
 function isUniqueViolation(err: unknown): boolean {
   return err instanceof Error && 'code' in err && err.code === '23505';
+}
+
+/** The 409 a unique violation answers: a cancel credential's index, or the backup_id's. */
+function uniqueViolationAnswer(err: unknown): CreateBackupOutcome {
+  const constraint = err instanceof Error && 'constraint' in err && typeof err.constraint === 'string' ? err.constraint : '';
+  return CANCEL_CREDENTIAL_INDEXES.has(constraint) ? credentialTaken() : idTaken();
+}
+
+/**
+ * Review 7 (approved by David, 2026-12-14): true when `credentialId` is
+ * already the cancel_credential of a live backup registration of this
+ * account, or of its pending `backup_add`. Each backup factor has its own
+ * credential, so an assertion names exactly one backup (and the executor
+ * refuses a `backup_add` whose credential became live meanwhile).
+ */
+export async function cancelCredentialTaken(db: Queryable, holderId: string, credentialId: string): Promise<boolean> {
+  const { rows } = await db.query(
+    `SELECT 1 FROM backup_registrations
+     WHERE holder_id = $1 AND removed_at IS NULL AND cancel_credential ->> 'webauthn_credential_id' = $2
+     UNION ALL
+     SELECT 1 FROM pending_security_actions
+     WHERE holder_id = $1 AND kind = 'backup_add' AND status = 'pending'
+       AND payload -> 'backup' -> 'cancel_credential' ->> 'webauthn_credential_id' = $2
+     LIMIT 1`,
+    [holderId, credentialId]
+  );
+  return rows.length > 0;
 }
 
 /**
@@ -154,17 +195,28 @@ async function chosenIdAnswer(db: Queryable, holderId: string, id: string, reg: 
 }
 
 /**
- * Runs `fn` in a transaction holding a lock on one chosen backup_id (review 5,
- * M1), so a check by `chosenIdAnswer` and the insert that follows it cannot
- * interleave with another request's for the same id. The unique keys
- * (backup_registrations' primary key, the partial unique index on a live
- * `backup_add`'s ref) back it up; their 23505 becomes `409` at the caller.
+ * Runs `fn` in a transaction holding a lock on the chosen backup_id, if any
+ * (review 5, M1), and on the account's cancel credential, if any (review 7),
+ * so a check (`chosenIdAnswer`, `cancelCredentialTaken`) and the insert that
+ * follows it cannot interleave with another request's for the same id or
+ * credential. The locks are taken in a fixed order. The unique keys
+ * (backup_registrations' primary key, the partial unique indexes on a live
+ * `backup_add`'s ref and on each account's cancel credentials) back them up;
+ * their 23505 becomes `409` at the caller.
  */
-async function withBackupIdLock<T>(pool: Pool, id: string, fn: (db: PoolClient) => Promise<T>): Promise<T> {
+async function withRegistrationLocks<T>(
+  pool: Pool,
+  keys: { backupId?: string | undefined; holderId: string; credentialId?: string | undefined },
+  fn: (db: PoolClient) => Promise<T>
+): Promise<T> {
+  const lockKeys = [
+    ...(keys.backupId !== undefined ? [`backup_id:${keys.backupId}`] : []),
+    ...(keys.credentialId !== undefined ? [`cancel_credential:${keys.holderId}:${keys.credentialId}`] : []),
+  ].sort();
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    await client.query("SELECT pg_advisory_xact_lock(hashtextextended('backup_id:' || $1, 0))", [id]);
+    for (const key of lockKeys) await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [key]);
     const result = await fn(client);
     await client.query('COMMIT');
     return result;
@@ -192,6 +244,12 @@ async function withBackupIdLock<T>(pool: Pool, id: string, fn: (db: PoolClient) 
  *    factor can cancel it (`POST /security-actions/{id}/cancel`). Until it
  *    executes the backup does not exist: it cannot cancel, restore or reverse
  *    anything and receives no alerts. Its `backup_id` is fixed now.
+ *
+ * Review 7 (approved by David, 2026-12-14): a `cancel_credential` whose
+ * `webauthn_credential_id` is already on a live backup registration of this
+ * account, or on its pending `backup_add`, is `409` (prefix
+ * `cancel_credential_taken`), on both paths. An identical retry under a
+ * chosen backup_id still gets its original success first.
  */
 export async function handleCreateBackup(params: {
   pool: Pool;
@@ -300,6 +358,19 @@ export async function handleCreateBackup(params: {
     const answer = await chosenIdAnswer(pool, account.id, chosenId, registration);
     if (answer) return answer;
   }
+  // Review 7: likewise a cancel credential this account already has.
+  const credentialId = cancelCredential?.webauthn_credential_id;
+  if (credentialId !== undefined && (await cancelCredentialTaken(pool, account.id, credentialId))) return credentialTaken();
+  /** Under the locks: a retry's original answer, a taken id or credential, or null to go ahead. */
+  const recheck = async (db: Queryable): Promise<CreateBackupOutcome | null> => {
+    if (chosenId !== undefined) {
+      const answer = await chosenIdAnswer(db, account.id, chosenId, registration);
+      if (answer) return answer;
+    }
+    if (credentialId !== undefined && (await cancelCredentialTaken(db, account.id, credentialId))) return credentialTaken();
+    return null;
+  };
+  const locks = { backupId: chosenId, holderId: account.id, credentialId };
 
   // ---- initial setup: immediate
   if (session.setup && (await deviceCountEver(pool, account.id)) === 1) {
@@ -319,10 +390,9 @@ export async function handleCreateBackup(params: {
       return { ok: true, backup_id: backup.id, status: 'active' };
     };
     try {
-      if (chosenId === undefined) return await create(pool);
-      return await withBackupIdLock(pool, chosenId, async (db) => (await chosenIdAnswer(db, account.id, chosenId, registration)) ?? create(db));
+      return await withRegistrationLocks(pool, locks, async (db) => (await recheck(db)) ?? create(db));
     } catch (err) {
-      if (isUniqueViolation(err)) return idTaken();
+      if (isUniqueViolation(err)) return uniqueViolationAnswer(err);
       throw err;
     }
   }
@@ -350,18 +420,14 @@ export async function handleCreateBackup(params: {
     });
   let action;
   try {
-    if (chosenId === undefined) {
-      action = await queue(pool);
-    } else {
-      const queued = await withBackupIdLock(pool, chosenId, async (db) => {
-        const answer = await chosenIdAnswer(db, account.id, chosenId, registration);
-        return answer ? { answer } : { action: await queue(db) };
-      });
-      if ('answer' in queued) return queued.answer;
-      action = queued.action;
-    }
+    const queued = await withRegistrationLocks(pool, locks, async (db) => {
+      const answer = await recheck(db);
+      return answer ? { answer } : { action: await queue(db) };
+    });
+    if ('answer' in queued) return queued.answer;
+    action = queued.action;
   } catch (err) {
-    if (isUniqueViolation(err)) return idTaken();
+    if (isUniqueViolation(err)) return uniqueViolationAnswer(err);
     throw err;
   }
   // The channels as they stand now: the new factor's own channels are not told

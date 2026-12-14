@@ -149,6 +149,18 @@ async function applyAction(pool: Pool, client: PoolClient, action: SecurityActio
     case 'backup_add': {
       const reg = (action.payload as { backup?: PendingBackupRegistration } | null)?.backup;
       if (!reg) break;
+      // Review 7: refused, so marked failed, if its cancel credential is
+      // already a live registration's of this account (one queued before the
+      // check at registration, say). The partial unique index backs this up.
+      const credentialId = reg.cancel_credential?.webauthn_credential_id;
+      if (credentialId !== undefined) {
+        const { rows: taken } = await client.query(
+          `SELECT 1 FROM backup_registrations
+           WHERE holder_id = $1 AND removed_at IS NULL AND cancel_credential ->> 'webauthn_credential_id' = $2 LIMIT 1`,
+          [action.holder_id, credentialId]
+        );
+        if (taken.length > 0) throw new Error(CANCEL_CREDENTIAL_TAKEN_FAILURE);
+      }
       await createBackupRegistration(client, {
         id: action.ref,
         holderId: action.holder_id,
@@ -167,6 +179,9 @@ async function applyAction(pool: Pool, client: PoolClient, action: SecurityActio
   }
   return { action, channels: before };
 }
+
+/** The `failure_reason` of a `backup_add` refused at execution because its cancel credential is taken (review 7). */
+export const CANCEL_CREDENTIAL_TAKEN_FAILURE = 'cancel_credential_taken: a live backup registration of this account already has this cancel_credential';
 
 /** A short, loggable reason: the SQLSTATE and message, never a payload. */
 function failureReason(err: unknown): string {

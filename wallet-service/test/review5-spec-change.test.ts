@@ -5,7 +5,8 @@
  * (E1, E2, E4, E5) is here, now refused:
  *
  *  Part 1. Cutting off a thief after recovery.
- *   E1. a backup factor can never cancel its own removal;
+ *   E1. a backup factor can never cancel its own removal (and, since review 7,
+ *       no other backup's either: test/review7-regressions.test.ts);
  *   E2. cancelling a security action with the primary card key also needs a
  *       session of an active device (the rotation removed the thief's);
  *   E4. a pending recovery blocks removing its backup only for a YubiKey; a
@@ -99,13 +100,16 @@ describe('E1: a backup factor never cancels its own removal', () => {
     expect((await findSecurityAction(pool, rm.security_action_id))!.status).toBe('pending');
   });
 
-  it('another backup factor, or the primary card key with a session, still cancels a backup removal', async () => {
+  // Review 7 (approved by David, 2026-12-14) changed this case: another backup
+  // factor no longer cancels a backup removal either (test/review7-regressions.test.ts).
+  it('another backup factor cannot cancel a backup removal (review 7); the primary card key with a session still does', async () => {
     const h = await makeHolder(pool, { extraDevices: 1, backups: [{ type: 'synced_passkey', channels }, { type: 'yubikey', channels }] });
     const a = await requestBackupRemoval(h, 0, 1);
     if (!a.ok) throw new Error(a.statusMessage);
     const byYubiKey = await h.backupAssertion(1, forAction(a.security_action_id));
-    expect(await handleSecurityActionCancel({ pool, actionId: a.security_action_id, body: byYubiKey })).toMatchObject({ ok: true, status: 'cancelled' });
-    expect((await findSecurityAction(pool, a.security_action_id))!.cancelled_by).toBe(`backup:${h.backups[1]!.id}`);
+    expect(await handleSecurityActionCancel({ pool, actionId: a.security_action_id, body: byYubiKey })).toMatchObject({ ok: false, statusCode: 403 });
+    expect((await findSecurityAction(pool, a.security_action_id))!.status).toBe('pending');
+    expect(await keyCancel(h, a.security_action_id, h.bearer(0))).toMatchObject({ ok: true, status: 'cancelled' });
 
     const b = await requestBackupRemoval(h, 0, 1);
     if (!b.ok) throw new Error(b.statusMessage);
@@ -171,12 +175,14 @@ describe('E2: the primary card key cancels a security action only with an active
     expect((await findSecurityAction(pool, rm.security_action_id))!.status).toBe('pending');
   });
 
+  // Review 7: a backup factor no longer cancels a backup removal at all, so
+  // this is shown on a channel change, which it still cancels.
   it('a backup-factor cancel still needs no session', async () => {
     const h = await makeHolder(pool, { extraDevices: 1, backups: [{ type: 'synced_passkey', channels }, { type: 'yubikey', channels }] });
-    const rm = await requestBackupRemoval(h, 0, 1);
-    if (!rm.ok) throw new Error(rm.statusMessage);
-    const y = await h.backupAssertion(1, forAction(rm.security_action_id));
-    expect(await handleSecurityActionCancel({ pool, actionId: rm.security_action_id, authorizationHeader: undefined, body: y })).toMatchObject({ ok: true });
+    const id = await channelChange(h, 1);
+    const y = await h.backupAssertion(1, forAction(id));
+    expect(await handleSecurityActionCancel({ pool, actionId: id, authorizationHeader: undefined, body: y })).toMatchObject({ ok: true });
+    expect((await findSecurityAction(pool, id))!.cancelled_by).toBe(`backup:${h.backups[1]!.id}`);
   });
 
   it('through the OHTTP router, the Authorization header reaches the cancel', async () => {

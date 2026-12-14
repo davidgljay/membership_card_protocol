@@ -501,6 +501,10 @@ export async function handleSecurityChallenge(params: {
 
 // ----------------------------------------- POST /security-actions/{id}/cancel
 
+/** The `403` a backup factor gets for a `backup_removal` (review 7). Message prefix `backup_removal_needs_primary_key`. */
+export const BACKUP_REMOVAL_CANCEL_REFUSED =
+  'backup_removal_needs_primary_key: only the primary card key, with the session of an active device, can cancel a backup removal; no backup factor can.';
+
 export type SecurityCancelOutcome =
   | { ok: true; security_action_id: string; status: 'cancelled' }
   | Fail<400 | 401 | 403 | 404 | 410 | 429>;
@@ -518,6 +522,12 @@ export type SecurityCancelOutcome =
  *    changes;
  *  - a backup factor never cancels its own removal: the synced passkey a thief
  *    still holds cannot keep the holder from removing it.
+ *
+ * Review 7 (approved by David, 2026-12-14): no backup factor cancels any
+ * `backup_removal`, its own or another backup's. Only the primary card key
+ * together with an active device's session does. Otherwise two synced
+ * passkeys a thief holds each cancel the other's removal. The refusal comes
+ * right after authentication, before the action's status is answered.
  */
 export async function handleSecurityActionCancel(params: {
   pool: Pool;
@@ -564,6 +574,12 @@ export async function handleSecurityActionCancel(params: {
     if (!verified.ok) return verified;
   }
 
+  // Review 7: a backup removal is cancelled only by the primary card key with
+  // an active device's session, never by any backup factor.
+  if (viaBackup && action.kind === 'backup_removal') {
+    return fail(403, BACKUP_REMOVAL_CANCEL_REFUSED);
+  }
+
   if (action.status === 'cancelled') return { ok: true, security_action_id: actionId, status: 'cancelled' };
   if (action.status === 'executed') return fail(410, 'This action already took effect.');
 
@@ -575,11 +591,6 @@ export async function handleSecurityActionCancel(params: {
     const restored = await restoreSuspendedDevice({ pool, account, device, backup: viaBackup });
     if (!restored.ok) return restored.reason === 'factor_rule' ? fail(403, restored.statusMessage) : fail(410, restored.statusMessage);
     return { ok: true, security_action_id: actionId, status: 'cancelled' };
-  }
-
-  // Review 5 (part 1): a backup factor never cancels its own removal.
-  if (viaBackup && action.kind === 'backup_removal' && action.ref === viaBackup.id) {
-    return fail(403, "A backup's own credential cannot cancel its removal.");
   }
 
   const cancelledBy = viaBackup ? `backup:${viaBackup.id}` : 'primary_card_key';
