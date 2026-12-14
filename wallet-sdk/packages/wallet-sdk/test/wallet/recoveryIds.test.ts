@@ -6,12 +6,14 @@ import {
   WEBAUTHN_USER_HANDLE_MAX_BYTES,
   accountWordsToRecoveryIds,
   findRecoveryIdsWithPasskey,
+  findRecoveryIdsWithYubiKey,
   newBackupId,
   recoveryIdsFromUserHandle,
   recoveryIdsToAccountWords,
   recoveryUserHandle,
   recoveryUserHandleBase64Url,
 } from '../../src/wallet/recoveryIds.js';
+import { registerCancelCredential } from '../../src/wallet/setupWallet.js';
 
 const ids = { cardHash: '11'.repeat(32), backupId: '00000000-0000-4000-8000-000000000001' };
 
@@ -110,5 +112,51 @@ describe('findRecoveryIdsWithPasskey: a new device finds the account from the sy
 
   it('passes the provider\'s refusal through (holder cancelled, or no passkey here)', async () => {
     await expect(findRecoveryIdsWithPasskey(new FakeAuthenticator())).rejects.toThrow(/NotAllowedError/);
+  });
+});
+
+describe('the YubiKey carries the recovery ids too (review 5 part 2)', () => {
+  it('registerCancelCredential with recoveryIds creates the credential with the 49-byte handle; without, the provider picks one', async () => {
+    const key = new FakeAuthenticator();
+    const withIds = await registerCancelCredential(key, { recoveryIds: ids });
+    expect(key.calls.at(-1)).toMatchObject({ op: 'register', userHandle: recoveryUserHandle(ids) });
+    expect(key.userHandleFor(withIds.credentialId)).toEqual(recoveryUserHandle(ids));
+    expect(withIds.publicKey).toEqual(key.coseFor(withIds.credentialId));
+
+    const plain = await registerCancelCredential(key);
+    expect(key.calls.at(-1)!.userHandle).toBeUndefined();
+    expect(recoveryIdsFromUserHandle(key.userHandleFor(plain.credentialId))).toBeNull();
+  });
+
+  it('refuses ids not in canonical form before touching the authenticator', async () => {
+    const key = new FakeAuthenticator();
+    await expect(registerCancelCredential(key, { recoveryIds: { cardHash: '0x' + '11'.repeat(32), backupId: ids.backupId } })).rejects.toThrow(/card_hash/);
+    expect(key.calls).toHaveLength(0);
+  });
+
+  it('wipes the registration\'s PRF output, which a cancel credential never uses', async () => {
+    const prfOutput = new Uint8Array(32).fill(0xcd);
+    const real = new FakeAuthenticator();
+    const provider: PasskeyProvider = {
+      register: async (challenge, options) => ({ ...(await real.register(challenge, options)), prfOutput }),
+      assert: (c, id) => real.assert(c, id),
+    };
+    await registerCancelCredential(provider, { recoveryIds: ids });
+    expect(prfOutput.every((b) => b === 0)).toBe(true);
+  });
+
+  it('findRecoveryIdsWithYubiKey: a credential-less assertion on the security key alone gives the ids', async () => {
+    const key = new FakeAuthenticator();
+    const reg = await registerCancelCredential(key, { recoveryIds: ids });
+    const found = await findRecoveryIdsWithYubiKey(key);
+    expect(found).toEqual({ ids, credentialId: reg.credentialId });
+    expect(key.calls.at(-1)).toMatchObject({ op: 'assert' });
+    expect(key.calls.at(-1)!.credentialId).toBeUndefined();
+  });
+
+  it('findRecoveryIdsWithYubiKey: a YubiKey registered before review 5 (random handle) gives no ids', async () => {
+    const key = new FakeAuthenticator();
+    const reg = await registerCancelCredential(key);
+    expect(await findRecoveryIdsWithYubiKey(key)).toEqual({ ids: null, credentialId: reg.credentialId });
   });
 });

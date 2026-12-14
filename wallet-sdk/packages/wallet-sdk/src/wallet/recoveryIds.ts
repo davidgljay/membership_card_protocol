@@ -9,7 +9,9 @@ import { entropyToWords, wordsToEntropy, type WordsDecodeResult } from './bip39.
  * drafted, 2026-12-14). A holder on a new device has neither: they were kept
  * on the lost phone. The synced passkey's WebAuthn user handle and the paper
  * sheet now carry both, so the wallet app finds the account with no server
- * lookup.
+ * lookup. Since review 5 (spec-change-1.10-review5.md part 2, approved by
+ * David as drafted, 2026-12-14) the YubiKey's cancel credential is
+ * discoverable and carries the same user handle, with its own `backup_id`.
  *
  *   user handle (49 bytes) = 0x02 || card_hash (32 bytes) || backup_id (16 bytes)
  *
@@ -136,6 +138,24 @@ export async function findRecoveryIdsWithPasskey(passkeyProvider: PasskeyProvide
   const assertion = await passkeyProvider.assert(randomBytes(32));
   assertion.prfOutput?.fill(0);
   return { ids: recoveryIdsFromUserHandle(assertion.userHandle), credentialId: assertion.credentialId };
+}
+
+/**
+ * Finds the account on a new device from the YubiKey alone (review 5, part 2:
+ * "phone lost, YubiKey only"). The YubiKey's cancel credential is a
+ * discoverable credential whose user handle is `0x02 || card_hash ||
+ * backup_id`, exactly like the synced passkey's, so this is
+ * {@link findRecoveryIdsWithPasskey} through a `PasskeyProvider` that reaches
+ * the security key (the same one passed to `setupWallet` as
+ * `yubiKeyCancelCredentialProvider`). The `backupId` found is the YubiKey
+ * backup's; recover with `initiateRecovery(..., { kind: 'webauthn',
+ * passkeyProvider })` through the same provider, then `recoverWallet` with
+ * `method: 'yubikey'`.
+ *
+ * `ids` is null for a YubiKey registered before review 5 (a random handle).
+ */
+export async function findRecoveryIdsWithYubiKey(securityKeyProvider: PasskeyProvider): Promise<PasskeyRecoveryIdsResult> {
+  return findRecoveryIdsWithPasskey(securityKeyProvider);
 }
 
 /**

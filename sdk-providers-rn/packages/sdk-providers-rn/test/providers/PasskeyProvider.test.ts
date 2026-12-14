@@ -90,6 +90,16 @@ describe('ReactNativePasskeyProvider', () => {
     expect(base64UrlToBytes(mockCreate.mock.calls[1]![0].user.id)).toEqual(userHandle);
   });
 
+  it('register() always asks for a discoverable (resident) credential, so a security key keeps the recovery ids (review 5)', async () => {
+    mockCreate.mockResolvedValue(createResult());
+    const provider = new ReactNativePasskeyProvider({ rpId: 'example.com' });
+    await provider.register(new Uint8Array([1]));
+    await provider.register(new Uint8Array([1]), { userHandle: new Uint8Array(49).fill(2) });
+    for (const call of mockCreate.mock.calls) {
+      expect(call[0].authenticatorSelection).toEqual({ userVerification: 'required', residentKey: 'required' });
+    }
+  });
+
   it('register() refuses an empty or over-64-byte userHandle before any ceremony', async () => {
     const provider = new ReactNativePasskeyProvider({ rpId: 'example.com' });
     await expect(provider.register(new Uint8Array([1]), { userHandle: new Uint8Array(65) })).rejects.toThrow(RangeError);

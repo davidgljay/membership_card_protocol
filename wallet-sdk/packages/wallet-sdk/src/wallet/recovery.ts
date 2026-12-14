@@ -582,6 +582,27 @@ export interface RecoverWalletResult {
    * service's copy is still current.
    */
   detailsBackup: 'uploaded' | 'pending' | 'none' | 'unchanged';
+  /**
+   * Review 5 (spec-change-1.10-review5.md part 1, approved by David as
+   * drafted, 2026-12-14): prompt the holder to migrate the card to a new
+   * primary card key (`card_migration.md`). A recovery never changes the
+   * primary card key, and a device the holder lost may have exposed it: after
+   * a theft the thief keeps it, and with it he can still sign as the card and
+   * start the actions the primary card key alone allows. Migration is the only
+   * way to retire it. True after a rotation (`completion: 'rotated'`: the
+   * holder had no device left, so one was lost or taken); false after a device
+   * add, where the holder still had a device and approved this one.
+   */
+  cardMigrationRecommended: boolean;
+}
+
+/**
+ * Whether the host app should prompt the holder to migrate the card after this
+ * recovery (`RecoverWalletResult.cardMigrationRecommended`). For apps that
+ * keep only `completion`.
+ */
+export function shouldPromptCardMigration(result: Pick<RecoverWalletResult, 'completion'>): boolean {
+  return result.completion === 'rotated';
 }
 
 /**
@@ -772,6 +793,7 @@ export async function recoverWallet(options: RecoverWalletOptions): Promise<Reco
         detailsRestore: detailsRestore.status,
         detailsBackup: 'unchanged',
         backupsNeedReRegistration: false,
+        cardMigrationRecommended: false,
       };
     }
 
@@ -937,6 +959,7 @@ export async function recoverWallet(options: RecoverWalletOptions): Promise<Reco
       detailsRestore: detailsRestore.status,
       detailsBackup,
       backupsNeedReRegistration: true,
+      cardMigrationRecommended: true,
     };
   } finally {
     if (primarySecretKey) {

@@ -11,7 +11,7 @@ import { generateKeyringKey, wrapForDevice } from './deviceWrapper.js';
 import { serviceChallengeBytes } from './signingGuards.js';
 import { assertNoPendingKeyring, savePendingKeyring, stagePendingBlob, clearPendingKeyring, putKeyring } from './pendingKeyring.js';
 import { coseKeyFromAttestationObject } from './webauthn.js';
-import { newBackupId, recoveryUserHandle } from './recoveryIds.js';
+import { newBackupId, recoveryUserHandle, type RecoveryIds } from './recoveryIds.js';
 import { saveDeviceCredentialId, signedRequestBody } from './deviceSession.js';
 import { requestJson } from './httpJson.js';
 import { registerDeviceSubCard } from './deviceSubCard.js';
@@ -512,21 +512,31 @@ export async function setupWallet<T = void>(options: WalletSetupOptions<T>): Pro
         throw new Error('setupWallet: yubiKeyPin is required when yubiKeyProvider is supplied.');
       }
       const yubiKeyWrappingKey = await yubiKeyProvider.deriveWrappingKey(yubiKeyPin);
-      const yubiKeyCancelCredential = await registerCancelCredential(options.yubiKeyCancelCredentialProvider!);
-      const yubiKeyBackup = await registerBackup({
-        transport,
-        sessionToken: accountsCreateResponse.session_token,
-        cardHash,
-        type: 'yubikey',
-        decryptionKey,
-        wrappingKey: yubiKeyWrappingKey,
-        keyringId: keyringUpdateResponse.keyring_id,
-        notificationChannels,
-        cancellationPubkey: primaryPublicKey,
-        cancelCredential: yubiKeyCancelCredential,
-      });
-      yubiKeyWrappingKey.fill(0);
-      yubiKeyBackupId = yubiKeyBackup.backupId;
+      try {
+        // Review 5 (part 2): like the synced passkey's, the YubiKey's credential
+        // is discoverable and carries `0x02 || card_hash || backup_id`, so a
+        // holder left with only the YubiKey finds the account from it.
+        const yubiKeyChosenBackupId = newBackupId();
+        const yubiKeyCancelCredential = await registerCancelCredential(options.yubiKeyCancelCredentialProvider!, {
+          recoveryIds: { cardHash, backupId: yubiKeyChosenBackupId },
+        });
+        const yubiKeyBackup = await registerBackup({
+          transport,
+          sessionToken: accountsCreateResponse.session_token,
+          cardHash,
+          type: 'yubikey',
+          decryptionKey,
+          wrappingKey: yubiKeyWrappingKey,
+          keyringId: keyringUpdateResponse.keyring_id,
+          notificationChannels,
+          cancellationPubkey: primaryPublicKey,
+          cancelCredential: yubiKeyCancelCredential,
+          backupId: yubiKeyChosenBackupId,
+        });
+        yubiKeyBackupId = yubiKeyBackup.backupId;
+      } finally {
+        yubiKeyWrappingKey.fill(0);
+      }
     }
 
     // --- Optional post-setup hook (see WalletSetupOptions' doc) — still
@@ -571,8 +581,24 @@ export async function setupWallet<T = void>(options: WalletSetupOptions<T>): Pro
  * `PasskeyProvider` configured for that roaming authenticator). The challenge
  * is local: the service stores the public key and verifies later assertions,
  * it never verifies this registration.
+ *
+ * Review 5 (spec-change-1.10-review5.md part 2, approved by David as drafted,
+ * 2026-12-14): with `recoveryIds`, the credential's user handle is
+ * `0x02 || card_hash || backup_id` (`recoveryUserHandle`), the synced
+ * passkey's layout. The shipped providers always create a discoverable
+ * (resident) credential, so a new device reads the ids back from the YubiKey
+ * alone (`findRecoveryIdsWithYubiKey`). It takes one of the key's resident
+ * slots. `backup_id` must then be the one the backup is registered under.
+ * Without `recoveryIds` the provider picks a random handle, as before.
  */
-export async function registerCancelCredential(provider: PasskeyProvider): Promise<{ credentialId: Uint8Array; publicKey: Uint8Array }> {
-  const reg = await provider.register(randomBytes(32));
+export async function registerCancelCredential(
+  provider: PasskeyProvider,
+  options: { recoveryIds?: RecoveryIds } = {}
+): Promise<{ credentialId: Uint8Array; publicKey: Uint8Array }> {
+  const reg = await provider.register(
+    randomBytes(32),
+    options.recoveryIds ? { userHandle: recoveryUserHandle(options.recoveryIds) } : undefined
+  );
+  reg.prfOutput?.fill(0); // a cancel credential's PRF output is never used
   return { credentialId: reg.credentialId, publicKey: coseKeyFromAttestationObject(reg.attestationObject, reg.credentialId) };
 }

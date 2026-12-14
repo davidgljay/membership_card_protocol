@@ -23,6 +23,7 @@ import { encryptKeyring, computeKeyringId } from './keyring.js';
 import { generateKeyringKey, wrapForDevice } from './deviceWrapper.js';
 import { registerBackup, type NotificationChannels, type CancelCredential, type BackupRegistrationResult } from './backupRegistration.js';
 import { registerCancelCredential } from './setupWallet.js';
+import { newBackupId } from './recoveryIds.js';
 import { registerDeviceSubCard } from './deviceSubCard.js';
 import { assertionToJson, coseKeyFromAttestationObject } from './webauthn.js';
 import { requestJson, requestOutcome, isOk } from './httpJson.js';
@@ -560,7 +561,10 @@ export type CancelSecurityActionOutcome =
  * `POST /security-actions/{id}/cancel`: cancels a pending device add (deleting
  * its hand-off), a notification-channel change or a backup removal; with a
  * backup factor it also restores a suspended device. From a device, the primary
- * card key signs `{ security_action_id }`.
+ * card key signs `{ security_action_id }` and the request carries the unlock's
+ * session: the service accepts the primary card key only from an active device
+ * (review 5, part 1). A backup factor never cancels its own removal (`403`,
+ * `rejected`).
  */
 export async function cancelSecurityAction(options: {
   transport: ObliviousProtocolTransport;
@@ -570,8 +574,14 @@ export async function cancelSecurityAction(options: {
 }): Promise<CancelSecurityActionOutcome> {
   const { transport, cardHash, securityActionId, auth } = options;
   const path = `/security-actions/${encodeURIComponent(securityActionId)}/cancel`;
-  const send = async (body: unknown): Promise<CancelSecurityActionOutcome> => {
-    const res = await requestOutcome<{ status: string }>(transport, 'POST', path, body);
+  const send = async (body: unknown, sessionToken?: string): Promise<CancelSecurityActionOutcome> => {
+    const res = await requestOutcome<{ status: string }>(
+      transport,
+      'POST',
+      path,
+      body,
+      sessionToken ? { authorization: `Bearer ${sessionToken}` } : undefined
+    );
     if (isOk(res.status)) return { ok: true, securityActionId };
     const message = res.body.error ?? '';
     const reason =
@@ -592,8 +602,61 @@ export async function cancelSecurityAction(options: {
   const { kind, ...unlock } = auth;
   void kind;
   return withUnlockedWallet({ ...unlock, transport, cardHash }, async (w) =>
-    send(await signAction(transport, cardHash, w.primarySecretKey, 'security-action-cancel', { security_action_id: securityActionId }))
+    send(await signAction(transport, cardHash, w.primarySecretKey, 'security-action-cancel', { security_action_id: securityActionId }), w.sessionToken)
   );
+}
+
+// ─── Recovery: the account's open recoveries ────────────────────────────────
+
+/** One open recovery of the account (review 5, part 1), as `listRecoveries` returns it. */
+export interface RecoverySummary {
+  recoveryId: string;
+  backupId: string;
+  backupType: 'synced_passkey' | 'yubikey' | 'paper';
+  initiatedAt: string;
+  /** When it is (or was) releasable: its approval if approved early, else the end of its 72 hours. */
+  releasesAt: string;
+  /** `pending`: not released yet. `released`: released and not yet spent. */
+  status: 'pending' | 'released';
+  /** Approved early from a device (Process 2d): it can only add its recovering device, and can't be cancelled. */
+  approved: boolean;
+}
+
+interface RecoveryListItemWire {
+  recovery_id: string;
+  backup_id: string;
+  backup_type: RecoverySummary['backupType'];
+  initiated_at: string;
+  releases_at: string;
+  status: RecoverySummary['status'];
+  approved: boolean;
+}
+
+/**
+ * `GET /accounts/{card_hash}/recoveries` (review 5, part 1): every recovery of
+ * the account that can still do something (pending, or released and unspent),
+ * so the wallet app can show it, and the holder can cancel it
+ * (`cancelRecoveryFromDevice`, `cancelRecoveryWithBackupFactor`), approve it
+ * (`approveRecovery`) or remove the backup that started it. Needs the session
+ * of an active device (`passkeyLogin`).
+ */
+export async function listRecoveries(options: {
+  transport: ObliviousProtocolTransport;
+  cardHash: string;
+  sessionToken: string;
+}): Promise<RecoverySummary[]> {
+  const res = await requestJson<{ recoveries: RecoveryListItemWire[] }>(options.transport, 'GET', `/accounts/${options.cardHash}/recoveries`, undefined, {
+    authorization: `Bearer ${options.sessionToken}`,
+  });
+  return res.recoveries.map((r) => ({
+    recoveryId: r.recovery_id,
+    backupId: r.backup_id,
+    backupType: r.backup_type,
+    initiatedAt: String(r.initiated_at),
+    releasesAt: String(r.releases_at),
+    status: r.status,
+    approved: r.approved,
+  }));
 }
 
 // ─── Recovery: early approval (Process 2d) and cancellation ─────────────────
@@ -718,37 +781,50 @@ export interface BackupFactorsInput {
 
 interface PreparedFactors {
   synced?: { wrappingKey: Uint8Array; cancelCredential: CancelCredential };
-  yubiKey?: { wrappingKey: Uint8Array; cancelCredential: CancelCredential };
+  /** `backupId`: chosen here and written into the YubiKey credential's user handle (review 5, part 2). */
+  yubiKey?: { wrappingKey: Uint8Array; cancelCredential: CancelCredential; backupId: string };
   paper?: { wrappingKey: Uint8Array; verifier: string };
 }
 
-/** Every user-facing ceremony for the new backups happens here, before the wallet is unlocked. */
-async function prepareFactors(defaultProvider: PasskeyProvider, input: BackupFactorsInput): Promise<PreparedFactors> {
+/**
+ * Every user-facing ceremony for the new backups happens here, before the
+ * wallet is unlocked. If a later ceremony fails, the wrapping keys already
+ * derived are wiped before the error propagates.
+ */
+async function prepareFactors(defaultProvider: PasskeyProvider, input: BackupFactorsInput & { cardHash: string }): Promise<PreparedFactors> {
   const out: PreparedFactors = {};
-  if (input.syncedPasskey !== false) {
-    const provider = input.syncedPasskeyProvider ?? defaultProvider;
-    const reg = await provider.register(randomBytes(32));
-    if (!reg.prfOutput) {
-      throw new Error('The synced passkey returned no PRF output; it could never unwrap this backup during recovery.');
+  try {
+    if (input.syncedPasskey !== false) {
+      const provider = input.syncedPasskeyProvider ?? defaultProvider;
+      const reg = await provider.register(randomBytes(32));
+      if (!reg.prfOutput) {
+        throw new Error('The synced passkey returned no PRF output; it could never unwrap this backup during recovery.');
+      }
+      out.synced = {
+        wrappingKey: passkeyOutputFromPrf(reg.prfOutput),
+        cancelCredential: { credentialId: reg.credentialId, publicKey: coseKeyFromAttestationObject(reg.attestationObject, reg.credentialId) },
+      };
+      reg.prfOutput.fill(0);
     }
-    out.synced = {
-      wrappingKey: passkeyOutputFromPrf(reg.prfOutput),
-      cancelCredential: { credentialId: reg.credentialId, publicKey: coseKeyFromAttestationObject(reg.attestationObject, reg.credentialId) },
-    };
-    reg.prfOutput.fill(0);
-  }
-  if (input.yubiKey) {
-    if (!input.yubiKey.cancelCredentialProvider) {
-      throw new Error('addBackupsFromDevice: yubiKey.cancelCredentialProvider is required: the YubiKey proves itself with that credential when a recovery starts.');
+    if (input.yubiKey) {
+      if (!input.yubiKey.cancelCredentialProvider) {
+        throw new Error('addBackupsFromDevice: yubiKey.cancelCredentialProvider is required: the YubiKey proves itself with that credential when a recovery starts.');
+      }
+      // The credential first: if the PIN step then fails, no wrapping key is left behind.
+      // Review 5 (part 2): a discoverable credential whose user handle carries
+      // the recovery ids, so a holder left with only the YubiKey finds the account.
+      const backupId = newBackupId();
+      const cancelCredential = await registerCancelCredential(input.yubiKey.cancelCredentialProvider, { recoveryIds: { cardHash: input.cardHash, backupId } });
+      out.yubiKey = { wrappingKey: await input.yubiKey.provider.deriveWrappingKey(input.yubiKey.pin), cancelCredential, backupId };
     }
-    // The credential first: if the PIN step then fails, no wrapping key is left behind.
-    const cancelCredential = await registerCancelCredential(input.yubiKey.cancelCredentialProvider);
-    out.yubiKey = { wrappingKey: await input.yubiKey.provider.deriveWrappingKey(input.yubiKey.pin), cancelCredential };
+    if (input.paper) {
+      out.paper = { wrappingKey: derivePaperWrapKey(input.paper.paperSecret), verifier: paperVerifier(input.paper.paperSecret) };
+    }
+    return out;
+  } catch (err) {
+    wipeFactors(out);
+    throw err;
   }
-  if (input.paper) {
-    out.paper = { wrappingKey: derivePaperWrapKey(input.paper.paperSecret), verifier: paperVerifier(input.paper.paperSecret) };
-  }
-  return out;
 }
 
 /** Backups registered from an unlocked device (not initial setup). */
@@ -808,6 +884,7 @@ async function registerPrepared(params: {
         type: 'yubikey',
         wrappingKey: factors.yubiKey.wrappingKey,
         cancelCredential: factors.yubiKey.cancelCredential,
+        backupId: factors.yubiKey.backupId,
       })
     );
   }

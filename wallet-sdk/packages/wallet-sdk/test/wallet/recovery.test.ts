@@ -8,6 +8,7 @@ import {
   recoverWallet,
   RecoveryInitiationError,
   RECOVERING_DEVICE_STORAGE_PREFIX,
+  shouldPromptCardMigration,
 } from '../../src/wallet/recovery.js';
 import { registerPaperBackup } from '../../src/wallet/backupRegistration.js';
 import { decryptKeyring } from '../../src/wallet/keyring.js';
@@ -1263,5 +1264,12 @@ describe('review 3: initiateRecovery proves the backup factor', () => {
       recoveryId: initiation.recoveryId,
     });
     expect(recovered.primaryPublicKey).toEqual(result.primaryPublicKey);
+  });
+});
+
+describe('review 5 part 1: the card-migration prompt', () => {
+  it('shouldPromptCardMigration: after a rotation (the holder had no device left), not after a device add', () => {
+    expect(shouldPromptCardMigration({ completion: 'rotated' })).toBe(true);
+    expect(shouldPromptCardMigration({ completion: 'device_added' })).toBe(false);
   });
 });

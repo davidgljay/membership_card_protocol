@@ -28,6 +28,7 @@ export {
   releaseRecoveryKey,
   fetchKeyringBlob,
   recoverWallet,
+  shouldPromptCardMigration,
   RecoveryInitiationError,
   type RecoveryInitiationErrorCode,
   type RecoveryFactorProof,
@@ -61,6 +62,7 @@ export {
   recoveryUserHandle,
   recoveryIdsFromUserHandle,
   findRecoveryIdsWithPasskey,
+  findRecoveryIdsWithYubiKey,
   recoveryIdsToAccountWords,
   accountWordsToRecoveryIds,
   newBackupId,
@@ -127,6 +129,7 @@ export {
 } from './transfer.js';
 export {
   listDevices,
+  listRecoveries,
   removeDevice,
   revocationCodeFor,
   cancelSecurityAction,
@@ -146,6 +149,7 @@ export {
   type RegisteredBackups,
   type BackupFactorDeviceAction,
   type DeviceSummary,
+  type RecoverySummary,
   type DeviceAuth,
   type BackupFactorAuth,
   type DeviceRemovalReason,
