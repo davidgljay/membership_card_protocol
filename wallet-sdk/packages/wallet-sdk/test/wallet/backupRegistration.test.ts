@@ -180,3 +180,89 @@ describe('registerBackup', () => {
 });
 
 const CANCEL_CREDENTIAL = { credentialId: new Uint8Array([1, 2, 3, 4]), publicKey: new Uint8Array([5, 6, 7, 8]) };
+
+describe('registerBackup: review 5 (L1), a retry after a lost response under a chosen backup_id', () => {
+  const notificationChannels: NotificationChannels = { email: 'holder@example.com' };
+  const cancellationPubkey = new Uint8Array(1312).fill(0x77);
+  const BACKUP_ID = '0b1c2d3e-4f50-4617-8899-aabbccddeeff';
+
+  /**
+   * The service's rule since review 5: a backup_id first seen is registered;
+   * the identical body again answers the original success; another body under
+   * it is 409. `lose` lists the attempts (1-based) whose response is lost
+   * after the service has processed them; `gateway` those answered 503
+   * without reaching it.
+   */
+  function idempotentService(opts: { lose?: number[]; gateway?: number[] } = {}) {
+    const seen = new Map<string, string>();
+    const bodies: string[] = [];
+    const transport: ObliviousProtocolTransport = {
+      request: vi.fn(async (_destination: ObliviousDestination, options: RequestOptions) => {
+        const text = new TextDecoder().decode(options.body);
+        bodies.push(text);
+        if (opts.gateway?.includes(bodies.length)) return jsonResponse(503, {});
+        const id = (JSON.parse(text) as { backup_id: string }).backup_id;
+        const prev = seen.get(id);
+        if (prev === undefined) seen.set(id, text);
+        const response = prev === undefined || prev === text ? jsonResponse(200, { backup_id: id, status: 'active' }) : jsonResponse(409, {});
+        if (opts.lose?.includes(bodies.length)) throw new Error('connection reset');
+        return response;
+      }),
+    };
+    return { transport, bodies, seen };
+  }
+
+  const base = (transport: ObliviousProtocolTransport, sleep = vi.fn(async () => {})) => ({
+    transport,
+    sessionToken: 's',
+    cardHash: 'deadbeef',
+    type: 'synced_passkey' as const,
+    decryptionKey: DECRYPTION_KEY,
+    wrappingKey: WRAPPING_KEY,
+    keyringId: 'k',
+    notificationChannels,
+    cancellationPubkey,
+    cancelCredential: CANCEL_CREDENTIAL,
+    retry: { sleep },
+  });
+
+  it('resends the byte-identical body (same wrapped blob nonce) and returns the original success', async () => {
+    const { transport, bodies, seen } = idempotentService({ lose: [1] });
+    const sleep = vi.fn(async () => {});
+    const result = await registerBackup({ ...base(transport, sleep), backupId: BACKUP_ID });
+    expect(result).toEqual({ backupId: BACKUP_ID, status: 'active' });
+    expect(bodies).toHaveLength(2);
+    expect(bodies[1]).toBe(bodies[0]);
+    expect(seen.size).toBe(1);
+    expect(sleep).toHaveBeenCalledWith(250);
+  });
+
+  it('retries a 502/503/504 gateway answer, and a signed body is signed once', async () => {
+    const { transport, bodies } = idempotentService({ gateway: [1], lose: [2] });
+    const signBody = vi.fn(async (body: Record<string, unknown>) => ({ ...body, challenge: 'c', signature: 'sig' }));
+    const result = await registerBackup({ ...base(transport), backupId: BACKUP_ID, signBody });
+    expect(result.backupId).toBe(BACKUP_ID);
+    expect(bodies).toHaveLength(3);
+    expect(new Set(bodies).size).toBe(1);
+    expect(signBody).toHaveBeenCalledTimes(1);
+  });
+
+  it('gives up after the configured attempts with the transport error', async () => {
+    const { transport, bodies } = idempotentService({ lose: [1, 2, 3] });
+    await expect(registerBackup({ ...base(transport), backupId: BACKUP_ID })).rejects.toThrow('connection reset');
+    expect(bodies).toHaveLength(3);
+  });
+
+  it('a 409 for a different body under the id is not retried', async () => {
+    const { transport, bodies, seen } = idempotentService();
+    seen.set(BACKUP_ID, '{"someone":"else"}');
+    await expect(registerBackup({ ...base(transport), backupId: BACKUP_ID })).rejects.toThrow(/returned status 409/);
+    expect(bodies).toHaveLength(1);
+  });
+
+  it('without a chosen backup_id nothing is retried (the service would pick a second id)', async () => {
+    const transport: ObliviousProtocolTransport = { request: vi.fn(async () => { throw new Error('connection reset'); }) };
+    await expect(registerBackup(base(transport))).rejects.toThrow('connection reset');
+    expect(transport.request).toHaveBeenCalledTimes(1);
+  });
+});

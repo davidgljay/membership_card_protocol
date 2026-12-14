@@ -93,6 +93,14 @@ export interface RegisterBackupOptions {
    * the service choose.
    */
   backupId?: string;
+  /**
+   * Review 5 (L1): with a chosen `backupId`, a request whose response is lost
+   * (the transport throws, or a gateway answers 502, 503 or 504) is sent again
+   * with the identical body, and the service answers the original success.
+   * Without `backupId` nothing is retried: the service would pick a second id.
+   * Default: 2 more attempts, `delayMs` (250) apart, growing linearly.
+   */
+  retry?: { attempts?: number; delayMs?: number; sleep?: (ms: number) => Promise<void> };
 }
 
 /** A WebAuthn credential: its raw ID and its COSE public key (`coseKeyFromAttestationObject`). */
@@ -110,6 +118,9 @@ export type BackupRegistrationResult =
    * device or backup factor can cancel it with `cancelSecurityAction`.
    */
   | { backupId: string; status: 'pending'; securityActionId: string; executeAt: string };
+
+/** Gateway answers that may hide a request the service did process (review 5, L1). */
+const RETRYABLE_STATUS = new Set([502, 503, 504]);
 
 interface BackupRegistrationResponseBody {
   backup_id: string;
@@ -160,19 +171,42 @@ export async function registerBackup(options: RegisterBackupOptions): Promise<Ba
     ...(options.backupId ? { backup_id: options.backupId } : {}),
   };
   const requestBody = options.signBody ? await options.signBody(unsigned) : unsigned;
+  // One body, built once: a retry must send these exact bytes (the wrapped
+  // blob's nonce and the signed challenge included) for the service to
+  // recognise it as the same registration.
+  const encodedBody = new TextEncoder().encode(JSON.stringify(requestBody));
+  const send = () =>
+    options.transport.request(
+      { kind: 'wallet_service' },
+      {
+        method: 'POST',
+        path: `/accounts/${options.cardHash}/backups`,
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${options.sessionToken}`,
+        },
+        body: encodedBody,
+      }
+    );
 
-  const response = await options.transport.request(
-    { kind: 'wallet_service' },
-    {
-      method: 'POST',
-      path: `/accounts/${options.cardHash}/backups`,
-      headers: {
-        'content-type': 'application/json',
-        authorization: `Bearer ${options.sessionToken}`,
-      },
-      body: new TextEncoder().encode(JSON.stringify(requestBody)),
+  const retries = options.backupId ? Math.max(0, options.retry?.attempts ?? 2) : 0;
+  const delayMs = options.retry?.delayMs ?? 250;
+  const sleep = options.retry?.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  let response;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      response = await send();
+    } catch (err) {
+      if (attempt >= retries) throw err;
+      await sleep(delayMs * (attempt + 1));
+      continue;
     }
-  );
+    if (attempt < retries && RETRYABLE_STATUS.has(response.status)) {
+      await sleep(delayMs * (attempt + 1));
+      continue;
+    }
+    break;
+  }
 
   if (response.status < 200 || response.status >= 300) {
     throw new Error(

@@ -483,6 +483,8 @@ export async function setupWallet<T = void>(options: WalletSetupOptions<T>): Pro
       ),
     };
 
+    // Review 5 (L1): with the id chosen, registerBackup resends the identical
+    // body if the response is lost, and the service answers the original success.
     let syncedPasskeyBackup;
     try {
       syncedPasskeyBackup = await registerBackup({

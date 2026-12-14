@@ -330,6 +330,41 @@ function makeFixtures(fixedServiceSecret: Uint8Array, attestationObject: Uint8Ar
 }
 
 describe('setupWallet', () => {
+  it("review 5 (L1): the synced-passkey backup's response is lost; the identical request is sent again and setup completes", async () => {
+    const attestationObject = new TextEncoder().encode('lost-response-attestation');
+    const credentialId = new TextEncoder().encode('lost-response-credential');
+    const { passkeyProvider, storageProvider, secureKeyProvider, walletAppCard, registerSubCard, cardVerifier, transport: stub, state } =
+      makeFixtures(new Uint8Array(32).fill(9), attestationObject, credentialId);
+    const backupBodies: string[] = [];
+    // The service processes the first backup registration, but its response never arrives.
+    const transport: ObliviousProtocolTransport = {
+      request: async (destination: ObliviousDestination, options: RequestOptions) => {
+        const response = await stub.request(destination, options);
+        if (options.method === 'POST' && /\/backups$/.test(options.path)) {
+          backupBodies.push(new TextDecoder().decode(options.body));
+          if (backupBodies.length === 1) throw new Error('connection reset');
+        }
+        return response;
+      },
+    };
+    const result = await setupWallet({
+      passkeyProvider,
+      storageProvider,
+      transport,
+      secureKeyProvider,
+      walletAppCard,
+      registerSubCard: registerSubCard.fn,
+      cardVerifier,
+      capabilities: CAPABILITIES,
+      notificationChannels: NOTIFICATION_CHANNELS,
+    });
+    expect(backupBodies).toHaveLength(2);
+    expect(backupBodies[1]).toBe(backupBodies[0]);
+    const chosen = (JSON.parse(backupBodies[0]!) as { backup_id: string }).backup_id;
+    expect(result.syncedPasskeyBackupId).toBe(chosen);
+    expect(state.backupRegistrations.every((r) => r.body.backup_id === chosen)).toBe(true);
+  });
+
   it('drives full setup against a stubbed wallet service and writes the keyring to StorageProvider', async () => {
     const attestationObject = new TextEncoder().encode('fixed-attestation-object-bytes');
     const credentialId = new TextEncoder().encode('fixed-credential-id');
