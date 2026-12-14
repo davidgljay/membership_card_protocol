@@ -1,6 +1,6 @@
 # Spec change proposal: findings from the fourth 1.10 review
 
-**Status:** proposed 2026-12-13, waiting for David (Checkpoint B).
+**Status:** approved by David as drafted, 2026-12-14.
 
 **What prompted this.** The third-round fix makes a recovery prove its backup factor. That closes the hole for YubiKey and paper backups. But the synced passkey lives in iCloud Keychain or Google Password Manager on the setup phone, which is the phone most likely to be stolen. A thief who can unlock that phone therefore holds a backup factor too. Today he can start a recovery with it, approve it early from the same phone, and evict every other device at once. He can then cancel the holder's YubiKey recovery with the synced passkey and lock the holder out for good. A scratch test confirms both.
 
