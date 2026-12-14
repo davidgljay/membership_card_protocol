@@ -1,0 +1,134 @@
+import { randomBytes } from '@noble/hashes/utils.js';
+import { bytesToBase64Url, base64UrlToBytes } from '@membership-card-protocol/app-sdk';
+import { entropyToWords, wordsToEntropy, type WordsDecodeResult } from './bip39.js';
+
+/**
+ * The two ids a recovery names, `card_hash` and `backup_id`, carried by the
+ * backup factor itself (`wallet_backup_and_recovery.md §Byte Formats`,
+ * "Recovery ids"; spec-change-1.10-review4.md part 4, approved by David as
+ * drafted, 2026-12-14). A holder on a new device has neither: they were kept
+ * on the lost phone. The synced passkey's WebAuthn user handle and the paper
+ * sheet now carry both, so the wallet app finds the account with no server
+ * lookup.
+ *
+ *   user handle (49 bytes) = 0x02 || card_hash (32 bytes) || backup_id (16 bytes)
+ *
+ * `card_hash` is written as its 32 raw bytes and read back in its text form,
+ * 64 lowercase hex digits with no `0x` (what `setupWallet` derives,
+ * `keccak256(primary public key)`); `backup_id` as the 16 bytes of its UUID,
+ * read back as a lowercase UUID. Neither is secret.
+ */
+
+export interface RecoveryIds {
+  /** 64 lowercase hex digits, no `0x`. */
+  cardHash: string;
+  /** A lowercase UUID. */
+  backupId: string;
+}
+
+/** Version byte of the user-handle layout. 0x01 was the never-built D19 account locator. */
+export const RECOVERY_USER_HANDLE_VERSION = 0x02;
+export const RECOVERY_USER_HANDLE_BYTES = 49;
+/** WebAuthn's limit on `user.id`. */
+export const WEBAUTHN_USER_HANDLE_MAX_BYTES = 64;
+
+const CARD_HASH_RE = /^[0-9a-f]{64}$/;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+function hexToBytes(hex: string): Uint8Array {
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i++) out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  return out;
+}
+const bytesToHex = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+
+function uuidFromBytes(b: Uint8Array): string {
+  const x = bytesToHex(b);
+  return `${x.slice(0, 8)}-${x.slice(8, 12)}-${x.slice(12, 16)}-${x.slice(16, 20)}-${x.slice(20)}`;
+}
+
+/** Throws unless `ids` is in the canonical text forms above. */
+export function assertRecoveryIds(ids: RecoveryIds, where: string): void {
+  if (!CARD_HASH_RE.test(ids.cardHash)) {
+    throw new Error(`${where}: card_hash must be 64 lowercase hex digits with no 0x prefix (as setupWallet derives it).`);
+  }
+  if (!UUID_RE.test(ids.backupId)) throw new Error(`${where}: backup_id must be a lowercase UUID.`);
+}
+
+/** card_hash (32 bytes) || backup_id (16 bytes). */
+export function recoveryIdsToBytes(ids: RecoveryIds): Uint8Array {
+  assertRecoveryIds(ids, 'recoveryIdsToBytes');
+  const out = new Uint8Array(48);
+  out.set(hexToBytes(ids.cardHash), 0);
+  out.set(hexToBytes(ids.backupId.replace(/-/g, '')), 32);
+  return out;
+}
+
+/** Inverse of {@link recoveryIdsToBytes}. */
+export function recoveryIdsFromBytes(bytes: Uint8Array): RecoveryIds {
+  if (bytes.length !== 48) throw new Error('recoveryIdsFromBytes: expected 48 bytes.');
+  return { cardHash: bytesToHex(bytes.subarray(0, 32)), backupId: uuidFromBytes(bytes.subarray(32, 48)) };
+}
+
+/** A fresh random backup_id (UUID v4, lowercase), chosen by the client so it can go into the passkey and onto the sheet before registration. */
+export function newBackupId(): string {
+  const b = randomBytes(16);
+  b[6] = (b[6]! & 0x0f) | 0x40;
+  b[8] = (b[8]! & 0x3f) | 0x80;
+  return uuidFromBytes(b);
+}
+
+/** The synced passkey's WebAuthn user handle (`user.id`): 49 bytes, within WebAuthn's 64. */
+export function recoveryUserHandle(ids: RecoveryIds): Uint8Array {
+  const out = new Uint8Array(RECOVERY_USER_HANDLE_BYTES);
+  out[0] = RECOVERY_USER_HANDLE_VERSION;
+  out.set(recoveryIdsToBytes(ids), 1);
+  return out;
+}
+
+/**
+ * The ids from a synced passkey assertion's `userHandle` (raw bytes, or the
+ * base64url string a WebAuthn JSON response carries). Null when the handle is
+ * not in this layout (another version, a random handle of an older passkey,
+ * or none).
+ */
+export function recoveryIdsFromUserHandle(userHandle: Uint8Array | string | null | undefined): RecoveryIds | null {
+  if (userHandle === null || userHandle === undefined) return null;
+  let bytes: Uint8Array;
+  try {
+    bytes = typeof userHandle === 'string' ? base64UrlToBytes(userHandle) : userHandle;
+  } catch {
+    return null;
+  }
+  if (bytes.length !== RECOVERY_USER_HANDLE_BYTES || bytes[0] !== RECOVERY_USER_HANDLE_VERSION) return null;
+  return recoveryIdsFromBytes(bytes.subarray(1));
+}
+
+/**
+ * The paper sheet's "account words": `card_hash` as 24 BIP-39 words, then
+ * `backup_id` as 12, each group with BIP-39's own checksum. Not secret; typed
+ * only when the QR code can't be scanned.
+ */
+export function recoveryIdsToAccountWords(ids: RecoveryIds): string[] {
+  const bytes = recoveryIdsToBytes(ids);
+  return [...entropyToWords(bytes.subarray(0, 32)), ...entropyToWords(bytes.subarray(32, 48))];
+}
+
+export type AccountWordsDecodeResult = { ok: true; ids: RecoveryIds } | { ok: false; reason: 'word_count' | 'unknown_word' | 'checksum'; word?: string };
+
+/** Inverse of {@link recoveryIdsToAccountWords}; a mistyped word fails a checksum before anything is sent. */
+export function accountWordsToRecoveryIds(input: string | string[]): AccountWordsDecodeResult {
+  const words = (Array.isArray(input) ? input.join(' ') : input).trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (words.length !== 36) return { ok: false, reason: 'word_count' };
+  const card: WordsDecodeResult = wordsToEntropy(words.slice(0, 24));
+  if (!card.ok) return card;
+  const backup: WordsDecodeResult = wordsToEntropy(words.slice(24));
+  if (!backup.ok) return backup;
+  const bytes = new Uint8Array(48);
+  bytes.set(card.entropy, 0);
+  bytes.set(backup.entropy, 32);
+  return { ok: true, ids: recoveryIdsFromBytes(bytes) };
+}
+
+/** base64url helper re-exported for hosts that store a handle as text. */
+export const recoveryUserHandleBase64Url = (ids: RecoveryIds): string => bytesToBase64Url(recoveryUserHandle(ids));

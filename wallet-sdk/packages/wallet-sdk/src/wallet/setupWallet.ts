@@ -10,7 +10,8 @@ import { encryptKeyring, computeKeyringId } from './keyring.js';
 import { generateKeyringKey, wrapForDevice } from './deviceWrapper.js';
 import { serviceChallengeBytes } from './signingGuards.js';
 import { assertNoPendingKeyring, savePendingKeyring, stagePendingBlob, clearPendingKeyring, putKeyring } from './pendingKeyring.js';
-import { coseKeyFromAttestationObject } from './webauthn.js';
+import { coseKeyFromAttestationObject, type PasskeyProviderWithRegisterOptions } from './webauthn.js';
+import { newBackupId, recoveryUserHandle } from './recoveryIds.js';
 import { saveDeviceCredentialId, signedRequestBody } from './deviceSession.js';
 import { requestJson } from './httpJson.js';
 import { registerDeviceSubCard } from './deviceSubCard.js';
@@ -453,9 +454,18 @@ export async function setupWallet<T = void>(options: WalletSetupOptions<T>): Pro
     // WebAuthn PRF extension's evaluated output (`prfOutput`, added to
     // `PasskeyProvider` for exactly this reason): a deterministic,
     // credential-bound secret available from both `register()` and `assert()`
-    // for the same credential. See `kdf.ts`'s `passkeyOutputFromPrf`. ---
+    // for the same credential. See `kdf.ts`'s `passkeyOutputFromPrf`.
+    //
+    // Review 4 (part 4): the backup's id is chosen here, before the passkey
+    // exists, and the passkey is created with the user handle
+    // `0x02 || card_hash || backup_id` (`recoveryIds.ts`), so a new device
+    // signed into the same Apple or Google account reads both from the
+    // passkey's assertion and finds the account with no server lookup. ---
+    const syncedPasskeyBackupId = newBackupId();
     const syncedPasskeyChallenge = randomBytes(32);
-    const syncedPasskeyRegistration = await passkeyProvider.register(syncedPasskeyChallenge);
+    const syncedPasskeyRegistration = await (passkeyProvider as PasskeyProviderWithRegisterOptions).register(syncedPasskeyChallenge, {
+      userHandle: recoveryUserHandle({ cardHash, backupId: syncedPasskeyBackupId }),
+    });
     if (!syncedPasskeyRegistration.prfOutput) {
       throw new Error(
         'setupWallet: synced-passkey registration did not return a PRF output; this backup would be unrecoverable ' +
@@ -463,6 +473,7 @@ export async function setupWallet<T = void>(options: WalletSetupOptions<T>): Pro
       );
     }
     const syncedPasskeyOutput = passkeyOutputFromPrf(syncedPasskeyRegistration.prfOutput);
+    syncedPasskeyRegistration.prfOutput.fill(0);
     // v0.5: the synced passkey is also this backup's cancel credential.
     const syncedCancelCredential = {
       credentialId: syncedPasskeyRegistration.credentialId,
@@ -472,18 +483,24 @@ export async function setupWallet<T = void>(options: WalletSetupOptions<T>): Pro
       ),
     };
 
-    const syncedPasskeyBackup = await registerBackup({
-      transport,
-      sessionToken: accountsCreateResponse.session_token,
-      cardHash,
-      type: 'synced_passkey',
-      decryptionKey,
-      wrappingKey: syncedPasskeyOutput,
-      keyringId: keyringUpdateResponse.keyring_id,
-      notificationChannels,
-      cancellationPubkey: primaryPublicKey,
-      cancelCredential: syncedCancelCredential,
-    });
+    let syncedPasskeyBackup;
+    try {
+      syncedPasskeyBackup = await registerBackup({
+        transport,
+        sessionToken: accountsCreateResponse.session_token,
+        cardHash,
+        type: 'synced_passkey',
+        decryptionKey,
+        wrappingKey: syncedPasskeyOutput,
+        keyringId: keyringUpdateResponse.keyring_id,
+        notificationChannels,
+        cancellationPubkey: primaryPublicKey,
+        cancelCredential: syncedCancelCredential,
+        backupId: syncedPasskeyBackupId,
+      });
+    } finally {
+      syncedPasskeyOutput.fill(0);
+    }
 
     // --- Step 14: opt-in YubiKey backup registration, only if a
     // `YubiKeyProvider` was supplied. ---

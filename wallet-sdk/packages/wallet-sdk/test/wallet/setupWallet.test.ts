@@ -288,7 +288,8 @@ function makeStubWalletService(options: { fixedServiceSecret: Uint8Array }) {
         const body = readJsonBody(requestOptions);
         backupIdCounter += 1;
         state.backupRegistrations.push({ authorization: requestOptions.headers?.authorization, body });
-        return jsonResponse(200, { backup_id: `backup-${backupIdCounter}` });
+        // Review 4 part 4: the service keeps a client-chosen backup_id.
+        return jsonResponse(200, { backup_id: typeof body.backup_id === 'string' ? body.backup_id : `backup-${backupIdCounter}` });
       }
 
       throw new Error(`stub wallet service: unhandled ${requestOptions.method} ${requestOptions.path}`);

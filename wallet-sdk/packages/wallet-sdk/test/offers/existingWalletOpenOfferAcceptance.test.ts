@@ -235,7 +235,9 @@ function makeCombinedTransport() {
       }
       const backupsMatch = path.match(/^\/accounts\/([^/]+)\/backups$/);
       if (method === 'POST' && backupsMatch) {
-        return jsonResponse(200, { backup_id: 'backup-1' });
+        // Review 4 part 4: the service keeps a client-chosen backup_id.
+        const chosen = (readJsonBody(requestOptions) as { backup_id?: unknown }).backup_id;
+        return jsonResponse(200, { backup_id: typeof chosen === 'string' ? chosen : 'backup-1' });
       }
 
       throw new Error(`stub wallet service: unhandled ${method} ${path}`);

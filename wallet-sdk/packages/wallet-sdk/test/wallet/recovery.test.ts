@@ -33,7 +33,7 @@ import {
   createCardVerifier,
 } from '@membership-card-protocol/app-sdk';
 import { bytesToBase64Url, base64UrlToBytes, canonicalize } from '@membership-card-protocol/app-sdk';
-import { createHmac } from 'node:crypto';
+import { createPublicKey, verify as nodeVerify } from 'node:crypto';
 import type {
   WalletAppCardIdentity,
   RegisterSubCardFn,
@@ -423,7 +423,8 @@ function makeStubWalletService() {
         const cardHash = backupsMatch[1]!;
         const body = readJsonBody(requestOptions);
         state.backupIdCounter += 1;
-        const backupId = `backup-${state.backupIdCounter}`;
+        // Review 4 part 4: the service keeps a client-chosen backup_id.
+        const backupId = typeof body.backup_id === 'string' ? body.backup_id : `backup-${state.backupIdCounter}`;
         state.backups.set(backupId, {
           cardHash,
           type: body.type as string,
@@ -467,10 +468,11 @@ function makeStubWalletService() {
         const proofOk = (() => {
           if (!bound || !backup || bound.cardHash !== cardHashOfRequest || bound.backupId !== backupId || bound.credentialId !== body.webauthn_credential_id) return false;
           if (backup.paperVerifier) {
-            const expected = createHmac('sha3-256', Buffer.from(backup.paperVerifier, 'base64url'))
-              .update(canonicalize({ purpose: 'paper-recovery', card_hash: cardHashOfRequest, backup_id: backupId, webauthn_credential_id: body.webauthn_credential_id, challenge: body.challenge }))
-              .digest('base64url');
-            return body.paper_proof === expected;
+            // Review 4 part 5: the verifier is an Ed25519 public key; checked here with node:crypto, not the SDK's @noble/curves.
+            if (typeof body.paper_proof !== 'string') return false;
+            const spki = Buffer.concat([Buffer.from('302a300506032b6570032100', 'hex'), Buffer.from(backup.paperVerifier, 'base64url')]);
+            const message = Buffer.from(canonicalize({ purpose: 'paper-recovery', card_hash: cardHashOfRequest, backup_id: backupId, webauthn_credential_id: body.webauthn_credential_id, challenge: body.challenge }));
+            return nodeVerify(null, message, createPublicKey({ key: spki, format: 'der', type: 'spki' }), Buffer.from(body.paper_proof, 'base64url'));
           }
           return !!backup.cancelCredentialId && (body.assertion as { id?: string } | undefined)?.id === backup.cancelCredentialId;
         })();
@@ -1206,7 +1208,7 @@ describe('review 3: initiateRecovery proves the backup factor', () => {
     expect(Buffer.from(ok.credentialId).equals(Buffer.from(created!))).toBe(false);
   });
 
-  it('paper end to end: register from the secret, start with the MAC, release, recover with the secret', async () => {
+  it('paper end to end: register from the secret, start with the Ed25519 proof, release, recover with the secret', async () => {
     const { result, transport, state, forceExpire, cardVerifier } = await performSetup();
     const account = state.accounts.get(result.cardHash)!;
     const decryptionKey = decryptionKeyFor(account, new TextEncoder().encode('device-bound-attestation'), result.cardHash);

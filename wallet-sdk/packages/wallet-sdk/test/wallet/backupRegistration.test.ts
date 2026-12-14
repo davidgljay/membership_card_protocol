@@ -169,7 +169,7 @@ describe('registerBackup', () => {
     await registerPaperBackup({ transport, sessionToken: 's', cardHash: 'deadbeef', decryptionKey: DECRYPTION_KEY, keyringId: 'k', notificationChannels, cancellationPubkey, paperSecret });
     const body = readJsonBody(calls[0]!.options);
     expect(body.type).toBe('paper');
-    expect(body.paper_verifier).toBe('gBVIsguA3fVrq6XgZE4b_z9ShnuLhSjQuLxQiNmDMM0'); // §Byte Formats test vector
+    expect(body.paper_verifier).toBe('hE2KLYlo4Tdkt6yW1e8laBvYN0O4T_Jnt5JqCO8yRd4'); // §Byte Formats test vector (review 4: Ed25519 public key)
     expect(body.cancel_credential).toBeUndefined();
     const wrapKey = derivePaperWrapKey(paperSecret);
     expect(unwrapDecryptionKey(base64UrlToBytes(body.wrapped_blob as string), wrapKey)).toEqual(DECRYPTION_KEY);

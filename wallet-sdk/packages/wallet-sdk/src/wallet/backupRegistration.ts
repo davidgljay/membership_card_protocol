@@ -80,11 +80,19 @@ export interface RegisterBackupOptions {
    */
   cancelCredential?: CancelCredential;
   /**
-   * Paper only (review 3): `recovery_mac_key` as base64url, what the service
-   * checks a paper recovery's MAC with. Prefer `registerPaperBackup`, which
-   * derives it (and the wrap key) from the paper secret and wipes them.
+   * Paper only: since review 4 (part 5), the Ed25519 public key of the paper
+   * signing key, base64url: what the service verifies a paper recovery's
+   * signature with. Prefer `registerPaperBackup`, which derives it (and the
+   * wrap key) from the paper secret and wipes the secret keys.
    */
   paperVerifier?: string;
+  /**
+   * Review 4 (part 4): the `backup_id` to register under, chosen by the client
+   * (`newBackupId`) so it can go into the synced passkey's user handle or onto
+   * the paper sheet first. The service answers 409 if it is taken. Omit to let
+   * the service choose.
+   */
+  backupId?: string;
 }
 
 /** A WebAuthn credential: its raw ID and its COSE public key (`coseKeyFromAttestationObject`). */
@@ -149,6 +157,7 @@ export async function registerBackup(options: RegisterBackupOptions): Promise<Ba
         }
       : {}),
     ...(options.paperVerifier ? { paper_verifier: options.paperVerifier } : {}),
+    ...(options.backupId ? { backup_id: options.backupId } : {}),
   };
   const requestBody = options.signBody ? await options.signBody(unsigned) : unsigned;
 
@@ -172,6 +181,9 @@ export async function registerBackup(options: RegisterBackupOptions): Promise<Ba
   }
 
   const body = JSON.parse(new TextDecoder().decode(response.body)) as BackupRegistrationResponseBody;
+  if (options.backupId && body.backup_id !== options.backupId) {
+    throw new Error('registerBackup: the service registered the backup under another backup_id than the one chosen.');
+  }
   if (body.status === 'pending') {
     if (typeof body.security_action_id !== 'string' || typeof body.execute_at !== 'string') {
       throw new Error('registerBackup: a pending registration came back without its security action.');
@@ -183,11 +195,15 @@ export async function registerBackup(options: RegisterBackupOptions): Promise<Ba
 
 /**
  * Registers a paper backup from its secret (`wallet_backup_and_recovery.md`
- * Process 1 step 14b, review 3): derives `wrap_key` and `recovery_mac_key`
+ * Process 1 step 14b): derives `wrap_key` and the Ed25519 paper signing key
  * from `paperSecret`, wraps `decryptionKey` under `wrap_key`, and registers
- * `recovery_mac_key` as `paper_verifier`. The service never sees the secret or
- * `wrap_key`; `wrap_key` is wiped before this returns. The caller owns
- * `paperSecret` (it shows the words, then wipes it).
+ * the signing key's public key as `paper_verifier` (review 4, part 5). The
+ * service never sees the secret, `wrap_key` or the signing key; both keys are
+ * wiped before this returns. The caller owns `paperSecret`.
+ *
+ * Review 4 (part 4): pass `backupId` (`newBackupId`) and print
+ * `paperSheet(paperSecret, { cardHash, backupId })`, so the sheet names the
+ * account and the backup; then wipe `paperSecret`.
  */
 export async function registerPaperBackup(
   options: Omit<RegisterBackupOptions, 'type' | 'wrappingKey' | 'cancelCredential' | 'paperVerifier'> & { paperSecret: Uint8Array }

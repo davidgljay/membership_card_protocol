@@ -39,7 +39,8 @@ export {
   type RecoverWalletOptions,
   type RecoverWalletResult,
 } from './recovery.js';
-// Paper recovery code (wallet_backup_and_recovery.md §Recovery Code, §Byte Formats "Recovery proof"; review 3)
+// Paper recovery code (wallet_backup_and_recovery.md §Recovery Code, §Byte Formats "Recovery proof"; review 3;
+// review 4: Ed25519 verifier, and the sheet carries card_hash and backup_id)
 export {
   generatePaperSecret,
   paperSecretToWords,
@@ -47,8 +48,25 @@ export {
   paperVerifier,
   paperRecoveryProof,
   paperRecoveryProofMessage,
+  paperSheet,
+  parsePaperQr,
+  recoveryIdsFromPaperQr,
+  PAPER_QR_PREFIX,
   type PaperRecoveryProofInput,
+  type PaperSheet,
+  type PaperQrDecodeResult,
 } from './paperRecovery.js';
+// Recovery ids in the synced passkey's user handle and on the paper sheet (§Byte Formats "Recovery ids"; review 4, part 4)
+export {
+  recoveryUserHandle,
+  recoveryIdsFromUserHandle,
+  recoveryIdsToAccountWords,
+  accountWordsToRecoveryIds,
+  newBackupId,
+  RECOVERY_USER_HANDLE_VERSION,
+  type RecoveryIds,
+  type AccountWordsDecodeResult,
+} from './recoveryIds.js';
 // v0.5 multi-device wallets (wallet_backup_and_recovery.md Processes 2d, 4, 5; wallet_sdk.md §5.8)
 // M6: generateKeyringKey, deriveDeviceWrapKey and unwrapDeviceWrapper stay module-internal (a host never needs a
 // raw keyring key, a wrap key or an unwrapped decryption_key); tests import them from './deviceWrapper.js'.
