@@ -11,7 +11,9 @@ import {
 import { bytesToBase64Url, base64UrlToBytes } from '@membership-card-protocol/app-sdk';
 import { acceptOpenOfferForNewWallet } from '../../src/offers/newWalletOpenOfferAcceptance.js';
 import { decryptKeyring } from '../../src/wallet/keyring.js';
-import { deriveDecryptionKey, passkeyOutputFromPrf } from '../../src/wallet/kdf.js';
+import { passkeyOutputFromPrf } from '../../src/wallet/kdf.js';
+import { unwrapDeviceWrapper } from '../../src/wallet/deviceWrapper.js';
+import { fakeAttestationObject } from '../helpers/webauthn.js';
 import type {
   IpfsProvider,
   RpcProvider,
@@ -91,11 +93,13 @@ function makeFakePasskeyProvider(attestationObject: Uint8Array, credentialId: Ui
     register: vi.fn(async () => {
       registerCallCount += 1;
       if (registerCallCount === 1) {
-        return { credentialId, attestationObject, clientDataJSON: new TextEncoder().encode('x'), prfOutput: attestationObject };
+        // v0.5: a well-formed attestationObject (setupWallet extracts the COSE key); the argument still seeds the PRF output.
+        return { credentialId, attestationObject: fakeAttestationObject(credentialId), clientDataJSON: new TextEncoder().encode('x'), prfOutput: attestationObject };
       }
+      const syncedCredentialId = new TextEncoder().encode(`synced-credential-${registerCallCount}`);
       return {
-        credentialId: new TextEncoder().encode(`synced-credential-${registerCallCount}`),
-        attestationObject: new TextEncoder().encode(`synced-attestation-${registerCallCount}`),
+        credentialId: syncedCredentialId,
+        attestationObject: fakeAttestationObject(syncedCredentialId),
         clientDataJSON: new TextEncoder().encode('x'),
         prfOutput: new TextEncoder().encode('synced-prf-output'),
       };
@@ -162,7 +166,7 @@ function makeAlwaysTrustingCardVerifier(): CardVerifier {
 /** Combined stub wallet-service + press transport, matching how a single ObliviousProtocolTransport instance handles both destination kinds. */
 function makeCombinedTransport() {
   const state = {
-    accounts: new Map<string, { keyringId: string; serviceSecret: Uint8Array }>(),
+    accounts: new Map<string, { keyringId: string; serviceSecret: Uint8Array; deviceWrapper?: string; deviceCredentialId?: string }>(),
     keyringBlobsById: new Map<string, string>(),
     backupRegistrations: 0,
     openOfferClaims: [] as Array<{ baseUrl: string; body: Record<string, unknown> }>,
@@ -170,7 +174,7 @@ function makeCombinedTransport() {
   };
   const nextChallenge = () => {
     state.challengeCounter += 1;
-    return bytesToBase64Url(new TextEncoder().encode(`challenge-${state.challengeCounter}`));
+    return bytesToBase64Url(new TextEncoder().encode(`challenge-${state.challengeCounter}`.padEnd(32, '.')));
   };
 
   const transport: ObliviousProtocolTransport = {
@@ -227,13 +231,19 @@ function makeCombinedTransport() {
         const existing = state.accounts.get(cardHash);
         const serviceSecret = rotate ? crypto.getRandomValues(new Uint8Array(32)) : existing!.serviceSecret;
         state.keyringBlobsById.set(newKeyringId, newBlob);
-        state.accounts.set(cardHash, { keyringId: newKeyringId, serviceSecret });
+        // v0.5: `device` installs this device's wrapper; a PUT without one keeps it (no rotation).
+        const device = body.device as { device_wrapper: string; webauthn_credential_id: string } | undefined;
+        const deviceWrapper = device ? device.device_wrapper : rotate ? undefined : existing?.deviceWrapper;
+        const deviceCredentialId = device ? device.webauthn_credential_id : rotate ? undefined : existing?.deviceCredentialId;
+        state.accounts.set(cardHash, { keyringId: newKeyringId, serviceSecret, ...(deviceWrapper ? { deviceWrapper } : {}), ...(deviceCredentialId ? { deviceCredentialId } : {}) });
         return jsonResponse(200, { service_secret: bytesToBase64Url(serviceSecret), keyring_id: newKeyringId });
       }
       const backupsMatch = path.match(/^\/accounts\/([^/]+)\/backups$/);
       if (method === 'POST' && backupsMatch) {
         state.backupRegistrations += 1;
-        return jsonResponse(200, { backup_id: `backup-${state.backupRegistrations}` });
+        // Review 4 part 4: the service keeps a client-chosen backup_id.
+        const chosen = (readJsonBody(requestOptions) as { backup_id?: unknown }).backup_id;
+        return jsonResponse(200, { backup_id: typeof chosen === 'string' ? chosen : `backup-${state.backupRegistrations}` });
       }
 
       throw new Error(`stub wallet service: unhandled ${method} ${path}`);
@@ -315,7 +325,7 @@ describe('acceptOpenOfferForNewWallet', () => {
     // The keyring now holds both the wallet's primary key and the new card's key.
     const account = state.accounts.get(result.walletSetup.cardHash)!;
     const devicePasskeyOutput = passkeyOutputFromPrf(attestationObject);
-    const decryptionKey = deriveDecryptionKey(devicePasskeyOutput, account.serviceSecret);
+    const decryptionKey = unwrapDeviceWrapper(devicePasskeyOutput, account.serviceSecret, base64UrlToBytes(account.deviceWrapper!), { cardHash: result.walletSetup.cardHash, credentialId: base64UrlToBytes(account.deviceCredentialId!) });
     const storedBlob = storageProvider.store.get('keyring')!;
     const entries = decryptKeyring(storedBlob, decryptionKey);
     expect(entries).toHaveLength(2);

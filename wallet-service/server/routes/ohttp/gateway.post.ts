@@ -10,6 +10,7 @@
 import { getPool } from '../../db/client.js';
 import { decapsulate } from '../../../src/ohttp-gateway.js';
 import { dispatch } from '../../../src/ohttp-router.js';
+import { clientIp } from '../../utils/client-ip.js';
 
 interface GatewayRequestBody {
   enc?: string;
@@ -30,9 +31,12 @@ export default defineEventHandler(async (event) => {
   // The gateway's own event only ever sees whatever forwarded this request
   // (in production, the relay) — so IP-based rate limiting here is scoped
   // to the aggregate of traffic through that relay, not the originating
-  // device. This is an accepted consequence of oblivious routing (Goal 7),
-  // not something this step attempts to solve.
-  const ip = getRequestIP(event, { xForwardedFor: true }) ?? 'unknown';
+  // device. This is an accepted consequence of oblivious routing (Goal 7).
+  // X-Forwarded-For is honoured only from a configured relay
+  // (TRUSTED_RELAY_IPS); from anyone else a client could pick its own "IP"
+  // per request (src/client-ip.ts). No limit that could lock a holder out is
+  // keyed on this IP alone (H3, review 2).
+  const ip = clientIp(event);
 
   const responseEnvelope = await dispatch(envelope, { pool: getPool(), ip });
   return encapsulateResponse(responseEnvelope);

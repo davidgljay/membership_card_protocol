@@ -13,13 +13,14 @@
  */
 
 import { getPool } from '../../db/client.js';
+import { clientIp } from '../../utils/client-ip.js';
 import {
   handleAccountsCreate,
   type RawCreateAccountBody,
 } from '../../../src/routes/accounts-create.js';
 
 export default defineEventHandler(async (event) => {
-  const ip = getRequestIP(event, { xForwardedFor: true }) ?? 'unknown';
+  const ip = clientIp(event);
   const rawBody = await readBody<RawCreateAccountBody>(event);
   const outcome = await handleAccountsCreate({ pool: getPool(), ip, rawBody });
 

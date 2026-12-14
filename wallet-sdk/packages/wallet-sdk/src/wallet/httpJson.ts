@@ -30,3 +30,55 @@ export async function requestJson<T>(
   }
   return JSON.parse(new TextDecoder().decode(response.body)) as T;
 }
+
+export interface ServiceOutcome<T> {
+  status: number;
+  /** Parsed JSON body: the handler's fields on 2xx, `{ error }` otherwise (wallet-service OHTTP/H3 shape). */
+  body: T & { error?: string };
+  retryAfterSeconds?: number;
+}
+
+/**
+ * Like {@link requestJson} but never throws on a non-2xx status: device and
+ * transfer calls (`wallet.md §7.12`) use 409/410/425 for expected states the
+ * caller must branch on. Still throws on a transport failure.
+ */
+export async function requestOutcome<T>(
+  transport: ObliviousProtocolTransport,
+  method: 'GET' | 'POST' | 'PUT' | 'DELETE',
+  path: string,
+  body?: unknown,
+  headers?: Record<string, string>
+): Promise<ServiceOutcome<T>> {
+  const response = await transport.request(
+    { kind: 'wallet_service' },
+    {
+      method,
+      path,
+      ...(body !== undefined
+        ? { body: new TextEncoder().encode(JSON.stringify(body)), headers: { 'content-type': 'application/json', ...headers } }
+        : headers
+          ? { headers }
+          : {}),
+    }
+  );
+  let parsed: unknown = {};
+  if (response.body && response.body.length > 0) {
+    try {
+      parsed = JSON.parse(new TextDecoder().decode(response.body));
+    } catch {
+      parsed = {};
+    }
+  }
+  const retryHeader = response.headers?.['retry-after'] ?? response.headers?.['Retry-After'];
+  const retry = retryHeader !== undefined ? Number(retryHeader) : NaN;
+  return {
+    status: response.status,
+    body: (parsed ?? {}) as T & { error?: string },
+    ...(Number.isFinite(retry) ? { retryAfterSeconds: retry } : {}),
+  };
+}
+
+export function isOk(status: number): boolean {
+  return status >= 200 && status < 300;
+}

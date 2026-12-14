@@ -18,6 +18,14 @@ export interface SessionTokenPayload {
   card_hash: string;
   issued_at: number;
   expires_at: number;
+  /** The device this session was issued to (v0.5). Absent only on tokens predating multi-device. */
+  device_id?: string;
+  /**
+   * Set only on the session `POST /accounts` issues (wallet.md §7.4): the
+   * wallet's initial setup, in which backup factors are registered at once
+   * rather than as a 72-hour delayed security action.
+   */
+  setup?: true;
 }
 
 export interface SessionTokenResult {
@@ -33,12 +41,19 @@ export function sessionTokenId(token: string): string {
   return createHash('sha256').update(token).digest('hex');
 }
 
-export function issueSessionToken(cardHash: string, secret: string): SessionTokenResult {
+export function issueSessionToken(
+  cardHash: string,
+  secret: string,
+  deviceId?: string,
+  opts: { setup?: boolean } = {}
+): SessionTokenResult {
   const issuedAt = Date.now();
   const payload: SessionTokenPayload = {
     card_hash: cardHash,
     issued_at: issuedAt,
     expires_at: issuedAt + SESSION_TTL_SECONDS * 1000,
+    ...(deviceId ? { device_id: deviceId } : {}),
+    ...(opts.setup ? { setup: true as const } : {}),
   };
   const payloadB64 = Buffer.from(JSON.stringify(payload)).toString('base64url');
   const sig = sign(payloadB64, secret);
@@ -72,7 +87,13 @@ export async function verifySessionToken(
     return { ok: false, reason: 'malformed' };
   }
 
-  if (typeof payload.card_hash !== 'string' || typeof payload.expires_at !== 'number') {
+  if (
+    typeof payload.card_hash !== 'string' ||
+    typeof payload.expires_at !== 'number' ||
+    typeof payload.issued_at !== 'number' ||
+    (payload.device_id !== undefined && typeof payload.device_id !== 'string') ||
+    (payload.setup !== undefined && payload.setup !== true)
+  ) {
     return { ok: false, reason: 'malformed' };
   }
   if (payload.expires_at < Date.now()) {

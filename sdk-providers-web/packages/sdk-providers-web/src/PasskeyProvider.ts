@@ -1,4 +1,4 @@
-import type { PasskeyProvider } from '@membership-card-protocol/app-sdk';
+import { assertPasskeyUserHandle, type PasskeyProvider, type PasskeyRegisterOptions } from '@membership-card-protocol/app-sdk';
 
 export interface WebAuthnPasskeyProviderOptions {
   /** Relying party ID. Defaults to `window.location.hostname`. */
@@ -6,10 +6,10 @@ export interface WebAuthnPasskeyProviderOptions {
   /** Relying party display name. Defaults to `rpId`. */
   rpName?: string;
   /**
-   * Display name shown in the platform's passkey UI at registration. The
-   * `register(challenge)` interface (Step 1.2) doesn't carry per-call user
-   * identity, so this is fixed per provider instance; the user handle
-   * itself is a fresh random value generated on every `register` call.
+   * Display name shown in the platform's passkey UI at registration, fixed
+   * per provider instance. The user handle (`user.id`) is the caller's
+   * `register(challenge, { userHandle })` when given, else a fresh random
+   * value on every `register` call.
    */
   userName?: string;
 }
@@ -50,11 +50,12 @@ export class WebAuthnPasskeyProvider implements PasskeyProvider {
     this.#options = options;
   }
 
-  async register(challenge: Uint8Array): ReturnType<PasskeyProvider['register']> {
+  async register(challenge: Uint8Array, options?: PasskeyRegisterOptions): ReturnType<PasskeyProvider['register']> {
     const rpId = this.#options.rpId ?? window.location.hostname;
     const rpName = this.#options.rpName ?? rpId;
     const userName = this.#options.userName ?? 'Card Protocol Wallet';
-    const userId = crypto.getRandomValues(new Uint8Array(16));
+    if (options?.userHandle !== undefined) assertPasskeyUserHandle(options.userHandle);
+    const userId = options?.userHandle ? new Uint8Array(options.userHandle) : crypto.getRandomValues(new Uint8Array(16));
 
     const credential = (await navigator.credentials.create({
       publicKey: {
@@ -95,12 +96,16 @@ export class WebAuthnPasskeyProvider implements PasskeyProvider {
 
     const response = credential.response as AuthenticatorAssertionResponse;
     const prfOutput = readPrfOutput(credential);
+    // Null when the authenticator gave none (allowed when allowCredentials was
+    // non-empty); a discoverable credential always has one.
+    const userHandle = response.userHandle && response.userHandle.byteLength > 0 ? new Uint8Array(response.userHandle) : undefined;
     return {
       credentialId: new Uint8Array(credential.rawId),
       authenticatorData: new Uint8Array(response.authenticatorData),
       clientDataJSON: new Uint8Array(response.clientDataJSON),
       signature: new Uint8Array(response.signature),
       ...(prfOutput ? { prfOutput } : {}),
+      ...(userHandle ? { userHandle } : {}),
     };
   }
 }

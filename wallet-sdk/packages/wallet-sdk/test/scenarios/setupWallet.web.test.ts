@@ -3,6 +3,7 @@ import 'fake-indexeddb/auto';
 import { webcrypto } from 'crypto';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { setupWallet } from '../../src/wallet/setupWallet.js';
+import { fakeAttestationObject } from '../helpers/webauthn.js';
 import {
   mlDsa44GenerateKeypair,
   mlDsa44Sign,
@@ -117,7 +118,10 @@ describe('setupWallet against real web providers (Step 3.2c)', () => {
     // reads (see this file's doc comment) — a genuine PRF-bearing
     // credential, not a value it ignores.
     const rawId = new Uint8Array([9, 9, 9]).buffer;
-    const attestationObject = new Uint8Array([4, 5, 6]).buffer;
+    // v0.5: setupWallet extracts the credential's COSE public key from the
+    // attestationObject (wallet.md §7.12), so the mocked authenticator must
+    // return a well-formed one for the same rawId.
+    const attestationObject = fakeAttestationObject(new Uint8Array([9, 9, 9]), undefined, 'example.com').slice().buffer;
     const clientDataJSON = new Uint8Array([7, 8, 9]).buffer;
     const create = vi.fn().mockResolvedValue({
       rawId,
@@ -140,7 +144,7 @@ describe('setupWallet against real web providers (Step 3.2c)', () => {
       request: vi.fn(async (_destination, options) => {
         calls.push({ path: options.path ?? '', options });
         if (options.path === '/accounts/challenge') {
-          return jsonResponse(200, { challenge: bytesToBase64Url(new Uint8Array(16).fill(1)), expires_at: '2099-01-01T00:00:00Z' });
+          return jsonResponse(200, { challenge: bytesToBase64Url(new Uint8Array(32).fill(1)), expires_at: '2099-01-01T00:00:00Z' });
         }
         throw new Error(`unexpected request in this scenario: ${options.method} ${options.path}`);
       }),

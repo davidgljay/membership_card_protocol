@@ -45,7 +45,13 @@ export class SecretsService {
     const dek = crypto.getRandomValues(new Uint8Array(DEK_BYTES));
     const key = await crypto.subtle.importKey('raw', dek, { name: 'AES-GCM' }, false, ['encrypt']);
     const iv = crypto.getRandomValues(new Uint8Array(IV_BYTES));
-    const ciphertextBuf = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, freshBytes(plaintext));
+    const pt = freshBytes(plaintext);
+    let ciphertextBuf: ArrayBuffer;
+    try {
+      ciphertextBuf = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, pt);
+    } finally {
+      pt.fill(0);
+    }
 
     const combined = new Uint8Array(iv.length + ciphertextBuf.byteLength);
     combined.set(iv, 0);

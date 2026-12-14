@@ -25,10 +25,25 @@ export const kvKeys = {
   challengeRate: (purpose: string, key: string) => `wallet:rate:challenge:${purpose}:${key}`,
   /** Step 6.1: POST /accounts — 5 per (hashed) IP per hour. */
   accountCreationRate: (hashedIp: string) => `wallet:rate:account-creation:${hashedIp}`,
-  /** Step 6.1: POST /accounts/{card_hash}/recovery — 3 per card per 24 hours. */
-  recoveryInitiationRate: (cardHash: string) => `wallet:rate:recovery-initiation:${cardHash}`,
+  /** Step 6.1: POST /accounts/{card_hash}/recovery — 3 per card per 24 hours, counting only calls with a valid backup-factor proof (review 3). */
+  /**
+   * Recovery initiations with a valid proof: 3 per day per backup of a card
+   * (review 4, part 3: per (card_hash, backup_id), so whoever holds one factor
+   * cannot use up the others' allowance).
+   */
+  recoveryInitiationRate: (cardHash: string, backupId: string) => `wallet:rate:recovery-initiation:${cardHash}:${backupId.toLowerCase()}`,
   /** Step 6.1: POST /bindings/announce — 100 per peer per minute. */
   bindingAnnounceRate: (walletServiceId: string) => `wallet:rate:binding-announce:${walletServiceId}`,
+  /** wallet.md §7.12: POST /transfer — 5 per hashed IP per hour. */
+  transferCreateRate: (hashedIp: string) => `wallet:rate:transfer-create:${hashedIp}`,
+  /** wallet.md §7.12: GET /transfer/{id}/payload — failed read proofs per hashed IP per hour. */
+  mailboxReadFailureIpRate: (hashedIp: string) => `wallet:rate:mailbox-read-fail-ip:${hashedIp}`,
+  /** wallet.md §7.12: GET /transfer/{id}/payload — failed read proofs per transfer per hour. */
+  mailboxReadFailureTransferRate: (transferId: string) => `wallet:rate:mailbox-read-fail-transfer:${transferId}`,
+  /** wallet.md §7.12 (H3, review 2): FAILED backup-factor assertions per card_hash per hour. Issuing challenges is not limited. */
+  securityAssertionFailureRate: (cardHash: string) => `wallet:rate:security-assertion-fail:${cardHash}`,
+  /** wallet.md §7.4 (review 3): FAILED recovery initiations (no or bad backup-factor proof, unknown backup) per card_hash per hour. Never blocks a valid proof. */
+  recoveryProofFailureRate: (cardHash: string) => `wallet:rate:recovery-proof-fail:${cardHash}`,
   /** Matrix Phase 4 Step 15c: caches a shadow account's minted Matrix access token so POST /matrix/token doesn't re-mint on every call. */
   matrixAccessToken: (matrixUserId: string) => `wallet:matrix:access-token:${matrixUserId}`,
   /**

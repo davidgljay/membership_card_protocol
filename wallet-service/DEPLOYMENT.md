@@ -94,6 +94,7 @@ summarized here:
 | `PEER_LIST` | JSON array of federation peers. `[]` for a single-instance deployment. |
 | `RELAY_BASE_URL` | Base URL of the relay this instance delivers `POST /deliver/{uuid}` calls to. |
 | `ADMIN_API_KEY` | Bearer token gating `/admin/*`. Generate with `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`. |
+| `TRUSTED_RELAY_IPS` | Optional, comma-separated. Peers whose `X-Forwarded-For` is honoured for per-IP rate limits; from any other peer the header is ignored. Leave empty unless a relay or load balancer you run sits in front of the service. |
 | `ARBITRUM_RPC_URL` | Read-only Arbitrum RPC endpoint for subcard resolution. |
 | `REGISTRY_CONTRACT_ADDRESS` | Same registry contract press/ writes to, per environment. |
 

@@ -20,7 +20,7 @@
  * Rate-limit and environment-limit notes are unchanged from the original
  * suite (see its equivalent comments): this suite shares exactly ONE
  * `setupWallet()`-created account across (almost) every test to stay under
- * account-creation rate limits, and uses a `FakePasskeyProvider` since no
+ * account-creation rate limits, and uses app-sdk's `FakeAuthenticator` since no
  * real WebAuthn authenticator is available in a headless test run.
  */
 
@@ -34,8 +34,8 @@ import {
   fetchKeyringBlob,
   registerBackup,
   wrapDecryptionKey,
-  deriveDecryptionKey,
-  passkeyOutputFromPrf,
+  openTransferWindow,
+  approveRecovery,
   type WalletSetupResult,
 } from '@membership-card-protocol/wallet-sdk';
 import {
@@ -55,60 +55,30 @@ import {
   type RpcProvider,
 } from '@membership-card-protocol/app-sdk';
 import { InMemorySecureKeyProvider } from '../../support/keys.js';
-import { PRESS_BASE_URL, WALLET_SERVICE_BASE_URL, RELAY_BASE_URL } from '../../support/liveCard.js';
+import { PRESS_BASE_URL, WALLET_SERVICE_BASE_URL, RELAY_BASE_URL, WEBAUTHN_RP_ID, WEBAUTHN_ORIGIN } from '../../support/liveCard.js';
 
 // --- Test doubles for wallet-sdk's injectable provider interfaces. ---
 
 /**
- * Minimal in-memory `PasskeyProvider`: no real WebAuthn authenticator is
- * available in a headless Node test. Each `register()` call mints a fresh
- * credential with a fresh, random PRF output (deterministic *within* a
- * credential). `assert()` without a `credentialId` resolves to the most
- * recently registered credential.
+ * app-sdk's software authenticator (`FakeAuthenticator`, from
+ * `@membership-card-protocol/app-sdk/testing`): real P-256 credentials, a
+ * valid attestationObject (wallet-sdk extracts the COSE key from it), signed
+ * assertions the service verifies, and a stable per-credential PRF output.
+ * `assert()` without a `credentialId` resolves to the most recently
+ * registered credential. Imported dynamically, like card_login.spec.ts's
+ * `createDevSecureKeyProvider`, so this file still typechecks against a
+ * published app-sdk that predates the export. The dev wallet service checks
+ * every assertion against its WEBAUTHN_RP_ID/WEBAUTHN_ORIGIN, so the fake
+ * must claim the same ones (DEV_WEBAUTHN_RP_ID/DEV_WEBAUTHN_ORIGIN).
  */
-class FakePasskeyProvider implements PasskeyProvider {
-  private credentials: Array<{ credentialId: Uint8Array; prfOutput: Uint8Array }> = [];
-
-  /** Registration order: index 0 is `setupWallet`'s device-bound passkey (Step 2), index 1 is its synced-passkey backup credential (Step 11). */
-  credentialAt(index: number): { credentialId: Uint8Array; prfOutput: Uint8Array } {
-    const cred = this.credentials[index];
-    if (!cred) throw new Error(`FakePasskeyProvider.credentialAt: no credential registered at index ${index}.`);
-    return cred;
+async function newPasskeyProvider(): Promise<PasskeyProvider> {
+  if (!WEBAUTHN_RP_ID || !WEBAUTHN_ORIGIN) {
+    throw new Error('wallet_backup_and_recovery.spec.ts requires DEV_WEBAUTHN_RP_ID and DEV_WEBAUTHN_ORIGIN (the dev wallet service\'s WEBAUTHN_RP_ID/WEBAUTHN_ORIGIN).');
   }
-
-  async register(_challenge: Uint8Array) {
-    const credentialId = crypto.getRandomValues(new Uint8Array(16));
-    const prfOutput = crypto.getRandomValues(new Uint8Array(32));
-    this.credentials.push({ credentialId, prfOutput });
-    return {
-      credentialId,
-      attestationObject: crypto.getRandomValues(new Uint8Array(64)),
-      clientDataJSON: crypto.getRandomValues(new Uint8Array(32)),
-      prfOutput,
-    };
-  }
-
-  async assert(_challenge: Uint8Array, credentialId?: Uint8Array) {
-    const cred = credentialId
-      ? this.credentials.find((c) => bytesEqual(c.credentialId, credentialId))
-      : this.credentials[this.credentials.length - 1];
-    if (!cred) {
-      throw new Error('FakePasskeyProvider.assert: no matching credential registered.');
-    }
-    return {
-      credentialId: cred.credentialId,
-      authenticatorData: crypto.getRandomValues(new Uint8Array(37)),
-      clientDataJSON: crypto.getRandomValues(new Uint8Array(32)),
-      signature: crypto.getRandomValues(new Uint8Array(64)),
-      prfOutput: cred.prfOutput,
-    };
-  }
-}
-
-function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
-  return true;
+  const testing = (await import('@membership-card-protocol/app-sdk/testing' as string)) as {
+    FakeAuthenticator: new (opts: { rpId: string; origin: string }) => PasskeyProvider;
+  };
+  return new testing.FakeAuthenticator({ rpId: WEBAUTHN_RP_ID, origin: WEBAUTHN_ORIGIN });
 }
 
 /** Minimal in-memory `StorageProvider`. */
@@ -192,17 +162,20 @@ function bypassTransport(): HpkeObliviousProtocolTransport {
 }
 
 describe('wallet_backup_and_recovery.md (live dev deployment)', () => {
-  let sharedPasskeyProvider: FakePasskeyProvider;
+  let sharedPasskeyProvider: PasskeyProvider;
   let sharedSetup: WalletSetupResult<void>;
+  /** The original device's storage (its keyring cache and credential id): Process 2d approves from that device. */
+  let sharedStorage: InMemoryStorageProvider;
 
   beforeAll(async () => {
     const health = await fetch(`${WALLET_SERVICE_BASE_URL}/ohttp/key-config`);
     expect(health.status).toBe(200);
 
-    sharedPasskeyProvider = new FakePasskeyProvider();
+    sharedPasskeyProvider = await newPasskeyProvider();
+    sharedStorage = new InMemoryStorageProvider();
     sharedSetup = await setupWallet({
       passkeyProvider: sharedPasskeyProvider,
-      storageProvider: new InMemoryStorageProvider(),
+      storageProvider: sharedStorage,
       transport: bypassTransport(),
       secureKeyProvider: new InMemorySecureKeyProvider(),
       walletAppCard: makeStubWalletAppCard(),
@@ -459,18 +432,33 @@ describe('wallet_backup_and_recovery.md (live dev deployment)', () => {
   });
 
   describe('§Process 3: Post-Recovery Re-registration', () => {
-    it('Steps 6-12: recovers sharedSetup\'s wallet from a manually-released blob, re-registers with a rotated service_secret/keyring_id, issues a new device sub-card, and batch-deregisters a previously-active sub-card', async () => {
-      const deviceCredential = sharedPasskeyProvider.credentialAt(0);
-      const syncedCredential = sharedPasskeyProvider.credentialAt(1);
-      const devicePasskeyOutput = passkeyOutputFromPrf(deviceCredential.prfOutput);
-      const syncedPasskeyOutput = passkeyOutputFromPrf(syncedCredential.prfOutput);
-      const serviceSecretRes = await fetch(`${WALLET_SERVICE_BASE_URL}/accounts/${sharedSetup.cardHash}/service-secret`, {
-        headers: { authorization: `Bearer ${sharedSetup.sessionToken}` },
-      });
-      expect(serviceSecretRes.status).toBe(200);
-      const { service_secret: serviceSecretB64 } = (await serviceSecretRes.json()) as { service_secret: string };
-      const decryptionKey = deriveDecryptionKey(devicePasskeyOutput, base64UrlToBytes(serviceSecretB64));
-      const wrappedBlob = wrapDecryptionKey(decryptionKey, syncedPasskeyOutput);
+    it('Steps 6-12: recovers sharedSetup\'s wallet from a recovery approved early (Process 2d), re-registers with a rotated service_secret/keyring_id, issues a new device sub-card, and batch-deregisters a previously-active sub-card', async () => {
+      // Since step 1.10 (wallet.md §7.3) the re-registration rotation names a
+      // released or approved recovery, and since the 2026-12-13 spec change it
+      // also names the keyring it replaces (recoverWallet reads that from the
+      // release). This environment cannot make the 72-hour window elapse, so
+      // the recovery is approved early from the original device (Process 2d:
+      // a transfer window opened from that device, then a primary-key
+      // approval), released, and recovered with the real released blob. With
+      // v0.5's random keyring key there is no way to re-derive the wrapped
+      // blob by hand any more.
+      //
+      // This is the one test in this file that mutates sharedSetup's
+      // account state (rotates service_secret/keyring_id and invalidates
+      // its session token) — it must run last within this file, hence
+      // §Process 3 is the final describe block.
+      const initiation = await initiateRecovery(bypassTransport(), sharedSetup.cardHash, sharedSetup.syncedPasskeyBackupId);
+      const originalDevice = {
+        transport: bypassTransport(),
+        passkeyProvider: sharedPasskeyProvider,
+        cardHash: sharedSetup.cardHash,
+        storageProvider: sharedStorage,
+      };
+      const transferWindow = await openTransferWindow(originalDevice);
+      const approval = await approveRecovery({ ...originalDevice, recoveryId: initiation.recoveryId, transferWindowId: transferWindow.transferWindowId });
+      expect(approval.ok).toBe(true);
+      const released = await releaseRecoveryKey(bypassTransport(), initiation.recoveryId);
+      if (released.status !== 'released') throw new Error(`recovery not released: ${released.status}`);
 
       const lostSecureKeyProvider = new InMemorySecureKeyProvider();
       const lostSubCardPubkey = await lostSecureKeyProvider.generateKey('lost-device-sub-card');
@@ -487,8 +475,9 @@ describe('wallet_backup_and_recovery.md (live dev deployment)', () => {
         capabilities: ['text', 'edit'],
         cardHash: sharedSetup.cardHash,
         method: 'synced_passkey',
-        wrappedBlob,
-        keyringId: sharedSetup.keyringId,
+        wrappedBlob: released.wrappedBlob,
+        keyringId: released.keyringId,
+        recoveryId: initiation.recoveryId,
         previouslyActiveSubCards: [{ subCardPublicKey: lostSubCardPubkey, press: { baseUrl: PRESS_BASE_URL } }],
       });
 

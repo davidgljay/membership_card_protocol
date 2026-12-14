@@ -27,7 +27,6 @@ import { createKvStore } from '../../server/utils/kv-store.js';
 import { kvKeys } from '../kv.js';
 import { auditLog } from '../../server/utils/audit-log.js';
 
-const ACCOUNT_CREATION_RATE_LIMIT = 5;
 const ACCOUNT_CREATION_RATE_WINDOW_SECONDS = 60 * 60;
 const SERVICE_SECRET_BYTES = 32;
 
@@ -61,17 +60,14 @@ export async function handleAccountsCreate(params: {
   const { pool, ip, rawBody } = params;
   const config = params.config ?? loadConfig();
 
+  // Per hashed IP per hour, shared with POST /accounts/challenge (config, default 5).
+  const limit = config.ACCOUNT_CREATION_RATE_LIMIT;
   const rateKey = kvKeys.accountCreationRate(hashIp(ip));
-  const rate = await checkSlidingWindow(
-    createKvStore(),
-    rateKey,
-    ACCOUNT_CREATION_RATE_LIMIT,
-    ACCOUNT_CREATION_RATE_WINDOW_SECONDS
-  );
+  const rate = await checkSlidingWindow(createKvStore(), rateKey, limit, ACCOUNT_CREATION_RATE_WINDOW_SECONDS);
   if (!rate.allowed) {
     auditLog('warn', 'rate_limit_exceeded', {
       key: rateKey,
-      limit: ACCOUNT_CREATION_RATE_LIMIT,
+      limit,
       window_seconds: ACCOUNT_CREATION_RATE_WINDOW_SECONDS,
     });
     return {
@@ -129,53 +125,60 @@ export async function handleAccountsCreate(params: {
 
   const secretsService = getSecretsService();
   const serviceSecretPlain = crypto.getRandomValues(new Uint8Array(SERVICE_SECRET_BYTES));
-  let ciphertext: string, dekEnc: string;
+  // A Buffer view over the same memory (no copy): zeroing serviceSecretPlain on
+  // the way out zeroes every buffer that held the plaintext here.
+  const serviceSecretView = Buffer.from(serviceSecretPlain.buffer, serviceSecretPlain.byteOffset, serviceSecretPlain.byteLength);
   try {
-    ({ ciphertext, dekEnc } = await secretsService.encryptSecret(Buffer.from(serviceSecretPlain)));
-  } catch (err) {
-    auditLog('error', 'secrets_backend_failure', {
-      operation: 'encryptSecret',
-      card_hash: cardHash,
-      error: String(err),
-    });
-    throw err;
-  }
-
-  let account;
-  try {
-    account = await createAccount(pool, {
-      cardHash,
-      primaryPubkey,
-      keyringId,
-      serviceSecretEnc: ciphertext,
-      serviceSecretDekEnc: dekEnc,
-      webauthnCredentialId,
-      webauthnPublicKey,
-    });
-  } catch (err) {
-    if (err instanceof Error && 'code' in err && err.code === '23505') {
-      return { ok: false, statusCode: 409, statusMessage: 'Account or credential already registered.' };
+    let ciphertext: string, dekEnc: string;
+    try {
+      ({ ciphertext, dekEnc } = await secretsService.encryptSecret(serviceSecretView));
+    } catch (err) {
+      auditLog('error', 'secrets_backend_failure', {
+        operation: 'encryptSecret',
+        card_hash: cardHash,
+        error: String(err),
+      });
+      throw err;
     }
-    throw err;
+
+    let account;
+    try {
+      account = await createAccount(pool, {
+        cardHash,
+        primaryPubkey,
+        keyringId,
+        serviceSecretEnc: ciphertext,
+        serviceSecretDekEnc: dekEnc,
+        webauthnCredentialId,
+        webauthnPublicKey,
+      });
+    } catch (err) {
+      if (err instanceof Error && 'code' in err && err.code === '23505') {
+        return { ok: false, statusCode: 409, statusMessage: 'Account or credential already registered.' };
+      }
+      throw err;
+    }
+
+    await insertKeyringBlob(pool, keyringId, cardHash, encryptedKeyringBlob);
+    await Promise.all([
+      announceOwnCardRegistration(cardHash),
+      replicateKeyringBlob(keyringId, cardHash, encryptedKeyringBlob),
+    ]);
+
+    const { token, payload } = issueSessionToken(cardHash, config.SESSION_TOKEN_SECRET, account.device_id, { setup: true });
+
+    auditLog('info', 'account_created', { card_hash: cardHash });
+    auditLog('info', 'service_secret_created', { card_hash: cardHash });
+
+    return {
+      ok: true,
+      service_secret: serviceSecretView.toString('base64url'),
+      account_id: account.id,
+      keyring_id: keyringId,
+      session_token: token,
+      expires_at: new Date(payload.expires_at).toISOString(),
+    };
+  } finally {
+    serviceSecretPlain.fill(0);
   }
-
-  await insertKeyringBlob(pool, keyringId, cardHash, encryptedKeyringBlob);
-  await Promise.all([
-    announceOwnCardRegistration(cardHash),
-    replicateKeyringBlob(keyringId, cardHash, encryptedKeyringBlob),
-  ]);
-
-  const { token, payload } = issueSessionToken(cardHash, config.SESSION_TOKEN_SECRET);
-
-  auditLog('info', 'account_created', { card_hash: cardHash });
-  auditLog('info', 'service_secret_created', { card_hash: cardHash });
-
-  return {
-    ok: true,
-    service_secret: Buffer.from(serviceSecretPlain).toString('base64url'),
-    account_id: account.id,
-    keyring_id: keyringId,
-    session_token: token,
-    expires_at: new Date(payload.expires_at).toISOString(),
-  };
 }

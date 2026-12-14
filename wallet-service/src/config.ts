@@ -1,3 +1,5 @@
+import { parseTrustedRelayIps } from './client-ip.js';
+
 /**
  * Validates all required environment variables at startup.
  * Call once before the server accepts traffic; exits with a diagnostic message on failure.
@@ -39,6 +41,21 @@ export interface WalletServiceConfig {
   PEER_LIST: PeerConfig[];
   /** Base URL for the relay's POST /deliver/{uuid} and message endpoints (Step 4.4). */
   RELAY_BASE_URL: string;
+  /**
+   * Addresses of the relays whose `X-Forwarded-For` is honoured (comma-separated
+   * in the environment, empty by default). From any other peer the header is
+   * ignored and the TCP peer address is the client IP (src/client-ip.ts).
+   */
+  TRUSTED_RELAY_IPS: string[];
+  /**
+   * Account creations (`POST /accounts/challenge` and `POST /accounts`, one
+   * shared counter) per hashed client IP per hour. Default 5 (Step 6.1); keep
+   * it in production. Raised only in the integration stack
+   * (integration_tests/env/wallet-service/.dev.vars, docker-compose.yml), where
+   * every client reaches the service from one address: the OHTTP relay, which
+   * hides client addresses by design, or the host's port mapping.
+   */
+  ACCOUNT_CREATION_RATE_LIMIT: number;
   /** Bearer token gating the operator-facing /admin/* endpoints (strategic-plan.md §Goal 5: operational transparency). Not for end users or peers. */
   ADMIN_API_KEY: string;
   /** Arbitrum One JSON-RPC endpoint — used read-only to resolve subcard_hash -> SubCardEntry (sub_card_doc_cid) when verifying signed UUID-registration envelopes (notification_relay.md v0.8 §POST .../uuids). Same registry press/ writes to; wallet-service never submits transactions. */
@@ -72,6 +89,19 @@ function requireEnv(name: string): string {
 
 function optionalEnv(name: string, defaultValue: string): string {
   return process.env[name] ?? defaultValue;
+}
+
+/** Default for ACCOUNT_CREATION_RATE_LIMIT (Step 6.1). */
+export const DEFAULT_ACCOUNT_CREATION_RATE_LIMIT = 5;
+
+/** A positive integer, or the default when unset; anything else stops startup. */
+export function parseAccountCreationRateLimit(raw: string | undefined): number {
+  if (raw === undefined || raw.trim() === '') return DEFAULT_ACCOUNT_CREATION_RATE_LIMIT;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 1) {
+    throw new Error(`ACCOUNT_CREATION_RATE_LIMIT must be a positive integer, got '${raw}'.`);
+  }
+  return n;
 }
 
 function parsePeerList(raw: string): PeerConfig[] {
@@ -136,6 +166,8 @@ export function loadConfig(): WalletServiceConfig {
     WALLET_SERVICE_PRIVATE_KEY: requireEnv('WALLET_SERVICE_PRIVATE_KEY'),
     PEER_LIST: parsePeerList(optionalEnv('PEER_LIST', '[]')),
     RELAY_BASE_URL: requireEnv('RELAY_BASE_URL'),
+    TRUSTED_RELAY_IPS: parseTrustedRelayIps(process.env['TRUSTED_RELAY_IPS']),
+    ACCOUNT_CREATION_RATE_LIMIT: parseAccountCreationRateLimit(process.env['ACCOUNT_CREATION_RATE_LIMIT']),
     ADMIN_API_KEY: requireEnv('ADMIN_API_KEY'),
     ARBITRUM_RPC_URL: requireEnv('ARBITRUM_RPC_URL'),
     REGISTRY_CONTRACT_ADDRESS: requireEnv('REGISTRY_CONTRACT_ADDRESS'),
