@@ -14,7 +14,7 @@
  * `WEBAUTHN_ORIGIN` for its assertions to verify there.
  */
 import { createHash, createHmac, createSign, generateKeyPairSync, randomBytes, type KeyObject } from 'node:crypto';
-import type { PasskeyProvider } from '../providers/PasskeyProvider.js';
+import { assertPasskeyUserHandle, type PasskeyProvider, type PasskeyRegisterOptions } from '../providers/PasskeyProvider.js';
 
 const b64u = (b: Uint8Array) => Buffer.from(b).toString('base64url');
 
@@ -63,6 +63,8 @@ interface Credential {
   cose: Uint8Array;
   counter: number;
   prfSeed: Buffer;
+  /** WebAuthn user handle (`user.id`): the caller's, or 16 random bytes as a real provider picks. */
+  userHandle: Uint8Array;
 }
 
 export interface FakeAuthenticatorOptions {
@@ -75,9 +77,12 @@ export interface FakeAuthenticatorOptions {
 }
 
 /**
- * Holds any number of credentials. `assert()` without a credential ID answers
- * with `discoverable` (set it to model "the synced passkey the platform
- * offers"), else the last registered one.
+ * Holds any number of credentials, all discoverable. `assert()` without a
+ * credential ID answers with `discoverable` (set it to model "the synced
+ * passkey the platform offers"), else the last registered one. Every
+ * assertion returns the credential's user handle, as a real authenticator
+ * does for a discoverable credential: the one `register()` was given, or a
+ * random one.
  */
 export class FakeAuthenticator implements PasskeyProvider {
   readonly rpId: string;
@@ -87,7 +92,7 @@ export class FakeAuthenticator implements PasskeyProvider {
   userVerified = true;
   discoverable: Uint8Array | undefined;
   readonly credentials: Credential[] = [];
-  readonly calls: Array<{ op: 'register' | 'assert'; challenge: Uint8Array; credentialId?: Uint8Array }> = [];
+  readonly calls: Array<{ op: 'register' | 'assert'; challenge: Uint8Array; credentialId?: Uint8Array; userHandle?: Uint8Array }> = [];
 
   constructor(opts: FakeAuthenticatorOptions = {}) {
     this.rpId = opts.rpId ?? 'localhost';
@@ -133,13 +138,22 @@ export class FakeAuthenticator implements PasskeyProvider {
    */
   impersonate(id: Uint8Array): void {
     const { privateKey, cose } = makeP256CoseKey();
-    this.credentials.push({ id: new Uint8Array(id), privateKey, cose, counter: 1000, prfSeed: randomBytes(32) });
+    this.credentials.push({ id: new Uint8Array(id), privateKey, cose, counter: 1000, prfSeed: randomBytes(32), userHandle: new Uint8Array(randomBytes(16)) });
   }
 
-  async register(challenge: Uint8Array) {
-    this.calls.push({ op: 'register', challenge });
+  /** The user handle a credential was created with. */
+  userHandleFor(id: Uint8Array): Uint8Array {
+    const c = this.find(id);
+    if (!c) throw new Error('unknown credential');
+    return new Uint8Array(c.userHandle);
+  }
+
+  async register(challenge: Uint8Array, options?: PasskeyRegisterOptions) {
+    if (options?.userHandle !== undefined) assertPasskeyUserHandle(options.userHandle);
+    const userHandle = options?.userHandle ? new Uint8Array(options.userHandle) : new Uint8Array(randomBytes(16));
+    this.calls.push({ op: 'register', challenge, ...(options?.userHandle ? { userHandle: new Uint8Array(userHandle) } : {}) });
     const { privateKey, cose } = makeP256CoseKey();
-    const cred: Credential = { id: new Uint8Array(randomBytes(16)), privateKey, cose, counter: 0, prfSeed: randomBytes(32) };
+    const cred: Credential = { id: new Uint8Array(randomBytes(16)), privateKey, cose, counter: 0, prfSeed: randomBytes(32), userHandle };
     this.credentials.push(cred);
     const clientDataJSON = new TextEncoder().encode(
       JSON.stringify({ type: 'webauthn.create', challenge: b64u(challenge), origin: this.origin, crossOrigin: false })
@@ -154,7 +168,8 @@ export class FakeAuthenticator implements PasskeyProvider {
 
   async assert(challenge: Uint8Array, credentialId?: Uint8Array) {
     this.calls.push({ op: 'assert', challenge, ...(credentialId ? { credentialId } : {}) });
-    const cred = credentialId ? this.find(credentialId) : this.find(this.discoverable ?? this.credentials.at(-1)!.id);
+    const fallback = this.discoverable ?? this.credentials.at(-1)?.id;
+    const cred = credentialId ? this.find(credentialId) : fallback && this.find(fallback);
     if (!cred) throw new Error('NotAllowedError: no such credential on this authenticator');
     cred.counter += 1;
     const clientDataJSON = Buffer.from(
@@ -172,6 +187,7 @@ export class FakeAuthenticator implements PasskeyProvider {
       authenticatorData: new Uint8Array(authData),
       clientDataJSON: new Uint8Array(clientDataJSON),
       signature: new Uint8Array(signature),
+      userHandle: new Uint8Array(cred.userHandle),
       ...(this.prf ? { prfOutput: this.prfFor(cred.id) } : {}),
     };
   }

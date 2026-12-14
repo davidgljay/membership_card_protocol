@@ -79,6 +79,41 @@ describe('ReactNativePasskeyProvider', () => {
     const request = mockGet.mock.calls[0]![0];
     expect(base64UrlToBytes(request.allowCredentials[0].id)).toEqual(credentialId);
   });
+
+  it('register() sends a random 16-byte user.id without a userHandle, and the caller\'s with one', async () => {
+    mockCreate.mockResolvedValue(createResult());
+    const provider = new ReactNativePasskeyProvider({ rpId: 'example.com' });
+    await provider.register(new Uint8Array([1]));
+    expect(base64UrlToBytes(mockCreate.mock.calls[0]![0].user.id)).toHaveLength(16);
+    const userHandle = Uint8Array.from({ length: 49 }, (_, i) => 255 - i);
+    await provider.register(new Uint8Array([1]), { userHandle });
+    expect(base64UrlToBytes(mockCreate.mock.calls[1]![0].user.id)).toEqual(userHandle);
+  });
+
+  it('register() refuses an empty or over-64-byte userHandle before any ceremony', async () => {
+    const provider = new ReactNativePasskeyProvider({ rpId: 'example.com' });
+    await expect(provider.register(new Uint8Array([1]), { userHandle: new Uint8Array(65) })).rejects.toThrow(RangeError);
+    await expect(provider.register(new Uint8Array([1]), { userHandle: new Uint8Array(0) })).rejects.toThrow(RangeError);
+    expect(mockCreate).not.toHaveBeenCalled();
+  });
+
+  it('assert() returns the bridge\'s userHandle (base64url or standard base64) as bytes, and none when absent', async () => {
+    const handle = Uint8Array.from({ length: 49 }, (_, i) => (i * 37) & 0xff);
+    const withHandle = (h: string | undefined) => {
+      const r = getResult();
+      return { ...r, response: { ...r.response, ...(h !== undefined ? { userHandle: h } : {}) } };
+    };
+    mockGet
+      .mockResolvedValueOnce(withHandle(b64(handle)))
+      .mockResolvedValueOnce(withHandle(Buffer.from(handle).toString('base64')))
+      .mockResolvedValueOnce(withHandle(undefined))
+      .mockResolvedValueOnce(withHandle(''));
+    const provider = new ReactNativePasskeyProvider({ rpId: 'example.com' });
+    expect((await provider.assert(new Uint8Array([1]))).userHandle).toEqual(handle);
+    expect((await provider.assert(new Uint8Array([1]))).userHandle).toEqual(handle);
+    expect('userHandle' in (await provider.assert(new Uint8Array([1])))).toBe(false);
+    expect('userHandle' in (await provider.assert(new Uint8Array([1])))).toBe(false);
+  });
 });
 
 // ---- PRF (G9) ---------------------------------------------------------
