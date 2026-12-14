@@ -12,10 +12,18 @@
  *    minus `challenge` and `signature`. No field can be added, dropped or
  *    swapped after signing.
  *  - `rotate_service_secret: true` (the default) needs `recovery_id`: a
- *    recovery of THIS account that was released, or approved early (Process
- *    2d). Each recovery authorizes one rotation. A rotation therefore never
+ *    recovery of THIS account that was released after its full 72 hours.
+ *    Each recovery authorizes one rotation. A rotation therefore never
  *    happens on the primary card key alone, so a thief holding one unlocked
  *    device cannot use it to drop every other device.
+ *  - Review 4 (part 1, approved by David as drafted, 2026-12-14): a recovery
+ *    approved early (Process 2d) never authorizes a rotation (`403`, prefix
+ *    `recovery_approved_early`). It only adds its recovering device, the
+ *    same as an immediate device add (`POST /accounts/{card_hash}/devices`
+ *    with `recovery_id`, src/routes/transfer.ts). Before, a thief holding one
+ *    unlocked phone, with the synced passkey that lives on it, could start a
+ *    recovery, approve it at once from the same phone and evict every other
+ *    device.
  *  - `rotate_service_secret: false` with a `device` object is accepted only
  *    from that device's own session (Authorization: Bearer, bound to the same
  *    credential): no device can overwrite another device's wrapper.
@@ -142,6 +150,8 @@ export interface KeyringUpdateBody {
 const SERVICE_SECRET_BYTES = 32;
 /** A Buffer over the same memory (no copy), so zeroing `bytes` zeroes it too. */
 const bufferView = (bytes: Uint8Array): Buffer => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+/** Prefix of the 403 message for a rotation naming a recovery approved early (review 4, part 1; clients match on it). */
+export const RECOVERY_APPROVED_EARLY = 'recovery_approved_early';
 /** Prefix of the 409 message for a stale `expected_keyring_id` (clients match on it). */
 export const STALE_KEYRING = 'stale_keyring';
 const staleKeyring = () => ({
@@ -301,6 +311,17 @@ export async function handleKeyringUpdate(params: {
     const recovery = await findRecoveryWindowById(pool, recoveryId!);
     const backup = recovery ? await findBackupRegistrationById(pool, recovery.backup_reg_id) : null;
     if (recovery && backup && backup.holder_id === account.id) {
+      // Review 4 (part 1): a recovery approved early (Process 2d) adds its
+      // device (POST /accounts/{card_hash}/devices with recovery_id); only a
+      // recovery whose 72 hours ran without approval can evict. Refused before
+      // anything changes; `consumeRecoveryForRotation` enforces it atomically.
+      if (recovery.approved_at) {
+        return {
+          ok: false,
+          statusCode: 403,
+          statusMessage: `${RECOVERY_APPROVED_EARLY}: this recovery was approved early from an existing device, so it adds its device and cannot rotate service_secret. Register the device with POST /accounts/{card_hash}/devices and recovery_id.`,
+        };
+      }
       const startedBy = recovery.recovering_credential_id;
       const startedWithKey = recovery.recovering_public_key;
       const keyOk =
@@ -357,7 +378,8 @@ export async function handleKeyringUpdate(params: {
           return {
             ok: false,
             statusCode: 403,
-            statusMessage: 'recovery_id does not name a released or approved recovery of this account that has not been used.',
+            statusMessage:
+              'recovery_id does not name a recovery of this account that was released after its full 72 hours without approval and has not been used.',
           };
         }
         await insertKeyringBlob(client, newKeyringId, cardHash, newEncryptedKeyringBlob);

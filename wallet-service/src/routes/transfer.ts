@@ -24,7 +24,8 @@ import {
 } from '../../server/db/transfers.js';
 import { createSecurityAction, SECURITY_ACTION_DELAY_HOURS } from '../../server/db/security-actions.js';
 import { findDeviceByCredentialId, insertDevice } from '../../server/db/devices.js';
-import { holderHasPendingRecovery } from '../../server/db/recovery.js';
+import { holderHasPendingRecovery, consumeRecoveryForDeviceAdd, findRecoveryWindowById } from '../../server/db/recovery.js';
+import { findBackupRegistrationById } from '../../server/db/backups.js';
 import { requireDeviceSession, FRESH_SESSION_MS } from '../auth/device-session.js';
 import { verifySignedAction, parseTimestamp, withinSkew } from '../auth/signed-action.js';
 import { verifyMailboxReadProof, MAILBOX_READ_KEY_BYTES } from '../auth/mailbox-read-proof.js';
@@ -37,7 +38,7 @@ import { checkSlidingWindow } from '../../server/utils/rate-limit.js';
 import { notifyHolderChannels } from '../../server/utils/security-notifications.js';
 import { auditLog } from '../../server/utils/audit-log.js';
 import { expireTransferSessions } from '../../server/db/transfers.js';
-import { fail, isBase64url, cleanDescription, isSafeString, isStorableJson, isTransferId, BASE64URL, type Fail } from './outcome.js';
+import { fail, isBase64url, cleanDescription, isSafeString, isStorableJson, isTransferId, BASE64URL, UUID_RE, type Fail } from './outcome.js';
 
 export const TRANSFER_WINDOW_MAX_MS = 15 * 60 * 1000;
 export const REVERSAL_WINDOW_DAYS = 7;
@@ -396,23 +397,37 @@ export type DeviceRegisterOutcome =
   | { ok: true; device_id: string; session_token: string; expires_at: string }
   | Fail<400 | 401 | 403 | 404 | 409 | 410>;
 
+export interface DeviceRegisterBody {
+  challenge?: string;
+  signature?: string;
+  transfer_id?: unknown;
+  /** Review 4 (part 1): instead of `transfer_id`, an early-approved recovery this device started. */
+  recovery_id?: unknown;
+  webauthn_credential_id?: unknown;
+  webauthn_public_key?: unknown;
+  device_wrapper?: unknown;
+  description?: unknown;
+}
+
+/**
+ * Two ways in, chosen by the body:
+ *  - `transfer_id` (Process 4 step 11): the target of a released transfer
+ *    registers with its wrapper.
+ *  - `recovery_id` (review 4, part 1; Process 2d): the device that started a
+ *    recovery approved early registers as an added device. See
+ *    `handleRecoveryDeviceRegister`.
+ */
 export async function handleDeviceRegister(params: {
   pool: Pool;
   cardHash: string | undefined;
-  body:
-    | {
-        challenge?: string;
-        signature?: string;
-        transfer_id?: unknown;
-        webauthn_credential_id?: unknown;
-        webauthn_public_key?: unknown;
-        device_wrapper?: unknown;
-        description?: unknown;
-      }
-    | undefined;
+  body: DeviceRegisterBody | undefined;
 }): Promise<DeviceRegisterOutcome> {
   const { pool, cardHash, body } = params;
   if (!isSafeString(cardHash)) return fail(400, 'card_hash is required.');
+  if (body?.recovery_id !== undefined) {
+    if (body.transfer_id !== undefined) return fail(400, 'Give transfer_id or recovery_id, not both.');
+    return handleRecoveryDeviceRegister({ pool, cardHash, body });
+  }
   const transferId = body?.transfer_id;
   const credentialId = body?.webauthn_credential_id;
   const publicKey = body?.webauthn_public_key;
@@ -491,3 +506,114 @@ export async function handleDeviceRegister(params: {
   return { ok: true, device_id: deviceId, session_token: token, expires_at: new Date(payload.expires_at).toISOString() };
 }
 
+
+/**
+ * Review 4, part 1 (spec-change-1.10-review4.md, approved by David as
+ * drafted, 2026-12-14): spending a recovery approved early (Process 2d).
+ *
+ * Approval needs the primary card key and an open transfer window, the same
+ * as an immediate device add, so it grants exactly that: the recovering
+ * device is added. `service_secret` is not rotated, no other device is
+ * removed, no pending security action is cancelled and no session is voided.
+ * Only a recovery whose 72 hours ran without approval can authorize that
+ * rotation (`PUT /accounts/{card_hash}/keyring`, which refuses this one).
+ *
+ * Body `{ recovery_id, webauthn_credential_id, webauthn_public_key,
+ * description?, challenge, signature }`, a signed action of purpose
+ * `recovery-device-register` over `{ card_hash, recovery_id,
+ * webauthn_credential_id, webauthn_public_key, description }`. The credential
+ * and key must be the ones the recovery recorded at initiation (H1). The
+ * device is added active with no wrapper yet: it has no `service_secret` to
+ * make one. It answers with a session for that device, with which it fetches
+ * `service_secret` (`GET /accounts/{card_hash}/service-secret`) and installs
+ * its own wrapper (`PUT /accounts/{card_hash}/keyring`,
+ * `rotate_service_secret: false`, the current keyring unchanged). The
+ * recovery is spent (once) in the same transaction as the insert, and every
+ * channel is told, as for any device add, with the 7-day reversal.
+ */
+async function handleRecoveryDeviceRegister(params: {
+  pool: Pool;
+  cardHash: string;
+  body: DeviceRegisterBody;
+}): Promise<DeviceRegisterOutcome> {
+  const { pool, cardHash, body } = params;
+  const recoveryId = body.recovery_id;
+  const credentialId = body.webauthn_credential_id;
+  const publicKey = body.webauthn_public_key;
+  const description = cleanDescription(body.description);
+  if (typeof recoveryId !== 'string' || !UUID_RE.test(recoveryId) || !isBase64url(credentialId, 1024) || !isBase64url(publicKey, 4096)) {
+    return fail(400, 'recovery_id, webauthn_credential_id and webauthn_public_key are required.');
+  }
+  if (body.device_wrapper !== undefined) {
+    return fail(400, 'A device added by a recovery installs its wrapper afterwards, from its own session (PUT keyring, rotate_service_secret: false).');
+  }
+  if (description === null) return fail(400, 'description must be a string of at most 80 characters.');
+
+  const account = await findAccountByCardHash(pool, cardHash);
+  if (!account) return fail(404, 'No account found for this card_hash.');
+  const recovery = await findRecoveryWindowById(pool, recoveryId);
+  const backup = recovery ? await findBackupRegistrationById(pool, recovery.backup_reg_id) : null;
+  if (!recovery || !backup || backup.holder_id !== account.id) return fail(404, 'No recovery window found.');
+  if (recovery.status === 'cancelled') return fail(410, 'Recovery was cancelled.');
+  if (!recovery.approved_at) {
+    return fail(403, 'This recovery was not approved early; once its 72 hours pass it completes with the service_secret rotation (PUT keyring).');
+  }
+  if (recovery.rotation_used_at) return fail(409, 'This recovery was already used.');
+  if (recovery.recovering_credential_id !== credentialId || recovery.recovering_public_key !== publicKey) {
+    return fail(403, 'This recovery was started by another device: only the device that started it can complete it.');
+  }
+
+  const verified = await verifySignedAction({
+    pool,
+    cardHash,
+    primaryPubkey: account.primary_pubkey,
+    purpose: 'recovery-device-register',
+    challenge: body.challenge,
+    signature: body.signature,
+    payload: {
+      card_hash: cardHash,
+      recovery_id: recoveryId,
+      webauthn_credential_id: credentialId,
+      webauthn_public_key: publicKey,
+      description: body.description ?? '',
+    },
+  });
+  if (!verified.ok) return verified;
+
+  const client = await pool.connect();
+  let deviceId: string;
+  try {
+    await client.query('BEGIN');
+    if (!(await consumeRecoveryForDeviceAdd(client, recoveryId, account.id, { credentialId, publicKey }))) {
+      await client.query('ROLLBACK');
+      return fail(409, 'This recovery was already used, or can no longer add a device.');
+    }
+    const device = await insertDevice(client, {
+      holderId: account.id,
+      credentialId,
+      publicKey,
+      deviceWrapper: null,
+      description: description || 'Recovered device',
+      addedViaTransferId: null,
+      addedViaRecoveryId: recoveryId,
+    });
+    deviceId = device.id;
+    await client.query('COMMIT');
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    if (err instanceof Error && 'code' in err && err.code === '23505') {
+      return fail(409, 'That credential is already registered as a device.');
+    }
+    throw err;
+  } finally {
+    client.release();
+  }
+
+  const { token, payload } = issueSessionToken(cardHash, loadConfig().SESSION_TOKEN_SECRET, deviceId);
+  await notifyHolderChannels(pool, account.id, 'device_added', {
+    device_description: description || 'Recovered device',
+    until: new Date(Date.now() + REVERSAL_WINDOW_DAYS * 24 * 3600 * 1000).toISOString(),
+  });
+  auditLog('info', 'device_added_by_recovery', { card_hash: cardHash, recovery_id: recoveryId });
+  return { ok: true, device_id: deviceId, session_token: token, expires_at: new Date(payload.expires_at).toISOString() };
+}

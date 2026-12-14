@@ -29,6 +29,7 @@ export type SignedActionPurpose =
   | 'transfer-window'
   | 'device-add'
   | 'device-register'
+  | 'recovery-device-register'
   | 'device-removal'
   | 'security-action-cancel'
   | 'notification-channels-change'

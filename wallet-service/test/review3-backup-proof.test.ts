@@ -35,6 +35,7 @@ import {
   makeHolder,
   mlSign,
   paperProof,
+  paperVerifierOf,
   signedKeyringBody,
   type Holder,
 } from './helpers/multi-device.js';
@@ -73,7 +74,7 @@ const windowsOf = async (h: Holder) =>
 /** A fresh card for every test, so no counter is shared; still clear this card's counters explicitly where a test depends on them. */
 const clearRate = async (h: Holder) =>
   pool.query(`DELETE FROM kv_store WHERE key LIKE $1 OR key LIKE $2`, [
-    `${kvKeys.recoveryInitiationRate(h.cardHash)}%`,
+    `${kvKeys.recoveryInitiationRate(h.cardHash, '')}%`, // every backup of the card
     `${kvKeys.recoveryProofFailureRate(h.cardHash)}%`,
   ]);
 
@@ -187,10 +188,10 @@ describe('part 1 (X1, X2): a recovery must prove the backup factor', () => {
   });
 });
 
-describe('Byte Formats: Paper recovery proof test vector (wallet_backup_and_recovery.md)', () => {
-  it('the service MACs exactly the pinned message under the verifier', async () => {
-    const { paperRecoveryProofMessage } = await import('../src/auth/recovery-proof.js');
-    const { createHmac } = await import('node:crypto');
+describe('Byte Formats: Paper recovery proof test vector (wallet_backup_and_recovery.md; review 4, part 5: Ed25519)', () => {
+  it('the pinned signature over the pinned message verifies under the pinned verifier, through the service code', async () => {
+    const { paperRecoveryProofMessage, verifyPaperSignature } = await import('../src/auth/recovery-proof.js');
+    const { createPublicKey, verify } = await import('node:crypto');
     const msg = paperRecoveryProofMessage({
       cardHash: '0x' + '11'.repeat(32),
       backupId: '00000000-0000-4000-8000-000000000001',
@@ -200,9 +201,21 @@ describe('Byte Formats: Paper recovery proof test vector (wallet_backup_and_reco
     expect(Buffer.from(msg).toString('utf8')).toBe(
       '{"backup_id":"00000000-0000-4000-8000-000000000001","card_hash":"0x1111111111111111111111111111111111111111111111111111111111111111","challenge":"Y2hhbGxlbmdl","purpose":"paper-recovery","webauthn_credential_id":"AQIDBA"}'
     );
-    const verifier = Buffer.from('gBVIsguA3fVrq6XgZE4b_z9ShnuLhSjQuLxQiNmDMM0', 'base64url');
-    expect(verifier.toString('hex')).toBe('801548b20b80ddf56baba5e0644e1bff3f52867b8b8528d0b8bc5088d98330cd');
-    expect(createHmac('sha3-256', verifier).update(msg).digest('base64url')).toBe('eV2tB-D9V50hGR6v_OjLR8BFNcagpe6eK7gw7WptMcA');
+    const verifier = 'hE2KLYlo4Tdkt6yW1e8laBvYN0O4T_Jnt5JqCO8yRd4';
+    const proof = 'aDjxzDdSvXQcPW_XC0YDet7NNIHb7ZwRIhjDF9xQgBCy4i9HJ3g3VV4rRgpr5TUSX4vk8Sh1WM7BWeq4nxAcDg';
+    expect(Buffer.from(verifier, 'base64url').toString('hex')).toBe('844d8a2d8968e13764b7ac96d5ef25681bd83743b84ff267b7926a08ef3245de');
+    // Independently, with node:crypto's Ed25519.
+    const pub = createPublicKey({ key: { kty: 'OKP', crv: 'Ed25519', x: verifier }, format: 'jwk' });
+    expect(verify(null, msg, pub, Buffer.from(proof, 'base64url'))).toBe(true);
+    // And the service's own check, which refuses one flipped bit of signature or message, and another verifier.
+    expect(verifyPaperSignature(verifier, msg, proof)).toBe(true);
+    const flipped = Buffer.from(proof, 'base64url');
+    flipped[0] = flipped[0]! ^ 1;
+    expect(verifyPaperSignature(verifier, msg, flipped.toString('base64url'))).toBe(false);
+    const msg2 = Buffer.from(msg);
+    msg2[msg2.length - 3] = msg2[msg2.length - 3]! ^ 1;
+    expect(verifyPaperSignature(verifier, msg2, proof)).toBe(false);
+    expect(verifyPaperSignature(paperVerifierOf(Buffer.alloc(32, 1)), msg, proof)).toBe(false);
   });
 });
 
@@ -222,9 +235,10 @@ describe('part 1: registering a backup that can prove itself', () => {
     expect(await create(reg({ type: 'paper', paper_verifier: randomBytes(16).toString('base64url') }))).toMatchObject({ ok: false, statusCode: 400 });
     const a = new FakeAuthenticator();
     const cred = { webauthn_credential_id: a.credentialId, webauthn_public_key: a.publicKeyCose };
-    expect(await create(reg({ type: 'paper', paper_verifier: randomBytes(32).toString('base64url'), cancel_credential: cred }))).toMatchObject({ ok: false, statusCode: 400 });
-    expect(await create(reg({ type: 'yubikey', cancel_credential: cred, paper_verifier: randomBytes(32).toString('base64url') }))).toMatchObject({ ok: false, statusCode: 400 });
-    const ok = await create(reg({ type: 'paper', paper_verifier: randomBytes(32).toString('base64url') }));
+    const verifier = paperVerifierOf(Buffer.alloc(32, 9));
+    expect(await create(reg({ type: 'paper', paper_verifier: verifier, cancel_credential: cred }))).toMatchObject({ ok: false, statusCode: 400 });
+    expect(await create(reg({ type: 'yubikey', cancel_credential: cred, paper_verifier: verifier }))).toMatchObject({ ok: false, statusCode: 400 });
+    const ok = await create(reg({ type: 'paper', paper_verifier: verifier }));
     expect(ok).toMatchObject({ ok: true, status: 'active' });
   });
 
@@ -277,12 +291,11 @@ describe('part 2 (X3): strangers cannot use up the recovery limit', () => {
     expect(await initiate(o, bare(o, stranger))).toMatchObject({ ok: false, statusCode: 401 });
   });
 
-  it('valid proofs count toward 3 a day: the fourth is 429', async () => {
+  it('valid proofs count toward 3 a day: the fourth is 429 (review 4: from distinct devices, since a same-device retry uses no slot)', async () => {
     const h = await makeHolder(pool, { backups: [{ type: 'yubikey', channels }] });
     await clearRate(h);
-    const dev = new FakeAuthenticator();
-    for (let i = 0; i < RECOVERY_RATE_LIMIT; i++) expect((await initiate(h, await h.recoveryBody(0, dev))).ok).toBe(true);
-    expect(await initiate(h, await h.recoveryBody(0, dev))).toMatchObject({ ok: false, statusCode: 429 });
+    for (let i = 0; i < RECOVERY_RATE_LIMIT; i++) expect((await initiate(h, await h.recoveryBody(0, new FakeAuthenticator()))).ok).toBe(true);
+    expect(await initiate(h, await h.recoveryBody(0, new FakeAuthenticator()))).toMatchObject({ ok: false, statusCode: 429 });
   });
 });
 

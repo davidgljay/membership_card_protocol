@@ -14,11 +14,17 @@
  *  - `yubikey` / `synced_passkey`: a WebAuthn assertion by the backup's own
  *    registered credential (`cancel_credential`), verified against its stored
  *    public key, with the signature counter checked and advanced.
- *  - `paper`: `paper_proof = HMAC-SHA3-256(recovery_mac_key, message)`, where
- *    `recovery_mac_key` is the verifier the holder's device registered with
- *    the backup and `message` is the canonical JSON of the purpose, card,
- *    backup, credential and challenge (wallet_backup_and_recovery.md §Byte
- *    Formats, Paper recovery proof). The service never sees the paper secret.
+ *  - `paper`: since review 4 (part 5, approved by David as drafted,
+ *    2026-12-14), `paper_proof = Ed25519.Sign(paper_signing_key, message)`.
+ *    The holder's device derives the keypair from the paper secret and
+ *    registered its public key as `paper_verifier`; `message` is the canonical
+ *    JSON of the purpose, card, backup, credential and challenge
+ *    (wallet_backup_and_recovery.md §Byte Formats, Paper recovery proof). The
+ *    service never sees the paper secret, and nothing it stores can make a
+ *    proof (before, the verifier was the MAC key itself). Verified with
+ *    @noble/curves: workerd's node:crypto may lack Ed25519 (and has no SHA-3).
+ *    A paper backup registered under the old MAC rule is flagged
+ *    `needs_reregistration` (migration 1772402000000) and refused.
  *
  * The challenge is checked (issued here, for this card and binding, not
  * expired) and then spent, whether or not the proof verifies, exactly as for
@@ -28,18 +34,17 @@
 
 import type { AuthenticationResponseJSON } from '@simplewebauthn/server';
 import type { Pool } from 'pg';
-import { timingSafeEqual } from 'node:crypto';
+import { ed25519 } from '@noble/curves/ed25519';
 import { updateCancelSignCount, type BackupRegistrationRow } from '../../server/db/backups.js';
 import { canonicalize } from '../canonicalize.js';
 import { loadConfig } from '../config.js';
-import { hmacSha3_256 } from '../crypto.js';
 import { securityChallengeBinding } from './backup-factor.js';
 import { checkSecurityChallenge, spendSecurityChallenge } from './security-challenge.js';
 import { verifyWebAuthnLogin } from './webauthn.js';
 
 export const PAPER_RECOVERY_PROOF_PURPOSE = 'paper-recovery';
 
-/** The bytes a paper backup's MAC covers (RFC 8785 canonical JSON). */
+/** The bytes a paper backup's signature covers (RFC 8785 canonical JSON). */
 export function paperRecoveryProofMessage(p: {
   cardHash: string;
   backupId: string;
@@ -55,9 +60,30 @@ export function paperRecoveryProofMessage(p: {
   });
 }
 
+/**
+ * Review 4 (part 5): an Ed25519 signature (base64url, 64 bytes) by the paper
+ * signing key over `message`, under `verifierB64` (the registered
+ * `paper_verifier`, base64url, 32 bytes). RFC 8032 strict verification
+ * (`zip215: false`: canonical encodings only). Never throws.
+ */
+export function verifyPaperSignature(verifierB64: string, message: Uint8Array, proofB64: string): boolean {
+  if (!PROOF_RE.test(proofB64)) return false;
+  try {
+    return ed25519.verify(
+      new Uint8Array(Buffer.from(proofB64, 'base64url')),
+      message,
+      new Uint8Array(Buffer.from(verifierB64, 'base64url')),
+      { zip215: false }
+    );
+  } catch {
+    return false;
+  }
+}
+
 export type RecoveryProofResult = { ok: true } | { ok: false; statusMessage: string };
 
-const PROOF_RE = /^[A-Za-z0-9_-]{43}$/;
+/** An Ed25519 signature: 64 bytes, base64url (86 characters, unpadded). */
+const PROOF_RE = /^[A-Za-z0-9_-]{86}$/;
 
 /**
  * Verifies the backup-factor proof of a recovery initiation. `backup` is the
@@ -98,17 +124,13 @@ export async function verifyRecoveryProof(params: {
 
   if (isPaper) {
     if (!backup.paper_verifier) return { ok: false, statusMessage: 'This backup has no verifier.' };
+    if (backup.needs_reregistration) {
+      return { ok: false, statusMessage: 'This paper backup predates signed paper proofs and must be registered again.' };
+    }
     if (!PROOF_RE.test(paperProof as string)) return { ok: false, statusMessage: 'Paper proof failed.' };
-    const key = Buffer.from(backup.paper_verifier, 'base64url');
-    try {
-      // Portable HMAC-SHA3-256: workerd's node:crypto has no SHA-3 (see crypto.ts).
-      const expected = hmacSha3_256(key, paperRecoveryProofMessage({ cardHash, backupId: backup.id, credentialId, challenge }));
-      const given = Buffer.from(paperProof as string, 'base64url');
-      if (given.length !== expected.length || !timingSafeEqual(given, expected)) {
-        return { ok: false, statusMessage: 'Paper proof failed.' };
-      }
-    } finally {
-      key.fill(0);
+    const message = paperRecoveryProofMessage({ cardHash, backupId: backup.id, credentialId, challenge });
+    if (!verifyPaperSignature(backup.paper_verifier, message, paperProof as string)) {
+      return { ok: false, statusMessage: 'Paper proof failed.' };
     }
     return { ok: true };
   }

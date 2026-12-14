@@ -6,7 +6,7 @@
  * notification queue.
  */
 
-import { createHash, createHmac, createSign, generateKeyPairSync, randomBytes } from 'node:crypto';
+import { createHash, createHmac, createPrivateKey, createPublicKey, createSign, generateKeyPairSync, randomBytes, sign as nodeSign } from 'node:crypto';
 import type { Pool } from 'pg';
 import type { AuthenticationResponseJSON } from '@simplewebauthn/server';
 import { ml_dsa44 } from '@noble/post-quantum/ml-dsa.js';
@@ -88,7 +88,11 @@ export interface TestBackup {
   id: string;
   auth: FakeAuthenticator | null;
   channels: NotificationChannels;
-  /** Paper backups: the `recovery_mac_key` registered as `paper_verifier` (what the holder's device derives from the paper secret). */
+  /**
+   * Paper backups: the 32-byte Ed25519 seed the holder's device derives from
+   * the paper secret (review 4, part 5); its public key is the registered
+   * `paper_verifier`.
+   */
   paperKey?: Buffer;
 }
 
@@ -177,7 +181,7 @@ export async function makeHolder(
       notificationChannels: channels,
       cancellationPubkey: pk,
       cancelCredential: auth ? { webauthn_credential_id: auth.credentialId, webauthn_public_key: auth.publicKeyCose } : null,
-      ...(paperKey ? { paperVerifier: paperKey.toString('base64url') } : {}),
+      ...(paperKey ? { paperVerifier: paperVerifierOf(paperKey) } : {}),
     });
     backups.push({ id: row.id, auth, channels, ...(paperKey ? { paperKey } : {}) });
   }
@@ -248,16 +252,26 @@ export async function makeHolder(
 
 export type RecoveryProof = { challenge: string; assertion: AuthenticationResponseJSON } | { challenge: string; paper_proof: string };
 
+/** An Ed25519 private key from its 32-byte seed (RFC 8410 PKCS#8 wrapping), with node:crypto. */
+function ed25519FromSeed(seed: Buffer) {
+  return createPrivateKey({ key: Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), seed]), format: 'der', type: 'pkcs8' });
+}
+
+/** The `paper_verifier` of an Ed25519 seed: the raw 32-byte public key, base64url (node:crypto, independent of the service's @noble code). */
+export function paperVerifierOf(seed: Buffer): string {
+  return createPublicKey(ed25519FromSeed(seed)).export({ format: 'jwk' }).x!;
+}
+
 /**
  * A paper backup's recovery proof (wallet_backup_and_recovery.md §Byte Formats,
- * Paper recovery proof): HMAC-SHA3-256 under the paper key over the canonical
- * JSON of `{ purpose: 'paper-recovery', card_hash, backup_id,
- * webauthn_credential_id, challenge }`. Computed here independently of the
- * service's own code.
+ * Paper recovery proof; review 4, part 5): an Ed25519 signature by the paper
+ * signing key over the canonical JSON of `{ purpose: 'paper-recovery',
+ * card_hash, backup_id, webauthn_credential_id, challenge }`. Computed here
+ * with node:crypto, independently of the service's own code.
  */
-export function paperProof(key: Buffer, cardHash: string, backupId: string, credentialId: string, challenge: string): string {
+export function paperProof(seed: Buffer, cardHash: string, backupId: string, credentialId: string, challenge: string): string {
   const msg = canonicalizeForTest({ purpose: 'paper-recovery', card_hash: cardHash, backup_id: backupId, webauthn_credential_id: credentialId, challenge });
-  return createHmac('sha3-256', key).update(msg).digest('base64url');
+  return nodeSign(null, msg, ed25519FromSeed(seed)).toString('base64url');
 }
 
 export const hoursFromNow = (ms: number) => ms / 3_600_000;

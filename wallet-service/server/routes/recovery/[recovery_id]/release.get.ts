@@ -19,5 +19,10 @@ export default defineEventHandler(async (event) => {
     }
     throw createError({ statusCode: outcome.statusCode, statusMessage: outcome.statusMessage });
   }
-  return { wrapped_blob: outcome.wrapped_blob, keyring_id: outcome.keyring_id, current_keyring_id: outcome.current_keyring_id };
+  return {
+    wrapped_blob: outcome.wrapped_blob,
+    keyring_id: outcome.keyring_id,
+    current_keyring_id: outcome.current_keyring_id,
+    approved_early: outcome.approved_early,
+  };
 });

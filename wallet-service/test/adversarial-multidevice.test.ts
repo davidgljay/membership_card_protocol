@@ -552,8 +552,9 @@ describe('B. a thief with one unlocked device (primary key + fresh session)', ()
     expect((await findRecoveryWindowById(pool, yRec.id))!.status).toBe('pending');
     expect(await handleRecoveryCancel({ pool, recoveryId: pRec.id, body: keyCancel(h, pRec.id) })).toMatchObject({ ok: true });
     expect(await handleRecoveryCancel({ pool, recoveryId: paperRec.id, body: keyCancel(h, paperRec.id) })).toMatchObject({ ok: true });
-    // and the YubiKey recovery can be cancelled by a DIFFERENT factor (the passkey)
-    expect(await handleRecoveryCancel({ pool, recoveryId: yRec.id, body: assertCancel(h.backups[1]!.auth!, yRec.id) })).toMatchObject({ ok: true });
+    // review 4 (part 2): the synced passkey, a DIFFERENT factor, can't cancel it either; the recovery runs
+    expect(await handleRecoveryCancel({ pool, recoveryId: yRec.id, body: assertCancel(h.backups[1]!.auth!, yRec.id) })).toMatchObject({ ok: false, statusCode: 403 });
+    expect((await findRecoveryWindowById(pool, yRec.id))!.status).toBe('pending');
   });
 
   it('confused deputy: a cancel body carrying BOTH a valid primary-key signature and a junk assertion does not bypass the YubiKey rule', async () => {
@@ -655,8 +656,9 @@ describe('C. recovery windows', () => {
     expect(await handleRecoveryApprove({ pool, recoveryId: rec.id, body: approvalBody(h, rec.id, w) })).toMatchObject({ ok: false, statusCode: 410 });
     expect((await pool.query('SELECT consumed_by FROM transfer_windows WHERE id = $1', [w])).rows[0].consumed_by).toBeNull();
 
-    const rec2 = await createRecoveryWindow(pool, h.backups[1]!.id);
-    expect((await handleRecoveryCancel({ pool, recoveryId: rec2.id, body: assertCancel(h.backups[0]!.auth!, rec2.id) })).ok).toBe(true);
+    // (review 4: the YubiKey cancels the synced passkey's recovery; the reverse is refused)
+    const rec2 = await createRecoveryWindow(pool, h.backups[0]!.id);
+    expect((await handleRecoveryCancel({ pool, recoveryId: rec2.id, body: assertCancel(h.backups[1]!.auth!, rec2.id) })).ok).toBe(true);
     expect(await handleRecoveryRelease({ pool, recoveryId: rec2.id })).toMatchObject({ ok: false, statusCode: 410 });
   });
 
@@ -706,7 +708,8 @@ describe('C. recovery windows', () => {
     // recovery cannot be removed until that recovery ends, so the removal is
     // scheduled first, the recovery started after, and the removal only takes
     // effect once that recovery has ended.
-    const h = await makeHolder(pool, { extraDevices: 0, backups: [{ type: 'synced_passkey', channels }, { type: 'yubikey', channels }] });
+    // (review 4: a second YubiKey ends the recovery below; the synced passkey can't cancel a YubiKey recovery)
+    const h = await makeHolder(pool, { extraDevices: 0, backups: [{ type: 'yubikey', channels }, { type: 'yubikey', channels }] });
     const s = await h.sign('backup-removal', { card_hash: h.cardHash, backup_id: h.backups[1]!.id });
     const del = await handleBackupRemove({ pool, cardHash: h.cardHash, backupId: h.backups[1]!.id, authorizationHeader: h.bearer(0), body: s });
     if (!del.ok) throw new Error(del.statusMessage);
@@ -1342,7 +1345,8 @@ describe('G2. hostile WebAuthn assertions and stored credentials (login, backup-
   });
 
   it('a clone (counter does not advance) is refused at login AND at backup-factor cancel, but a counter-0 authenticator is allowed', async () => {
-    const h = await makeHolder(pool, { backups: [{ type: 'yubikey', channels }, { type: 'synced_passkey', channels }] });
+    // (review 4: the cancelling factor is a second YubiKey; the synced passkey can't cancel a YubiKey recovery)
+    const h = await makeHolder(pool, { backups: [{ type: 'yubikey', channels }, { type: 'yubikey', channels }] });
     const auth = h.backups[1]!.auth!;
     const rec1 = await createRecoveryWindow(pool, h.backups[0]!.id);
     expect((await handleRecoveryCancel({ pool, recoveryId: rec1.id, body: assertCancel(auth, rec1.id, { counter: 10 }) })).ok).toBe(true);

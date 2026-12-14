@@ -65,10 +65,15 @@ describe('who may cancel a recovery: the single decision function (OQ-DEVICE-2, 
   it('the primary key cancels a passkey or paper recovery but never a YubiKey one; a backup credential cancels only a DIFFERENT registration\'s recovery', () => {
     expect(mayCancelRecovery({ backupId: 'a', type: 'synced_passkey' }, { kind: 'primary_card_key' })).toBe(true);
     expect(mayCancelRecovery({ backupId: 'a', type: 'yubikey' }, { kind: 'primary_card_key' })).toBe(false);
-    for (const type of ['synced_passkey', 'yubikey'] as const) {
-      expect(mayCancelRecovery({ backupId: 'a', type }, { kind: 'backup_cancel_credential', backupId: 'b' })).toBe(true);
-      expect(mayCancelRecovery({ backupId: 'a', type }, { kind: 'backup_cancel_credential', backupId: 'a' })).toBe(false);
+    for (const type of ['synced_passkey', 'yubikey', 'paper'] as const) {
+      // A YubiKey cancels anything another registration started.
+      expect(mayCancelRecovery({ backupId: 'a', type }, { kind: 'backup_cancel_credential', backupId: 'b', type: 'yubikey' })).toBe(true);
+      expect(mayCancelRecovery({ backupId: 'a', type }, { kind: 'backup_cancel_credential', backupId: 'a', type })).toBe(false);
     }
+    // Review 4 (part 2): the synced passkey cancels a synced-passkey or paper recovery of another registration, never a YubiKey one.
+    expect(mayCancelRecovery({ backupId: 'a', type: 'synced_passkey' }, { kind: 'backup_cancel_credential', backupId: 'b', type: 'synced_passkey' })).toBe(true);
+    expect(mayCancelRecovery({ backupId: 'a', type: 'paper' }, { kind: 'backup_cancel_credential', backupId: 'b', type: 'synced_passkey' })).toBe(true);
+    expect(mayCancelRecovery({ backupId: 'a', type: 'yubikey' }, { kind: 'backup_cancel_credential', backupId: 'b', type: 'synced_passkey' })).toBe(false);
   });
 });
 
@@ -122,13 +127,14 @@ describe('POST /recovery/{id}/cancel', () => {
     expect(await handleRecoveryRelease({ pool, recoveryId: rec.id })).toMatchObject({ ok: false, statusCode: 410 });
   });
 
-  it('a DIFFERENT backup factor cancels with a WebAuthn assertion (the YubiKey cancels a synced-passkey recovery, and the reverse)', async () => {
+  it('a DIFFERENT backup factor cancels with a WebAuthn assertion (the YubiKey cancels a synced-passkey recovery); the synced passkey cannot cancel a YubiKey one (review 4, part 2)', async () => {
     const h = await holderWithBackups();
     const fromPasskey = await createRecoveryWindow(pool, h.backups[0]!.id);
     expect(await handleRecoveryCancel({ pool, recoveryId: fromPasskey.id, body: webauthnCancel(h.backups[1]!.auth!, fromPasskey.id) })).toEqual({ ok: true, cancelled: true });
     expect((await findRecoveryWindowById(pool, fromPasskey.id))!.status).toBe('cancelled');
     const fromYubi = await createRecoveryWindow(pool, h.backups[1]!.id);
-    expect((await handleRecoveryCancel({ pool, recoveryId: fromYubi.id, body: webauthnCancel(h.backups[0]!.auth!, fromYubi.id) })).ok).toBe(true);
+    expect(await handleRecoveryCancel({ pool, recoveryId: fromYubi.id, body: webauthnCancel(h.backups[0]!.auth!, fromYubi.id) })).toMatchObject({ ok: false, statusCode: 403 });
+    expect((await findRecoveryWindowById(pool, fromYubi.id))!.status).toBe('pending');
   });
 
   it('the registration that started the recovery cannot cancel it with its own credential, and an unregistered credential or a no-credential backup cannot cancel at all', async () => {
@@ -137,8 +143,9 @@ describe('POST /recovery/{id}/cancel', () => {
     expect(await handleRecoveryCancel({ pool, recoveryId: rec.id, body: webauthnCancel(h.backups[0]!.auth!, rec.id) })).toMatchObject({ ok: false, statusCode: 403 });
     expect(await handleRecoveryCancel({ pool, recoveryId: rec.id, body: webauthnCancel(new FakeAuthenticator(), rec.id) })).toMatchObject({ ok: false, statusCode: 401 });
     // a paper-like backup has no credential, so nothing of its can be offered; and it can start a recovery others can cancel
+    // (its type is yubikey, so since review 4 another YubiKey, not the synced passkey, cancels it)
     const paperRec = await createRecoveryWindow(pool, h.backups[2]!.id);
-    expect((await handleRecoveryCancel({ pool, recoveryId: paperRec.id, body: webauthnCancel(h.backups[0]!.auth!, paperRec.id) })).ok).toBe(true);
+    expect((await handleRecoveryCancel({ pool, recoveryId: paperRec.id, body: webauthnCancel(h.backups[1]!.auth!, paperRec.id) })).ok).toBe(true);
     expect((await findRecoveryWindowById(pool, rec.id))!.status).toBe('pending');
   });
 

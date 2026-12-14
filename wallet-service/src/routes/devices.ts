@@ -40,8 +40,11 @@ import {
 import { cancelTransferSession, lockTransferSession } from '../../server/db/transfers.js';
 import {
   listBackupRegistrationsForHolder,
+  type BackupRegistrationRow,
+  type BackupType,
   type NotificationChannels,
 } from '../../server/db/backups.js';
+import { mayOverrideBackupFactor } from '../recovery/cancellation-policy.js';
 import { issueSecurityChallenge } from '../auth/security-challenge.js';
 import { requireDeviceSession } from '../auth/device-session.js';
 import { sessionTokenId } from '../auth/session-token.js';
@@ -142,21 +145,56 @@ export type DeviceDeleteOutcome =
   | Fail<400 | 401 | 403 | 404 | 429>;
 
 /**
+ * The type of a backup registration by id, removed or not: what a past action
+ * by that registration is weighed as (review 4, part 2).
+ */
+async function backupTypeById(pool: Pick<Pool, 'query'>, id: unknown): Promise<BackupType | null> {
+  if (typeof id !== 'string' || !UUID_RE.test(id)) return null;
+  const { rows } = await pool.query<{ type: BackupType }>('SELECT type FROM backup_registrations WHERE id = $1', [id]);
+  return rows[0]?.type ?? null;
+}
+
+/**
+ * The types of the backup factors that restored `deviceId` (cancelled one of
+ * its pending removals), removed registrations included.
+ */
+async function restoredByTypes(pool: Pick<Pool, 'query'>, holderId: string, deviceId: string): Promise<BackupType[]> {
+  const { rows } = await pool.query<{ type: BackupType }>(
+    `SELECT b.type FROM pending_security_actions s
+     JOIN backup_registrations b ON s.cancelled_by = 'backup:' || b.id::text
+     WHERE s.holder_id = $1 AND s.kind = 'device_removal_final' AND s.ref = $2 AND s.status = 'cancelled'`,
+    [holderId, deviceId]
+  );
+  return rows.map((r) => r.type);
+}
+
+/**
  * Restores a suspended device on a backup factor's say-so, and applies
  * OQ-DEVICE-4: the device that issued the removal is suspended in turn
  * (72 hours, final unless a backup factor restores it). That second
- * suspension is issued by no device, so restoring it never cascades.
+ * suspension is issued by no device, so restoring it never cascades. It
+ * records the backup factor that caused it (`payload.caused_by_backup_id`).
+ *
+ * Review 4 (part 2): a synced passkey can't restore a device whose suspension
+ * a YubiKey restore caused (`mayOverrideBackupFactor`). Otherwise a thief
+ * holding the phone and its synced passkey would bring his phone straight
+ * back after the holder's YubiKey restored the device he had suspended.
  */
 export async function restoreSuspendedDevice(params: {
   pool: Pool;
   account: HolderAccountRow;
   device: HolderDeviceRow;
-  backupId: string;
-}): Promise<{ ok: true } | Fail<403>> {
-  const { pool, account, device, backupId } = params;
+  backup: BackupRegistrationRow;
+}): Promise<{ ok: true } | (Fail<403> & { reason: 'not_restorable' | 'factor_rule' })> {
+  const { pool, account, device, backup } = params;
+  const backupId = backup.id;
   const pending = await findPendingActionForRef(pool, account.id, 'device_removal_final', device.id);
   if (device.status !== 'suspended' || !pending || pending.execute_at.getTime() <= Date.now()) {
-    return fail(403, 'This device can no longer be restored.');
+    return { ...fail(403, 'This device can no longer be restored.'), reason: 'not_restorable' };
+  }
+  const causedBy = await backupTypeById(pool, pending.payload?.['caused_by_backup_id']);
+  if (causedBy && !mayOverrideBackupFactor(backup.type, causedBy)) {
+    return { ...fail(403, 'The synced passkey cannot undo a YubiKey restore: this device was suspended by one.'), reason: 'factor_rule' };
   }
   const issuerId = device.suspended_by_device_id;
   const client = await pool.connect();
@@ -165,7 +203,7 @@ export async function restoreSuspendedDevice(params: {
     await client.query('BEGIN');
     if (!(await cancelSecurityAction(client, pending.id, `backup:${backupId}`))) {
       await client.query('ROLLBACK');
-      return fail(403, 'This device can no longer be restored.');
+      return { ...fail(403, 'This device can no longer be restored.'), reason: 'not_restorable' };
     }
     await restoreDevice(client, device.id);
     if (issuerId && issuerId !== device.id) {
@@ -173,7 +211,12 @@ export async function restoreSuspendedDevice(params: {
       const row = issuer.rows[0];
       if (row && row.holder_id === account.id && row.status === 'active') {
         if (await suspendDevice(client, row.id, SECURITY_ACTION_DELAY_HOURS, null)) {
-          await createSecurityAction(client, { holderId: account.id, kind: 'device_removal_final', ref: row.id });
+          await createSecurityAction(client, {
+            holderId: account.id,
+            kind: 'device_removal_final',
+            ref: row.id,
+            payload: { caused_by_backup_id: backupId },
+          });
           issuerSuspended = row;
         }
       }
@@ -241,10 +284,19 @@ export async function handleDeviceDelete(params: {
     if (action === 'reverse') {
       // Process 4 step 14: a device added through a transfer in the last 7
       // days, whether it is active or suspended by a removal meanwhile.
+      // Review 4 (part 1): a device added by spending an early-approved
+      // recovery is an immediate add too, and reversible the same way.
       const recent =
-        target.added_via_transfer_id !== null && Date.now() - target.added_at.getTime() <= REVERSAL_DAYS * 24 * 3600 * 1000;
+        (target.added_via_transfer_id !== null || target.added_via_recovery_id !== null) &&
+        Date.now() - target.added_at.getTime() <= REVERSAL_DAYS * 24 * 3600 * 1000;
       if (!recent || (target.status !== 'active' && target.status !== 'suspended')) {
         return fail(403, 'Only a device added through a transfer in the last 7 days can be reversed.');
+      }
+      // Review 4 (part 2): the synced passkey never undoes a YubiKey restore.
+      for (const restoredBy of await restoredByTypes(pool, account.id, target.id)) {
+        if (!mayOverrideBackupFactor(factor.backup.type, restoredBy)) {
+          return fail(403, 'The synced passkey cannot reverse a device that a YubiKey restored.');
+        }
       }
       if (!(await reverseDeviceAdd(pool, account.id, target.id, factor.backup.id))) return fail(404, 'No such device.');
       await notifyHolderChannels(pool, account.id, 'device_add_reversed', { device_description: target.description });
@@ -252,8 +304,8 @@ export async function handleDeviceDelete(params: {
       return { ok: true, device_id: target.id, status: 'removed' };
     }
     if (target.status !== 'suspended') return fail(403, 'Only a suspended device can be restored.');
-    const restored = await restoreSuspendedDevice({ pool, account, device: target, backupId: factor.backup.id });
-    if (!restored.ok) return restored;
+    const restored = await restoreSuspendedDevice({ pool, account, device: target, backup: factor.backup });
+    if (!restored.ok) return fail(403, restored.statusMessage);
     return { ok: true, device_id: target.id, status: 'active' };
   }
 
@@ -452,7 +504,7 @@ export async function handleSecurityActionCancel(params: {
   const action = (await findSecurityAction(pool, actionId))!;
 
   // Authenticate first: nothing below is visible to an unauthenticated caller.
-  let viaBackupId: string | null = null;
+  let viaBackup: BackupRegistrationRow | null = null;
   if (body?.assertion) {
     const factor = await verifyBackupFactorWithSecurityChallenge({
       pool,
@@ -463,7 +515,7 @@ export async function handleSecurityActionCancel(params: {
       binding: { kind: 'security_action', targetId: action.id },
     });
     if (!factor.ok) return factor;
-    viaBackupId = factor.backup.id;
+    viaBackup = factor.backup;
   } else {
     const verified = await verifySignedAction({
       pool,
@@ -482,15 +534,15 @@ export async function handleSecurityActionCancel(params: {
 
   if (action.kind === 'device_removal_final') {
     // Cancelling a removal is restoring the device: backup factors only.
-    if (!viaBackupId) return fail(403, 'Only a backup factor can restore a suspended device.');
+    if (!viaBackup) return fail(403, 'Only a backup factor can restore a suspended device.');
     const device = await findDeviceById(pool, action.ref);
     if (!device) return fail(404, 'No such device.');
-    const restored = await restoreSuspendedDevice({ pool, account, device, backupId: viaBackupId });
-    if (!restored.ok) return fail(410, restored.statusMessage);
+    const restored = await restoreSuspendedDevice({ pool, account, device, backup: viaBackup });
+    if (!restored.ok) return restored.reason === 'factor_rule' ? fail(403, restored.statusMessage) : fail(410, restored.statusMessage);
     return { ok: true, security_action_id: actionId, status: 'cancelled' };
   }
 
-  const cancelledBy = viaBackupId ? `backup:${viaBackupId}` : 'primary_card_key';
+  const cancelledBy = viaBackup ? `backup:${viaBackup.id}` : 'primary_card_key';
   const cancelled =
     action.kind === 'device_add' ? await cancelDeviceAdd(pool, action, cancelledBy) : await cancelSecurityAction(pool, actionId, cancelledBy);
   if (!cancelled) {

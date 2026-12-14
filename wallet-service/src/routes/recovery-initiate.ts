@@ -24,7 +24,9 @@
  *  - Part 1: without a valid proof of the backup factor the answer is 401 and
  *    no window is opened. A thief holding the primary card key and a session
  *    can no longer start a "recovery" of the holder's backup and rotate.
- *  - Part 2: only calls with a valid proof count toward the 3-a-day limit.
+ *  - Part 2: only calls with a valid proof count toward the 3-a-day limit
+ *    (review 4, part 3: counted per backup, and a same-device retry that
+ *    gets its running window back uses no slot).
  *    Failed calls (no or bad proof, unknown account or backup) are counted
  *    separately per card: past `RECOVERY_PROOF_FAILURES_PER_CARD` in an hour
  *    a failure is answered 429 instead of 401/404. A valid proof is always
@@ -54,7 +56,7 @@ import { verifyRecoveryProof } from '../auth/recovery-proof.js';
 import { kvKeys } from '../kv.js';
 import { fail, isBase64url, isSafeString, UUID_RE, type Fail } from './outcome.js';
 
-/** Recovery initiations with a valid backup-factor proof, per card per 24 hours. */
+/** Recovery initiations with a valid backup-factor proof, per backup of a card per 24 hours (review 4, part 3). */
 export const RECOVERY_RATE_LIMIT = 3;
 export const RECOVERY_RATE_WINDOW_SECONDS = 24 * 60 * 60;
 /** Failed recovery initiations per card per hour before a failure is answered 429 (review 3, part 2). */
@@ -140,8 +142,23 @@ export async function handleRecoveryInitiate(params: {
     return failed(401, `${RECOVERY_ERROR.proofRejected}: ${proof.statusMessage}`);
   }
 
-  // Part 2: only a call that proved the backup factor counts toward the day's limit.
-  const rate = await checkSlidingWindow(createKvStore(), kvKeys.recoveryInitiationRate(cardHash), RECOVERY_RATE_LIMIT, RECOVERY_RATE_WINDOW_SECONDS);
+  // Review 4 (part 3): a same-device retry of the running window is answered
+  // with that window before the limit is looked at, so it never uses a slot.
+  // (`openOrReplaceWindow` re-checks it under the backup's row lock.)
+  const running = await findActiveRecoveryWindow(pool, backup.id);
+  if (running && running.recovering_credential_id === credentialId && running.recovering_public_key === publicKey) {
+    return { ok: true, recovery_id: running.id, expires_at: running.expires_at.toISOString() };
+  }
+
+  // Part 2: only a call that proved the backup factor counts toward the day's
+  // limit. Review 4 (part 3): the limit counts per backup, so whoever holds one
+  // factor (a found paper sheet, say) cannot block recovery through the others.
+  const rate = await checkSlidingWindow(
+    createKvStore(),
+    kvKeys.recoveryInitiationRate(cardHash, backup.id),
+    RECOVERY_RATE_LIMIT,
+    RECOVERY_RATE_WINDOW_SECONDS
+  );
   if (!rate.allowed) return fail(429, 'Too Many Requests', rate.retryAfterSeconds);
 
   // A credential the rotation could never keep is refused now, not 72 hours later.

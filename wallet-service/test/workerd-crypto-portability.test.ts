@@ -7,9 +7,11 @@
  * backup_proof_rejected (integration suite, wallet_backup_and_recovery.spec.ts).
  *
  * These tests make node:crypto behave like workerd's (any SHA-3 digest name
- * throws) and check that the HMAC-SHA3-256 proofs (paper recovery proof,
- * mailbox read proof) still verify and still reject, and that the portable
- * helper agrees with Node's own HMAC-SHA3-256.
+ * throws, and, since review 4 part 5, Ed25519 sign/verify is unavailable) and
+ * check that the mailbox read proof (HMAC-SHA3-256) and the paper recovery
+ * proof (an Ed25519 signature, verified with @noble/curves) still verify and
+ * still reject, and that the portable helper agrees with Node's own
+ * HMAC-SHA3-256.
  */
 
 import { describe, it, expect, vi } from 'vitest';
@@ -34,6 +36,13 @@ vi.mock('node:crypto', async (importOriginal) => {
     hkdfSync: (alg: string, ...rest: unknown[]) => {
       refuseSha3(alg);
       return (actual.hkdfSync as (...a: unknown[]) => unknown)(alg, ...rest);
+    },
+    // Review 4 (part 5): assume no Ed25519 in node:crypto either.
+    sign: () => {
+      throw new Error('Ed25519 not supported');
+    },
+    verify: () => {
+      throw new Error('Ed25519 not supported');
     },
   };
   return { ...wrapped, default: wrapped };
@@ -79,12 +88,15 @@ describe('HMAC-SHA3-256 without node:crypto SHA-3 (workerd)', () => {
     expect(check(wrong)).toEqual({ ok: false, reason: 'mismatch' });
   });
 
-  it('a paper recovery proof verifies, and wrong words are rejected, not a throw', async () => {
-    const verifier = realCrypto.randomBytes(32);
+  it('a paper recovery proof (Ed25519) verifies without node:crypto, and wrong words are rejected, not a throw', async () => {
+    const seedOf = (fill: number) => Buffer.alloc(32, fill);
+    const keyOf = (seed: Buffer) =>
+      realCrypto.createPrivateKey({ key: Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), seed]), format: 'der', type: 'pkcs8' });
+    const verifier = Buffer.from(realCrypto.createPublicKey(keyOf(seedOf(5))).export({ format: 'jwk' }).x!, 'base64url');
     const cardHash = '0x' + '11'.repeat(32);
     const backupId = '00000000-0000-4000-8000-000000000001';
     const credentialId = 'AQIDBA';
-    const backup = { id: backupId, type: 'paper', paper_verifier: verifier.toString('base64url') } as Parameters<
+    const backup = { id: backupId, type: 'paper', paper_verifier: verifier.toString('base64url'), needs_reregistration: false } as Parameters<
       typeof verifyRecoveryProof
     >[0]['backup'];
     // A pool whose spent-challenge insert always succeeds (each challenge is fresh).
@@ -94,7 +106,7 @@ describe('HMAC-SHA3-256 without node:crypto SHA-3 (workerd)', () => {
     const attempt = (secret: Buffer) => {
       const binding = securityChallengeBinding({ kind: 'recovery', targetId: backupId, credentialId });
       const { challenge } = issueSecurityChallenge(cardHash, binding);
-      const proof = realHmacSha3(secret, paperRecoveryProofMessage({ cardHash, backupId, credentialId, challenge }));
+      const proof = realCrypto.sign(null, paperRecoveryProofMessage({ cardHash, backupId, credentialId, challenge }), keyOf(secret));
       return verifyRecoveryProof({
         pool,
         cardHash,
@@ -105,7 +117,7 @@ describe('HMAC-SHA3-256 without node:crypto SHA-3 (workerd)', () => {
         paperProof: proof.toString('base64url'),
       });
     };
-    await expect(attempt(verifier)).resolves.toEqual({ ok: true });
-    await expect(attempt(realCrypto.randomBytes(32))).resolves.toEqual({ ok: false, statusMessage: 'Paper proof failed.' });
+    await expect(attempt(seedOf(5))).resolves.toEqual({ ok: true });
+    await expect(attempt(seedOf(6))).resolves.toEqual({ ok: false, statusMessage: 'Paper proof failed.' });
   });
 });

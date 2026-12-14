@@ -17,7 +17,7 @@ import { dispatch } from '../src/ohttp-router.js';
 import { findAccountByCardHash } from '../server/db/accounts.js';
 import { findBackupRegistrationById } from '../server/db/backups.js';
 import { findDeviceById, insertDevice } from '../server/db/devices.js';
-import { consumeRecoveryForRotation, createRecoveryWindow, findRecoveryWindowById } from '../server/db/recovery.js';
+import { consumeRecoveryForDeviceAdd, consumeRecoveryForRotation, createRecoveryWindow, findRecoveryWindowById } from '../server/db/recovery.js';
 import { findPendingActionForRef } from '../server/db/security-actions.js';
 import { issueChallenge } from '../server/db/challenges.js';
 import { getSecretsService } from '../server/utils/secrets.js';
@@ -58,8 +58,8 @@ function freshDevice() {
   return { auth: a, device: { webauthn_credential_id: a.credentialId, webauthn_public_key: a.publicKeyCose, device_wrapper: wrapper(), description: 'Recovered' } };
 }
 
-describe('PUT keyring: a service_secret rotation needs a released or approved recovery of this account, once', () => {
-  it('refuses a missing, pending, cancelled, foreign or already used recovery, and accepts a released or approved one', async () => {
+describe('PUT keyring: a service_secret rotation needs a released recovery of this account, once', () => {
+  it('refuses a missing, pending, cancelled, foreign, early-approved (review 4) or already used recovery, and accepts a released one', async () => {
     const h = await makeHolder(pool, { extraDevices: 1, backups: [{ channels }, { type: 'yubikey', channels }] });
     const o = await makeHolder(pool, { backups: [{ channels }] });
     const secretBefore = (await findAccountByCardHash(pool, h.cardHash))!.service_secret_enc;
@@ -81,16 +81,20 @@ describe('PUT keyring: a service_secret rotation needs a released or approved re
     expect((await findAccountByCardHash(pool, h.cardHash))!.service_secret_enc).toBe(secretBefore);
     for (const d of h.devices) expect((await findDeviceById(pool, d.id))!.status).toBe('active');
 
-    // approved early (Process 2d): accepted
+    // approved early (Process 2d): refused since review 4 (part 1), it only adds its device; nothing changes
     await pool.query(`UPDATE recovery_windows SET approved_at = now() WHERE id = $1`, [pending.id]);
-    const first = await rotate(h, { recovery_id: pending.id, device: starter.device });
-    expect(first.ok).toBe(true);
-    expect((await findRecoveryWindowById(pool, pending.id))!.rotation_used_at).not.toBeNull();
-    // single use
-    expect(await rotate(h, { recovery_id: pending.id, device: { ...starter.device, device_wrapper: wrapper() } })).toMatchObject({ ok: false, statusCode: 403 });
+    expect(await rotate(h, { recovery_id: pending.id, device: starter.device })).toMatchObject({ ok: false, statusCode: 403 });
+    expect((await findRecoveryWindowById(pool, pending.id))!.rotation_used_at).toBeNull();
+    expect((await findAccountByCardHash(pool, h.cardHash))!.service_secret_enc).toBe(secretBefore);
+    for (const d of h.devices) expect((await findDeviceById(pool, d.id))!.status).toBe('active');
     // released: accepted
     const next = freshDevice();
-    expect((await rotate(h, { recovery_id: await releasedRecovery(pool, h, 0, next.auth), device: next.device })).ok).toBe(true);
+    const releasedId = await releasedRecovery(pool, h, 0, next.auth);
+    const first = await rotate(h, { recovery_id: releasedId, device: next.device });
+    expect(first.ok).toBe(true);
+    expect((await findRecoveryWindowById(pool, releasedId))!.rotation_used_at).not.toBeNull();
+    // single use
+    expect(await rotate(h, { recovery_id: releasedId, device: { ...next.device, device_wrapper: wrapper() } })).toMatchObject({ ok: false, statusCode: 403 });
   });
 
   it('two concurrent rotations naming the same recovery: exactly one happens', async () => {
@@ -350,10 +354,12 @@ describe('migration 1772401600000: recoveries released before rotation_used_at e
       expect((await get(releasedNoTime)).rotation_used_at).not.toBeNull();
       expect((await get(approved.id)).rotation_used_at).toBeNull();
       expect((await get(alreadySpent)).rotation_used_at?.getTime()).toBe(spentAt.getTime());
-      // the backfilled recoveries can no longer authorize a rotation; the in-flight approved one still can
+      // the backfilled recoveries can no longer authorize a rotation; the in-flight approved one is still
+      // unspent: since review 4 (part 1) it can add its device, never rotate
       expect(await consumeRecoveryForRotation(client, released, h.holderId, starter.credentialId)).toBeNull();
       expect(await consumeRecoveryForRotation(client, releasedNoTime, h.holderId, starter.credentialId)).toBeNull();
-      expect(await consumeRecoveryForRotation(client, approved.id, h.holderId, starter.credentialId)).not.toBeNull();
+      expect(await consumeRecoveryForRotation(client, approved.id, h.holderId, starter.credentialId)).toBeNull();
+      expect(await consumeRecoveryForDeviceAdd(client, approved.id, h.holderId, { credentialId: starter.credentialId, publicKey: starter.publicKeyCose })).not.toBeNull();
     } finally {
       await client.query('ROLLBACK');
       client.release();

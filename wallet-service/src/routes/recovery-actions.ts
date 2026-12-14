@@ -67,9 +67,15 @@ export async function handleRecoveryCancel(params: {
       expectedChallenge,
     });
     if (!factor.ok) return factor;
-    canceller = { kind: 'backup_cancel_credential', backupId: factor.backup.id };
+    canceller = { kind: 'backup_cancel_credential', backupId: factor.backup.id, type: factor.backup.type };
     if (!mayCancelRecovery({ backupId: backup.id, type: backup.type }, canceller)) {
-      return fail(403, 'This backup factor started the recovery and cannot cancel it.');
+      // Review 4 (part 2): the synced passkey never cancels a YubiKey recovery.
+      return fail(
+        403,
+        factor.backup.id === backup.id
+          ? 'This backup factor started the recovery and cannot cancel it.'
+          : 'The synced passkey cannot cancel a recovery started with a YubiKey.'
+      );
     }
   } else {
     const { challenge, signature } = body ?? {};
@@ -218,7 +224,18 @@ export async function handleRecoveryApprove(params: {
 // ----------------------------------------------------------------- release
 
 export type RecoveryReleaseOutcome =
-  | { ok: true; wrapped_blob: string; keyring_id: string; current_keyring_id: string }
+  | {
+      ok: true;
+      wrapped_blob: string;
+      keyring_id: string;
+      current_keyring_id: string;
+      /**
+       * Review 4 (part 1): true when the recovery was approved early (Process
+       * 2d). It then adds its device (POST /accounts/{card_hash}/devices with
+       * recovery_id) and cannot rotate; false when its 72 hours ran.
+       */
+      approved_early: boolean;
+    }
   | Fail<400 | 404 | 410 | 425>;
 
 /** GET /recovery/{id}/release: 425 until the 72 hours elapse, or at once if approved early (Process 2d). */
@@ -242,6 +259,7 @@ export async function handleRecoveryRelease(params: {
     wrapped_blob: backup.wrapped_blob,
     keyring_id: backup.keyring_id,
     current_keyring_id: account.keyring_id,
+    approved_early: recovery.approved_at !== null,
   };
   if (recovery.status === 'released') return blob;
   if (recovery.status === 'cancelled') return fail(410, 'Recovery was cancelled.');

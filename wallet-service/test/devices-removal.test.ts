@@ -21,7 +21,7 @@ import { findBackupRegistrationById } from '../server/db/backups.js';
 import { createRecoveryWindow, findRecoveryWindowById } from '../server/db/recovery.js';
 import { findTransferSession } from '../server/db/transfers.js';
 import { issueChallenge } from '../server/db/challenges.js';
-import { DATABASE_URL, FakeAuthenticator, makeHolder, iso, elapseAction, mlSign, forDevice, forAction, TEST_READ_KEY, readProof, type Holder } from './helpers/multi-device.js';
+import { DATABASE_URL, FakeAuthenticator, makeHolder, iso, elapseAction, mlSign, forDevice, forAction, TEST_READ_KEY, readProof, paperVerifierOf, type Holder } from './helpers/multi-device.js';
 
 const HOUR = 3_600_000;
 let pool: Pool;
@@ -532,7 +532,7 @@ describe('backup registration carries cancel_credential (Process 1 steps 13-14)'
     // start a recovery now, so it is refused.
     expect(await register(h, {})).toMatchObject({ ok: false, statusCode: 400 });
     expect(await register(h, { type: 'yubikey' })).toMatchObject({ ok: false, statusCode: 400 });
-    const ok = await register(h, { type: 'paper', paper_verifier: Buffer.alloc(32, 3).toString('base64url') });
+    const ok = await register(h, { type: 'paper', paper_verifier: paperVerifierOf(Buffer.alloc(32, 3)) });
     if (!ok.ok) throw new Error(ok.statusMessage);
     expect((await findBackupRegistrationById(pool, ok.backup_id))!.cancel_credential).toBeNull();
     expect(await register(h, { cancel_credential: { webauthn_credential_id: 'has space' , webauthn_public_key: 'abc' } })).toMatchObject({ ok: false, statusCode: 400 });
@@ -571,7 +571,7 @@ describe('restoreSuspendedDevice guard rails', () => {
     const h = await makeHolder(pool, { extraDevices: 1, backups: [{}] });
     const account = await pool.query('SELECT * FROM holder_accounts WHERE card_hash = $1', [h.cardHash]);
     const device = (await findDeviceById(pool, h.devices[1]!.id))!;
-    expect(await restoreSuspendedDevice({ pool, account: account.rows[0], device, backupId: h.backups[0]!.id })).toMatchObject({ ok: false, statusCode: 403 });
+    expect(await restoreSuspendedDevice({ pool, account: account.rows[0], device, backup: (await findBackupRegistrationById(pool, h.backups[0]!.id))! })).toMatchObject({ ok: false, statusCode: 403 });
   });
 });
 

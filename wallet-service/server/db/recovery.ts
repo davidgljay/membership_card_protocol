@@ -18,10 +18,20 @@ export interface RecoveryWindowRow {
   status: RecoveryStatus;
   cancelled_at: Date | null;
   released_at: Date | null;
-  /** Process 2d: set when approved early from an existing device; the window is then releasable at once and no longer cancellable. */
+  /**
+   * Process 2d: set when approved early from an existing device; the window is
+   * then releasable at once and no longer cancellable. It is also the flag
+   * that the window was approved early (review 4, part 1): such a window can
+   * only add its recovering device (`consumeRecoveryForDeviceAdd`), never
+   * authorize the evicting rotation (`consumeRecoveryForRotation`).
+   */
   approved_at: Date | null;
   approved_transfer_window_id: string | null;
-  /** Set when a `service_secret` rotation spent this recovery (each recovery authorizes one rotation). */
+  /**
+   * Set when the recovery was spent: by a `service_secret` rotation (a window
+   * whose 72 hours ran without approval), or, for a window approved early, by
+   * the device add (review 4, part 1). Each recovery is spent once.
+   */
   rotation_used_at: Date | null;
   /**
    * H1 (review 2): the WebAuthn credential of the device that started the
@@ -212,11 +222,14 @@ export async function holderHasPendingRecovery(pool: Pool, holderId: string): Pr
 
 /**
  * Spends a recovery on one `service_secret` rotation (wallet.md §7.3; Process
- * 3): the window must belong to `holderId`, be released or approved early,
- * not have authorized a rotation before, and have been started by the device
- * the rotation keeps (`credentialId`, H1). Atomic: of two concurrent
- * rotations naming the same recovery, exactly one gets the row. Run it in the
- * rotation's own transaction so a failed rotation leaves the recovery unspent.
+ * 3): the window must belong to `holderId`, be released after its full 72
+ * hours ran WITHOUT approval (review 4, part 1: a window approved early never
+ * authorizes the rotation that evicts every other device; it only adds its
+ * device, `consumeRecoveryForDeviceAdd`), not have been spent before, and
+ * have been started by the device the rotation keeps (`credentialId`, H1).
+ * Atomic: of two concurrent rotations naming the same recovery, exactly one
+ * gets the row. Run it in the rotation's own transaction so a failed rotation
+ * leaves the recovery unspent.
  */
 export async function consumeRecoveryForRotation(
   db: Pick<Pool, 'query'>,
@@ -231,9 +244,37 @@ export async function consumeRecoveryForRotation(
      WHERE r.id = $1 AND b.id = r.backup_reg_id AND b.holder_id = $2
        AND r.rotation_used_at IS NULL
        AND r.recovering_credential_id = $3
-       AND (r.status = 'released' OR (r.status = 'pending' AND r.approved_at IS NOT NULL))
+       AND r.status = 'released' AND r.approved_at IS NULL
      RETURNING r.*`,
     [recoveryId, holderId, credentialId]
+  );
+  return rows[0] ?? null;
+}
+
+/**
+ * Review 4 (part 1): spends a recovery approved early (Process 2d) on adding
+ * its recovering device, the same as an immediate device add. The window must
+ * belong to `holderId`, have been approved early, not be cancelled or spent,
+ * and have been started by `credentialId` with `publicKey` (H1). It is marked
+ * released and spent in the same statement. Atomic, like the rotation's.
+ */
+export async function consumeRecoveryForDeviceAdd(
+  db: Pick<Pool, 'query'>,
+  recoveryId: string,
+  holderId: string,
+  device: RecoveringDevice
+): Promise<RecoveryWindowRow | null> {
+  const { rows } = await db.query<RecoveryWindowRow>(
+    `UPDATE recovery_windows r
+     SET rotation_used_at = now(), status = 'released', released_at = coalesce(r.released_at, now())
+     FROM backup_registrations b
+     WHERE r.id = $1 AND b.id = r.backup_reg_id AND b.holder_id = $2
+       AND r.rotation_used_at IS NULL
+       AND r.approved_at IS NOT NULL
+       AND r.status IN ('pending', 'released')
+       AND r.recovering_credential_id = $3 AND r.recovering_public_key = $4
+     RETURNING r.*`,
+    [recoveryId, holderId, device.credentialId, device.publicKey]
   );
   return rows[0] ?? null;
 }

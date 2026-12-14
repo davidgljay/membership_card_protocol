@@ -21,6 +21,8 @@ export interface HolderDeviceRow {
   suspended_until: Date | null;
   suspended_by_device_id: string | null;
   added_via_transfer_id: string | null;
+  /** Review 4 (part 1): the early-approved recovery whose spending added this device (Process 2d). */
+  added_via_recovery_id: string | null;
   added_at: Date;
   last_unlocked_at: Date | null;
   removed_at: Date | null;
@@ -74,14 +76,15 @@ export async function insertDevice(
     deviceWrapper: string | null;
     description: string;
     addedViaTransferId: string | null;
+    addedViaRecoveryId?: string | null;
   }
 ): Promise<HolderDeviceRow> {
   const { rows } = await pool.query<HolderDeviceRow>(
     `INSERT INTO holder_devices
-       (holder_id, webauthn_credential_id, webauthn_public_key, device_wrapper, description, added_via_transfer_id)
-     VALUES ($1, $2, $3, $4, $5, $6)
+       (holder_id, webauthn_credential_id, webauthn_public_key, device_wrapper, description, added_via_transfer_id, added_via_recovery_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7)
      RETURNING *`,
-    [input.holderId, input.credentialId, input.publicKey, input.deviceWrapper, input.description, input.addedViaTransferId]
+    [input.holderId, input.credentialId, input.publicKey, input.deviceWrapper, input.description, input.addedViaTransferId, input.addedViaRecoveryId ?? null]
   );
   return rows[0]!;
 }
@@ -160,6 +163,7 @@ export function toListItem(d: HolderDeviceRow): DeviceListItem {
     status: d.status,
     suspended_until: d.suspended_until,
     added_via_transfer_id: d.added_via_transfer_id,
+    added_via_recovery_id: d.added_via_recovery_id,
     added_at: d.added_at,
     last_unlocked_at: d.last_unlocked_at,
     removed_at: d.removed_at,
