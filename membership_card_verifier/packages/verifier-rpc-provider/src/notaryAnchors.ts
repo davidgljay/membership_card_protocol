@@ -9,7 +9,7 @@
  * `scopeId` is a `job_hash` (base64url, 32 bytes) for a job log, or a notary card address (64 lowercase hex)
  * for an identity log; both are 32 bytes and are compared as bytes32.
  */
-import { AbiCoder, Contract, hexlify } from "ethers";
+import { AbiCoder, Contract, decodeBase64, hexlify } from "ethers";
 import type { Provider } from "ethers";
 
 export interface EasReader {
@@ -31,7 +31,7 @@ export interface NotaryAnchorOptions {
 
 export function scopeToBytes32(scopeId: string): string {
   if (/^[0-9a-f]{64}$/.test(scopeId)) return "0x" + scopeId;
-  if (/^[A-Za-z0-9_-]{43}$/.test(scopeId)) return hexlify(Uint8Array.from(Buffer.from(scopeId, "base64url")));
+  if (/^[A-Za-z0-9_-]{43}$/.test(scopeId)) return hexlify(decodeBase64(`${scopeId.replace(/-/g, "+").replace(/_/g, "/")}=`));
   throw new Error(`notary log scope must be a 32-byte job_hash (base64url) or a card address (64 hex): ${scopeId}`);
 }
 

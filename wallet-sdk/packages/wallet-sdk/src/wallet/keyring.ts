@@ -1,6 +1,6 @@
 import { gcm } from '@noble/ciphers/aes.js';
 import { randomBytes } from '@noble/hashes/utils.js';
-import { keccak256 } from '@membership-card-protocol/app-sdk';
+import { base64UrlToBytes, bytesToBase64Url, keccak256 } from '@membership-card-protocol/app-sdk';
 
 /**
  * The append-only encrypted keyring blob (`wallet_backup_and_recovery.md
@@ -75,10 +75,14 @@ export function computeKeyringId(encryptedBlob: Uint8Array): string {
 // Plain base64 (not base64url) is fine here — this is an internal
 // serialization detail of the keyring's own plaintext JSON, never
 // transmitted or parsed by any other party or spec-defined wire format.
+// No Node `Buffer`: this runs in browsers and under Hermes too. The output
+// is padded standard base64, byte-for-byte what `Buffer` produced, so
+// keyrings written by earlier versions still decode.
 function bytesToBase64(bytes: Uint8Array): string {
-  return Buffer.from(bytes).toString('base64');
+  const url = bytesToBase64Url(bytes).replace(/-/g, '+').replace(/_/g, '/');
+  return url + '='.repeat((4 - (url.length % 4)) % 4);
 }
 
 function base64ToBytes(value: string): Uint8Array {
-  return new Uint8Array(Buffer.from(value, 'base64'));
+  return base64UrlToBytes(value);
 }
