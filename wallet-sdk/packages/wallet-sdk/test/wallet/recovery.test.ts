@@ -39,6 +39,7 @@ import type {
   RegisterSubCardFn,
   SignedSubCardDocument,
   PasskeyProvider,
+  PasskeyRegisterOptions,
   StorageProvider,
   SecureKeyProvider,
   YubiKeyProvider,
@@ -156,8 +157,11 @@ function makeFakePasskeyProvider(
   syncedPasskeyPrfOutput: Uint8Array
 ): PasskeyProvider {
   let registerCallCount = 0;
+  // The synced passkey's user handle (review 4 part 4), returned by every
+  // assertion of it, as a real authenticator returns a discoverable credential's.
+  let syncedUserHandle: Uint8Array | undefined;
   return {
-    register: vi.fn(async (_challenge: Uint8Array) => {
+    register: vi.fn(async (_challenge: Uint8Array, options?: PasskeyRegisterOptions) => {
       registerCallCount += 1;
       if (registerCallCount === 1) {
         // CP-1 fix: prfOutput (reusing attestationObject's own bytes as the
@@ -174,6 +178,7 @@ function makeFakePasskeyProvider(
         };
       }
       const syncedCredentialId = new TextEncoder().encode(`synced-credential-${registerCallCount}`);
+      if (options?.userHandle) syncedUserHandle = new Uint8Array(options.userHandle);
       return {
         credentialId: syncedCredentialId,
         attestationObject: fakeAttestationObject(syncedCredentialId),
@@ -194,6 +199,7 @@ function makeFakePasskeyProvider(
         clientDataJSON: new TextEncoder().encode('fake-client-data'),
         signature: new TextEncoder().encode('fake-signature'),
         prfOutput: own ? attestationObject.slice() : syncedPasskeyPrfOutput.slice(),
+        ...(!own && syncedUserHandle ? { userHandle: syncedUserHandle.slice() } : {}),
       };
     }),
   };

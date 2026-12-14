@@ -1,5 +1,5 @@
 import { randomBytes } from '@noble/hashes/utils.js';
-import { bytesToBase64Url, base64UrlToBytes } from '@membership-card-protocol/app-sdk';
+import { bytesToBase64Url, base64UrlToBytes, type PasskeyProvider } from '@membership-card-protocol/app-sdk';
 import { entropyToWords, wordsToEntropy, type WordsDecodeResult } from './bip39.js';
 
 /**
@@ -102,6 +102,40 @@ export function recoveryIdsFromUserHandle(userHandle: Uint8Array | string | null
   }
   if (bytes.length !== RECOVERY_USER_HANDLE_BYTES || bytes[0] !== RECOVERY_USER_HANDLE_VERSION) return null;
   return recoveryIdsFromBytes(bytes.subarray(1));
+}
+
+export interface PasskeyRecoveryIdsResult {
+  /**
+   * The ids from the passkey's user handle, or null when it carries none: a
+   * passkey created before review 4 or by a provider that ignored
+   * `userHandle` (a random handle), another app's passkey for this relying
+   * party, or an authenticator that returned no handle. Then the holder needs
+   * the paper sheet's ids, or the app's own record.
+   */
+  ids: RecoveryIds | null;
+  /** The credential the platform offered and the holder chose (public). */
+  credentialId: Uint8Array;
+}
+
+/**
+ * Finds the account on a new device from the synced passkey alone
+ * (`wallet_backup_and_recovery.md` Process 2a step 2, §Recovery Ids): a
+ * discoverable-credential assertion (no `credentialId`, so empty
+ * `allowCredentials` and the platform's own passkey picker) over a local
+ * random challenge, whose `userHandle` is read with
+ * {@link recoveryIdsFromUserHandle}. Nothing is sent anywhere; the result
+ * feeds `initiateRecovery(transport, ids.cardHash, ids.backupId, ...)`, which
+ * asks for its own, server-bound assertion.
+ *
+ * The assertion's PRF output (the synced backup's wrapping secret) is not
+ * needed here and is wiped before returning. Throws whatever the provider
+ * throws (for example `NotAllowedError` when the holder cancels or the
+ * device has no passkey for this relying party).
+ */
+export async function findRecoveryIdsWithPasskey(passkeyProvider: PasskeyProvider): Promise<PasskeyRecoveryIdsResult> {
+  const assertion = await passkeyProvider.assert(randomBytes(32));
+  assertion.prfOutput?.fill(0);
+  return { ids: recoveryIdsFromUserHandle(assertion.userHandle), credentialId: assertion.credentialId };
 }
 
 /**

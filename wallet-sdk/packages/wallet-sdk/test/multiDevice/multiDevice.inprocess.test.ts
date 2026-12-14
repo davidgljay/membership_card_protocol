@@ -36,7 +36,7 @@ import {
 import { setupWallet } from '../../src/wallet/setupWallet.js';
 import { generatePaperSecret, paperVerifier, derivePaperWrapKey } from '../../src/wallet/paperRecovery.js';
 import { initiateRecovery, releaseRecoveryKey, recoverWallet } from '../../src/wallet/recovery.js';
-import { recoveryIdsFromUserHandle } from '../../src/wallet/recoveryIds.js';
+import { recoveryIdsFromUserHandle, findRecoveryIdsWithPasskey } from '../../src/wallet/recoveryIds.js';
 import { passkeyOutputFromPrf, deriveDecryptionKey } from '../../src/wallet/kdf.js';
 import { encryptKeyring, decryptKeyring, computeKeyringId } from '../../src/wallet/keyring.js';
 import {
@@ -673,33 +673,42 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
     expectNoSecretsSent([t], { decryptionKey: before.decryptionKey, primarySecretKey: before.primarySecretKey, devicePasskeyOutput: mine.devicePasskeyOutput });
   });
 
-  it('review 4 part 4: setupWallet asks for the synced passkey with card_hash and backup_id in its user handle (and the device-bound one without)', async () => {
-    const auth = new FakeAuthenticator();
-    const registerCalls: unknown[][] = [];
-    const original = auth.register.bind(auth);
-    auth.register = ((...args: Parameters<typeof auth.register>) => {
-      registerCalls.push(args);
-      return original(...args);
-    }) as typeof auth.register;
-    const r = await setupWallet({
-      passkeyProvider: auth,
-      storageProvider: makeStorage(),
-      transport: recording(svc.transport),
-      secureKeyProvider: makeSecureKeyProvider(),
-      walletAppCard: makeWalletAppCard(),
-      registerSubCard: makeRegisterSubCard().fn,
-      cardVerifier: makeTrustingCardVerifier(),
-      capabilities: ['auth_response'],
-      notificationChannels: NOTIFY,
-    });
-    const handles = registerCalls.map((c) => (c[1] as { userHandle?: Uint8Array } | undefined)?.userHandle);
-    const withIds = handles.filter((h): h is Uint8Array => h instanceof Uint8Array);
-    expect(withIds).toHaveLength(1);
-    expect(withIds[0]!.length).toBeLessThanOrEqual(64);
-    expect(recoveryIdsFromUserHandle(withIds[0]!)).toEqual({ cardHash: r.cardHash, backupId: r.syncedPasskeyBackupId });
-    // The registered backup really has the id the handle names.
-    const [row] = await svc.query<{ type: string }>('SELECT type FROM backup_registrations WHERE id = $1', [r.syncedPasskeyBackupId]);
+  it('review 4 part 4: the synced passkey carries card_hash and backup_id in its user handle; a new device finds the account from it alone and starts a recovery', async () => {
+    const w = await newWallet();
+    // On the authenticator itself: the synced passkey was created with the
+    // recovery ids as its user handle, the device-bound one with a random handle.
+    const syncedHandle = w.auth.userHandleFor(w.syncedCredentialId);
+    expect(syncedHandle).toHaveLength(49);
+    expect(recoveryIdsFromUserHandle(syncedHandle)).toEqual({ cardHash: w.cardHash, backupId: w.syncedBackupId });
+    expect(recoveryIdsFromUserHandle(w.auth.userHandleFor(w.deviceCredentialId))).toBeNull();
+    expect(w.auth.calls.filter((c) => c.op === 'register' && c.userHandle !== undefined)).toHaveLength(1);
+
+    // A new phone signed into the same platform account: the synced passkey
+    // reached it, nothing else did. A credential-less assertion finds the account.
+    const newPhone = new FakeAuthenticator();
+    w.auth.syncTo(newPhone, w.syncedCredentialId);
+    const found = await findRecoveryIdsWithPasskey(newPhone);
+    expect(found.ids).toEqual({ cardHash: w.cardHash, backupId: w.syncedBackupId });
+    expect(found.credentialId).toEqual(w.syncedCredentialId);
+    expect(newPhone.calls).toHaveLength(1);
+    expect(newPhone.calls[0]).toMatchObject({ op: 'assert' });
+    expect(newPhone.calls[0]!.credentialId).toBeUndefined();
+
+    // Those ids are enough to start the recovery at the service.
+    const t = recording(svc.transport);
+    const started = await initiateRecovery(t, found.ids!.cardHash, found.ids!.backupId, { passkeyProvider: newPhone, storageProvider: makeStorage() }, { kind: 'webauthn', passkeyProvider: newPhone });
+    const [rw] = await svc.query<{ backup_reg_id: string }>('SELECT backup_reg_id FROM recovery_windows WHERE id = $1', [started.recoveryId]);
+    expect(rw!.backup_reg_id).toBe(w.syncedBackupId);
+    const [row] = await svc.query<{ type: string }>('SELECT type FROM backup_registrations WHERE id = $1', [w.syncedBackupId]);
     expect(row!.type).toBe('synced_passkey');
+  });
+
+  it('review 4 part 4: a passkey whose handle carries no ids (an older passkey) finds nothing', async () => {
+    const old = new FakeAuthenticator();
+    await old.register(randomBytes(32)); // no userHandle: a random one, as before
+    const found = await findRecoveryIdsWithPasskey(old);
+    expect(found.ids).toBeNull();
+    expect(found.credentialId).toEqual(old.credentials[0]!.id);
   });
 
   it('recovery cancellation: from a device with the primary key; with a backup factor only if it is not the one that started it', async () => {

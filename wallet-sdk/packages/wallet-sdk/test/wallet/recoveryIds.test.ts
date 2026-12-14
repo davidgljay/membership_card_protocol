@@ -1,8 +1,11 @@
 import { describe, it, expect } from 'vitest';
+import type { PasskeyProvider } from '@membership-card-protocol/app-sdk';
+import { FakeAuthenticator } from '../helpers/webauthn.js';
 import {
   RECOVERY_USER_HANDLE_BYTES,
   WEBAUTHN_USER_HANDLE_MAX_BYTES,
   accountWordsToRecoveryIds,
+  findRecoveryIdsWithPasskey,
   newBackupId,
   recoveryIdsFromUserHandle,
   recoveryIdsToAccountWords,
@@ -58,5 +61,54 @@ describe('account words (card_hash and backup_id as BIP-39 words)', () => {
     expect(accountWordsToRecoveryIds([...words.slice(0, 35), 'notaword'])).toMatchObject({ ok: false, reason: 'unknown_word' });
     // Fixed tamper: the last backup_id word 'adapt' -> 'abandon' breaks that group's checksum.
     expect(accountWordsToRecoveryIds([...words.slice(0, 35), 'abandon'])).toMatchObject({ ok: false, reason: 'checksum' });
+  });
+});
+
+describe('findRecoveryIdsWithPasskey: a new device finds the account from the synced passkey (Process 2a step 2)', () => {
+  it('round-trips through a real (software) authenticator: register with the handle, sync, credential-less assert, decode', async () => {
+    const setupPhone = new FakeAuthenticator();
+    await setupPhone.register(new Uint8Array(32)); // device-bound passkey, random handle
+    const synced = await setupPhone.register(new Uint8Array(32), { userHandle: recoveryUserHandle(ids) });
+    const newPhone = new FakeAuthenticator();
+    setupPhone.syncTo(newPhone, synced.credentialId);
+    const found = await findRecoveryIdsWithPasskey(newPhone);
+    expect(found).toEqual({ ids, credentialId: synced.credentialId });
+    // A discoverable-credential assertion: no credential named, so the platform offers its own.
+    expect(newPhone.calls).toEqual([expect.objectContaining({ op: 'assert' })]);
+    expect(newPhone.calls[0]!.credentialId).toBeUndefined();
+  });
+
+  it('returns null ids for a passkey with a random handle, or an authenticator that returns none', async () => {
+    const old = new FakeAuthenticator();
+    const reg = await old.register(new Uint8Array(32));
+    expect(await findRecoveryIdsWithPasskey(old)).toEqual({ ids: null, credentialId: reg.credentialId });
+    const bare: PasskeyProvider = {
+      register: () => Promise.reject(new Error('unused')),
+      assert: async () => ({ credentialId: new Uint8Array([1]), authenticatorData: new Uint8Array(37), clientDataJSON: new Uint8Array(1), signature: new Uint8Array(1) }),
+    };
+    expect(await findRecoveryIdsWithPasskey(bare)).toEqual({ ids: null, credentialId: new Uint8Array([1]) });
+  });
+
+  it('wipes the assertion\'s PRF output (the synced backup\'s wrapping secret), which it does not need', async () => {
+    const prfOutput = new Uint8Array(32).fill(0xab);
+    const provider: PasskeyProvider = {
+      register: () => Promise.reject(new Error('unused')),
+      assert: async () => ({
+        credentialId: new Uint8Array([1]),
+        authenticatorData: new Uint8Array(37),
+        clientDataJSON: new Uint8Array(1),
+        signature: new Uint8Array(1),
+        prfOutput,
+        userHandle: recoveryUserHandle(ids),
+      }),
+    };
+    const found = await findRecoveryIdsWithPasskey(provider);
+    expect(found.ids).toEqual(ids);
+    expect(prfOutput.every((b) => b === 0)).toBe(true);
+    expect('prfOutput' in found).toBe(false);
+  });
+
+  it('passes the provider\'s refusal through (holder cancelled, or no passkey here)', async () => {
+    await expect(findRecoveryIdsWithPasskey(new FakeAuthenticator())).rejects.toThrow(/NotAllowedError/);
   });
 });

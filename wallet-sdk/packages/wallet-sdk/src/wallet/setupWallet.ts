@@ -10,7 +10,7 @@ import { encryptKeyring, computeKeyringId } from './keyring.js';
 import { generateKeyringKey, wrapForDevice } from './deviceWrapper.js';
 import { serviceChallengeBytes } from './signingGuards.js';
 import { assertNoPendingKeyring, savePendingKeyring, stagePendingBlob, clearPendingKeyring, putKeyring } from './pendingKeyring.js';
-import { coseKeyFromAttestationObject, type PasskeyProviderWithRegisterOptions } from './webauthn.js';
+import { coseKeyFromAttestationObject } from './webauthn.js';
 import { newBackupId, recoveryUserHandle } from './recoveryIds.js';
 import { saveDeviceCredentialId, signedRequestBody } from './deviceSession.js';
 import { requestJson } from './httpJson.js';
@@ -463,7 +463,7 @@ export async function setupWallet<T = void>(options: WalletSetupOptions<T>): Pro
     // passkey's assertion and finds the account with no server lookup. ---
     const syncedPasskeyBackupId = newBackupId();
     const syncedPasskeyChallenge = randomBytes(32);
-    const syncedPasskeyRegistration = await (passkeyProvider as PasskeyProviderWithRegisterOptions).register(syncedPasskeyChallenge, {
+    const syncedPasskeyRegistration = await passkeyProvider.register(syncedPasskeyChallenge, {
       userHandle: recoveryUserHandle({ cardHash, backupId: syncedPasskeyBackupId }),
     });
     if (!syncedPasskeyRegistration.prfOutput) {

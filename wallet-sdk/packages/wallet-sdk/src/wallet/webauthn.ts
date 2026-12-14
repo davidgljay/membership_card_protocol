@@ -36,23 +36,17 @@ export interface AssertionJson {
 type Assertion = Awaited<ReturnType<PasskeyProvider['assert']>>;
 
 /**
- * Review 4 (part 4): options a `PasskeyProvider.register` may take beyond the
- * challenge. `userHandle` is the WebAuthn `user.id` to create the credential
- * with (at most 64 bytes); `setupWallet` passes the recovery user handle
- * (`recoveryUserHandle`) for the synced passkey. app-sdk's interface takes
- * only the challenge, so a provider that predates this ignores the option
- * (JavaScript drops the extra argument) and the passkey keeps a random handle:
- * hosts need a provider that honours it, and that returns the assertion's
- * `userHandle`, for a new device to find the account from the passkey.
+ * Review 4 (part 4): `PasskeyProvider.register`'s options, now app-sdk's own
+ * (`PasskeyRegisterOptions`: `userHandle`, the WebAuthn `user.id`, at most 64
+ * bytes). Re-exported here for code that imported it from this module.
  */
-export interface PasskeyRegisterOptions {
-  userHandle?: Uint8Array;
-}
+export type { PasskeyRegisterOptions } from '@membership-card-protocol/app-sdk';
 
-/** A `PasskeyProvider` whose `register` may take {@link PasskeyRegisterOptions}. */
-export type PasskeyProviderWithRegisterOptions = PasskeyProvider & {
-  register(challenge: Uint8Array, options?: PasskeyRegisterOptions): ReturnType<PasskeyProvider['register']>;
-};
+/**
+ * @deprecated app-sdk's `PasskeyProvider.register` takes
+ * `PasskeyRegisterOptions` itself; use `PasskeyProvider`.
+ */
+export type PasskeyProviderWithRegisterOptions = PasskeyProvider;
 
 export function assertionToJson(assertion: Assertion): AssertionJson {
   const id = bytesToBase64Url(assertion.credentialId);
