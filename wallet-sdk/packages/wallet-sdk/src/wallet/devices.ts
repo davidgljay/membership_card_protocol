@@ -555,16 +555,48 @@ export async function retryDeferredSubCardRevocations(options: UnlockOptions): P
 
 export type CancelSecurityActionOutcome =
   | { ok: true; securityActionId: string }
-  | { ok: false; status: number; reason: 'already_executed' | 'restore_needs_backup_factor' | 'not_found' | 'unauthorized' | 'rejected'; message: string };
+  | {
+      ok: false;
+      status: number;
+      /**
+       * `backup_removal_needs_primary_key` (`403`, review 7): a backup factor
+       * tried to cancel a backup removal. Only the primary card key, from an
+       * active device (`DeviceAuth`), cancels one; no backup factor does, its
+       * own removal or another's.
+       */
+      reason: 'already_executed' | 'restore_needs_backup_factor' | 'backup_removal_needs_primary_key' | 'not_found' | 'unauthorized' | 'rejected';
+      message: string;
+    };
+
+/** The service's `403` message prefix for a backup factor's cancel of a backup removal (review 7). */
+const BACKUP_REMOVAL_NEEDS_PRIMARY_KEY = /^backup_removal_needs_primary_key\b/;
+
+type CancelFailureReason = Extract<CancelSecurityActionOutcome, { ok: false }>['reason'];
+
+function cancelFailureReason(status: number, message: string): CancelFailureReason {
+  if (status === 410) return 'already_executed';
+  // Checked first: its message also mentions a backup factor.
+  if (status === 403 && BACKUP_REMOVAL_NEEDS_PRIMARY_KEY.test(message)) return 'backup_removal_needs_primary_key';
+  if (status === 403 && /backup factor/i.test(message)) return 'restore_needs_backup_factor';
+  if (status === 404) return 'not_found';
+  if (status === 401) return 'unauthorized';
+  return 'rejected';
+}
 
 /**
  * `POST /security-actions/{id}/cancel`: cancels a pending device add (deleting
- * its hand-off), a notification-channel change or a backup removal; with a
- * backup factor it also restores a suspended device. From a device, the primary
- * card key signs `{ security_action_id }` and the request carries the unlock's
- * session: the service accepts the primary card key only from an active device
- * (review 5, part 1). A backup factor never cancels its own removal (`403`,
- * `rejected`).
+ * its hand-off), a notification-channel change, a backup add or a backup
+ * removal; with a backup factor it also restores a suspended device. From a
+ * device, the primary card key signs `{ security_action_id }` and the request
+ * carries the unlock's session: the service accepts the primary card key only
+ * from an active device (review 5, part 1).
+ *
+ * A **backup removal** is cancelled only that way (review 7, approved
+ * 2026-12-14): with `BackupFactorAuth` (synced passkey or YubiKey; paper has
+ * no credential) the service refuses it, its own removal or any other
+ * backup's, and this returns `{ ok: false, status: 403, reason:
+ * 'backup_removal_needs_primary_key' }`. Otherwise a thief holding two backup
+ * factors could cancel each one's removal with the other.
  */
 export async function cancelSecurityAction(options: {
   transport: ObliviousProtocolTransport;
@@ -584,17 +616,7 @@ export async function cancelSecurityAction(options: {
     );
     if (isOk(res.status)) return { ok: true, securityActionId };
     const message = res.body.error ?? '';
-    const reason =
-      res.status === 410
-        ? 'already_executed'
-        : res.status === 403 && /backup factor/i.test(message)
-          ? 'restore_needs_backup_factor'
-          : res.status === 404
-            ? 'not_found'
-            : res.status === 401
-              ? 'unauthorized'
-              : 'rejected';
-    return { ok: false, status: res.status, reason, message };
+    return { ok: false, status: res.status, reason: cancelFailureReason(res.status, message), message };
   };
   if (auth.kind === 'backup_factor') {
     return send(await securityChallengeAssertion(transport, cardHash, auth, { kind: 'security_action', target_id: securityActionId }));
@@ -952,8 +974,10 @@ export type RemoveBackupOutcome =
    * The removal is a delayed security action (`backup_removal`, wallet.md
    * §7.12): the backup still exists, and can still start a recovery, until
    * `executeAt` (72 hours). Every channel was told, and it can be cancelled
-   * (`cancelSecurityAction` with `securityActionId`) from an active device, or
-   * by a backup factor other than this backup. The service has no immediate
+   * only with the primary card key from an active device
+   * (`cancelSecurityAction` with `DeviceAuth` and `securityActionId`). No
+   * backup factor can cancel it, this backup's or any other's (review 7:
+   * `403`, reason `backup_removal_needs_primary_key`). The service has no immediate
    * path, so `removal` is always `'pending'`. A second request while one is
    * pending answers the same action.
    */
@@ -977,9 +1001,12 @@ export type RemoveBackupOutcome =
  * session as `Authorization: Bearer` plus the primary card key's signed action
  * `backup-removal` over `{ card_hash, backup_id }`. Use it after a theft to
  * remove the synced passkey the thief still holds
- * (`wallet_backup_and_recovery.md` Process 3, §After a theft): a backup factor
- * can't cancel its own removal (`403`), and removing a `synced_passkey` or
- * `paper` backup cancels the recoveries it started.
+ * (`wallet_backup_and_recovery.md` Process 3, §After a theft): only the
+ * primary card key from an active device can cancel the removal, never a
+ * backup factor (review 7: not this backup's own credential, and not another
+ * backup's, so two synced passkeys a thief holds can't cancel each other's
+ * removal), and removing a `synced_passkey` or `paper` backup cancels the
+ * recoveries it started. Remove every backup the thief may hold the same way.
  */
 export async function removeBackup(options: UnlockOptions & { backupId: string }): Promise<RemoveBackupOutcome> {
   const { transport, backupId } = options;

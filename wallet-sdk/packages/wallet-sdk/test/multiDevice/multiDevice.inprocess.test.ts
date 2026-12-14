@@ -1142,7 +1142,8 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
     // Asking again while it is pending answers the same action.
     expect(await removeBackup({ ...w.unlock, backupId: w.syncedBackupId })).toEqual(removed);
 
-    // The stolen passkey can't cancel its own removal.
+    // The stolen passkey can't cancel its own removal. Review 7: the service
+    // refuses any backup factor on a backup removal, and the SDK names it.
     expect(
       await cancelSecurityAction({
         transport: recording(svc.transport),
@@ -1150,7 +1151,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
         securityActionId: removed.securityActionId,
         auth: { kind: 'backup_factor', passkeyProvider: thief, credentialId: w.syncedCredentialId },
       })
-    ).toMatchObject({ ok: false, status: 403, reason: 'rejected' });
+    ).toMatchObject({ ok: false, status: 403, reason: 'backup_removal_needs_primary_key' });
 
     // After 72 hours the registration is gone and the thief's recovery with it.
     await svc.elapseAndExecute(removed.securityActionId);
@@ -1162,6 +1163,41 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
     // A removed backup, or an id the account never had, is not found.
     expect(await removeBackup({ ...w.unlock, backupId: w.syncedBackupId })).toMatchObject({ ok: false, status: 404, reason: 'not_found' });
     expect(await removeBackup({ ...w.unlock, backupId: '00000000-0000-4000-8000-000000000000' })).toMatchObject({ ok: false, status: 404, reason: 'not_found' });
+  });
+
+  it("review 7: no backup factor cancels another backup's removal (backup_removal_needs_primary_key); the holder's device does", async () => {
+    const w = await newWallet();
+    const yubiCredential = new FakeAuthenticator();
+    const added = await addBackupsFromDevice({
+      ...w.unlock,
+      notificationChannels: NOTIFY,
+      syncedPasskey: false,
+      yubiKey: { provider: { deriveWrappingKey: async () => new Uint8Array(randomBytes(32)) }, pin: '123456', cancelCredentialProvider: yubiCredential },
+    });
+    await svc.elapseAndExecute(added.pendingBackups[0]!.securityActionId);
+    const removed = await removeBackup({ ...w.unlock, backupId: w.syncedBackupId });
+    if (!removed.ok) throw new Error(removed.message);
+
+    // The YubiKey, another backup's factor, is refused too, with a clear reason.
+    const [yk] = await svc.query<{ id: string }>(
+      "SELECT cancel_credential ->> 'webauthn_credential_id' AS id FROM backup_registrations WHERE id = $1",
+      [added.yubiKeyBackupId]
+    );
+    const byYubiKey = await cancelSecurityAction({
+      transport: recording(svc.transport),
+      cardHash: w.cardHash,
+      securityActionId: removed.securityActionId,
+      auth: { kind: 'backup_factor', passkeyProvider: yubiCredential, credentialId: base64UrlToBytes(yk!.id) },
+    });
+    expect(byYubiKey).toMatchObject({ ok: false, status: 403, reason: 'backup_removal_needs_primary_key' });
+    const [pending] = await svc.query<{ status: string }>('SELECT status FROM pending_security_actions WHERE id = $1', [removed.securityActionId]);
+    expect(pending!.status).toBe('pending');
+
+    // The holder, from an active device, cancels it.
+    const byDevice = await cancelSecurityAction({ transport: w.transport, cardHash: w.cardHash, securityActionId: removed.securityActionId, auth: { kind: 'device', passkeyProvider: w.auth, storageProvider: w.storage } });
+    expect(byDevice).toEqual({ ok: true, securityActionId: removed.securityActionId });
+    const [after] = await svc.query<{ status: string; cancelled_by: string }>('SELECT status, cancelled_by FROM pending_security_actions WHERE id = $1', [removed.securityActionId]);
+    expect(after).toEqual({ status: 'cancelled', cancelled_by: 'primary_card_key' });
   });
 
   it('removeBackup: a YubiKey backup that started a pending recovery is held back (409 → recovery_pending)', async () => {

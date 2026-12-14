@@ -153,6 +153,30 @@ describe('registerBackup', () => {
     ).rejects.toThrow(/returned status 400/);
   });
 
+  it('review 7: a 409 cancel_credential_taken (the credential is already another backup\'s of the account) throws a clear error, sent once', async () => {
+    const transport: ObliviousProtocolTransport = {
+      request: vi.fn(async () =>
+        jsonResponse(409, { error: 'cancel_credential_taken: this webauthn_credential_id is already the cancel_credential of a live backup registration, or of a pending backup_add, of this account; each backup needs its own credential.' })
+      ),
+    };
+    await expect(
+      registerBackup({
+        transport,
+        sessionToken: 's',
+        cardHash: 'deadbeef',
+        type: 'synced_passkey',
+        decryptionKey: DECRYPTION_KEY,
+        wrappingKey: WRAPPING_KEY,
+        keyringId: 'k',
+        notificationChannels,
+        cancellationPubkey,
+        cancelCredential: CANCEL_CREDENTIAL,
+        backupId: '00000000-0000-4000-8000-000000000007',
+      })
+    ).rejects.toThrow(/cancel_credential_taken.*Each backup needs its own credential/);
+    expect(transport.request).toHaveBeenCalledTimes(1);
+  });
+
   it('review 3: refuses, before sending, a synced passkey or YubiKey without its credential and a paper backup without its verifier', async () => {
     const { transport, calls } = makeStubTransport();
     const base = { transport, sessionToken: 's', cardHash: 'deadbeef', decryptionKey: DECRYPTION_KEY, wrappingKey: WRAPPING_KEY, keyringId: 'k', notificationChannels, cancellationPubkey };

@@ -76,7 +76,9 @@ export interface RegisterBackupOptions {
    * device and cancel a recovery started with a *different* backup. For the
    * synced passkey it is that passkey; for a YubiKey, a FIDO2 credential on it.
    * Omit only when the factor has none (the registration then cannot do any of
-   * those things).
+   * those things). It never cancels a backup removal (review 7). It must be
+   * this backup's own: one already on a live backup, or a pending backup add,
+   * of the account is refused (`409 cancel_credential_taken`; this throws).
    */
   cancelCredential?: CancelCredential;
   /**
@@ -118,6 +120,20 @@ export type BackupRegistrationResult =
    * device or backup factor can cancel it with `cancelSecurityAction`.
    */
   | { backupId: string; status: 'pending'; securityActionId: string; executeAt: string };
+
+/** The service's `409` message prefix for a cancel credential the account already has (review 7). */
+const CANCEL_CREDENTIAL_TAKEN = /^cancel_credential_taken\b/;
+
+/** The `error` of a JSON error body, or '' when there is none. */
+function errorMessageOf(body: Uint8Array | undefined): string {
+  if (!body || body.length === 0) return '';
+  try {
+    const parsed = JSON.parse(new TextDecoder().decode(body)) as { error?: unknown };
+    return typeof parsed?.error === 'string' ? parsed.error : '';
+  } catch {
+    return '';
+  }
+}
 
 /** Gateway answers that may hide a request the service did process (review 5, L1). */
 const RETRYABLE_STATUS = new Set([502, 503, 504]);
@@ -209,6 +225,11 @@ export async function registerBackup(options: RegisterBackupOptions): Promise<Ba
   }
 
   if (response.status < 200 || response.status >= 300) {
+    if (response.status === 409 && CANCEL_CREDENTIAL_TAKEN.test(errorMessageOf(response.body))) {
+      throw new Error(
+        'registerBackup: the service refused this cancelCredential (409 cancel_credential_taken): it is already the credential of another live backup, or of a pending backup add, of this account. Each backup needs its own credential.'
+      );
+    }
     throw new Error(
       `registerBackup: POST /accounts/${options.cardHash}/backups returned status ${response.status}`
     );
