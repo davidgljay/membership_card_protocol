@@ -67,8 +67,14 @@ describe('encrypted backup (wallet.md §7.11; wallet_backup_and_recovery.md Proc
   it('is AES-GCM under decryption_key: round-trips, hides the content, differs each time, fails under another key or after tampering', () => {
     const key = randomBytes(32);
     const blob = encryptDetailsProfiles(set(), key);
-    expect(Buffer.from(blob).toString('latin1')).not.toContain('Ana');
-    expect(Buffer.from(blob).toString('latin1')).not.toContain('4B');
+    // Look for the plaintext JSON, not a 2-3 byte value: random ciphertext holds
+    // short strings like "4B" by chance (about 1 run in 300), but never this.
+    const latin = Buffer.from(blob).toString('latin1');
+    const plain = JSON.stringify(set()); // the strings below do appear in plaintext
+    for (const needle of ['"display_name"', '"value":"Ana"', '"value":"4B"']) expect(plain).toContain(needle);
+    expect(latin).not.toContain('"display_name"');
+    expect(latin).not.toContain('"value":"Ana"');
+    expect(latin).not.toContain('"value":"4B"');
     expect(decryptDetailsProfiles(blob, key)).toEqual(set());
     expect(encryptDetailsProfiles(set(), key)).not.toEqual(blob); // fresh nonce
     expect(() => decryptDetailsProfiles(blob, randomBytes(32))).toThrow();
@@ -86,7 +92,10 @@ describe('encrypted backup (wallet.md §7.11; wallet_backup_and_recovery.md Proc
     const stored = state.details.get(OWN_CARD)!;
     expect(stored.id).toBe(detailsBlobId);
     const raw = JSON.stringify(state.requests);
-    expect(raw).not.toContain('Ana');
+    // Base64 ciphertext can spell "Ana" by chance; quoted JSON can't appear in it.
+    expect(raw).not.toContain('display_name');
+    expect(raw).not.toContain('\\"Ana\\"');
+    expect(raw).not.toContain('"Ana"');
     expect(raw).not.toContain(bytesToBase64Url(key));
   });
 
