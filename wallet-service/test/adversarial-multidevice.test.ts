@@ -946,7 +946,7 @@ describe('F. replay and double submission of signed actions', () => {
     const act = await handleBackupRemove({ pool, cardHash: h.cardHash, backupId: h.backups[1]!.id, authorizationHeader: h.bearer(0), body: await h.sign('backup-removal', { card_hash: h.cardHash, backup_id: h.backups[1]!.id }) });
     if (!act.ok) throw new Error(act.statusMessage);
     const wrong = await h.sign('backup-removal', { security_action_id: act.security_action_id });
-    expect(await handleSecurityActionCancel({ pool, actionId: act.security_action_id, body: wrong })).toMatchObject({ ok: false, statusCode: 401 });
+    expect(await handleSecurityActionCancel({ pool, actionId: act.security_action_id, authorizationHeader: h.bearer(0), body: wrong })).toMatchObject({ ok: false, statusCode: 401 });
     // removal payload signed as channel change
     const rm = { card_hash: h.cardHash, device_id: h.devices[1]!.id, reason: 'lost', signed_at: iso() };
     const rmWrong = await h.sign('notification-channels-change', rm);
@@ -978,7 +978,7 @@ describe('F. replay and double submission of signed actions', () => {
     expect(await handleBackupRemove({ pool, cardHash: h.cardHash, backupId: h.backups[1]!.id, authorizationHeader: h.bearer(0), body: s })).toMatchObject({ ok: false, statusCode: 401 });
     // cancel it, then replay the creation
     const cancelSig = await h.sign('security-action-cancel', { security_action_id: first.security_action_id });
-    expect((await handleSecurityActionCancel({ pool, actionId: first.security_action_id, body: cancelSig })).ok).toBe(true);
+    expect((await handleSecurityActionCancel({ pool, actionId: first.security_action_id, authorizationHeader: h.bearer(1), body: cancelSig })).ok).toBe(true);
     expect(await handleBackupRemove({ pool, cardHash: h.cardHash, backupId: h.backups[1]!.id, authorizationHeader: h.bearer(0), body: s })).toMatchObject({ ok: false, statusCode: 401 });
     expect(await findPendingActionForRef(pool, h.holderId, 'backup_removal', h.backups[1]!.id)).toBeNull();
   });
@@ -1057,7 +1057,7 @@ describe('F. replay and double submission of signed actions', () => {
     if (!a.ok) throw new Error(a.statusMessage);
     const blob = randomBytes(80).toString('base64url');
     expect((await handleTransferPayloadPut({ pool, transferId: t.transferId, authorizationHeader: h.bearer(0), body: { mailbox_blob: blob, mailbox_read_key: TEST_READ_KEY } })).ok).toBe(true);
-    const cancel = await handleSecurityActionCancel({ pool, actionId: a.security_action_id!, body: await h.sign('security-action-cancel', { security_action_id: a.security_action_id }) });
+    const cancel = await handleSecurityActionCancel({ pool, actionId: a.security_action_id!, authorizationHeader: h.bearer(1), body: await h.sign('security-action-cancel', { security_action_id: a.security_action_id }) });
     expect(cancel.ok).toBe(true);
     expect((await pool.query('SELECT mailbox_blob FROM transfer_sessions WHERE transfer_id = $1', [t.transferId])).rows[0].mailbox_blob).toBeNull();
     // time passes: release moment arrives; uploads and reads stay dead
@@ -1078,7 +1078,7 @@ describe('F. replay and double submission of signed actions', () => {
     await pool.query(`UPDATE transfer_sessions SET releases_at = now() - interval '1 second' WHERE transfer_id = $1`, [t.transferId]);
     const blob = randomBytes(80).toString('base64url');
     await pool.query(`UPDATE transfer_sessions SET mailbox_blob = $2, mailbox_read_key = $3 WHERE transfer_id = $1`, [t.transferId, blob, TEST_READ_KEY]);
-    expect(await handleSecurityActionCancel({ pool, actionId: a.security_action_id!, body: await h.sign('security-action-cancel', { security_action_id: a.security_action_id }) })).toMatchObject({ ok: false, statusCode: 410 });
+    expect(await handleSecurityActionCancel({ pool, actionId: a.security_action_id!, authorizationHeader: h.bearer(0), body: await h.sign('security-action-cancel', { security_action_id: a.security_action_id }) })).toMatchObject({ ok: false, statusCode: 410 });
     const { challenge, assertion } = await h.backupAssertion(0, forAction(a.security_action_id!));
     expect(await handleSecurityActionCancel({ pool, actionId: a.security_action_id!, body: { challenge, assertion } })).toMatchObject({ ok: false, statusCode: 410 });
     expect(await handleTransferPayloadGet({ pool, transferId: t.transferId, authorizationHeader: readProof(t.transferId) })).toMatchObject({ ok: true, mailbox_blob: blob });

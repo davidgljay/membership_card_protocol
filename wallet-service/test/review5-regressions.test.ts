@@ -184,7 +184,7 @@ describe('M1: one live backup_add per backup_id; a failing action stalls nothing
     // A failed action is not claimed again, and can no longer be cancelled.
     expect(await executeDueActions(pool, h.holderId)).toBe(0);
     const s = await h.sign('security-action-cancel', { security_action_id: poisoned });
-    expect(await handleSecurityActionCancel({ pool, actionId: poisoned, body: s })).toMatchObject({ ok: false, statusCode: 410 });
+    expect(await handleSecurityActionCancel({ pool, actionId: poisoned, authorizationHeader: h.bearer(1), body: s })).toMatchObject({ ok: false, statusCode: 410 });
   });
 
   it("the global sweep applies every other holder's due actions past a poisoned one, and does not throw", async () => {

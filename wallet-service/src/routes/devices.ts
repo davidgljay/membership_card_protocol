@@ -44,7 +44,7 @@ import {
   type BackupType,
   type NotificationChannels,
 } from '../../server/db/backups.js';
-import { mayOverrideBackupFactor } from '../recovery/cancellation-policy.js';
+import { mayOverrideBackupFactor, blocksRemovalWhileRecovering } from '../recovery/cancellation-policy.js';
 import { issueSecurityChallenge } from '../auth/security-challenge.js';
 import { requireDeviceSession } from '../auth/device-session.js';
 import { sessionTokenId } from '../auth/session-token.js';
@@ -151,6 +151,15 @@ export type DeviceDeleteOutcome =
 async function backupTypeById(pool: Pick<Pool, 'query'>, id: unknown): Promise<BackupType | null> {
   if (typeof id !== 'string' || !UUID_RE.test(id)) return null;
   const { rows } = await pool.query<{ type: BackupType }>('SELECT type FROM backup_registrations WHERE id = $1', [id]);
+  return rows[0]?.type ?? null;
+}
+
+/** The type of the backup registration that started recovery `recoveryId`, removed or not. */
+async function recoveryBackupType(pool: Pick<Pool, 'query'>, recoveryId: string): Promise<BackupType | null> {
+  const { rows } = await pool.query<{ type: BackupType }>(
+    'SELECT b.type FROM recovery_windows r JOIN backup_registrations b ON b.id = r.backup_reg_id WHERE r.id = $1',
+    [recoveryId]
+  );
   return rows[0]?.type ?? null;
 }
 
@@ -291,6 +300,13 @@ export async function handleDeviceDelete(params: {
         Date.now() - target.added_at.getTime() <= REVERSAL_DAYS * 24 * 3600 * 1000;
       if (!recent || (target.status !== 'active' && target.status !== 'suspended')) {
         return fail(403, 'Only a device added through a transfer in the last 7 days can be reversed.');
+      }
+      // Review 5 (part 3): a device a recovery added is weighed as that
+      // recovery's backup factor, the same rule as cancelling: the synced
+      // passkey never reverses a device a YubiKey recovery added.
+      const addedBy = target.added_via_recovery_id ? await recoveryBackupType(pool, target.added_via_recovery_id) : null;
+      if (addedBy && !mayOverrideBackupFactor(factor.backup.type, addedBy)) {
+        return fail(403, 'The synced passkey cannot reverse a device that a YubiKey recovery added.');
       }
       // Review 4 (part 2): the synced passkey never undoes a YubiKey restore.
       for (const restoredBy of await restoredByTypes(pool, account.id, target.id)) {
@@ -489,12 +505,27 @@ export type SecurityCancelOutcome =
   | { ok: true; security_action_id: string; status: 'cancelled' }
   | Fail<400 | 401 | 403 | 404 | 410 | 429>;
 
+/**
+ * Cancels a pending security action, with a backup factor's assertion or with
+ * the primary card key.
+ *
+ * Review 5 (spec-change-1.10-review5.md part 1, approved by David as drafted,
+ * 2026-12-14):
+ *  - the primary card key also needs a session of an active device of the
+ *    account (`Authorization: Bearer`). A thief keeps the primary card key
+ *    after the holder's recovery, but the rotation removed his devices, so he
+ *    can no longer cancel the holder's backup removals, backup adds or channel
+ *    changes;
+ *  - a backup factor never cancels its own removal: the synced passkey a thief
+ *    still holds cannot keep the holder from removing it.
+ */
 export async function handleSecurityActionCancel(params: {
   pool: Pool;
   actionId: string | undefined;
+  authorizationHeader?: string | undefined;
   body: { challenge?: string; signature?: string; assertion?: AuthenticationResponseJSON } | undefined;
 }): Promise<SecurityCancelOutcome> {
-  const { pool, actionId, body } = params;
+  const { pool, actionId, body, authorizationHeader } = params;
   if (!isSafeString(actionId)) return fail(400, 'security action id is required.');
   const found = await findSecurityAction(pool, actionId);
   if (!found) return fail(404, 'No such security action.');
@@ -517,6 +548,10 @@ export async function handleSecurityActionCancel(params: {
     if (!factor.ok) return factor;
     viaBackup = factor.backup;
   } else {
+    // Review 5 (part 1): the primary card key alone is not enough; checked
+    // before the signature, so a refused call spends no challenge.
+    const session = await requireDeviceSession({ pool, authorizationHeader, cardHash: account.card_hash });
+    if (!session.ok) return session;
     const verified = await verifySignedAction({
       pool,
       cardHash: account.card_hash,
@@ -540,6 +575,11 @@ export async function handleSecurityActionCancel(params: {
     const restored = await restoreSuspendedDevice({ pool, account, device, backup: viaBackup });
     if (!restored.ok) return restored.reason === 'factor_rule' ? fail(403, restored.statusMessage) : fail(410, restored.statusMessage);
     return { ok: true, security_action_id: actionId, status: 'cancelled' };
+  }
+
+  // Review 5 (part 1): a backup factor never cancels its own removal.
+  if (viaBackup && action.kind === 'backup_removal' && action.ref === viaBackup.id) {
+    return fail(403, "A backup's own credential cannot cancel its removal.");
   }
 
   const cancelledBy = viaBackup ? `backup:${viaBackup.id}` : 'primary_card_key';
@@ -661,9 +701,14 @@ async function createDelayedBackupAction(params: {
   });
   if (!verified.ok) return verified;
 
-  // A backup that started a pending recovery cannot be removed until that
-  // recovery ends (Process 1): removing it would cancel the recovery.
-  if (params.kind === 'backup_removal' && (await findPendingRecoveryForBackup(pool, backupId))) {
+  // A YubiKey backup that started a pending recovery cannot be removed until
+  // that recovery ends (Process 1): removing it would cancel the recovery, and
+  // a thief holding the primary card key must not stop the holder's YubiKey
+  // recovery that way. Review 5 (part 1): a synced passkey or paper backup is
+  // not protected so. The primary card key can cancel its recovery anyway, so
+  // the block protected nothing, and it let a thief holding the old synced
+  // passkey keep the holder from removing it by restarting a recovery.
+  if (params.kind === 'backup_removal' && blocksRemovalWhileRecovering(backup.type) && (await findPendingRecoveryForBackup(pool, backupId))) {
     return fail(409, 'This backup started a recovery that is still pending; it can be removed once that recovery ends.');
   }
   // A second backup-removal request while one is pending is the same request.

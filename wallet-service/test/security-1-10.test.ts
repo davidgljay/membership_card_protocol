@@ -248,7 +248,7 @@ describe('POST backups: immediate only during initial setup, otherwise a 72-hour
     };
     const a = await add();
     const s = await h.sign('security-action-cancel', { security_action_id: a.security_action_id });
-    expect(await handleSecurityActionCancel({ pool, actionId: a.security_action_id, body: s })).toMatchObject({ ok: true, status: 'cancelled' });
+    expect(await handleSecurityActionCancel({ pool, actionId: a.security_action_id, authorizationHeader: h.bearer(0), body: s })).toMatchObject({ ok: true, status: 'cancelled' });
     const b = await add();
     const { challenge, assertion } = await h.backupAssertion(0, forAction(b.security_action_id));
     expect(await handleSecurityActionCancel({ pool, actionId: b.security_action_id, body: { challenge, assertion } })).toMatchObject({ ok: true });

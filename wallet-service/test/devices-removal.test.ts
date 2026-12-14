@@ -178,7 +178,7 @@ describe('Process 5: remove another device', () => {
     const r = await removeVia(h, 0, h.devices[1]!.id);
     if (!r.ok) throw new Error(r.statusMessage);
     const sig = await h.sign('security-action-cancel', { security_action_id: r.security_action_id });
-    expect(await handleSecurityActionCancel({ pool, actionId: r.security_action_id!, body: sig })).toMatchObject({ ok: false, statusCode: 403 });
+    expect(await handleSecurityActionCancel({ pool, actionId: r.security_action_id!, authorizationHeader: h.bearer(0), body: sig })).toMatchObject({ ok: false, statusCode: 403 });
     expect(await status(h.devices[1]!.id)).toBe('suspended');
     const { challenge, assertion } = await h.backupAssertion(0, forAction(r.security_action_id!));
     expect(await handleSecurityActionCancel({ pool, actionId: r.security_action_id!, body: { challenge, assertion } })).toMatchObject({ ok: true, status: 'cancelled' });
@@ -328,7 +328,7 @@ describe('POST /security-actions/{id}/cancel', () => {
     await handleTransferPayloadPut({ pool, transferId: created.transfer_id, authorizationHeader: h.bearer(0), body: { mailbox_blob: randomBytes(50).toString('base64url'), mailbox_read_key: TEST_READ_KEY } });
     return { transferId: created.transfer_id, actionId: auth.security_action_id! };
   }
-  const cancelWithKey = async (h: Holder, id: string) => handleSecurityActionCancel({ pool, actionId: id, body: await h.sign('security-action-cancel', { security_action_id: id }) });
+  const cancelWithKey = async (h: Holder, id: string) => handleSecurityActionCancel({ pool, actionId: id, authorizationHeader: h.bearer(0), body: await h.sign('security-action-cancel', { security_action_id: id }) });
 
   it('a pending add is cancelled by the primary key from another device: the mailbox is deleted and the target is told it is over', async () => {
     const h = await makeHolder(pool, { backups: [{ channels }] });
@@ -368,17 +368,17 @@ describe('POST /security-actions/{id}/cancel', () => {
     const h = await makeHolder(pool, { backups: [{}] });
     const o = await makeHolder(pool);
     const { actionId } = await pendingAdd(h);
-    expect(await handleSecurityActionCancel({ pool, actionId, body: {} })).toMatchObject({ ok: false, statusCode: 400 });
+    expect(await handleSecurityActionCancel({ pool, actionId, authorizationHeader: h.bearer(0), body: {} })).toMatchObject({ ok: false, statusCode: 400 });
     const c = await issueChallenge(pool, 'keyring_rotation', h.cardHash);
-    expect(await handleSecurityActionCancel({ pool, actionId, body: { challenge: c.challenge, signature: mlSign(o.sk, new Uint8Array(8)) } })).toMatchObject({ statusCode: 401 });
+    expect(await handleSecurityActionCancel({ pool, actionId, authorizationHeader: h.bearer(0), body: { challenge: c.challenge, signature: mlSign(o.sk, new Uint8Array(8)) } })).toMatchObject({ statusCode: 401 });
     // a valid signature made for ANOTHER action id
     const wrongId = await h.sign('security-action-cancel', { security_action_id: crypto.randomUUID() });
-    expect(await handleSecurityActionCancel({ pool, actionId, body: wrongId })).toMatchObject({ statusCode: 401 });
+    expect(await handleSecurityActionCancel({ pool, actionId, authorizationHeader: h.bearer(0), body: wrongId })).toMatchObject({ statusCode: 401 });
     const good = await h.sign('security-action-cancel', { security_action_id: actionId });
-    expect((await handleSecurityActionCancel({ pool, actionId, body: good })).ok).toBe(true);
-    expect(await handleSecurityActionCancel({ pool, actionId, body: good })).toMatchObject({ statusCode: 401 }); // replay
-    expect(await handleSecurityActionCancel({ pool, actionId: crypto.randomUUID(), body: good })).toMatchObject({ statusCode: 404 });
-    expect(await handleSecurityActionCancel({ pool, actionId: 'nope', body: good })).toMatchObject({ statusCode: 404 });
+    expect((await handleSecurityActionCancel({ pool, actionId, authorizationHeader: h.bearer(0), body: good })).ok).toBe(true);
+    expect(await handleSecurityActionCancel({ pool, actionId, authorizationHeader: h.bearer(0), body: good })).toMatchObject({ statusCode: 401 }); // replay
+    expect(await handleSecurityActionCancel({ pool, actionId: crypto.randomUUID(), authorizationHeader: h.bearer(0), body: good })).toMatchObject({ statusCode: 404 });
+    expect(await handleSecurityActionCancel({ pool, actionId: 'nope', authorizationHeader: h.bearer(0), body: good })).toMatchObject({ statusCode: 404 });
     // another account's backup factor cannot cancel this account's action
     const oo = await makeHolder(pool, { backups: [{}] });
     const again = await pendingAdd(h);
@@ -430,7 +430,7 @@ describe('delayed notification-channel changes and backup removal', () => {
 
     const r2 = await changeChannels(h, 0, { email: 'y@example.com' });
     if (!r2.ok) throw new Error(r2.statusMessage);
-    expect((await handleSecurityActionCancel({ pool, actionId: r2.security_action_id, body: await h.sign('security-action-cancel', { security_action_id: r2.security_action_id }) })).ok).toBe(true);
+    expect((await handleSecurityActionCancel({ pool, actionId: r2.security_action_id, authorizationHeader: h.bearer(0), body: await h.sign('security-action-cancel', { security_action_id: r2.security_action_id }) })).ok).toBe(true);
   });
 
   it('validates the channels, the signature, the session and the backup', async () => {
@@ -455,8 +455,9 @@ describe('delayed notification-channel changes and backup removal', () => {
     expect((await findBackupRegistrationById(pool, backupId))!.notification_channels).toEqual(channels);
   });
 
-  it('backup removal waits 72 hours, is idempotent while pending, then removes the backup; a recovery the backup started holds the removal back until it ends', async () => {
-    const h = await makeHolder(pool, { backups: [{ channels }, { type: 'yubikey', channels }] });
+  it('backup removal waits 72 hours, is idempotent while pending, then removes the backup; a recovery the YubiKey backup started holds the removal back until it ends', async () => {
+    // Review 5 (part 1): only a YubiKey's recovery holds its removal back.
+    const h = await makeHolder(pool, { backups: [{ type: 'yubikey', channels }, { type: 'synced_passkey', channels }] });
     const r = await removeBackup(h, 0);
     if (!r.ok) throw new Error(r.statusMessage);
     expect(new Date(r.execute_at).getTime() - Date.now()).toBeGreaterThan(72 * HOUR - 10_000);
@@ -464,8 +465,8 @@ describe('delayed notification-channel changes and backup removal', () => {
     expect((await findBackupRegistrationById(pool, h.backups[0]!.id))!.wrapped_blob).not.toBe('');
     expect((await h.jobs('security_action_pending')).length).toBe(2); // one request, not two
 
-    // Step 1.10: a recovery started with this backup after the removal was
-    // requested holds the removal back (it would otherwise cancel the recovery).
+    // Step 1.10: a recovery started with this YubiKey backup after the removal
+    // was requested holds the removal back (it would otherwise cancel the recovery).
     const rec = await createRecoveryWindow(pool, h.backups[0]!.id);
     await elapseAction(pool, r.security_action_id);
     expect(await executeDueActions(pool, h.holderId)).toBe(0);

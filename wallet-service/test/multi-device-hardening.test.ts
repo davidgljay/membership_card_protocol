@@ -198,7 +198,7 @@ describe('M2: cancelling a pending add vs reading its mailbox', () => {
   it('a cancel commits the action and the session together (one transaction): both cancelled, blob gone', async () => {
     const h = await makeHolder(pool, { backups: [{ channels }] });
     const p = await pendingAdd(h);
-    expect(await handleSecurityActionCancel({ pool, actionId: p.actionId, body: await keyCancelAction(h, p.actionId) })).toMatchObject({ ok: true });
+    expect(await handleSecurityActionCancel({ pool, actionId: p.actionId, authorizationHeader: h.bearer(0), body: await keyCancelAction(h, p.actionId) })).toMatchObject({ ok: true });
     const s = (await findTransferSession(pool, p.transferId))!;
     expect(s.status).toBe('cancelled');
     expect(s.mailbox_blob).toBeNull();
@@ -211,7 +211,7 @@ describe('M2: cancelling a pending add vs reading its mailbox', () => {
     // releases_at reached but the action not yet executed (a cancel request racing the release moment)
     await pool.query(`UPDATE transfer_sessions SET releases_at = now() - interval '1 second' WHERE transfer_id = $1`, [p.transferId]);
     expect((await handleTransferPayloadGet({ pool, transferId: p.transferId, authorizationHeader: readProof(p.transferId) })).ok).toBe(true);
-    expect(await handleSecurityActionCancel({ pool, actionId: p.actionId, body: await keyCancelAction(h, p.actionId) })).toMatchObject({ ok: false, statusCode: 410 });
+    expect(await handleSecurityActionCancel({ pool, actionId: p.actionId, authorizationHeader: h.bearer(0), body: await keyCancelAction(h, p.actionId) })).toMatchObject({ ok: false, statusCode: 410 });
     expect((await findSecurityAction(pool, p.actionId))!.status).toBe('pending');
   });
 
@@ -225,7 +225,7 @@ describe('M2: cancelling a pending add vs reading its mailbox', () => {
       await pool.query(`UPDATE transfer_sessions SET releases_at = now() - interval '1 second' WHERE transfer_id = $1`, [p.transferId]);
       const body = await keyCancelAction(h, p.actionId);
       const [cancel, read1, read2] = await Promise.all([
-        handleSecurityActionCancel({ pool, actionId: p.actionId, body }),
+        handleSecurityActionCancel({ pool, actionId: p.actionId, authorizationHeader: h.bearer(0), body }),
         handleTransferPayloadGet({ pool, transferId: p.transferId, authorizationHeader: readProof(p.transferId) }),
         handleTransferPayloadGet({ pool, transferId: p.transferId, authorizationHeader: readProof(p.transferId) }),
       ]);

@@ -64,7 +64,7 @@ import {
   handleNotificationChannelsChange,
   handleBackupRemove,
 } from './routes/devices.js';
-import { handleRecoveryApprove, handleRecoveryCancel, handleRecoveryRelease } from './routes/recovery-actions.js';
+import { handleRecoveryApprove, handleRecoveryCancel, handleRecoveryRelease, handleRecoveriesList } from './routes/recovery-actions.js';
 import { handleRecoveryInitiate } from './routes/recovery-initiate.js';
 import type { OhttpEnvelope, OhttpResponseEnvelope } from './ohttp-gateway.js';
 
@@ -329,6 +329,10 @@ export async function dispatch(
       const o = await handleDeviceRegister({ pool, cardHash, body: decodeBody(envelope.body) });
       return o.ok ? okBody(o) : failOutcome(o);
     }
+    if (m === 'GET' && seg.length === 3 && seg[2] === 'recoveries') {
+      const o = await handleRecoveriesList({ pool, cardHash, authorizationHeader: authz });
+      return o.ok ? okBody(o) : failOutcome(o);
+    }
     if (m === 'GET' && seg.length === 3 && seg[2] === 'devices') {
       const o = await handleDevicesList({ pool, cardHash, authorizationHeader: authz });
       return o.ok ? okBody(o) : failOutcome(o);
@@ -357,7 +361,7 @@ export async function dispatch(
   }
 
   if (seg[0] === 'security-actions' && seg.length === 3 && seg[2] === 'cancel' && m === 'POST') {
-    const o = await handleSecurityActionCancel({ pool, actionId: seg[1], body: decodeBody(envelope.body) });
+    const o = await handleSecurityActionCancel({ pool, actionId: seg[1], authorizationHeader: authz, body: decodeBody(envelope.body) });
     return o.ok ? okBody(o) : failOutcome(o);
   }
 

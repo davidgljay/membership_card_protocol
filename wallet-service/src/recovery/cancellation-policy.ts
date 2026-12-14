@@ -24,8 +24,20 @@
  * A YubiKey can still do all of these to the synced passkey's actions, and two
  * registrations of the same type are equals.
  *
+ * Review 5 (spec-change-1.10-review5.md, approved by David as drafted,
+ * 2026-12-14):
+ *  - part 1: a pending recovery blocks removing its backup only for a
+ *    YubiKey (`blocksRemovalWhileRecovering`). A synced-passkey or paper
+ *    recovery can be cancelled by the primary card key anyway, so the block
+ *    protected nothing, and it let a thief holding the old synced passkey keep
+ *    the holder from removing it by starting recoveries;
+ *  - part 3: a device a recovery added is weighed as that recovery's backup
+ *    factor, so the synced passkey can't reverse a device a YubiKey recovery
+ *    added (`mayOverrideBackupFactor`).
+ *
  * Every path that acts on these (src/routes/recovery-actions.ts,
- * src/routes/devices.ts) calls this module before acting.
+ * src/routes/devices.ts, src/security/execute.ts) calls this module before
+ * acting.
  */
 
 import type { BackupType } from '../../server/db/backups.js';
@@ -55,4 +67,14 @@ export function mayCancelRecovery(startedWith: RecoveryStartedWith, canceller: R
     case 'backup_cancel_credential':
       return canceller.backupId !== startedWith.backupId && mayOverrideBackupFactor(canceller.type, startedWith.type);
   }
+}
+
+/**
+ * Whether a pending recovery started by a backup of this type blocks that
+ * backup's removal (review 5, part 1): only a YubiKey's, the one recovery the
+ * primary card key cannot cancel (OQ-DEVICE-2). Removing any other backup
+ * cancels its pending recovery (`softRemoveBackupRegistration`).
+ */
+export function blocksRemovalWhileRecovering(type: BackupType): boolean {
+  return type === 'yubikey';
 }

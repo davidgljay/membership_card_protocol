@@ -22,6 +22,8 @@ import { claimDueActions, markSecurityActionFailed, type SecurityActionRow } fro
 import { updateNotificationChannels, type NotificationChannels } from '../../server/db/backups.js';
 import { softRemoveBackupRegistration, listBackupRegistrationsForHolder, createBackupRegistration } from '../../server/db/backups.js';
 import { findPendingRecoveryForBackup } from '../../server/db/recovery.js';
+import type { BackupType } from '../../server/db/backups.js';
+import { blocksRemovalWhileRecovering } from '../recovery/cancellation-policy.js';
 import type { PendingBackupRegistration } from '../routes/create-backup.js';
 import { notifyHolderChannels } from '../../server/utils/security-notifications.js';
 import { auditLog } from '../../server/utils/audit-log.js';
@@ -106,10 +108,14 @@ async function applyAction(pool: Pool, client: PoolClient, action: SecurityActio
       break;
     }
     case 'backup_removal': {
-      // A backup that started a pending recovery cannot be removed until
-      // that recovery ends (Process 1): put the removal back and look again
-      // an hour after the recovery's 72 hours, or an hour from now.
-      const recovery = await findPendingRecoveryForBackup(client, action.ref);
+      // A YubiKey backup that started a pending recovery cannot be removed
+      // until that recovery ends (Process 1): put the removal back and look
+      // again an hour after the recovery's 72 hours, or an hour from now.
+      // Review 5 (part 1): only a YubiKey's. A synced passkey or paper backup
+      // is removed now, and the removal cancels its pending recovery.
+      const { rows: typeRows } = await client.query<{ type: BackupType }>('SELECT type FROM backup_registrations WHERE id = $1', [action.ref]);
+      const type = typeRows[0]?.type;
+      const recovery = type && blocksRemovalWhileRecovering(type) ? await findPendingRecoveryForBackup(client, action.ref) : null;
       if (recovery) {
         await client.query(
           `UPDATE pending_security_actions

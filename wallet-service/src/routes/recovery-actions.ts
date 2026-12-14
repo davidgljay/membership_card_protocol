@@ -29,6 +29,8 @@ import { mayCancelRecovery, type RecoveryCanceller } from '../recovery/cancellat
 import { fanOutRecoveryNotifications } from '../../server/utils/notification-fanout.js';
 import { notifyHolderChannels } from '../../server/utils/security-notifications.js';
 import { executeDueActions } from '../security/execute.js';
+import { requireDeviceSession } from '../auth/device-session.js';
+import type { BackupType } from '../../server/db/backups.js';
 import { auditLog } from '../../server/utils/audit-log.js';
 import { fail, UUID_RE, isSafeString, type Fail } from './outcome.js';
 
@@ -275,4 +277,69 @@ export async function handleRecoveryRelease(params: {
   }
   auditLog('info', 'recovery_key_released', { recovery_id: recoveryId });
   return blob;
+}
+
+// -------------------------------------------- GET /accounts/{card_hash}/recoveries
+
+/** One open recovery of the account, as a device's wallet app shows it. */
+export interface RecoveryListItem {
+  recovery_id: string;
+  backup_id: string;
+  backup_type: BackupType;
+  initiated_at: string;
+  /** When it is (or was) releasable: `approved_at` if approved early, else the end of its 72 hours. */
+  releases_at: string;
+  /** `pending`: not released yet. `released`: released and not yet spent on a rotation or device add. */
+  status: 'pending' | 'released';
+  approved: boolean;
+}
+
+export type RecoveriesListOutcome = { ok: true; recoveries: RecoveryListItem[] } | Fail<400 | 401 | 403 | 404>;
+
+/**
+ * Review 5 (spec-change-1.10-review5.md part 1, approved by David as drafted,
+ * 2026-12-14): the account's open recoveries, for a session of an active
+ * device, so the wallet app can show them and the holder can cancel, approve
+ * or remove the backup. "Open" is every window that can still do something:
+ * pending (running, approved early, or past its 72 hours and never released)
+ * or released and not yet spent. Cancelled and spent windows are left out.
+ * Nothing secret: no wrapped blob, no recovering credential.
+ */
+export async function handleRecoveriesList(params: {
+  pool: Pool;
+  cardHash: string | undefined;
+  authorizationHeader: string | undefined;
+}): Promise<RecoveriesListOutcome> {
+  const { pool, cardHash, authorizationHeader } = params;
+  if (!isSafeString(cardHash)) return fail(400, 'card_hash is required.');
+  const session = await requireDeviceSession({ pool, authorizationHeader, cardHash });
+  if (!session.ok) return session;
+  const { rows } = await pool.query<{
+    id: string;
+    backup_reg_id: string;
+    type: BackupType;
+    initiated_at: Date;
+    expires_at: Date;
+    approved_at: Date | null;
+    status: 'pending' | 'released';
+  }>(
+    `SELECT r.id, r.backup_reg_id, b.type, r.initiated_at, r.expires_at, r.approved_at, r.status
+     FROM recovery_windows r JOIN backup_registrations b ON b.id = r.backup_reg_id
+     WHERE b.holder_id = $1
+       AND (r.status = 'pending' OR (r.status = 'released' AND r.rotation_used_at IS NULL))
+     ORDER BY r.initiated_at, r.id`,
+    [session.account.id]
+  );
+  return {
+    ok: true,
+    recoveries: rows.map((r) => ({
+      recovery_id: r.id,
+      backup_id: r.backup_reg_id,
+      backup_type: r.type,
+      initiated_at: r.initiated_at.toISOString(),
+      releases_at: (r.approved_at ?? r.expires_at).toISOString(),
+      status: r.status,
+      approved: r.approved_at !== null,
+    })),
+  };
 }

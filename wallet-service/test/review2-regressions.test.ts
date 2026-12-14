@@ -376,7 +376,8 @@ describe('H3: X-Forwarded-For is honoured only from the configured relay', () =>
 
 describe('L3: an expired, unreleased recovery counts as ended', () => {
   it('no longer blocks removing its backup; a running one still does', async () => {
-    const h = await makeHolder(pool, { backups: [{ channels }, { type: 'yubikey', channels }] });
+    // Review 5 (part 1): only a YubiKey's recovery blocks its removal, so both are YubiKeys.
+    const h = await makeHolder(pool, { backups: [{ type: 'yubikey', channels }, { type: 'yubikey', channels }] });
     const remove = async (i: number) =>
       handleBackupRemove({
         pool,
