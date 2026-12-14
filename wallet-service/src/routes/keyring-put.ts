@@ -90,7 +90,7 @@ import {
 } from '../../server/db/devices.js';
 import { cancelAllPendingSecurityActions } from '../../server/db/security-actions.js';
 import { findRecoveryWindowById } from '../../server/db/recovery.js';
-import { findBackupRegistrationById } from '../../server/db/backups.js';
+import { findBackupRegistrationById, findBackupRegistrationIncludingRemoved } from '../../server/db/backups.js';
 import { isBase64url, cleanDescription, isSafeString, UUID_RE } from './outcome.js';
 
 interface ValidDevice {
@@ -152,6 +152,8 @@ const SERVICE_SECRET_BYTES = 32;
 const bufferView = (bytes: Uint8Array): Buffer => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 /** Prefix of the 403 message for a rotation naming a recovery approved early (review 4, part 1; clients match on it). */
 export const RECOVERY_APPROVED_EARLY = 'recovery_approved_early';
+/** Message prefix: the recovery's backup was removed (review 6, L1), so the recovery can no longer be spent. */
+export const RECOVERY_BACKUP_REMOVED = 'recovery_backup_removed';
 /** Prefix of the 409 message for a stale `expected_keyring_id` (clients match on it). */
 export const STALE_KEYRING = 'stale_keyring';
 const staleKeyring = () => ({
@@ -310,6 +312,20 @@ export async function handleKeyringUpdate(params: {
   if (rotateServiceSecret) {
     const recovery = await findRecoveryWindowById(pool, recoveryId!);
     const backup = recovery ? await findBackupRegistrationById(pool, recovery.backup_reg_id) : null;
+    // Review 6 (L1): a recovery whose backup was removed is refused outright.
+    // `findBackupRegistrationById` skips removed backups, so without this the
+    // checks below were skipped and only the spend's own conditions stood in
+    // the way. `consumeRecoveryForRotation` also requires a live backup.
+    if (recovery && !backup) {
+      const removed = await findBackupRegistrationIncludingRemoved(pool, recovery.backup_reg_id);
+      if (removed && removed.holder_id === account.id && removed.removed_at) {
+        return {
+          ok: false,
+          statusCode: 403,
+          statusMessage: `${RECOVERY_BACKUP_REMOVED}: the backup this recovery was started with has been removed, so the recovery can no longer complete.`,
+        };
+      }
+    }
     if (recovery && backup && backup.holder_id === account.id) {
       // Review 4 (part 1): a recovery approved early (Process 2d) adds its
       // device (POST /accounts/{card_hash}/devices with recovery_id); only a

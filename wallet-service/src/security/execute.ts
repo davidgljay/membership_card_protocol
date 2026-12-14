@@ -25,13 +25,19 @@ import { findPendingRecoveryForBackup } from '../../server/db/recovery.js';
 import type { BackupType } from '../../server/db/backups.js';
 import { blocksRemovalWhileRecovering } from '../recovery/cancellation-policy.js';
 import type { PendingBackupRegistration } from '../routes/create-backup.js';
-import { notifyHolderChannels } from '../../server/utils/security-notifications.js';
+import { notifyHolderChannels, enqueueHolderChannelNotifications, dispatchHolderNotifications } from '../../server/utils/security-notifications.js';
+import type { NotificationJobRow } from '../../server/db/notification-jobs.js';
 import { auditLog } from '../../server/utils/audit-log.js';
 
 interface Applied {
   action: SecurityActionRow;
   /** Channels that should hear about it (the effect may have changed the set). */
   channels?: NotificationChannels[];
+  /**
+   * Notices enqueued with the effect, in its transaction (review 6, L1: one
+   * `recovery_cancelled_backup_removed` per recovery a backup removal cancelled), sent after COMMIT.
+   */
+  notices?: NotificationJobRow[];
 }
 
 export async function executeDueActions(pool: Pool, holderId: string | null): Promise<number> {
@@ -70,8 +76,11 @@ export async function executeDueActions(pool: Pool, holderId: string | null): Pr
   for (const { action, reason } of failed) {
     auditLog('error', 'security_action_failed', { kind: action.kind, security_action_id: action.id, reason });
   }
-  for (const { action, channels } of applied) {
+  for (const { action, channels, notices } of applied) {
     auditLog('info', 'security_action_executed', { kind: action.kind });
+    if (notices?.length) {
+      await dispatchHolderNotifications(pool, notices).catch((err) => console.warn(`[wallet-service] security notice failed: ${String(err)}`));
+    }
     if (action.kind === 'device_add') continue; // the add's own notifications cover it
     await notifyHolderChannels(
       pool,
@@ -125,8 +134,17 @@ async function applyAction(pool: Pool, client: PoolClient, action: SecurityActio
         );
         return null;
       }
-      await softRemoveBackupRegistration(client, action.ref);
-      break;
+      // Review 6 (L1): the removal also cancels a recovery of this backup that
+      // was released but not yet spent, and each cancelled recovery is
+      // announced on every channel, the removed backup's included.
+      const cancelled = await softRemoveBackupRegistration(client, action.ref);
+      const notices: NotificationJobRow[] = [];
+      for (const rec of cancelled) {
+        notices.push(
+          ...(await enqueueHolderChannelNotifications(client, action.holder_id, 'recovery_cancelled_backup_removed', { recovery_id: rec.id }, { channels: before }))
+        );
+      }
+      return { action, channels: before, notices };
     }
     case 'backup_add': {
       const reg = (action.payload as { backup?: PendingBackupRegistration } | null)?.backup;

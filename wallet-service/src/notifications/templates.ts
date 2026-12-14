@@ -24,7 +24,8 @@ export type SecurityNotificationKind =
   | 'service_secret_rotated'
   | 'keyring_replaced'
   | 'recovery_replaced'
-  | 'recovery_cancelled';
+  | 'recovery_cancelled'
+  | 'recovery_cancelled_backup_removed';
 
 export type NotificationKind = 'recovery_initiated' | 'cancellation_confirmed' | SecurityNotificationKind;
 
@@ -69,6 +70,7 @@ const SECURITY_HEADLINES: Record<SecurityNotificationKind, string> = {
   keyring_replaced: "Your wallet's encrypted keyring was replaced",
   recovery_replaced: 'A pending wallet recovery was replaced by a new one',
   recovery_cancelled: 'A pending wallet recovery was cancelled because your wallet was re-registered',
+  recovery_cancelled_backup_removed: 'A wallet recovery was cancelled because its backup was removed',
 };
 
 /**
@@ -117,6 +119,11 @@ export function securityNoticeContent(
     case 'recovery_cancelled':
       holder.push(
         `${d.recovery_id ? `Recovery ${d.recovery_id}` : 'The recovery'} can no longer complete. If you started it, start a new recovery. If you did not just re-register your wallet, your wallet is compromised: follow the compromise steps for your primary card.`
+      );
+      break;
+    case 'recovery_cancelled_backup_removed':
+      holder.push(
+        `${d.recovery_id ? `Recovery ${d.recovery_id}` : 'The recovery'} was started with a backup that has now been removed, so it can no longer complete. If you started it, start a new recovery with another backup.`
       );
       break;
     case 'keyring_replaced':

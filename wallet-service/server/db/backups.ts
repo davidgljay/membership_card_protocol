@@ -107,6 +107,19 @@ export async function findBackupRegistrationById(
   return rows[0] ?? null;
 }
 
+/**
+ * A backup registration whatever its state, removed ones included (review 6,
+ * L1: to tell a recovery whose backup was removed from one of another
+ * account). Callers that act on a backup use `findBackupRegistrationById`.
+ */
+export async function findBackupRegistrationIncludingRemoved(
+  pool: Pick<Pool, 'query'>,
+  id: string
+): Promise<BackupRegistrationRow | null> {
+  const { rows } = await pool.query<BackupRegistrationRow>('SELECT * FROM backup_registrations WHERE id = $1', [id]);
+  return rows[0] ?? null;
+}
+
 /** Live (not removed) backup registrations of an account. */
 export async function listBackupRegistrationsForHolder(pool: Pick<Pool, 'query'>, holderId: string): Promise<BackupRegistrationRow[]> {
   const { rows } = await pool.query<BackupRegistrationRow>(
@@ -130,13 +143,22 @@ export async function updateNotificationChannels(
 /**
  * Removes a backup registration (an executed `backup_removal`). Soft delete: a
  * recovery_windows row may reference it. The wrapped blob is wiped, the backup
- * can no longer start a recovery, and any recovery it started that is still
- * pending is cancelled.
+ * can no longer start a recovery, and every recovery it started that is still
+ * open is cancelled: pending (running, approved early, or past its 72 hours
+ * and never released) and (review 6, L1) released but not yet spent on a
+ * rotation or a device add. Otherwise a thief's released recovery outlives
+ * the removal of the backup it came from. Returns the windows it cancelled,
+ * so the caller can announce each one.
  */
-export async function softRemoveBackupRegistration(db: Pick<Pool, 'query'>, backupId: string): Promise<void> {
-  await db.query(
+export async function softRemoveBackupRegistration(
+  db: Pick<Pool, 'query'>,
+  backupId: string
+): Promise<Array<{ id: string }>> {
+  const { rows } = await db.query<{ id: string }>(
     `UPDATE recovery_windows SET status = 'cancelled', cancelled_at = now()
-     WHERE backup_reg_id = $1 AND status = 'pending'`,
+     WHERE backup_reg_id = $1
+       AND (status = 'pending' OR (status = 'released' AND rotation_used_at IS NULL))
+     RETURNING id`,
     [backupId]
   );
   await db.query(
@@ -145,6 +167,7 @@ export async function softRemoveBackupRegistration(db: Pick<Pool, 'query'>, back
      WHERE id = $1 AND removed_at IS NULL`,
     [backupId]
   );
+  return rows;
 }
 
 export async function updateCancelSignCount(pool: Pick<Pool, 'query'>, backupId: string, counter: number): Promise<void> {

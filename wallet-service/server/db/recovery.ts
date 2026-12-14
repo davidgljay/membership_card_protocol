@@ -228,7 +228,8 @@ export async function holderHasPendingRecovery(pool: Pool, holderId: string): Pr
  * device, `consumeRecoveryForDeviceAdd`), not have been spent before, and
  * have been started by the device the rotation keeps (`credentialId`, H1).
  * Atomic: of two concurrent rotations naming the same recovery, exactly one
- * gets the row. Run it in the rotation's own transaction so a failed rotation
+ * gets the row. A recovery whose backup was removed is never spent (review 6,
+ * L1), even if its window was somehow left open. Run it in the rotation's own transaction so a failed rotation
  * leaves the recovery unspent.
  */
 export async function consumeRecoveryForRotation(
@@ -241,7 +242,7 @@ export async function consumeRecoveryForRotation(
     `UPDATE recovery_windows r
      SET rotation_used_at = now()
      FROM backup_registrations b
-     WHERE r.id = $1 AND b.id = r.backup_reg_id AND b.holder_id = $2
+     WHERE r.id = $1 AND b.id = r.backup_reg_id AND b.holder_id = $2 AND b.removed_at IS NULL
        AND r.rotation_used_at IS NULL
        AND r.recovering_credential_id = $3
        AND r.status = 'released' AND r.approved_at IS NULL
@@ -256,7 +257,8 @@ export async function consumeRecoveryForRotation(
  * its recovering device, the same as an immediate device add. The window must
  * belong to `holderId`, have been approved early, not be cancelled or spent,
  * and have been started by `credentialId` with `publicKey` (H1). It is marked
- * released and spent in the same statement. Atomic, like the rotation's.
+ * released and spent in the same statement. Atomic, like the rotation's. A
+ * recovery whose backup was removed is never spent (review 6, L1).
  */
 export async function consumeRecoveryForDeviceAdd(
   db: Pick<Pool, 'query'>,
@@ -268,7 +270,7 @@ export async function consumeRecoveryForDeviceAdd(
     `UPDATE recovery_windows r
      SET rotation_used_at = now(), status = 'released', released_at = coalesce(r.released_at, now())
      FROM backup_registrations b
-     WHERE r.id = $1 AND b.id = r.backup_reg_id AND b.holder_id = $2
+     WHERE r.id = $1 AND b.id = r.backup_reg_id AND b.holder_id = $2 AND b.removed_at IS NULL
        AND r.rotation_used_at IS NULL
        AND r.approved_at IS NOT NULL
        AND r.status IN ('pending', 'released')
