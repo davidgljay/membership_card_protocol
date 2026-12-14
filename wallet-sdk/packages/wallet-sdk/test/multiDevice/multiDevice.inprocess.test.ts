@@ -64,6 +64,7 @@ import {
   cancelRecoveryFromDevice,
   cancelRecoveryWithBackupFactor,
   addBackupsFromDevice,
+  removeBackup,
   migrateToDeviceWrappers,
 } from '../../src/wallet/devices.js';
 import { encryptDetailsProfiles, uploadEncryptedDetailsBlob, restoreDetailsBackup } from '../../src/details/backup.js';
@@ -1051,5 +1052,90 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
       },
     ]);
     await expect(listRecoveries({ transport: w.transport, cardHash: w.cardHash, sessionToken: 'not-a-token' })).rejects.toThrow();
+  });
+  it('a synced passkey added from an unlocked device carries card_hash and its backup_id in its user handle, as at setup', async () => {
+    const w = await newWallet();
+    const other = new FakeAuthenticator();
+    const added = await addBackupsFromDevice({ ...w.unlock, notificationChannels: NOTIFY, syncedPasskeyProvider: other });
+    const backupId = added.syncedPasskeyBackupId!;
+    expect(added.pendingBackups).toMatchObject([{ type: 'synced_passkey', backupId }]);
+    const credentialId = other.credentials[0]!.id;
+    expect(other.calls.filter((c) => c.op === 'register')).toHaveLength(1);
+    expect(recoveryIdsFromUserHandle(other.userHandleFor(credentialId))).toEqual({ cardHash: w.cardHash, backupId });
+
+    // A new phone the passkey synced to finds the account from it alone.
+    const newPhone = new FakeAuthenticator();
+    other.syncTo(newPhone, credentialId);
+    const found = await findRecoveryIdsWithPasskey(newPhone);
+    expect(found).toEqual({ ids: { cardHash: w.cardHash, backupId }, credentialId });
+
+    // Once the 72 hours pass, the service holds the registration under that very id, and the ids start a recovery.
+    await svc.elapseAndExecute(added.pendingBackups[0]!.securityActionId);
+    const [row] = await svc.query<{ type: string }>('SELECT type FROM backup_registrations WHERE id = $1 AND removed_at IS NULL', [backupId]);
+    expect(row!.type).toBe('synced_passkey');
+    const started = await initiateRecovery(recording(svc.transport), w.cardHash, backupId, { passkeyProvider: newPhone, storageProvider: makeStorage() }, { kind: 'webauthn', passkeyProvider: newPhone });
+    const [rw] = await svc.query<{ backup_reg_id: string }>('SELECT backup_reg_id FROM recovery_windows WHERE id = $1', [started.recoveryId]);
+    expect(rw!.backup_reg_id).toBe(backupId);
+  });
+
+  it('removeBackup: after a theft the holder schedules the stolen synced passkey\'s removal; the thief can\'t cancel it, and it ends his recovery', async () => {
+    const w = await newWallet();
+    // The thief holds a device the synced passkey reached and starts a recovery with it.
+    const thief = new FakeAuthenticator();
+    w.auth.syncTo(thief, w.syncedCredentialId);
+    const started = await initiateRecovery(recording(svc.transport), w.cardHash, w.syncedBackupId, { passkeyProvider: thief, storageProvider: makeStorage() }, { kind: 'webauthn', passkeyProvider: thief });
+
+    const before = Date.now();
+    const removed = await removeBackup({ ...w.unlock, backupId: w.syncedBackupId });
+    expect(removed).toEqual({ ok: true, removal: 'pending', securityActionId: expect.any(String), executeAt: expect.any(String) });
+    if (!removed.ok) return;
+    const delay = Date.parse(removed.executeAt) - before;
+    expect(delay).toBeGreaterThan(71 * 3600_000);
+    expect(delay).toBeLessThanOrEqual(73 * 3600_000);
+    // The session and the primary card key's signed action, as wallet.md §7.12 requires.
+    const req = w.transport.requests.filter((q) => q.method === 'DELETE' && q.path === `/accounts/${w.cardHash}/backups/${w.syncedBackupId}`).at(-1)!;
+    expect(req.headers['authorization']).toMatch(/^Bearer /);
+    expect(Object.keys(JSON.parse(req.bodyText) as object).sort()).toEqual(['challenge', 'signature']);
+    const [action] = await svc.query<{ kind: string; ref: string; status: string }>('SELECT kind, ref, status FROM pending_security_actions WHERE id = $1', [removed.securityActionId]);
+    expect(action).toEqual({ kind: 'backup_removal', ref: w.syncedBackupId, status: 'pending' });
+
+    // Asking again while it is pending answers the same action.
+    expect(await removeBackup({ ...w.unlock, backupId: w.syncedBackupId })).toEqual(removed);
+
+    // The stolen passkey can't cancel its own removal.
+    expect(
+      await cancelSecurityAction({
+        transport: recording(svc.transport),
+        cardHash: w.cardHash,
+        securityActionId: removed.securityActionId,
+        auth: { kind: 'backup_factor', passkeyProvider: thief, credentialId: w.syncedCredentialId },
+      })
+    ).toMatchObject({ ok: false, status: 403, reason: 'rejected' });
+
+    // After 72 hours the registration is gone and the thief's recovery with it.
+    await svc.elapseAndExecute(removed.securityActionId);
+    const [bk] = await svc.query<{ removed: boolean }>('SELECT removed_at IS NOT NULL AS removed FROM backup_registrations WHERE id = $1', [w.syncedBackupId]);
+    expect(bk!.removed).toBe(true);
+    const [rw] = await svc.query<{ status: string }>('SELECT status FROM recovery_windows WHERE id = $1', [started.recoveryId]);
+    expect(rw!.status).toBe('cancelled');
+
+    // A removed backup, or an id the account never had, is not found.
+    expect(await removeBackup({ ...w.unlock, backupId: w.syncedBackupId })).toMatchObject({ ok: false, status: 404, reason: 'not_found' });
+    expect(await removeBackup({ ...w.unlock, backupId: '00000000-0000-4000-8000-000000000000' })).toMatchObject({ ok: false, status: 404, reason: 'not_found' });
+  });
+
+  it('removeBackup: a YubiKey backup that started a pending recovery is held back (409 → recovery_pending)', async () => {
+    const w = await newWallet();
+    const added = await addBackupsFromDevice({
+      ...w.unlock,
+      notificationChannels: NOTIFY,
+      syncedPasskey: false,
+      yubiKey: { provider: { deriveWrappingKey: async () => new Uint8Array(randomBytes(32)) }, pin: '123456', cancelCredentialProvider: new FakeAuthenticator() },
+    });
+    await svc.elapseAndExecute(added.pendingBackups[0]!.securityActionId);
+    await svc.createRecoveryWindow(added.yubiKeyBackupId!);
+    expect(await removeBackup({ ...w.unlock, backupId: added.yubiKeyBackupId! })).toMatchObject({ ok: false, status: 409, reason: 'recovery_pending' });
+    const [n] = await svc.query<{ n: string }>("SELECT count(*)::text AS n FROM pending_security_actions WHERE kind = 'backup_removal' AND ref = $1", [added.yubiKeyBackupId]);
+    expect(n!.n).toBe('0');
   });
 });

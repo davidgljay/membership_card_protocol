@@ -23,7 +23,7 @@ import { encryptKeyring, computeKeyringId } from './keyring.js';
 import { generateKeyringKey, wrapForDevice } from './deviceWrapper.js';
 import { registerBackup, type NotificationChannels, type CancelCredential, type BackupRegistrationResult } from './backupRegistration.js';
 import { registerCancelCredential } from './setupWallet.js';
-import { newBackupId } from './recoveryIds.js';
+import { newBackupId, recoveryUserHandle } from './recoveryIds.js';
 import { registerDeviceSubCard } from './deviceSubCard.js';
 import { assertionToJson, coseKeyFromAttestationObject } from './webauthn.js';
 import { requestJson, requestOutcome, isOk } from './httpJson.js';
@@ -780,7 +780,8 @@ export interface BackupFactorsInput {
 }
 
 interface PreparedFactors {
-  synced?: { wrappingKey: Uint8Array; cancelCredential: CancelCredential };
+  /** `backupId`: chosen here and written into the synced passkey's user handle, as `setupWallet` does (review 4, part 4). */
+  synced?: { wrappingKey: Uint8Array; cancelCredential: CancelCredential; backupId: string };
   /** `backupId`: chosen here and written into the YubiKey credential's user handle (review 5, part 2). */
   yubiKey?: { wrappingKey: Uint8Array; cancelCredential: CancelCredential; backupId: string };
   paper?: { wrappingKey: Uint8Array; verifier: string };
@@ -796,13 +797,18 @@ async function prepareFactors(defaultProvider: PasskeyProvider, input: BackupFac
   try {
     if (input.syncedPasskey !== false) {
       const provider = input.syncedPasskeyProvider ?? defaultProvider;
-      const reg = await provider.register(randomBytes(32));
+      // Review 4 (part 4), as in setupWallet: the backup's id first, then the
+      // passkey with the user handle `0x02 || card_hash || backup_id`, so a new
+      // device signed into the same platform account finds the account from it.
+      const backupId = newBackupId();
+      const reg = await provider.register(randomBytes(32), { userHandle: recoveryUserHandle({ cardHash: input.cardHash, backupId }) });
       if (!reg.prfOutput) {
         throw new Error('The synced passkey returned no PRF output; it could never unwrap this backup during recovery.');
       }
       out.synced = {
         wrappingKey: passkeyOutputFromPrf(reg.prfOutput),
         cancelCredential: { credentialId: reg.credentialId, publicKey: coseKeyFromAttestationObject(reg.attestationObject, reg.credentialId) },
+        backupId,
       };
       reg.prfOutput.fill(0);
     }
@@ -873,7 +879,13 @@ async function registerPrepared(params: {
   if (factors.synced) {
     out.syncedPasskeyBackupId = note(
       'synced_passkey',
-      await registerBackup({ ...common, type: 'synced_passkey', wrappingKey: factors.synced.wrappingKey, cancelCredential: factors.synced.cancelCredential })
+      await registerBackup({
+        ...common,
+        type: 'synced_passkey',
+        wrappingKey: factors.synced.wrappingKey,
+        cancelCredential: factors.synced.cancelCredential,
+        backupId: factors.synced.backupId,
+      })
     );
   }
   if (factors.yubiKey) {
@@ -933,6 +945,61 @@ export async function addBackupsFromDevice(options: UnlockOptions & BackupFactor
   } finally {
     wipeFactors(factors);
   }
+}
+
+export type RemoveBackupOutcome =
+  /**
+   * The removal is a delayed security action (`backup_removal`, wallet.md
+   * §7.12): the backup still exists, and can still start a recovery, until
+   * `executeAt` (72 hours). Every channel was told, and it can be cancelled
+   * (`cancelSecurityAction` with `securityActionId`) from an active device, or
+   * by a backup factor other than this backup. The service has no immediate
+   * path, so `removal` is always `'pending'`. A second request while one is
+   * pending answers the same action.
+   */
+  | { ok: true; removal: 'pending'; securityActionId: string; executeAt: string }
+  | {
+      ok: false;
+      status: number;
+      /**
+       * `recovery_pending` (409): a YubiKey backup that started a recovery still
+       * pending; it can be removed once that recovery ends. `not_found` (404):
+       * no live registration with that id. `unauthorized` (401/403): the
+       * session is not an active device's of this account.
+       */
+      reason: 'recovery_pending' | 'not_found' | 'unauthorized' | 'rejected';
+      message: string;
+    };
+
+/**
+ * Schedules the removal of a backup registration (`DELETE
+ * /accounts/{card_hash}/backups/{backup_id}`, wallet.md §7.12): the unlock's
+ * session as `Authorization: Bearer` plus the primary card key's signed action
+ * `backup-removal` over `{ card_hash, backup_id }`. Use it after a theft to
+ * remove the synced passkey the thief still holds
+ * (`wallet_backup_and_recovery.md` Process 3, §After a theft): a backup factor
+ * can't cancel its own removal (`403`), and removing a `synced_passkey` or
+ * `paper` backup cancels the recoveries it started.
+ */
+export async function removeBackup(options: UnlockOptions & { backupId: string }): Promise<RemoveBackupOutcome> {
+  const { transport, backupId } = options;
+  if (typeof backupId !== 'string' || backupId.length === 0) throw new Error('removeBackup: backupId is required.');
+  return withUnlockedWallet(options, async (w) => {
+    const signed = await signAction(transport, w.cardHash, w.primarySecretKey, 'backup-removal', { card_hash: w.cardHash, backup_id: backupId });
+    const res = await requestOutcome<{ security_action_id: string; execute_at: string }>(
+      transport,
+      'DELETE',
+      `/accounts/${w.cardHash}/backups/${encodeURIComponent(backupId)}`,
+      signed,
+      { authorization: `Bearer ${w.sessionToken}` }
+    );
+    if (isOk(res.status)) {
+      return { ok: true, removal: 'pending', securityActionId: res.body.security_action_id, executeAt: String(res.body.execute_at) };
+    }
+    const reason =
+      res.status === 409 ? 'recovery_pending' : res.status === 404 ? 'not_found' : res.status === 401 || res.status === 403 ? 'unauthorized' : 'rejected';
+    return { ok: false, status: res.status, reason, message: res.body.error ?? '' };
+  });
 }
 
 // ─── v0.4 → v0.5 migration ──────────────────────────────────────────────────
