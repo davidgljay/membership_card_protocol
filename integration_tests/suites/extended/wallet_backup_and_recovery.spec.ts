@@ -13,9 +13,15 @@
  *   § Process 2a (Synced Passkey Recovery): initiation, multi-channel
  *     notification, the 72-hour cancellation window's "too early" (425)
  *     state, and cancellation via the primary card key.
- *   § Process 3 (Post-Recovery Re-registration): full recovery — unwrap,
- *     fetch, decrypt, re-register with a rotated service_secret/keyring_id,
- *     new device sub-card, and post-recovery sub-card deregistration.
+ *   § Process 2d (Early Approval): since the fourth 1.10 review
+ *     (2026-12-14) an early-approved recovery only adds the recovering
+ *     device — unwrap, fetch, decrypt, register the device with its own
+ *     wrapper, new device sub-card — and never rotates or deregisters.
+ *   § Process 3 (Post-Recovery Re-registration, the rotation) needs a
+ *     recovery that ran its full 72 hours unapproved, which this live stack
+ *     cannot make elapse; it is covered in-process (wallet-service
+ *     `test/review4-spec-change.test.ts`, `test/security-1-10.test.ts`;
+ *     wallet-sdk `test/wallet/recovery.test.ts`).
  *
  * This suite uses `@membership-card-protocol/wallet-sdk`'s real
  * orchestrating functions (`setupWallet`, `registerBackup`,
@@ -56,12 +62,13 @@
  *     `setupWallet()` once per test and consistently hit 429 by the
  *     fourth or fifth call, confirmed live. (The cancellation tests'
  *     own account, below, is the one exception.) `describe` blocks are ordered
- *     so the one test that mutates `sharedSetup`'s keyring/service_secret
- *     (§Process 3's real `recoverWallet` call) runs last.
+ *     so the one test that changes `sharedSetup`'s account (§Process 2d's
+ *     real `recoverWallet` call, which adds a device) runs last.
  *   - `POST /accounts/{card_hash}/recovery` (recovery initiation) is
- *     separately capped at 3 per `card_hash` per 24 hours
+ *     separately capped at 3 per (`card_hash`, `backup_id`) per 24 hours
  *     (`wallet-service/src/routes/recovery-initiate.ts`'s
- *     `RECOVERY_RATE_LIMIT`). Since the third security review only calls
+ *     `RECOVERY_RATE_LIMIT`; per backup since the fourth review, and a
+ *     same-device retry of a running recovery uses no slot). Since the third security review only calls
  *     with a valid proof of the backup factor count (wallet.md §7.4); a
  *     refused proof (401) is counted separately, 20 per `card_hash` per
  *     hour, and never uses up the 3. `sharedSetup.cardHash` gets exactly 3
@@ -134,6 +141,7 @@ import {
   wrapDecryptionKey,
   openTransferWindow,
   approveRecovery,
+  cancelRecoveryWithBackupFactor,
   type WalletSetupResult,
   type InitiateRecoveryResult,
   type RecoveringDeviceOptions,
@@ -708,11 +716,23 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
         await expect(cancelRecovery(bypassTransport(), initiation.recoveryId, primaryKeypair.secretKey)).rejects.toThrow(
           /returned status 403/
         );
-        const stillPending = await releaseRecoveryKey(bypassTransport(), initiation.recoveryId);
-        expect(stillPending.status).toBe('too_early');
+        expect((await releaseRecoveryKey(bypassTransport(), initiation.recoveryId)).status).toBe('too_early');
+
+        // Review 4, part 2 (S4): nor can the synced passkey, which syncs to
+        // the same phone a thief would hold. A second YubiKey can.
+        const synced = await registerCancellableBackup('synced_passkey');
+        expect(
+          await cancelRecoveryWithBackupFactor({ transport: bypassTransport(), recoveryId: initiation.recoveryId, passkeyProvider: synced.backupFactor })
+        ).toMatchObject({ ok: false, status: 403 });
+        expect((await releaseRecoveryKey(bypassTransport(), initiation.recoveryId)).status).toBe('too_early');
+        const secondYubiKey = await registerCancellableBackup('yubikey');
+        expect(
+          await cancelRecoveryWithBackupFactor({ transport: bypassTransport(), recoveryId: initiation.recoveryId, passkeyProvider: secondYubiKey.backupFactor })
+        ).toEqual({ ok: true });
+        expect((await releaseRecoveryKey(bypassTransport(), initiation.recoveryId)).status).toBe('cancelled');
       }, 30_000);
 
-      it('Review 3: a paper backup starts a recovery only with the right words (the HMAC proof), and the secret never reaches the service', async () => {
+      it('Review 3/4: a paper backup starts a recovery only with the right words (an Ed25519 signature since review 4), and the secret never reaches the service', async () => {
         const paperSecret = generatePaperSecret();
         const wrongSecret = generatePaperSecret();
         try {
@@ -774,31 +794,19 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
     );
   });
 
-  describe('§Process 3: Post-Recovery Re-registration', () => {
-    it('Steps 6-12: recovers sharedSetup\'s wallet from a recovery approved early (Process 2d), re-registers with a rotated service_secret/keyring_id, issues a new device sub-card, and batch-deregisters a previously-active sub-card', async () => {
-      // Since step 1.10 (wallet.md §7.3) the re-registration rotation names a
-      // released or approved recovery, and since the 2026-12-13 spec change it
-      // also names the keyring it replaces (recoverWallet reads that from the
-      // release). This environment cannot make the 72-hour window elapse, so
-      // the recovery is approved early from the original device (Process 2d:
-      // a transfer window opened from that device, then a primary-key
-      // approval), released, and recovered with the real released blob. With
-      // v0.5's random keyring key there is no way to re-derive the wrapped
-      // blob by hand any more.
+  describe('§Process 2d / §Process 3: finishing a recovery', () => {
+    it('§Process 2d (review 4): a recovery approved early from the original device adds the recovering device — no rotation, no removal, no sub-card deregistration; both devices keep working', async () => {
+      // Since the fourth 1.10 review (wallet.md §7.3, §7.12) an early-approved
+      // recovery never rotates service_secret: recoverWallet registers the
+      // recovering device (POST /accounts/{card_hash}/devices with
+      // recovery_id) and installs its own wrapper, and the account is
+      // otherwise unchanged. (This test used to rotate here; that rotation is
+      // exactly what review 4 forbids. The rotation after a full, unapproved
+      // 72 hours cannot be reached on a live stack and is tested in-process.)
       //
-      // This is the one test in this file that mutates sharedSetup's
-      // account state (rotates service_secret/keyring_id and invalidates
-      // its session token) — it must run last within this file, hence
-      // §Process 3 is the final describe block.
-      //
-      // The new device is the one §Process 2a's first test started the
-      // recovery on (its platform offers the synced passkey, and the
-      // recovery is bound to its own device-bound passkey, review 2 H1).
-      // Strictly, the device that replaced that recovery (review 3: a fresh
-      // proof from another device replaces a pending window), so this is the
-      // replacement window, bound to that device's own passkey. It is still
-      // pending and is spent here: starting another would exceed
-      // sharedSetup.cardHash's 3-per-24h initiation budget.
+      // The new device is the one whose recovery is live after §Process 2a's
+      // first test (the replacement window, bound to its own device-bound
+      // passkey); starting another would use up the backup's 3 a day.
       if (!pendingRecovery || !recoveringDevice) throw new Error('§Process 2a\'s first test did not start the recovery this test spends');
       const initiation = pendingRecovery;
       const { passkeyProvider: newDeviceAuth, storageProvider: newDeviceStorage } = recoveringDevice;
@@ -813,19 +821,12 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
       expect(approval.ok).toBe(true);
       const released = await releaseRecoveryKey(bypassTransport(), initiation.recoveryId);
       if (released.status !== 'released') throw new Error(`recovery not released: ${released.status}`);
+      expect(released.approvedEarly).toBe(true);
 
-      // A sub-card "active before the loss" (Step 12) — supplied by the
-      // caller, per recoverWallet's own doc ("neither the recovered
-      // keyring nor anything else this SDK persists tracks sub-card
-      // issuance"). It was never actually registered on press in this
-      // test, so the batch deregistration call against press is expected
-      // to report a failure outcome for it — this verifies recoverWallet
-      // drives the batch deregistration step at all, signed by the
-      // just-recovered primary key, and reports one outcome per supplied
-      // sub-card, regardless of whether press accepts it.
+      // A sub-card "active before the loss": supplied to show that a device
+      // add deregisters nothing (the holder's other devices approved it).
       const lostSecureKeyProvider = new InMemorySecureKeyProvider();
       const lostSubCardPubkey = await lostSecureKeyProvider.generateKey('lost-device-sub-card');
-      const expectedSubCardAddress = keccak256(lostSubCardPubkey);
 
       const recovered = await recoverWallet({
         transport: bypassTransport(),
@@ -841,33 +842,33 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
         wrappedBlob: released.wrappedBlob,
         keyringId: released.keyringId,
         recoveryId: initiation.recoveryId,
+        deviceDescription: 'Recovered phone (live suite)',
         previouslyActiveSubCards: [{ subCardPublicKey: lostSubCardPubkey, press: { baseUrl: PRESS_BASE_URL } }],
       });
 
-      // Postconditions (§Postconditions): accessible from the "new
-      // device", dual-factor model restored with a rotated
-      // service_secret/keyring_id, compromised sub-card deregistration
-      // attempted.
+      expect(recovered.completion).toBe('device_added');
       expect(recovered.cardHash).toBe(sharedSetup.cardHash);
       expect(bytesToBase64Url(recovered.primaryPublicKey)).toBe(bytesToBase64Url(sharedSetup.primaryPublicKey));
-      expect(recovered.keyringId).not.toBe(sharedSetup.keyringId);
+      // The keyring is the account's current one, unchanged.
+      expect(released.currentKeyringId).toBeTruthy();
+      expect(recovered.keyringId).toBe(released.currentKeyringId);
+      expect(recovered.backupsNeedReRegistration).toBe(false);
       expect(recovered.subCardRegistered).toBe(true);
       expect(recovered.subCardDocument.holder_primary_card).toBe(sharedSetup.cardHash);
-      expect(recovered.subCardDeregistrations).toHaveLength(1);
-      expect(recovered.subCardDeregistrations?.[0]?.subCardAddress).toBe(expectedSubCardAddress);
+      expect(recovered.subCardDeregistrations).toBeUndefined();
 
-      // Confirm rotate_service_secret: true actually invalidated the old
-      // session token (Process 3 Step 10: "invalidating every session
-      // token previously issued for this card_hash").
+      // No rotation: the original device's session is still valid and its
+      // service_secret unchanged; the new device's own login works too.
       const oldSessionRes = await fetch(`${WALLET_SERVICE_BASE_URL}/accounts/${sharedSetup.cardHash}/service-secret`, {
         headers: { authorization: `Bearer ${sharedSetup.sessionToken}` },
       });
-      expect(oldSessionRes.status).toBe(401);
+      expect(oldSessionRes.status).toBe(200);
+      const oldBody = (await oldSessionRes.json()) as { keyring_id: string; device_wrapper?: string };
+      expect(oldBody.keyring_id).toBe(recovered.keyringId);
 
-      // The new keyring_id is fetchable (post-recovery re-registration
-      // re-broadcasts/stores it locally, same as initial setup).
-      const newBlob = await fetchKeyringBlob(bypassTransport(), recovered.keyringId);
-      expect(newBlob.length).toBeGreaterThan(0);
+      // The keyring is still fetchable under its unchanged id.
+      const blob = await fetchKeyringBlob(bypassTransport(), recovered.keyringId);
+      expect(blob.length).toBeGreaterThan(0);
     }, 30_000);
 
     it.todo(
