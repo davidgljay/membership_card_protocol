@@ -1,6 +1,7 @@
 import { randomBytes } from '@noble/hashes/utils.js';
 import { bytesToBase64Url, base64UrlToBytes, type PasskeyProvider } from '@membership-card-protocol/app-sdk';
 import { entropyToWords, wordsToEntropy, type WordsDecodeResult } from './bip39.js';
+import type { BackupType } from './backupRegistration.js';
 
 /**
  * The two ids a recovery names, `card_hash` and `backup_id`, carried by the
@@ -140,22 +141,80 @@ export async function findRecoveryIdsWithPasskey(passkeyProvider: PasskeyProvide
   return { ids: recoveryIdsFromUserHandle(assertion.userHandle), credentialId: assertion.credentialId };
 }
 
+/** Options for {@link findRecoveryIdsWithYubiKey}. */
+export interface FindRecoveryIdsWithYubiKeyOptions {
+  /**
+   * The registered type of the backup the ids name, once the host knows it:
+   * its own record of the account's backups (`setupWallet`,
+   * `addBackupsFromDevice`), or `listRecoveries` run from another device.
+   * The service tells a new device nothing about a backup before a recovery
+   * starts, so without this the type is not checked. `null` or `undefined`:
+   * not known.
+   */
+  backupTypeOf?: (ids: RecoveryIds) => BackupType | null | undefined | Promise<BackupType | null | undefined>;
+}
+
+/**
+ * What {@link findRecoveryIdsWithYubiKey} found. `credentialId` is always the
+ * credential the provider actually asserted with (public), so the host can
+ * compare it with the YubiKey cancel credential it knows of.
+ */
+export type YubiKeyRecoveryIdsResult =
+  | {
+      ok: true;
+      /** As in {@link PasskeyRecoveryIdsResult}: null for a YubiKey registered before review 5 (a random handle). */
+      ids: RecoveryIds | null;
+      credentialId: Uint8Array;
+      /** `'yubikey'` when `backupTypeOf` confirmed it; null when the type is not known (not checked). */
+      backupType: 'yubikey' | null;
+    }
+  | {
+      /**
+       * The ids name a backup that is not a YubiKey: the provider reached
+       * another credential for this relying party (typically the synced
+       * passkey, through a provider that also offers platform passkeys).
+       * `ids` is null so they are not used by mistake; recover through
+       * `findRecoveryIdsWithPasskey` instead, or present the security key
+       * through a roaming-only provider.
+       */
+      ok: false;
+      reason: 'not_yubikey';
+      ids: null;
+      credentialId: Uint8Array;
+      backupType: Exclude<BackupType, 'yubikey'>;
+    };
+
 /**
  * Finds the account on a new device from the YubiKey alone (review 5, part 2:
  * "phone lost, YubiKey only"). The YubiKey's cancel credential is a
  * discoverable credential whose user handle is `0x02 || card_hash ||
- * backup_id`, exactly like the synced passkey's, so this is
- * {@link findRecoveryIdsWithPasskey} through a `PasskeyProvider` that reaches
- * the security key (the same one passed to `setupWallet` as
- * `yubiKeyCancelCredentialProvider`). The `backupId` found is the YubiKey
- * backup's; recover with `initiateRecovery(..., { kind: 'webauthn',
- * passkeyProvider })` through the same provider, then `recoverWallet` with
- * `method: 'yubikey'`.
+ * backup_id`, exactly like the synced passkey's, so this is a credential-less
+ * assertion through a `PasskeyProvider` that reaches the security key (the
+ * same one passed to `setupWallet` as `yubiKeyCancelCredentialProvider`). The
+ * `backupId` found is the YubiKey backup's; recover with
+ * `initiateRecovery(..., { kind: 'webauthn', passkeyProvider })` through the
+ * same provider, then `recoverWallet` with `method: 'yubikey'`.
  *
- * `ids` is null for a YubiKey registered before review 5 (a random handle).
+ * Review 6 (L3): the assertion names no credential, so a provider that can
+ * also reach platform passkeys may let the synced passkey answer, and its
+ * handle carries the synced passkey backup's ids. `PasskeyProvider` has no
+ * `authenticatorAttachment` or hint to ask for a roaming authenticator, so
+ * the host must pass a provider that reaches security keys only (on the web,
+ * `authenticatorAttachment: 'cross-platform'` / `hints: ['security-key']`).
+ * The result carries the asserted `credentialId`, and once the backup's
+ * registration is known (`options.backupTypeOf`) the ids must name a YubiKey
+ * backup, or the result is `{ ok: false, reason: 'not_yubikey' }`.
  */
-export async function findRecoveryIdsWithYubiKey(securityKeyProvider: PasskeyProvider): Promise<PasskeyRecoveryIdsResult> {
-  return findRecoveryIdsWithPasskey(securityKeyProvider);
+export async function findRecoveryIdsWithYubiKey(
+  securityKeyProvider: PasskeyProvider,
+  options: FindRecoveryIdsWithYubiKeyOptions = {}
+): Promise<YubiKeyRecoveryIdsResult> {
+  const { ids, credentialId } = await findRecoveryIdsWithPasskey(securityKeyProvider);
+  if (!ids || !options.backupTypeOf) return { ok: true, ids, credentialId, backupType: null };
+  const type = (await options.backupTypeOf(ids)) ?? null;
+  if (type === null) return { ok: true, ids, credentialId, backupType: null };
+  if (type !== 'yubikey') return { ok: false, reason: 'not_yubikey', ids: null, credentialId, backupType: type };
+  return { ok: true, ids, credentialId, backupType: 'yubikey' };
 }
 
 /**

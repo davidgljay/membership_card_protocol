@@ -975,6 +975,46 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
     });
   });
 
+  it('review 6 L3: a YubiKey lookup that reaches the synced passkey is not_yubikey once the host knows the backup types', async () => {
+    const phone = new FakeAuthenticator();
+    const securityKey = new FakeAuthenticator();
+    const r = await setupWallet({
+      passkeyProvider: phone,
+      storageProvider: makeStorage(),
+      transport: recording(svc.transport),
+      secureKeyProvider: makeSecureKeyProvider(),
+      walletAppCard: makeWalletAppCard(),
+      registerSubCard: makeRegisterSubCard().fn,
+      cardVerifier: makeTrustingCardVerifier(),
+      capabilities: ['auth_response'],
+      notificationChannels: NOTIFY,
+      yubiKeyProvider: { deriveWrappingKey: async () => new Uint8Array(randomBytes(32)) },
+      yubiKeyPin: '123456',
+      yubiKeyCancelCredentialProvider: securityKey,
+    });
+    // The host's record of the account's backups, as the service has them.
+    const rows = await svc.query<{ id: string; type: 'synced_passkey' | 'yubikey' | 'paper' }>(
+      'SELECT b.id, b.type FROM backup_registrations b WHERE b.id = ANY($1::uuid[])',
+      [[r.syncedPasskeyBackupId, r.yubiKeyBackupId]]
+    );
+    const typeOf = new Map(rows.map((row) => [row.id, row.type]));
+    expect(typeOf.get(r.syncedPasskeyBackupId)).toBe('synced_passkey');
+    expect(typeOf.get(r.yubiKeyBackupId!)).toBe('yubikey');
+    const backupTypeOf = (ids: { backupId: string }) => typeOf.get(ids.backupId) ?? null;
+
+    // A provider that also offers platform passkeys: the synced passkey answers the credential-less assertion.
+    const synced = phone.credentials.find((c) => recoveryIdsFromUserHandle(phone.userHandleFor(c.id))?.backupId === r.syncedPasskeyBackupId);
+    if (!synced) throw new Error('no synced passkey on the phone');
+    phone.discoverable = synced.id;
+    const wrong = await findRecoveryIdsWithYubiKey(phone, { backupTypeOf });
+    expect(wrong).toEqual({ ok: false, reason: 'not_yubikey', ids: null, credentialId: synced.id, backupType: 'synced_passkey' });
+
+    // The security key itself (a roaming-only provider): confirmed.
+    const right = await findRecoveryIdsWithYubiKey(securityKey, { backupTypeOf });
+    expect(right).toMatchObject({ ok: true, ids: { cardHash: r.cardHash, backupId: r.yubiKeyBackupId }, backupType: 'yubikey' });
+    expect(right.credentialId).toEqual(securityKey.credentials[0]!.id);
+  });
+
   it('review 5 part 2: a YubiKey added later from an unlocked device also carries its backup ids', async () => {
     const w = await newWallet();
     const securityKey = new FakeAuthenticator();

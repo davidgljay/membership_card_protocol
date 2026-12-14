@@ -149,7 +149,7 @@ describe('the YubiKey carries the recovery ids too (review 5 part 2)', () => {
     const key = new FakeAuthenticator();
     const reg = await registerCancelCredential(key, { recoveryIds: ids });
     const found = await findRecoveryIdsWithYubiKey(key);
-    expect(found).toEqual({ ids, credentialId: reg.credentialId });
+    expect(found).toEqual({ ok: true, ids, credentialId: reg.credentialId, backupType: null });
     expect(key.calls.at(-1)).toMatchObject({ op: 'assert' });
     expect(key.calls.at(-1)!.credentialId).toBeUndefined();
   });
@@ -157,6 +157,61 @@ describe('the YubiKey carries the recovery ids too (review 5 part 2)', () => {
   it('findRecoveryIdsWithYubiKey: a YubiKey registered before review 5 (random handle) gives no ids', async () => {
     const key = new FakeAuthenticator();
     const reg = await registerCancelCredential(key);
-    expect(await findRecoveryIdsWithYubiKey(key)).toEqual({ ids: null, credentialId: reg.credentialId });
+    expect(await findRecoveryIdsWithYubiKey(key)).toEqual({ ok: true, ids: null, credentialId: reg.credentialId, backupType: null });
+  });
+
+  // Review 6 (L3): the credential-less assertion may reach the synced passkey.
+  describe('findRecoveryIdsWithYubiKey: the ids must name a YubiKey backup once its type is known (review 6, L3)', () => {
+    const yubiIds = { cardHash: ids.cardHash, backupId: '00000000-0000-4000-8000-0000000000aa' };
+    const syncedIds = { cardHash: ids.cardHash, backupId: '00000000-0000-4000-8000-0000000000bb' };
+    const paperIds = { cardHash: ids.cardHash, backupId: '00000000-0000-4000-8000-0000000000cc' };
+    const types: Record<string, 'yubikey' | 'synced_passkey' | 'paper'> = {
+      [yubiIds.backupId]: 'yubikey',
+      [syncedIds.backupId]: 'synced_passkey',
+      [paperIds.backupId]: 'paper',
+    };
+    const backupTypeOf = (found: { backupId: string }) => types[found.backupId] ?? null;
+
+    it('a provider that also reaches platform passkeys answers with the synced passkey: not_yubikey, no ids, the asserted credential', async () => {
+      // One provider, the platform's picker: only the synced passkey answers.
+      const platform = new FakeAuthenticator();
+      const synced = await platform.register(new Uint8Array(32), { userHandle: recoveryUserHandle(syncedIds) });
+      // Without the type, the synced passkey's ids come back as if they were the YubiKey's.
+      expect(await findRecoveryIdsWithYubiKey(platform)).toEqual({ ok: true, ids: syncedIds, credentialId: synced.credentialId, backupType: null });
+      const found = await findRecoveryIdsWithYubiKey(platform, { backupTypeOf });
+      expect(found).toEqual({ ok: false, reason: 'not_yubikey', ids: null, credentialId: synced.credentialId, backupType: 'synced_passkey' });
+    });
+
+    it('a handle naming a paper backup is not_yubikey too (async lookup)', async () => {
+      const key = new FakeAuthenticator();
+      const reg = await registerCancelCredential(key, { recoveryIds: paperIds });
+      const found = await findRecoveryIdsWithYubiKey(key, { backupTypeOf: async (f) => backupTypeOf(f) });
+      expect(found).toEqual({ ok: false, reason: 'not_yubikey', ids: null, credentialId: reg.credentialId, backupType: 'paper' });
+    });
+
+    it('the security key itself: ok, confirmed yubikey, with its own credential; the lookup sees the ids found', async () => {
+      const key = new FakeAuthenticator();
+      const reg = await registerCancelCredential(key, { recoveryIds: yubiIds });
+      const seen: unknown[] = [];
+      const found = await findRecoveryIdsWithYubiKey(key, { backupTypeOf: (f) => (seen.push(f), backupTypeOf(f)) });
+      expect(found).toEqual({ ok: true, ids: yubiIds, credentialId: reg.credentialId, backupType: 'yubikey' });
+      expect(seen).toEqual([yubiIds]);
+    });
+
+    it('a backup the host does not know: ok, type not checked (backupType null)', async () => {
+      const key = new FakeAuthenticator();
+      const unknown = { cardHash: ids.cardHash, backupId: '00000000-0000-4000-8000-0000000000dd' };
+      const reg = await registerCancelCredential(key, { recoveryIds: unknown });
+      expect(await findRecoveryIdsWithYubiKey(key, { backupTypeOf })).toEqual({ ok: true, ids: unknown, credentialId: reg.credentialId, backupType: null });
+    });
+
+    it('no ids (a random handle): the lookup is not called', async () => {
+      const key = new FakeAuthenticator();
+      const reg = await registerCancelCredential(key);
+      let called = false;
+      const found = await findRecoveryIdsWithYubiKey(key, { backupTypeOf: () => ((called = true), 'synced_passkey') });
+      expect(found).toEqual({ ok: true, ids: null, credentialId: reg.credentialId, backupType: null });
+      expect(called).toBe(false);
+    });
   });
 });

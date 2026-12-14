@@ -69,6 +69,8 @@ export {
   RECOVERY_USER_HANDLE_VERSION,
   type RecoveryIds,
   type PasskeyRecoveryIdsResult,
+  type YubiKeyRecoveryIdsResult,
+  type FindRecoveryIdsWithYubiKeyOptions,
   type AccountWordsDecodeResult,
 } from './recoveryIds.js';
 // v0.5 multi-device wallets (wallet_backup_and_recovery.md Processes 2d, 4, 5; wallet_sdk.md §5.8)
