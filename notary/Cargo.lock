@@ -833,7 +833,7 @@ dependencies = [
 name = "notary-template-normalize"
 version = "0.1.0"
 dependencies = [
- "wasm-encoder 0.228.0",
+ "wasm-encoder",
  "wasmparser 0.228.0",
 ]
 
@@ -1352,16 +1352,6 @@ dependencies = [
 
 [[package]]
 name = "wasm-encoder"
-version = "0.228.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "05d30290541f2d4242a162bbda76b8f2d8b1ac59eab3568ed6f2327d52c9b2c4"
-dependencies = [
- "leb128fmt",
- "wasmparser 0.228.0",
-]
-
-[[package]]
-name = "wasm-encoder"
 version = "0.264.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "574848c680febb315739f766586b322da8ef271572c495ff5504c780d5de40ad"
@@ -1441,7 +1431,7 @@ dependencies = [
  "leb128fmt",
  "memchr",
  "unicode-width",
- "wasm-encoder 0.264.0",
+ "wasm-encoder",
 ]
 
 [[package]]
