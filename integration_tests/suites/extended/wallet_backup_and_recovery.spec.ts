@@ -13,6 +13,11 @@
  *   § Process 2a (Synced Passkey Recovery): initiation, multi-channel
  *     notification, the 72-hour cancellation window's "too early" (425)
  *     state, and cancellation via the primary card key.
+ *   Review 5 (2026-12-14): the primary card key cancels a security action
+ *     only with an active device's session; the YubiKey's credential carries
+ *     the recovery ids, so a new device with only the YubiKey starts a
+ *     recovery; the holder's device lists open recoveries
+ *     (`GET /accounts/{card_hash}/recoveries`).
  *   § Process 2d (Early Approval): since the fourth 1.10 review
  *     (2026-12-14) an early-approved recovery only adds the recovering
  *     device — unwrap, fetch, decrypt, register the device with its own
@@ -142,6 +147,12 @@ import {
   openTransferWindow,
   approveRecovery,
   cancelRecoveryWithBackupFactor,
+  addBackupsFromDevice,
+  cancelSecurityAction,
+  listRecoveries,
+  registerCancelCredential,
+  findRecoveryIdsWithYubiKey,
+  newBackupId,
   type WalletSetupResult,
   type InitiateRecoveryResult,
   type RecoveringDeviceOptions,
@@ -664,8 +675,13 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
         return { ...backup, backupFactor };
       };
 
+      /** cancelSetup's device (its passkey and storage): review 5's tests unlock it. */
+      const cancelDeviceAuth = newPasskeyProvider();
+      const cancelDeviceStorage = new InMemoryStorageProvider();
+      const cancelDevice = () => ({ transport: bypassTransport(), passkeyProvider: cancelDeviceAuth, cardHash: cancelSetup.cardHash, storageProvider: cancelDeviceStorage });
+
       beforeAll(async () => {
-        cancelSetup = await setupTestWallet(newPasskeyProvider(), new InMemoryStorageProvider(), 'holder-cancel');
+        cancelSetup = await setupTestWallet(cancelDeviceAuth, cancelDeviceStorage, 'holder-cancel');
       }, 30_000);
 
       it('Steps 4-5: a cancellation signed by the registered primary card key aborts a synced-passkey-started recovery; a wrong-key attempt is rejected and leaves the window pending', async () => {
@@ -771,6 +787,80 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
           paperSecret.fill(0);
           wrongSecret.fill(0);
         }
+      }, 30_000);
+
+      it('Review 5 part 1: cancelling a security action with the primary card key needs an active device session; the device path sends it', async () => {
+        // A backup add from an unlocked device after setup is a delayed security action.
+        const securityKey = newPasskeyProvider();
+        const added = await addBackupsFromDevice({
+          ...cancelDevice(),
+          notificationChannels: { email: `holder-cancel-r5-${Date.now()}@example.com` },
+          syncedPasskey: false,
+          yubiKey: { provider: { deriveWrappingKey: async () => crypto.getRandomValues(new Uint8Array(32)) }, pin: '123456', cancelCredentialProvider: securityKey },
+        });
+        expect(added.pendingBackups).toHaveLength(1);
+        const actionId = added.pendingBackups[0]!.securityActionId;
+        // Review 5 part 2: even this YubiKey, added later, carries its backup's ids.
+        expect((await findRecoveryIdsWithYubiKey(securityKey)).ids).toEqual({ cardHash: cancelSetup.cardHash, backupId: added.yubiKeyBackupId });
+
+        // No session: 401 before the signature is even looked at (it used to be 400, a missing signature).
+        const url = `${WALLET_SERVICE_BASE_URL}/security-actions/${actionId}/cancel`;
+        const bare = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+        expect(bare.status).toBe(401);
+        // With an active device's session the route reads the header and goes on to the signature (missing: 400).
+        const withSession = await fetch(url, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', authorization: `Bearer ${cancelSetup.sessionToken}` },
+          body: '{}',
+        });
+        expect(withSession.status).toBe(400);
+        // The SDK's device path signs with the primary card key and sends the unlock's session.
+        expect(await cancelSecurityAction({ transport: bypassTransport(), cardHash: cancelSetup.cardHash, securityActionId: actionId, auth: { kind: 'device', passkeyProvider: cancelDeviceAuth, storageProvider: cancelDeviceStorage } })).toEqual({
+          ok: true,
+          securityActionId: actionId,
+        });
+      }, 30_000);
+
+      it('Review 5 part 2 + part 1: phone lost, YubiKey only: the YubiKey gives a new device the ids, the recovery starts, and the holder\'s device lists it', async () => {
+        // A YubiKey registered at setup (the setup session registers at once), its
+        // cancel credential discoverable with the handle 0x02 || card_hash || backup_id.
+        const securityKey = newPasskeyProvider();
+        const backupId = newBackupId();
+        const cancelCredential = await registerCancelCredential(securityKey, { recoveryIds: { cardHash: cancelSetup.cardHash, backupId } });
+        const backup = await registerBackup({
+          transport: bypassTransport(),
+          sessionToken: cancelSetup.sessionToken,
+          cardHash: cancelSetup.cardHash,
+          type: 'yubikey',
+          decryptionKey: crypto.getRandomValues(new Uint8Array(32)),
+          wrappingKey: crypto.getRandomValues(new Uint8Array(32)),
+          keyringId: cancelSetup.keyringId,
+          notificationChannels: { email: `holder-cancel-yk-only-${Date.now()}@example.com` },
+          cancellationPubkey: primaryKeypair.publicKey,
+          cancelCredential,
+          backupId,
+        });
+        expect(backup).toMatchObject({ status: 'active', backupId });
+
+        // The new phone has only the YubiKey: a credential-less assertion on it gives both ids.
+        const found = await findRecoveryIdsWithYubiKey(securityKey);
+        expect(found.ids).toEqual({ cardHash: cancelSetup.cardHash, backupId });
+        const initiation = await initiateRecovery(bypassTransport(), found.ids!.cardHash, found.ids!.backupId, newRecoveringDevice(), viaPasskey(securityKey));
+        expect((await releaseRecoveryKey(bypassTransport(), initiation.recoveryId)).status).toBe('too_early');
+
+        // GET /accounts/{card_hash}/recoveries: the holder's device sees it.
+        const list = await listRecoveries({ transport: bypassTransport(), cardHash: cancelSetup.cardHash, sessionToken: cancelSetup.sessionToken });
+        expect(list.find((r) => r.recoveryId === initiation.recoveryId)).toEqual({
+          recoveryId: initiation.recoveryId,
+          backupId,
+          backupType: 'yubikey',
+          initiatedAt: expect.any(String),
+          releasesAt: initiation.expiresAt,
+          status: 'pending',
+          approved: false,
+        });
+        const noSession = await fetch(`${WALLET_SERVICE_BASE_URL}/accounts/${cancelSetup.cardHash}/recoveries`);
+        expect(noSession.status).toBe(401);
       }, 30_000);
     });
 
