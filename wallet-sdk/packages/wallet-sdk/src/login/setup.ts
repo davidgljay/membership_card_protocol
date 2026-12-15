@@ -3,6 +3,7 @@
  * server card authorization (site operator's wallet), domain binding (DNS
  * admin's wallet + code 520), login router registration, and services.
  */
+import { fetchLoginSiteJson, type LoginSiteFetchOptions } from './siteFetch.js';
 import {
   canonicalize,
   mlDsa44Sign,
@@ -136,6 +137,11 @@ export function routerRegistrationUrl(options: { routerOrigin: string; token: Wa
 
 // ─── §7a.8 Services ─────────────────────────────────────────────────────────
 
+/** The only path discovery ever fetches (protocol-objects.md §18). */
+export const MEMBERSHIP_LOGIN_PATH = '/.well-known/membership-login';
+/** Default upper bound of the random pause between discovery fetches, ms. */
+export const DISCOVERY_JITTER_MS = 250;
+
 export interface EffectiveService extends PreferredService {
   metadata: LoginServiceMetadata;
 }
@@ -147,16 +153,26 @@ export interface EffectiveService extends PreferredService {
  */
 export async function resolveEffectiveServices(options: {
   cardFields: Record<string, unknown>;
+  /**
+   * Upper bound of the random pause between two discovery fetches, ms
+   * (card_login.md §Service Discovery, security review 2026-12-15): a burst of
+   * back-to-back fetches is easy for the gateway operator to group. Default
+   * 250; 0 turns it off (tests).
+   */
+  discoveryJitterMs?: number;
   /** The card's registry address, so its own policy is read from the chain. */
   cardAddress?: string;
   chain: ChainContext;
   verifier: CardVerifier;
-  fetch: typeof globalThis.fetch;
   now?: Date;
-}): Promise<EffectiveService[]> {
+} & LoginSiteFetchOptions): Promise<EffectiveService[]> {
   const out: EffectiveService[] = [];
+  const jitterMs = options.discoveryJitterMs ?? DISCOVERY_JITTER_MS;
+  let first = true;
   for (const service of await effectivePreferredServices(options.cardFields, options.chain)) {
-    const metadata = await fetchServiceMetadata(service.origin, options);
+    if (!first && jitterMs > 0) await new Promise((r) => setTimeout(r, Math.floor(Math.random() * (jitterMs + 1))));
+    first = false;
+    const metadata = await fetchLoginServiceMetadata({ ...options, origin: service.origin });
     if (!metadata) continue;
     const accepts = await matchMcardQuery(
       options.cardFields,
@@ -169,18 +185,40 @@ export async function resolveEffectiveServices(options: {
   return out;
 }
 
-async function fetchServiceMetadata(
-  origin: string,
-  options: { verifier: CardVerifier; fetch: typeof globalThis.fetch; now?: Date }
+/**
+ * card_login.md §Service Discovery for one origin: fetches
+ * `https://<origin>/.well-known/membership-login` through oblivious fetch (or
+ * directly with `bypass`, tests only) and returns it only if it is valid and
+ * signed by a valid server card for that origin; otherwise null ("service
+ * unavailable").
+ */
+export async function fetchLoginServiceMetadata(
+  options: { origin: string; verifier: CardVerifier; now?: Date } & LoginSiteFetchOptions
 ): Promise<LoginServiceMetadata | null> {
-  let doc: LoginServiceMetadata;
+  const origin = options.origin;
+  // Discovery asks the gateway for exactly https://<origin>/.well-known/membership-login
+  // and nothing else (security review 2026-12-15): an "origin" carrying a path,
+  // query, fragment or userinfo, or a non-https one, is refused before any fetch.
+  let url: URL;
   try {
-    const res = await options.fetch(`${origin}/.well-known/membership-login`, { credentials: 'omit' });
-    if (res.status !== 200) return null;
-    doc = (await res.json()) as LoginServiceMetadata;
+    url = new URL(MEMBERSHIP_LOGIN_PATH, origin);
   } catch {
     return null;
   }
+  if (
+    url.protocol !== 'https:' ||
+    url.origin !== origin ||
+    url.pathname !== MEMBERSHIP_LOGIN_PATH ||
+    url.search !== '' ||
+    url.hash !== '' ||
+    url.username !== '' ||
+    url.password !== ''
+  ) {
+    return null;
+  }
+  const fetched = await fetchLoginSiteJson<LoginServiceMetadata>(url.href, options);
+  if (!fetched.ok) return null;
+  const doc = fetched.value;
   const m = doc?.metadata;
   if (!m || m.version !== '1' || m.origin !== origin || new URL(m.start_url).origin !== origin) return null;
   if (!domainCovers(new URL(origin).hostname, origin)) return null;

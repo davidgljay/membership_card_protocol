@@ -6,6 +6,7 @@ import type {
   RequestOptions,
   ObliviousResponse,
 } from '../providers/ObliviousProtocolTransport.js';
+import { obliviousFetch, type ObliviousFetchResult } from './obliviousFetch.js';
 
 /**
  * Default implementation of `ObliviousProtocolTransport` (Step 1.4a):
@@ -211,6 +212,21 @@ export class HpkeObliviousProtocolTransport implements ObliviousProtocolTranspor
       headers: responseEnvelope.headers ?? {},
       body: responseEnvelope.body ? base64UrlToBytes(responseEnvelope.body) : new Uint8Array(),
     };
+  }
+
+  /**
+   * GET a login site's public JSON through the wallet service's gateway
+   * (`GET /fetch`, oblivious_transport.md §Oblivious Fetch). `bypass: true`
+   * fetches it directly with this transport's `fetch`: tests only.
+   */
+  obliviousFetch(url: string, options: { bypass?: boolean } = {}): Promise<ObliviousFetchResult> {
+    return obliviousFetch(this, url, { ...options, fetch: this.#fetch });
+  }
+
+  /** True if `destination`'s key config is pinned in `use` mode (never fetched from the destination). */
+  keyConfigPinned(destination: ObliviousDestination): boolean {
+    const pin = this.#pinned.get(this.#resolveBaseUrl(destination));
+    return pin !== undefined && (pin.mode ?? 'use') === 'use';
   }
 
   async #directRequest(baseUrl: string, options: RequestOptions): Promise<ObliviousResponse> {

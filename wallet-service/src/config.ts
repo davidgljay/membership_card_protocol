@@ -63,6 +63,24 @@ export interface WalletServiceConfig {
    * hides client addresses by design, or the host's port mapping.
    */
   ACCOUNT_CREATION_RATE_LIMIT: number;
+  /** Oblivious fetch (wallet.md §7.9 `GET /fetch`): fetches per destination host per minute, per instance. Default 60. */
+  FETCH_RATE_LIMIT_PER_HOST: number;
+  /** Oblivious fetch: fetches per minute across all hosts, per instance. Default 600. */
+  FETCH_RATE_LIMIT_GLOBAL: number;
+  /**
+   * Oblivious fetch: fetches refused before any outbound connect (refused
+   * address, DNS failure or timeout) per minute, per instance. They count here
+   * instead of against FETCH_RATE_LIMIT_GLOBAL. Default 600.
+   */
+  FETCH_RATE_LIMIT_FAILURES: number;
+  /** Oblivious fetch: fetches in flight at once, per instance; more are refused at once (FETCH_BUSY). Default 32. */
+  FETCH_MAX_CONCURRENT: number;
+  /**
+   * Test-only: let the oblivious fetcher reach loopback and private addresses,
+   * so a local test site can be fetched. Startup refuses it unless
+   * NODE_ENV=test or WALLET_SERVICE_INSECURE_DEV=1. Never set in production.
+   */
+  FETCH_ALLOW_PRIVATE_FOR_TESTS: boolean;
   /** Bearer token gating the operator-facing /admin/* endpoints (strategic-plan.md §Goal 5: operational transparency). Not for end users or peers. */
   ADMIN_API_KEY: string;
   /** Arbitrum One JSON-RPC endpoint — used read-only to resolve subcard_hash -> SubCardEntry (sub_card_doc_cid) when verifying signed UUID-registration envelopes (notification_relay.md v0.8 §POST .../uuids). Same registry press/ writes to; wallet-service never submits transactions. */
@@ -149,6 +167,38 @@ function parseOhttpCorsOriginsOrExit(raw: string | undefined): string[] {
   }
 }
 
+/** A positive integer, or the default when unset; anything else stops startup. */
+export function parsePositiveIntEnv(name: string, raw: string | undefined, defaultValue: number): number {
+  if (raw === undefined || raw.trim() === '') return defaultValue;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 1) throw new Error(`${name} must be a positive integer, got '${raw}'.`);
+  return n;
+}
+
+/**
+ * FETCH_ALLOW_PRIVATE_FOR_TESTS is honoured only in tests or an explicit
+ * insecure dev run; anywhere else it stops startup (it would turn the gateway
+ * into a door to the operator's internal network).
+ */
+export function parseFetchAllowPrivate(env: Record<string, string | undefined>): boolean {
+  const raw = env['FETCH_ALLOW_PRIVATE_FOR_TESTS'];
+  if (raw === undefined || raw === '' || raw === '0') return false;
+  if (raw !== '1') throw new Error(`FETCH_ALLOW_PRIVATE_FOR_TESTS must be '1' or unset, got '${raw}'.`);
+  if (env['NODE_ENV'] !== 'test' && env['WALLET_SERVICE_INSECURE_DEV'] !== '1') {
+    throw new Error('FETCH_ALLOW_PRIVATE_FOR_TESTS=1 is refused: it is only allowed with NODE_ENV=test or WALLET_SERVICE_INSECURE_DEV=1.');
+  }
+  return true;
+}
+
+function orExit<T>(f: () => T): T {
+  try {
+    return f();
+  } catch (err) {
+    console.error(`Wallet service startup error: ${(err as Error).message}`);
+    process.exit(1);
+  }
+}
+
 let cached: WalletServiceConfig | null = null;
 
 export function loadConfig(): WalletServiceConfig {
@@ -185,6 +235,11 @@ export function loadConfig(): WalletServiceConfig {
     TRUSTED_RELAY_IPS: parseTrustedRelayIps(process.env['TRUSTED_RELAY_IPS']),
     OHTTP_CORS_ORIGINS: parseOhttpCorsOriginsOrExit(process.env['OHTTP_CORS_ORIGINS']),
     ACCOUNT_CREATION_RATE_LIMIT: parseAccountCreationRateLimit(process.env['ACCOUNT_CREATION_RATE_LIMIT']),
+    FETCH_RATE_LIMIT_PER_HOST: orExit(() => parsePositiveIntEnv('FETCH_RATE_LIMIT_PER_HOST', process.env['FETCH_RATE_LIMIT_PER_HOST'], 60)),
+    FETCH_RATE_LIMIT_GLOBAL: orExit(() => parsePositiveIntEnv('FETCH_RATE_LIMIT_GLOBAL', process.env['FETCH_RATE_LIMIT_GLOBAL'], 600)),
+    FETCH_RATE_LIMIT_FAILURES: orExit(() => parsePositiveIntEnv('FETCH_RATE_LIMIT_FAILURES', process.env['FETCH_RATE_LIMIT_FAILURES'], 600)),
+    FETCH_MAX_CONCURRENT: orExit(() => parsePositiveIntEnv('FETCH_MAX_CONCURRENT', process.env['FETCH_MAX_CONCURRENT'], 32)),
+    FETCH_ALLOW_PRIVATE_FOR_TESTS: orExit(() => parseFetchAllowPrivate(process.env)),
     ADMIN_API_KEY: requireEnv('ADMIN_API_KEY'),
     ARBITRUM_RPC_URL: requireEnv('ARBITRUM_RPC_URL'),
     REGISTRY_CONTRACT_ADDRESS: requireEnv('REGISTRY_CONTRACT_ADDRESS'),
@@ -205,6 +260,10 @@ export function loadConfig(): WalletServiceConfig {
   if (config.KV_BACKEND !== 'cloudflare-kv' && config.KV_BACKEND !== 'postgres') {
     console.error(`Wallet service startup error: KV_BACKEND must be 'cloudflare-kv' or 'postgres', got '${config.KV_BACKEND}'.`);
     process.exit(1);
+  }
+
+  if (config.FETCH_ALLOW_PRIVATE_FOR_TESTS) {
+    console.warn('Wallet service: FETCH_ALLOW_PRIVATE_FOR_TESTS=1, the oblivious fetcher may reach private addresses. Test use only.');
   }
 
   cached = config;

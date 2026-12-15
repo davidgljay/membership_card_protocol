@@ -13,6 +13,14 @@ the deploy script itself needs.
 > clears — see the Phase 1 clarification checkpoint in
 > `plans/deployment/implementation-plan.md`.
 
+> **Oblivious fetch is not available on Workers (2026-12-15).** The
+> gateway-only `GET /fetch` (`wallet.md §7.9`), which wallets use to read
+> login sites' `request_uri` and `/.well-known/membership-login`, must connect
+> to the exact address it checked, with TLS verified against the hostname.
+> workerd cannot do that, so on this deployment the route answers
+> `FETCH_UNAVAILABLE` (503) and card login through it fails. It works on the
+> `node-server` build (`npm run build:node`).
+
 ## Prerequisites
 
 - A Cloudflare account with Workers enabled.

@@ -73,10 +73,39 @@ import { sessionTokenId } from './auth/session-token.js';
 import { kvKeys } from './kv.js';
 import { createKvStore } from '../server/utils/kv-store.js';
 import { checkSlidingWindow } from '../server/utils/rate-limit.js';
+import { getObliviousFetcher } from './oblivious-fetch/index.js';
+import type { ObliviousFetcher } from './oblivious-fetch/fetcher.js';
 
 export interface DispatchContext {
   pool: Pool;
   ip: string;
+  /** Test-only: a fetcher with injected network deps for `GET /fetch`. */
+  fetcher?: ObliviousFetcher;
+}
+
+/**
+ * `GET /fetch` (wallet.md §7.9, 2026-12-15): the oblivious fetch of a login
+ * site's `request_uri` or `/.well-known/membership-login`. Gateway-only: there
+ * is no plaintext route. Takes `{ url }` and nothing else from the envelope (no
+ * headers, no session); answers `{ status, content_type, body }` with `body`
+ * base64url, or `{ error: FETCH_* }`.
+ */
+async function dispatchFetch(envelope: OhttpEnvelope, fetcher: ObliviousFetcher): Promise<OhttpResponseEnvelope> {
+  let url: unknown;
+  try {
+    url = decodeBody<{ url?: unknown }>(envelope.body)?.url;
+  } catch {
+    url = undefined;
+  }
+  const o = await fetcher.fetch(url);
+  if (!o.ok) {
+    return fail(o.httpStatus, o.code, o.retryAfterSeconds, o.upstreamStatus === undefined ? undefined : { upstream_status: o.upstreamStatus });
+  }
+  return {
+    status: 200,
+    headers: { 'cache-control': 'no-store' },
+    body: encodeBody({ status: o.status, content_type: o.content_type, body: Buffer.from(o.body).toString('base64url') })!,
+  };
 }
 
 function decodeBody<T>(body: string | undefined): T | undefined {
@@ -173,6 +202,12 @@ export async function dispatch(
   ctx: DispatchContext
 ): Promise<OhttpResponseEnvelope> {
   const { pool, ip } = ctx;
+
+  if (envelope.path === '/fetch') {
+    if (envelope.method !== 'GET') return fail(404, `Not reachable through the OHTTP gateway: ${envelope.method} /fetch`);
+    return dispatchFetch(envelope, ctx.fetcher ?? getObliviousFetcher());
+  }
+
   const config = loadConfig();
 
   if (envelope.method === 'POST' && envelope.path === '/accounts/challenge') {
