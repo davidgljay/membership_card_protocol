@@ -501,9 +501,12 @@ contract MockLogic {
 
         _verifyGovernanceQuorum(PRESS_REGISTRY_BODY, payload_hash, nonce_key, payload_version, governance_sigs);
 
+        // Audit D3 (2026-12-13), as in governance_ops.rs: next_sequence is kept on
+        // re-authorisation (a revoked press, or a key rotation); a new press starts at 0.
+        uint64 existing_sequence = storageContract.get_next_sequence(policy_address, press_address);
         storageContract.set_press_auth_entry(
             policy_address, press_address, press_pubkey, mldsa44_key_hash,
-            0, true, 0, uint64(block.timestamp), 0
+            0, true, existing_sequence, uint64(block.timestamp), 0
         );
         emit PressAuthorized(policy_address, press_address, uint64(block.timestamp));
     }
