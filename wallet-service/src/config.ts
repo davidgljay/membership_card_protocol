@@ -1,5 +1,6 @@
 import { parseTrustedRelayIps } from './client-ip.js';
 import { parseOhttpCorsOrigins } from './ohttp-cors.js';
+import { parseBlockedDomains, parseDohUrl } from './oblivious-fetch/workers-transport.js';
 
 /**
  * Validates all required environment variables at startup.
@@ -81,6 +82,19 @@ export interface WalletServiceConfig {
    * NODE_ENV=test or WALLET_SERVICE_INSECURE_DEV=1. Never set in production.
    */
   FETCH_ALLOW_PRIVATE_FOR_TESTS: boolean;
+  /**
+   * Oblivious fetch on Cloudflare Workers (2026-12-15): the DNS-over-HTTPS JSON
+   * endpoint used for the best-effort address pre-check. An https URL; default
+   * https://cloudflare-dns.com/dns-query. Unused on Node.
+   */
+  FETCH_DOH_URL: string;
+  /**
+   * Oblivious fetch on Cloudflare Workers: domains refused with everything
+   * under them (FETCH_REFUSED_HOST), comma-separated. Default
+   * "membershipcard.io"; the hostnames of WEBAUTHN_ORIGIN,
+   * WALLET_SERVICE_ENDPOINT and RELAY_BASE_URL are always added. Unused on Node.
+   */
+  FETCH_BLOCKED_DOMAINS: string[];
   /** Bearer token gating the operator-facing /admin/* endpoints (strategic-plan.md §Goal 5: operational transparency). Not for end users or peers. */
   ADMIN_API_KEY: string;
   /** Arbitrum One JSON-RPC endpoint — used read-only to resolve subcard_hash -> SubCardEntry (sub_card_doc_cid) when verifying signed UUID-registration envelopes (notification_relay.md v0.8 §POST .../uuids). Same registry press/ writes to; wallet-service never submits transactions. */
@@ -240,6 +254,8 @@ export function loadConfig(): WalletServiceConfig {
     FETCH_RATE_LIMIT_FAILURES: orExit(() => parsePositiveIntEnv('FETCH_RATE_LIMIT_FAILURES', process.env['FETCH_RATE_LIMIT_FAILURES'], 600)),
     FETCH_MAX_CONCURRENT: orExit(() => parsePositiveIntEnv('FETCH_MAX_CONCURRENT', process.env['FETCH_MAX_CONCURRENT'], 32)),
     FETCH_ALLOW_PRIVATE_FOR_TESTS: orExit(() => parseFetchAllowPrivate(process.env)),
+    FETCH_DOH_URL: orExit(() => parseDohUrl(process.env['FETCH_DOH_URL'])),
+    FETCH_BLOCKED_DOMAINS: orExit(() => parseBlockedDomains(process.env['FETCH_BLOCKED_DOMAINS'])),
     ADMIN_API_KEY: requireEnv('ADMIN_API_KEY'),
     ARBITRUM_RPC_URL: requireEnv('ARBITRUM_RPC_URL'),
     REGISTRY_CONTRACT_ADDRESS: requireEnv('REGISTRY_CONTRACT_ADDRESS'),

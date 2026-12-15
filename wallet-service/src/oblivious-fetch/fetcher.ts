@@ -29,10 +29,14 @@
  *   counts and refusal codes.
  *
  * The network side is injected (FetcherDeps) so every rule is unit-tested
- * without a network; node-transport.ts is the real one. On workerd (the
- * Cloudflare preset) there is no way to connect to a pinned address with TLS
- * verified against the hostname, so the fetcher fails closed there
- * (FETCH_UNAVAILABLE): see isPinnedFetchRuntime() in index.ts.
+ * without a network. node-transport.ts is the pinned transport (plain Node).
+ * workers-transport.ts is the Cloudflare Workers one (2026-12-15, approved by
+ * David: Workers deployment): workerd can't connect to a checked address, so
+ * there the address check is best-effort (resolved over DNS-over-HTTPS before
+ * the fetch, not pinned; `pinned: false`, one attempt), and the deployment's
+ * own domains are refused (`blockedDomains`, FETCH_REFUSED_HOST). Every other
+ * rule here is the same on both. A runtime that is neither fails closed
+ * (FETCH_UNAVAILABLE): see index.ts.
  */
 
 import { hmac } from '@noble/hashes/hmac';
@@ -60,6 +64,7 @@ export type FetchErrorCode =
   | 'FETCH_REFUSED_SCHEME'
   | 'FETCH_REFUSED_URL'
   | 'FETCH_REFUSED_ADDRESS'
+  | 'FETCH_REFUSED_HOST'
   | 'FETCH_RATE_LIMITED'
   | 'FETCH_BUSY'
   | 'FETCH_TIMEOUT'
@@ -75,6 +80,7 @@ export const FETCH_ERROR_STATUS: Readonly<Record<FetchErrorCode, number>> = {
   FETCH_REFUSED_SCHEME: 400,
   FETCH_REFUSED_URL: 400,
   FETCH_REFUSED_ADDRESS: 403,
+  FETCH_REFUSED_HOST: 403,
   FETCH_RATE_LIMITED: 429,
   FETCH_BUSY: 503,
   FETCH_TIMEOUT: 504,
@@ -103,7 +109,12 @@ export interface FetchFailure {
 
 export type FetchOutcome = FetchSuccess | FetchFailure;
 
-/** What the transport is asked to do: one GET to one already-checked address. */
+/**
+ * What the transport is asked to do: one GET to one already-checked address.
+ * A pinned transport (node-transport.ts) connects to `address` only; a
+ * best-effort one (workers-transport.ts, `pinned: false`) can't, and fetches
+ * by `hostname` (the runtime resolves the name again itself).
+ */
 export interface PinnedRequest {
   hostname: string;
   address: string;
@@ -132,8 +143,15 @@ export interface FetcherDeps {
   resolve(hostname: string, signal: AbortSignal): Promise<string[]>;
   /** Connect to `address` (never re-resolving), TLS verified against `hostname`; no redirects. */
   request(req: PinnedRequest): Promise<UpstreamResponse>;
-  /** False where the pinned connection can't be guaranteed (workerd): the fetcher then fails closed. */
+  /** False on a runtime with no transport (neither Node nor workerd): the fetcher then fails closed. */
   runtimeSupported(): boolean;
+  /**
+   * Whether `request` connects only to the checked address. Default true.
+   * False for the Workers transport: the address check is then a best-effort
+   * pre-check and only one request is made (trying "the next checked address"
+   * means nothing when the runtime picks the address).
+   */
+  pinned?: boolean;
   /** Only ever given counts and codes. */
   log(line: string): void;
   now(): number;
@@ -153,6 +171,13 @@ export interface FetcherOptions {
   maxConcurrent?: number;
   /** Hard cap on per-host limiter entries. Default FETCH_MAX_HOST_KEYS. */
   maxHostKeys?: number;
+  /**
+   * Hosts refused before anything is resolved or fetched (FETCH_REFUSED_HOST):
+   * a host equal to or under any entry. Entries are lower-case, without a
+   * trailing dot (normaliseBlockedDomain in workers-transport.ts). Set on
+   * Workers only (FETCH_BLOCKED_DOMAINS plus the service's own hostnames).
+   */
+  blockedDomains?: readonly string[];
   /** Test-only (FETCH_ALLOW_PRIVATE_FOR_TESTS): skip the address policy so a local test site can be reached. */
   allowPrivateForTests?: boolean;
   timeoutMs?: number;
@@ -268,6 +293,11 @@ function validateUrl(raw: unknown): Validated {
 
 class Timeout extends Error {}
 
+/** True if `hostname` (already lower-case, no trailing dot) is equal to or under one of `domains`. */
+export function isBlockedHost(hostname: string, domains: readonly string[]): boolean {
+  return domains.some((d) => hostname === d || hostname.endsWith(`.${d}`));
+}
+
 export function createObliviousFetcher(
   options: FetcherOptions,
   deps: FetcherDeps
@@ -276,6 +306,8 @@ export function createObliviousFetcher(
   const maxBodyBytes = options.maxBodyBytes ?? FETCH_MAX_BODY_BYTES;
   const maxConcurrent = options.maxConcurrent ?? FETCH_MAX_CONCURRENT_DEFAULT;
   const failuresPerMinute = options.failuresPerMinute ?? options.globalPerMinute;
+  const blockedDomains = options.blockedDomains ?? [];
+  const maxAttempts = deps.pinned === false ? 1 : FETCH_MAX_CONNECT_ATTEMPTS;
   const hostLimiter = new SlidingLimiter(options.maxHostKeys ?? FETCH_MAX_HOST_KEYS);
   // Fixed keys only ('global', 'failure'): never evicted.
   const budgets = new SlidingLimiter();
@@ -299,6 +331,8 @@ export function createObliviousFetcher(
 
     const v = validateUrl(url);
     if (!v.ok) return refuse(v.code);
+    // The deployment's own domains (Workers): refused like a bad URL, before any limiter, DNS or fetch.
+    if (isBlockedHost(v.hostname, blockedDomains)) return refuse('FETCH_REFUSED_HOST');
 
     // Refused at once, before any limiter is touched or anything is resolved.
     if (inFlight >= maxConcurrent) return refuse('FETCH_BUSY', { retryAfterSeconds: 1 });
@@ -361,8 +395,9 @@ export function createObliviousFetcher(
 
       // Pin: only checked addresses are connected to; nothing resolves again.
       // On a connection failure the next checked address is tried, within the
-      // same deadline, at most FETCH_MAX_CONNECT_ATTEMPTS of them.
-      for (const address of addresses.slice(0, FETCH_MAX_CONNECT_ATTEMPTS)) {
+      // same deadline, at most FETCH_MAX_CONNECT_ATTEMPTS of them. A
+      // best-effort transport (Workers) gets one attempt: it fetches by name.
+      for (const address of addresses.slice(0, maxAttempts)) {
         const family: 4 | 6 = parseIPv4(address) !== null ? 4 : 6;
         try {
           upstream = await within(

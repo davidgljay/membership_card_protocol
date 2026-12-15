@@ -13,13 +13,19 @@ the deploy script itself needs.
 > clears — see the Phase 1 clarification checkpoint in
 > `plans/deployment/implementation-plan.md`.
 
-> **Oblivious fetch is not available on Workers (2026-12-15).** The
+> **Oblivious fetch on Workers (2026-12-15, approved by David).** The
 > gateway-only `GET /fetch` (`wallet.md §7.9`), which wallets use to read
-> login sites' `request_uri` and `/.well-known/membership-login`, must connect
-> to the exact address it checked, with TLS verified against the hostname.
-> workerd cannot do that, so on this deployment the route answers
-> `FETCH_UNAVAILABLE` (503) and card login through it fails. It works on the
-> `node-server` build (`npm run build:node`).
+> login sites' `request_uri` and `/.well-known/membership-login`, runs on
+> Workers with a best-effort address check: the service asks DNS-over-HTTPS
+> (`FETCH_DOH_URL`) for the name's A and AAAA records and refuses if any is
+> not public, then fetches with Workers' own `fetch()`, which resolves the
+> name again (so it is not pinned, unlike the `node-server` build). The
+> deployment's own domains are refused (`FETCH_BLOCKED_DOMAINS`, plus the
+> hosts of `WEBAUTHN_ORIGIN`, `WALLET_SERVICE_ENDPOINT` and `RELAY_BASE_URL`)
+> with `FETCH_REFUSED_HOST`. This is safe only because a Worker has no private
+> network to reach: **do not add VPC, Tunnel, private-network or service
+> bindings to this Worker** while `/fetch` runs on it (use the `node-server`
+> build instead). See "Oblivious fetch: checking dev" below.
 
 ## Prerequisites
 
@@ -105,6 +111,8 @@ summarized here:
 | `TRUSTED_RELAY_IPS` | Optional, comma-separated. Peers whose `X-Forwarded-For` is honoured for per-IP rate limits; from any other peer the header is ignored. Leave empty unless a relay or load balancer you run sits in front of the service. |
 | `ARBITRUM_RPC_URL` | Read-only Arbitrum RPC endpoint for subcard resolution. |
 | `REGISTRY_CONTRACT_ADDRESS` | Same registry contract press/ writes to, per environment. |
+| `FETCH_DOH_URL` | Optional. DNS-over-HTTPS JSON endpoint (`application/dns-json`) for `/fetch`'s address pre-check on Workers. Must be `https:`. Default `https://cloudflare-dns.com/dns-query`. |
+| `FETCH_BLOCKED_DOMAINS` | Optional, comma-separated. Domains `/fetch` refuses on Workers, each with everything under it (case-insensitive, trailing dot ignored). Default `membershipcard.io`; an empty value means none. The hosts of `WEBAUTHN_ORIGIN`, `WALLET_SERVICE_ENDPOINT` and `RELAY_BASE_URL` are always added. Add the Worker's own `*.workers.dev` name if it isn't one of those. |
 
 ### Out of scope for this script
 
@@ -152,3 +160,38 @@ in `wrangler.toml`.
 ```bash
 npx wrangler deploy --env dev --dry-run
 ```
+
+## Oblivious fetch: checking dev
+
+`scripts/oblivious-fetch-private-check.mjs` checks a deployed wallet service's
+`GET /fetch` the way a wallet reaches it: app-sdk's `obliviousFetch`, sealed
+to the gateway and sent through the relay (there is no plaintext `/fetch`, and
+no unsealed test route). It needs no secrets.
+
+```bash
+npm --prefix ../app-sdk/packages/app-sdk run build   # once
+node scripts/oblivious-fetch-private-check.mjs \
+  --relay https://<dev relay> --wallet-service https://<dev wallet service>
+```
+
+It expects:
+
+- `FETCH_REFUSED_ADDRESS` for names whose public DNS points at private
+  addresses (`127.0.0.1.nip.io`, `10.0.0.1.nip.io`, `169.254.169.254.nip.io`,
+  `192.168.0.1.nip.io`, `localtest.me`): the DoH pre-check refuses them.
+- `FETCH_REFUSED_HOST` for `https://membershipcard.io/.well-known/membership-login`
+  (`--blocked <url>` to try another of your domains). On a `node-server`
+  deployment pass `--node`: there own domains are not blocked.
+- Anything but `FETCH_UNAVAILABLE` for a public JSON URL (`--ok-url`, default
+  `https://api.github.com/`; a site-side code such as a 403 still shows the
+  route is live).
+
+It exits 0 when every check passes and prints only codes. Run it at most a few
+times a minute (the `FETCH_RATE_LIMIT_*` limits). `--direct-gateway` posts
+straight to `{wallet-service}/ohttp/gateway` instead of the relay, for a local
+`wrangler dev` only.
+
+This shows the pre-check works. It does not prove that Workers' network itself
+can't route to a private address if the pre-check were bypassed: that would
+need a temporary debug build with the pre-check removed, which must never be
+shipped, and we don't keep one.
