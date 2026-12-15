@@ -370,7 +370,7 @@ describe('oblivious fetcher: logging', () => {
 });
 
 describe('oblivious fetcher: runtime and test override', () => {
-  it('fails closed with FETCH_UNAVAILABLE where the pinned connection cannot be guaranteed (workerd)', async () => {
+  it('fails closed with FETCH_UNAVAILABLE where the runtime has no transport (neither Node nor workerd)', async () => {
     const h = harness({ runtimeSupported: () => false });
     expect(await createObliviousFetcher(OPTS, h.deps).fetch(URL_OK)).toMatchObject({ ok: false, code: 'FETCH_UNAVAILABLE', httpStatus: 503 });
     expect(h.resolveCalls).toEqual([]);

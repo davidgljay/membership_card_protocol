@@ -2,6 +2,17 @@
 
 **Status: approved by David, 2026-12-15 ("Approve as drafted"); implemented on PR 73.** *(Drafted 2026-12-15 for his approval at Checkpoint B.)*
 
+## Amendment 2026-12-15: Workers deployment
+
+Approved by David (decision card "Enable on Workers"). `GET /fetch` also runs on Cloudflare Workers, which can't pin the connected address. There:
+
+- The address check is best-effort. A and AAAA are checked over DNS-over-HTTPS (`FETCH_DOH_URL`) before the fetch, within the 5 s deadline; any non-public answer, NXDOMAIN or an empty answer is refused. The fetch itself is Workers' `fetch()` by hostname (`redirect: manual`, no cookies, fixed headers, no cache, 256 KiB of decoded bytes), one attempt.
+- The deployment's own domains are refused before any DNS or fetch (`FETCH_BLOCKED_DOMAINS`, default `membershipcard.io`, plus the service's own hostnames): new code `FETCH_REFUSED_HOST` (403).
+- Residual: a host can answer DNS differently at fetch time. On Workers that only reaches public destinations, because the deployment has no private network, VPC, tunnel or metadata service. A deployment that adds such bindings must not use the Workers fetch path.
+- `FETCH_UNAVAILABLE` stays only for runtimes that are neither Node nor Workers. The Node deployment keeps the pin.
+
+Spec edits: `wallet.md §7.9`, `oblivious_transport.md §Oblivious Fetch`. Operator check: `wallet-service/scripts/oblivious-fetch-private-check.mjs` (`wallet-service/DEPLOYMENT.md`).
+
 ## Why
 
 David decided (2026-12-15) that the web wallet should not contact login sites directly. Its CSP then stays closed to arbitrary origins, and press and wallet-service calls already go through the relay. Two fetches in card login still go straight to the site today:
