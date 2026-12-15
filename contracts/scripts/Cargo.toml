@@ -60,3 +60,8 @@ sha3 = "0.10"
 # ML-DSA-44 (FIPS 204) key generation for card holder identity keys.
 # getrandom feature enables Generate::generate() so we don't need to bridge rand_core versions.
 ml-dsa = { version = "0.1", features = ["getrandom"] }
+
+[dev-dependencies]
+# The contract's own payload parser, so the tests read `valid_until` exactly as
+# the logic contract does (audit D2, registry_contract.md §6.0a).
+protocol-types = { path = "../protocol-types" }

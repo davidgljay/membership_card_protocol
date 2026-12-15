@@ -516,6 +516,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "protocol-types"
+version = "0.1.0"
+
+[[package]]
 name = "quote"
 version = "1.0.45"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -566,6 +570,7 @@ dependencies = [
  "hkdf",
  "ml-dsa",
  "p256",
+ "protocol-types",
  "rand_core 0.6.4",
  "serde",
  "serde_json",
