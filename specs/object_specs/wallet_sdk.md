@@ -4,7 +4,7 @@
 **Date:** 2026-07-06
 **Status:** Split from unified `client_sdk.md` (Phase 5 milestone) — represents the wallet-side, key-custody half of holder-side functionality
 
-**Changelog (2026-12-15, approved by David; plans/wallet-site/spec-change-oblivious-fetch.md):** §7a.2 and §7a.8 fetch login sites through oblivious fetch (`app_sdk.md §4.7`): they take the wallet's `transport`; `bypass: true` with `fetch` is for tests only. New `fetchLoginServiceMetadata` (one origin).
+**Changelog (2026-12-15, approved by David; plans/wallet-site/spec-change-oblivious-fetch.md):** §7a.2 and §7a.8 fetch login sites through oblivious fetch (`app_sdk.md §4.7`): they take the wallet's `transport`; `bypass: true` with `fetch` is for tests only. New `fetchLoginServiceMetadata` (one origin). (security review fixes) §7a.8: `fetchLoginServiceMetadata` returns `null` without fetching unless `origin` is a bare `https` origin, so only `/.well-known/membership-login` is asked for; `resolveEffectiveServices` pauses a random 0–250 ms between discovery fetches (`discoveryJitterMs`).
 
 **Changelog (2026-12-07, wallet v1 D22):** `master` identifiers renamed to `primary` (for example `master_card_address` → `primary_card_address`). See `plans/wallet-site/spec-change-primary-rename.md`.
 
@@ -612,14 +612,14 @@ type EffectiveService = { origin: string; name: string; icon?: string; descripti
                           metadata: LoginServiceMetadata };
 function resolveEffectiveServices(options: {
   cardFields: Record<string, unknown>; cardAddress?: string; chain: ChainContext;
-  verifier: CardVerifier; now?: Date;
+  verifier: CardVerifier; now?: Date; discoveryJitterMs?: number;
 } & LoginSiteFetchOptions): Promise<EffectiveService[]>;
 function fetchLoginServiceMetadata(options: {
   origin: string; verifier: CardVerifier; now?: Date;
 } & LoginSiteFetchOptions): Promise<LoginServiceMetadata | null>;
 ```
 
-Computes the card's effective `preferred_services` (`card_login.md §Service Discovery`), fetches and validates each service's `/.well-known/membership-login` (`protocol-objects.md §18`, server card checked with `verifyServerCard` for that origin), and keeps only services whose `accepts` matches the card. Display fields come from the policy entry. The well-known documents are fetched like §7a.2 (oblivious fetch by default); a refusal drops the service (`null` from `fetchLoginServiceMetadata`).
+Computes the card's effective `preferred_services` (`card_login.md §Service Discovery`), fetches and validates each service's `/.well-known/membership-login` (`protocol-objects.md §18`, server card checked with `verifyServerCard` for that origin), and keeps only services whose `accepts` matches the card. Display fields come from the policy entry. The well-known documents are fetched like §7a.2 (oblivious fetch by default); a refusal drops the service (`null` from `fetchLoginServiceMetadata`). `fetchLoginServiceMetadata` fetches exactly `https://<origin>/.well-known/membership-login` and returns `null` without fetching if `origin` is not a bare `https` origin (a path, query, fragment or userinfo). `resolveEffectiveServices` waits a random 0 to `discoveryJitterMs` ms (default 250; 0 turns it off) between discovery fetches (`card_login.md §Service Discovery`; security review fixes, 2026-12-15).
 
 ---
 

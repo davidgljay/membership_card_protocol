@@ -4,7 +4,7 @@
 **Date:** 2026-07-04
 **Status:** Draft
 
-**Changelog (2026-12-15, approved by David; plans/wallet-site/spec-change-oblivious-fetch.md):** new §Oblivious Fetch, a third use of this transport after calls to the wallet service and to presses: a device fetches a login site's public JSON through the wallet service's gateway (`wallet.md §7.9 GET /fetch`).
+**Changelog (2026-12-15, approved by David; plans/wallet-site/spec-change-oblivious-fetch.md):** new §Oblivious Fetch, a third use of this transport after calls to the wallet service and to presses: a device fetches a login site's public JSON through the wallet service's gateway (`wallet.md §7.9 GET /fetch`). (security review fixes) Oblivious fetch requires the wallet service's key config to be pinned in `use` mode.
 
 **Changelog (2026-12-15, approved by David):** a web wallet may speak this transport straight from the browser to the relay. New §Browser Clients and Pinned Key Configurations: the relay's CORS allowlist, size cap and rate limit on `POST /ohttp/{target_id}`, the destination's key config fetched directly (with CORS on `GET /ohttp/key-config`), optional pinned key configs in the SDK, and the same-operator caveat restated for the browser case.
 
@@ -179,6 +179,8 @@ The Honest Caveat below applies unchanged. If the relay and the notary host are 
 | Which card or session | No | No (the request carries none) | No |
 
 The web wallet always uses it, so its CSP needs no login-site origins. Native wallets use it by default too, since a direct fetch would show the site the phone's IP; the direct bypass is for tests only. §Honest Caveat applies unchanged: an operator of both the relay and the wallet service can join the halves. What the gateway learns in card login is in `card_login.md §Security Considerations`.
+
+*Pinned key config required (security review fixes, 2026-12-15).* Without a pin, the transport fetches `GET {walletService}/ohttp/key-config` straight from the device (§Browser Clients and Pinned Key Configurations), so the wallet service sees the device's IP moments before the sealed `/fetch` that follows, and its operator could link the two, and so the device to the site. A wallet that uses oblivious fetch **MUST** pin the wallet service's key config in `use` mode (`pinnedKeyConfigs`, `app_sdk.md §4.7`), so that key-config is never fetched from the device; `verify` mode still fetches it and does not meet this. Without a `use` pin the guarantee in the table above does not hold against the gateway operator. The SDK's `obliviousFetch` logs a one-time warning when the transport reports no such pin.
 
 ---
 

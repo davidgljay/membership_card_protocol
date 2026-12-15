@@ -137,6 +137,11 @@ export function routerRegistrationUrl(options: { routerOrigin: string; token: Wa
 
 // ─── §7a.8 Services ─────────────────────────────────────────────────────────
 
+/** The only path discovery ever fetches (protocol-objects.md §18). */
+export const MEMBERSHIP_LOGIN_PATH = '/.well-known/membership-login';
+/** Default upper bound of the random pause between discovery fetches, ms. */
+export const DISCOVERY_JITTER_MS = 250;
+
 export interface EffectiveService extends PreferredService {
   metadata: LoginServiceMetadata;
 }
@@ -148,6 +153,13 @@ export interface EffectiveService extends PreferredService {
  */
 export async function resolveEffectiveServices(options: {
   cardFields: Record<string, unknown>;
+  /**
+   * Upper bound of the random pause between two discovery fetches, ms
+   * (card_login.md §Service Discovery, security review 2026-12-15): a burst of
+   * back-to-back fetches is easy for the gateway operator to group. Default
+   * 250; 0 turns it off (tests).
+   */
+  discoveryJitterMs?: number;
   /** The card's registry address, so its own policy is read from the chain. */
   cardAddress?: string;
   chain: ChainContext;
@@ -155,7 +167,11 @@ export async function resolveEffectiveServices(options: {
   now?: Date;
 } & LoginSiteFetchOptions): Promise<EffectiveService[]> {
   const out: EffectiveService[] = [];
+  const jitterMs = options.discoveryJitterMs ?? DISCOVERY_JITTER_MS;
+  let first = true;
   for (const service of await effectivePreferredServices(options.cardFields, options.chain)) {
+    if (!first && jitterMs > 0) await new Promise((r) => setTimeout(r, Math.floor(Math.random() * (jitterMs + 1))));
+    first = false;
     const metadata = await fetchLoginServiceMetadata({ ...options, origin: service.origin });
     if (!metadata) continue;
     const accepts = await matchMcardQuery(
@@ -180,7 +196,27 @@ export async function fetchLoginServiceMetadata(
   options: { origin: string; verifier: CardVerifier; now?: Date } & LoginSiteFetchOptions
 ): Promise<LoginServiceMetadata | null> {
   const origin = options.origin;
-  const fetched = await fetchLoginSiteJson<LoginServiceMetadata>(`${origin}/.well-known/membership-login`, options);
+  // Discovery asks the gateway for exactly https://<origin>/.well-known/membership-login
+  // and nothing else (security review 2026-12-15): an "origin" carrying a path,
+  // query, fragment or userinfo, or a non-https one, is refused before any fetch.
+  let url: URL;
+  try {
+    url = new URL(MEMBERSHIP_LOGIN_PATH, origin);
+  } catch {
+    return null;
+  }
+  if (
+    url.protocol !== 'https:' ||
+    url.origin !== origin ||
+    url.pathname !== MEMBERSHIP_LOGIN_PATH ||
+    url.search !== '' ||
+    url.hash !== '' ||
+    url.username !== '' ||
+    url.password !== ''
+  ) {
+    return null;
+  }
+  const fetched = await fetchLoginSiteJson<LoginServiceMetadata>(url.href, options);
   if (!fetched.ok) return null;
   const doc = fetched.value;
   const m = doc?.metadata;

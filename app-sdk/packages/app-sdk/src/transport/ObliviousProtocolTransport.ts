@@ -223,6 +223,12 @@ export class HpkeObliviousProtocolTransport implements ObliviousProtocolTranspor
     return obliviousFetch(this, url, { ...options, fetch: this.#fetch });
   }
 
+  /** True if `destination`'s key config is pinned in `use` mode (never fetched from the destination). */
+  keyConfigPinned(destination: ObliviousDestination): boolean {
+    const pin = this.#pinned.get(this.#resolveBaseUrl(destination));
+    return pin !== undefined && (pin.mode ?? 'use') === 'use';
+  }
+
   async #directRequest(baseUrl: string, options: RequestOptions): Promise<ObliviousResponse> {
     const response = await this.#fetch(`${baseUrl}${options.path}`, {
       method: options.method,

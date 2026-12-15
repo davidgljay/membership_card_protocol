@@ -18,7 +18,10 @@ const utf8 = (s: string) => new TextEncoder().encode(s);
 const jsonResponse = (v: unknown) => ({ ok: true, status: 200, json: async () => v }) as unknown as Response;
 
 /** A relay + gateway stand-in: opens the sealed envelope and lets `answer` reply. */
-async function fakeNetwork(answer: (envelope: { method: string; path: string; headers: Record<string, string>; body?: string }) => { status: number; body: unknown }) {
+async function fakeNetwork(
+  answer: (envelope: { method: string; path: string; headers: Record<string, string>; body?: string }) => { status: number; body: unknown },
+  pinMode?: 'use' | 'verify'
+) {
   const { config, secretKey } = await hpkeGenerateKeyConfig();
   const seen: string[] = [];
   const envelopes: { method: string; path: string; headers: Record<string, string>; body?: string }[] = [];
@@ -39,7 +42,10 @@ async function fakeNetwork(answer: (envelope: { method: string; path: string; he
     }
     throw new Error(`unexpected direct fetch to ${url}`);
   });
-  const transport = new HpkeObliviousProtocolTransport({ relayBaseUrl: RELAY, walletServiceBaseUrl: WS, fetch: fetchStub as unknown as typeof fetch });
+  const pinnedKeyConfigs = pinMode
+    ? { [WS]: { kemId: config.kemId, kdfId: config.kdfId, aeadId: config.aeadId, publicKey: bytesToBase64Url(config.publicKey), targetId: TARGET, mode: pinMode } }
+    : undefined;
+  const transport = new HpkeObliviousProtocolTransport({ relayBaseUrl: RELAY, walletServiceBaseUrl: WS, fetch: fetchStub as unknown as typeof fetch, ...(pinnedKeyConfigs ? { pinnedKeyConfigs } : {}) });
   return { transport, seen, envelopes };
 }
 
@@ -109,6 +115,43 @@ describe('obliviousFetch', () => {
       expect(obliviousFetchJson(r)).toEqual({ ok: true });
     } finally {
       globalThis.Buffer = NodeBuffer;
+    }
+  });
+
+  // M3 (security review, 2026-12-15): unpinned, the key config is fetched from the device, which the gateway operator sees.
+  it('warns once per transport when the wallet service key config is not pinned in use mode', async () => {
+    const ok = () => ({ status: 200, body: { status: 200, content_type: 'application/json', body: bytesToBase64Url(utf8('{}')) } });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const unpinned = await fakeNetwork(ok);
+      await unpinned.transport.obliviousFetch(SITE_URL);
+      await unpinned.transport.obliviousFetch(SITE_URL);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(String(warn.mock.calls[0]![0])).toMatch(/not pinned/);
+      expect(String(warn.mock.calls[0]![0])).not.toContain('login.site.example');
+      expect(unpinned.transport.keyConfigPinned({ kind: 'wallet_service' })).toBe(false);
+
+      warn.mockClear();
+      const verify = await fakeNetwork(ok, 'verify');
+      await verify.transport.obliviousFetch(SITE_URL);
+      expect(warn).toHaveBeenCalledTimes(1);
+
+      warn.mockClear();
+      const pinned = await fakeNetwork(ok, 'use');
+      await pinned.transport.obliviousFetch(SITE_URL);
+      expect(warn).not.toHaveBeenCalled();
+      expect(pinned.transport.keyConfigPinned({ kind: 'wallet_service' })).toBe(true);
+      // Pinned in use mode: the device never fetched the key config.
+      expect(pinned.seen).not.toContain(`${WS}/ohttp/key-config`);
+
+      // A transport that can't tell is not warned about; bypass never warns.
+      warn.mockClear();
+      const custom: ObliviousProtocolTransport = { request: vi.fn(async () => ({ status: 200, headers: {}, body: utf8(JSON.stringify({ status: 200, content_type: 'application/json', body: '' })) })) };
+      await obliviousFetch(custom, SITE_URL);
+      await obliviousFetch(unpinned.transport, SITE_URL, { bypass: true, fetch: (async () => new Response('{}', { status: 200 })) as unknown as typeof fetch });
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
     }
   });
 });

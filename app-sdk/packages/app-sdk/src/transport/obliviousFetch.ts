@@ -17,6 +17,14 @@ import type { ObliviousProtocolTransport } from '../providers/ObliviousProtocolT
  * `bypass: true` fetches the URL directly instead (no gateway). For tests
  * only, like `RequestOptions.bypass`; it shows the site the device's IP.
  *
+ * The guarantee needs the wallet service's key config pinned in `use` mode
+ * (`pinnedKeyConfigs`): otherwise the transport fetches
+ * `GET {walletService}/ohttp/key-config` straight from the device, and the
+ * gateway's operator could tie the device's IP to the `/fetch` that follows
+ * (oblivious_transport.md §Oblivious Fetch, security review 2026-12-15). A
+ * transport that can tell (`keyConfigPinned`) and says it is not pinned gets
+ * a one-time console warning; nothing is refused.
+ *
  * Browser-safe: no Node `Buffer`.
  */
 
@@ -53,6 +61,19 @@ export interface ObliviousFetchOptions {
   fetch?: typeof fetch;
 }
 
+const warnedUnpinned = new WeakSet<object>();
+
+function warnIfUnpinned(transport: ObliviousProtocolTransport): void {
+  if (typeof transport.keyConfigPinned !== 'function' || warnedUnpinned.has(transport)) return;
+  if (transport.keyConfigPinned({ kind: 'wallet_service' })) return;
+  warnedUnpinned.add(transport);
+  console.warn(
+    'obliviousFetch: the wallet service OHTTP key config is not pinned (pinnedKeyConfigs, mode "use"). ' +
+      'Its key config is fetched directly from this device, so the gateway operator could link this IP to the fetch. ' +
+      'Pin it for oblivious fetch (oblivious_transport.md §Oblivious Fetch).'
+  );
+}
+
 interface GatewayFetchAnswer {
   status?: number;
   content_type?: string;
@@ -77,6 +98,7 @@ export async function obliviousFetch(
     };
   }
 
+  warnIfUnpinned(transport);
   const res = await transport.request(
     { kind: 'wallet_service' },
     { method: 'GET', path: OBLIVIOUS_FETCH_PATH, body: new TextEncoder().encode(JSON.stringify({ url })) }

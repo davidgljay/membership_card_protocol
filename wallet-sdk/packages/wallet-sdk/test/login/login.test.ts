@@ -367,6 +367,49 @@ describe('§7a.8 resolveEffectiveServices', () => {
   });
 });
 
+describe('§7a.8 discovery hardening (security review 2026-12-15)', () => {
+  it.each([
+    'https://forum.example.org/x',
+    'https://forum.example.org/?q=1',
+    'https://forum.example.org#f',
+    'https://user@forum.example.org',
+    'http://forum.example.org',
+    'https://forum.example.org/',
+    'not an origin',
+  ])('refuses a non-origin %j before any fetch: only https://<origin>/.well-known/membership-login is ever asked for', async (origin) => {
+    const transport = { request: vi.fn() } as unknown as ObliviousProtocolTransport;
+    expect(await fetchLoginServiceMetadata({ origin, verifier: verifierStub(), transport, now: NOW })).toBeNull();
+    expect((transport.request as ReturnType<typeof vi.fn>)).not.toHaveBeenCalled();
+  });
+
+  it('pauses a random 0-250 ms between discovery fetches (none before the first), and can be turned off', async () => {
+    const origins = ['https://a.example.org', 'https://b.example.org', 'https://c.example.org'];
+    const snapshot = { recipient_pubkey: b64(kp(0x87).publicKey), ancestry_pubkeys: [], preferred_services: origins.map((o) => ({ origin: o, name: o })) };
+    const chain = () => ({
+      rpc: { getCardEntry: vi.fn().mockResolvedValue(null) } as never,
+      ipfs: { fetch: vi.fn().mockResolvedValue(new TextEncoder().encode(JSON.stringify(snapshot))) },
+    });
+    const timeout = vi.spyOn(globalThis, 'setTimeout');
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0.999);
+    try {
+      const transport = siteTransport(() => ({ status: 404, body: {} }));
+      await resolveEffectiveServices({ cardFields: { policy_id: 'bafypolicy' }, chain: chain(), verifier: verifierStub(), transport, now: NOW });
+      expect(transport.request).toHaveBeenCalledTimes(3);
+      const pauses = timeout.mock.calls.map((c) => c[1]).filter((ms) => typeof ms === 'number' && ms > 0);
+      expect(pauses).toEqual([250, 250]);
+
+      timeout.mockClear();
+      const t2 = siteTransport(() => ({ status: 404, body: {} }));
+      await resolveEffectiveServices({ cardFields: { policy_id: 'bafypolicy' }, chain: chain(), verifier: verifierStub(), transport: t2, now: NOW, discoveryJitterMs: 0 });
+      expect(t2.request).toHaveBeenCalledTimes(3);
+      expect(timeout.mock.calls.filter((c) => typeof c[1] === 'number' && c[1] > 0)).toEqual([]);
+    } finally {
+      random.mockRestore();
+      timeout.mockRestore();
+    }
+  });
+});
+
 describe('offer acceptance → login router registration (card_login.md §Router Registration)', () => {
   it('returns a registration URL forwarding to next, unless already registered', async () => {
     const { registrationField } = await import('../../src/offers/loginRouterHook.js');

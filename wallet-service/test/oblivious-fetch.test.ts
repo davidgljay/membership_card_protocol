@@ -403,3 +403,204 @@ describe('oblivious fetcher: runtime and test override', () => {
     expect(parseFetchAllowPrivate({ FETCH_ALLOW_PRIVATE_FOR_TESTS: '1', WALLET_SERVICE_INSECURE_DEV: '1' })).toBe(true);
   });
 });
+
+// Security review fixes (2026-12-15): H1, M1, M2 and the nits.
+describe('oblivious fetcher: security review fixes', () => {
+  it('H1: the resolver is handed a signal that is aborted at the deadline (a never-answering resolver is cancelled)', async () => {
+    vi.useFakeTimers();
+    let signal: AbortSignal | undefined;
+    let cancelledAt: number | undefined;
+    const start = Date.now();
+    const h = harness({
+      resolve: (_h, s) => {
+        signal = s;
+        s.addEventListener('abort', () => {
+          cancelledAt = Date.now() - start;
+        });
+        return new Promise(() => undefined);
+      },
+    });
+    const p = createObliviousFetcher(OPTS, h.deps).fetch(URL_OK);
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(signal!.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(2);
+    expect(await p).toMatchObject({ ok: false, code: 'FETCH_TIMEOUT' });
+    expect(signal!.aborted).toBe(true);
+    expect(cancelledAt).toBeGreaterThanOrEqual(5000);
+    expect(cancelledAt).toBeLessThan(5002);
+    expect(h.requests).toEqual([]);
+  });
+
+  it('H1: at most 32 fetches in flight by default; the 33rd is refused at once with FETCH_BUSY (503), and a slot frees when one ends', async () => {
+    const pending: Array<(a: string[]) => void> = [];
+    const h = harness({ resolve: () => new Promise<string[]>((r) => pending.push(r)) });
+    const f = createObliviousFetcher({ perHostPerMinute: 1000, globalPerMinute: 1000 }, h.deps);
+    const inflight = Array.from({ length: 32 }, (_, i) => f.fetch(`https://h${i}.example.org/`));
+    await Promise.resolve();
+    expect(pending).toHaveLength(32);
+    const busy = await f.fetch('https://h32.example.org/');
+    expect(busy).toMatchObject({ ok: false, code: 'FETCH_BUSY', httpStatus: 503, retryAfterSeconds: 1 });
+    expect(pending).toHaveLength(32); // the 33rd never reached the resolver
+    pending[0]!([PUBLIC]);
+    expect((await inflight[0]!).ok).toBe(true);
+    const next = f.fetch('https://h33.example.org/');
+    await Promise.resolve();
+    expect(pending).toHaveLength(33);
+    for (const r of pending.slice(1)) r([PUBLIC]);
+    expect((await next).ok).toBe(true);
+    await Promise.all(inflight);
+  });
+
+  it('H1: maxConcurrent is configurable, and a busy refusal uses no rate-limit budget', async () => {
+    let release: ((a: string[]) => void) | undefined;
+    const h = harness({ resolve: () => new Promise<string[]>((r) => (release = r)) });
+    const f = createObliviousFetcher({ perHostPerMinute: 1, globalPerMinute: 1, maxConcurrent: 1 }, h.deps);
+    const first = f.fetch('https://a.example.org/');
+    expect(await f.fetch('https://b.example.org/')).toMatchObject({ code: 'FETCH_BUSY' });
+    release!([PUBLIC]);
+    expect((await first).ok).toBe(true);
+  });
+
+  it('M1: the per-host limiter stays bounded under many distinct hosts (expired keys deleted, hard cap)', async () => {
+    let now = 1_000_000;
+    const h = harness({ now: () => now });
+    const f = createObliviousFetcher({ perHostPerMinute: 10, globalPerMinute: 1_000_000, maxHostKeys: 100 }, h.deps);
+    for (let i = 0; i < 1000; i++) await f.fetch(`https://h${i}.example.org/`);
+    expect(f._hostLimiterSize()).toBeLessThanOrEqual(100);
+    // After a window, the next insert sweeps every expired key.
+    now += 60_001;
+    await f.fetch('https://fresh.example.org/');
+    expect(f._hostLimiterSize()).toBe(1);
+  });
+
+  it('M1: a key with no hit left in the window is deleted', async () => {
+    let now = 1_000_000;
+    const h = harness({ now: () => now });
+    const f = createObliviousFetcher(OPTS, h.deps);
+    await f.fetch(URL_OK);
+    expect(f._hostLimiterSize()).toBe(1);
+    now += 30_000;
+    await f.fetch('https://other.example.org/');
+    expect(f._hostLimiterSize()).toBe(2);
+    now += 30_001; // URL_OK's hit is now out of the window; other's is not
+    await f.fetch(URL_OK);
+    expect(f._hostLimiterSize()).toBe(2);
+  });
+
+  it('M2: the per-host limit is checked first: a per-host refusal does not use the global budget', async () => {
+    const h = harness();
+    const f = createObliviousFetcher({ perHostPerMinute: 1, globalPerMinute: 3 }, h.deps);
+    expect((await f.fetch(URL_OK)).ok).toBe(true);
+    for (let i = 0; i < 10; i++) expect(await f.fetch(URL_OK)).toMatchObject({ code: 'FETCH_RATE_LIMITED' });
+    expect((await f.fetch('https://b.example.org/')).ok).toBe(true);
+    expect((await f.fetch('https://c.example.org/')).ok).toBe(true);
+    expect(await f.fetch('https://d.example.org/')).toMatchObject({ code: 'FETCH_RATE_LIMITED' });
+  });
+
+  it('M2: a global refusal records no per-host hit', async () => {
+    let now = 1_000_000;
+    const h = harness({ now: () => now });
+    const f = createObliviousFetcher({ perHostPerMinute: 1, globalPerMinute: 1 }, h.deps);
+    expect((await f.fetch('https://a.example.org/')).ok).toBe(true);
+    expect(await f.fetch(URL_OK)).toMatchObject({ code: 'FETCH_RATE_LIMITED' });
+    now += 60_001;
+    expect((await f.fetch(URL_OK)).ok).toBe(true);
+  });
+
+  it('M2: fetches refused before any connect (refused address, DNS failure, DNS timeout) use the failure budget, not the global one', async () => {
+    vi.useFakeTimers();
+    let mode: 'private' | 'nxdomain' | 'hang' | 'ok' = 'private';
+    const h = harness({
+      resolve: () => {
+        if (mode === 'private') return Promise.resolve(['10.0.0.1']);
+        if (mode === 'nxdomain') return Promise.reject(Object.assign(new Error('nx'), { code: 'ENOTFOUND' }));
+        if (mode === 'hang') return new Promise(() => undefined);
+        return Promise.resolve([PUBLIC]);
+      },
+    });
+    const f = createObliviousFetcher({ perHostPerMinute: 100, globalPerMinute: 2, failuresPerMinute: 50 }, h.deps);
+    for (let i = 0; i < 20; i++) expect(await f.fetch(`https://junk${i}.example.org/`)).toMatchObject({ code: 'FETCH_REFUSED_ADDRESS' });
+    mode = 'nxdomain';
+    for (let i = 0; i < 20; i++) expect(await f.fetch(`https://nx${i}.example.org/`)).toMatchObject({ code: 'FETCH_UPSTREAM_ERROR' });
+    mode = 'hang';
+    const p = f.fetch('https://slow.example.org/');
+    await vi.advanceTimersByTimeAsync(5001);
+    expect(await p).toMatchObject({ code: 'FETCH_TIMEOUT' });
+    expect(h.requests).toEqual([]);
+    // 41 junk fetches, and holders still have the whole global budget.
+    mode = 'ok';
+    expect((await f.fetch('https://a.example.org/')).ok).toBe(true);
+    expect((await f.fetch('https://b.example.org/')).ok).toBe(true);
+    expect(await f.fetch('https://c.example.org/')).toMatchObject({ code: 'FETCH_RATE_LIMITED' });
+  });
+
+  it('M2: once the failure budget is used up, further junk counts against the global budget again', async () => {
+    let addrs = ['10.0.0.1'];
+    const h = harness({}, () => addrs);
+    const f = createObliviousFetcher({ perHostPerMinute: 100, globalPerMinute: 3, failuresPerMinute: 2 }, h.deps);
+    for (let i = 0; i < 3; i++) await f.fetch(`https://junk${i}.example.org/`);
+    // 2 went to the failure budget, the 3rd stayed on the global one.
+    addrs = [PUBLIC];
+    expect((await f.fetch('https://a.example.org/')).ok).toBe(true);
+    expect((await f.fetch('https://b.example.org/')).ok).toBe(true);
+    expect(await f.fetch('https://c.example.org/')).toMatchObject({ code: 'FETCH_RATE_LIMITED' });
+  });
+
+  it('M2: a fetch that reached a connect (even a failed one) stays on the global budget', async () => {
+    const h = harness({ request: async () => Promise.reject(new Error('ECONNREFUSED')) });
+    const f = createObliviousFetcher({ perHostPerMinute: 100, globalPerMinute: 2 }, h.deps);
+    expect(await f.fetch('https://a.example.org/')).toMatchObject({ code: 'FETCH_UPSTREAM_ERROR' });
+    expect(await f.fetch('https://b.example.org/')).toMatchObject({ code: 'FETCH_UPSTREAM_ERROR' });
+    expect(await f.fetch('https://c.example.org/')).toMatchObject({ code: 'FETCH_RATE_LIMITED' });
+  });
+
+  it('nit: a connect failure tries the next checked address (still pinned, at most 3), and stops at the first that answers', async () => {
+    const A = ['93.184.216.34', '93.184.216.35', '2606:2800:220:1::1', '93.184.216.36'];
+    const h = harness({
+      request: async (r) => {
+        h.requests.push(r);
+        if (r.address !== A[2]) throw new Error('ECONNREFUSED');
+        return response();
+      },
+    }, A);
+    expect((await createObliviousFetcher(OPTS, h.deps).fetch(URL_OK)).ok).toBe(true);
+    expect(h.requests.map((r) => [r.address, r.family])).toEqual([[A[0], 4], [A[1], 4], [A[2], 6]]);
+    expect(h.resolveCalls).toHaveLength(1);
+
+    const h2 = harness({ request: async (r) => (h2.requests.push(r), Promise.reject(new Error('ECONNREFUSED'))) }, A);
+    expect(await createObliviousFetcher(OPTS, h2.deps).fetch(URL_OK)).toMatchObject({ code: 'FETCH_UPSTREAM_ERROR' });
+    expect(h2.requests.map((r) => r.address)).toEqual(A.slice(0, 3));
+  });
+
+  it('nit: no address of a mixed answer is tried when any is refused', async () => {
+    const h = harness({ request: async (r) => (h.requests.push(r), Promise.reject(new Error('x'))) }, [PUBLIC, '93.184.216.35', '127.0.0.1']);
+    expect(await createObliviousFetcher(OPTS, h.deps).fetch(URL_OK)).toMatchObject({ code: 'FETCH_REFUSED_ADDRESS' });
+    expect(h.requests).toEqual([]);
+  });
+
+  it('nit: a connect that hangs past the deadline is a timeout; no further address is tried', async () => {
+    vi.useFakeTimers();
+    const h = harness({ request: (r) => (h.requests.push(r), new Promise(() => undefined)) }, [PUBLIC, '93.184.216.35']);
+    const p = createObliviousFetcher(OPTS, h.deps).fetch(URL_OK);
+    await vi.advanceTimersByTimeAsync(5001);
+    expect(await p).toMatchObject({ code: 'FETCH_TIMEOUT' });
+    expect(h.requests).toHaveLength(1);
+  });
+
+  it.each(['https://login.example.org../r', 'https://login..example.org/r', 'https://.login.example.org/r'])(
+    'nit: refuses a host with an empty label (%s), without resolving',
+    async (url) => {
+      const h = harness();
+      expect(await createObliviousFetcher(OPTS, h.deps).fetch(url)).toMatchObject({ code: 'FETCH_REFUSED_URL' });
+      expect(h.resolveCalls).toEqual([]);
+    }
+  );
+
+  it('nit: one trailing dot is dropped for the limiter key, the resolver and SNI alike', async () => {
+    const h = harness();
+    const f = createObliviousFetcher(OPTS, h.deps);
+    expect((await f.fetch(`https://${HOST}./r`)).ok).toBe(true);
+    expect(h.resolveCalls).toEqual([HOST]);
+    expect(h.requests[0]!.hostname).toBe(HOST);
+  });
+});

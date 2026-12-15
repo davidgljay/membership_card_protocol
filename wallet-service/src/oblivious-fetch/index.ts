@@ -37,6 +37,8 @@ export function getObliviousFetcher(): ObliviousFetcher {
     {
       perHostPerMinute: config.FETCH_RATE_LIMIT_PER_HOST,
       globalPerMinute: config.FETCH_RATE_LIMIT_GLOBAL,
+      failuresPerMinute: config.FETCH_RATE_LIMIT_FAILURES,
+      maxConcurrent: config.FETCH_MAX_CONCURRENT,
       allowPrivateForTests: config.FETCH_ALLOW_PRIVATE_FOR_TESTS,
     },
     {

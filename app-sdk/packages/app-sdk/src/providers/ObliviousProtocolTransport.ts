@@ -48,6 +48,17 @@ export interface ObliviousProtocolTransport {
    * `obliviousFetch(transport, url)`, which is built on {@link request}.
    */
   obliviousFetch?(url: string, options?: { bypass?: boolean }): Promise<{ status: number; contentType: string; body: Uint8Array }>;
+
+  /**
+   * Optional: true if `destination`'s OHTTP key config is pinned in `use`
+   * mode, so the device never fetches it from the destination directly.
+   * Oblivious fetch needs this for the wallet service: an unpinned key-config
+   * fetch goes straight from the device, so the gateway's operator could tie
+   * the device's IP to the `/fetch` that follows (oblivious_transport.md
+   * §Oblivious Fetch, security review 2026-12-15). `obliviousFetch` warns
+   * once when a transport that implements this says false.
+   */
+  keyConfigPinned?(destination: ObliviousDestination): boolean;
 }
 
 export type ObliviousDestination = { kind: 'wallet_service' } | { kind: 'press'; baseUrl: string };

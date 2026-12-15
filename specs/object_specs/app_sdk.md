@@ -6,7 +6,7 @@
 
 > **Provenance note.** This spec is derived from `specs/object_specs/client_sdk.md` via the split described in `plans/sdk-split-strategic-plan.md`. It represents all holder-side capabilities that do not require access to the wallet's primary card key or backup material. The wallet-side counterpart, which imports and depends on this package, is `specs/object_specs/wallet_sdk.md`.
 
-**Changelog (2026-12-15, approved by David; plans/wallet-site/spec-change-oblivious-fetch.md):** §4.7: `obliviousFetch(transport, url)` and `HpkeObliviousProtocolTransport.obliviousFetch(url)`, the oblivious fetch helper (`oblivious_transport.md §Oblivious Fetch`).
+**Changelog (2026-12-15, approved by David; plans/wallet-site/spec-change-oblivious-fetch.md):** §4.7: `obliviousFetch(transport, url)` and `HpkeObliviousProtocolTransport.obliviousFetch(url)`, the oblivious fetch helper (`oblivious_transport.md §Oblivious Fetch`). (security review fixes) Optional `keyConfigPinned(destination)` on the transport; `obliviousFetch` warns once when the wallet service's key config is not pinned in `use` mode.
 
 **Changelog (2026-12-15, approved by David):** §4.7: `HpkeObliviousProtocolTransport` takes optional `pinnedKeyConfigs` (per destination base URL; `use` or `verify` mode) and sends the spec's custom content type; see `oblivious_transport.md §Browser Clients and Pinned Key Configurations`.
 
@@ -237,6 +237,8 @@ function obliviousFetchJson<T>(result): T;
 ```
 
 Sends `{ method: 'GET', path: '/fetch', body: { url } }` to the wallet service through `request` (`wallet.md §7.9`), so it works with any transport; `HpkeObliviousProtocolTransport` also has it as `obliviousFetch(url)`. A gateway refusal throws `ObliviousFetchError` with the `FETCH_*` `code` (and `upstreamStatus`). `bypass: true` fetches the URL directly with no credentials: tests only. Used for login-site fetches (`wallet_sdk.md §7a.2`, `§7a.8`).
+
+The guarantee needs the wallet service's key config pinned in `use` mode (`oblivious_transport.md §Oblivious Fetch`). A transport may implement the optional `keyConfigPinned(destination): boolean` (`HpkeObliviousProtocolTransport` does: true only for a `use` pin); when it returns false for the wallet service, `obliviousFetch` logs a one-time `console.warn` per transport and goes on (security review fixes, 2026-12-15).
 
 Server-side counterparts (also implemented, in their own codebases, not part of this package): `relay/server/api/ohttp/[target_id].post.ts` (stateless pass-through forwarding), `press/server/api/ohttp/{key-config,gateway}.*.ts`.
 
