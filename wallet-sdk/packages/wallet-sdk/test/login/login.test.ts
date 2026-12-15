@@ -185,16 +185,31 @@ describe('login-site fetches go through oblivious fetch (card_login.md step 10, 
     expect(await fetchLoginServiceMetadata({ origin: ORIGIN, verifier: verifierStub(), transport, now: NOW })).toBeNull();
   });
 
-  it('runs without a global Buffer', async () => {
+  it('runs without touching Buffer', async () => {
     const t = fetchJson(makeRequest());
+    // Deleting the global across awaits also breaks Vitest's worker IPC (it
+    // decodes with Buffer). Instead Buffer throws when reached from SDK code.
     const NodeBuffer = globalThis.Buffer;
-    // @ts-expect-error removing a Node global on purpose
-    delete globalThis.Buffer;
+    const SDK_CODE = /[\\/](wallet-sdk[\\/]packages[\\/]wallet-sdk|app-sdk[\\/]packages[\\/]app-sdk)[\\/](src|dist)[\\/]/;
+    const touched: string[] = [];
+    const guard = (): void => {
+      const stack = new Error().stack ?? '';
+      if (SDK_CODE.test(stack)) {
+        touched.push(stack);
+        throw new ReferenceError('Buffer is not defined');
+      }
+    };
+    globalThis.Buffer = new Proxy(NodeBuffer, {
+      get(target, prop, receiver) { guard(); return Reflect.get(target, prop, receiver); },
+      apply(target, thisArg, args) { guard(); return Reflect.apply(target as unknown as (...a: unknown[]) => unknown, thisArg, args); },
+      construct(target, args, newTarget) { guard(); return Reflect.construct(target as unknown as new (...a: unknown[]) => object, args, newTarget); },
+    });
     try {
       expect((await fetchAndValidateLoginRequest({ handoff, verifier: verifierStub(), transport: t, now: NOW })).valid).toBe(true);
     } finally {
       globalThis.Buffer = NodeBuffer;
     }
+    expect(touched).toEqual([]);
   });
 });
 

@@ -104,18 +104,33 @@ describe('obliviousFetch', () => {
     await expect(obliviousFetch(transport, SITE_URL, { bypass: true, fetch: f404 as unknown as typeof fetch })).rejects.toMatchObject({ code: 'FETCH_UPSTREAM_STATUS', upstreamStatus: 404 });
   });
 
-  it('runs without a global Buffer (browsers, Hermes)', async () => {
+  it('runs without touching Buffer (browsers, Hermes)', async () => {
     const net = await fakeNetwork(() => ({ status: 200, body: { status: 200, content_type: 'application/json', body: bytesToBase64Url(utf8('{"ok":true}')) } }));
+    // Deleting the global would also break Vitest's own worker IPC, which decodes
+    // messages with Buffer while this test awaits real WebCrypto work. Instead,
+    // Buffer throws whenever it is reached from the SDK's own source.
     const NodeBuffer = globalThis.Buffer;
-    // @ts-expect-error removing a Node global on purpose
-    delete globalThis.Buffer;
+    const SDK_SRC = /[\\/]app-sdk[\\/]packages[\\/]app-sdk[\\/](src|dist)[\\/]/;
+    const touched: string[] = [];
+    const guard = (): void => {
+      const stack = new Error().stack ?? '';
+      if (SDK_SRC.test(stack)) {
+        touched.push(stack);
+        throw new ReferenceError('Buffer is not defined');
+      }
+    };
+    globalThis.Buffer = new Proxy(NodeBuffer, {
+      get(target, prop, receiver) { guard(); return Reflect.get(target, prop, receiver); },
+      apply(target, thisArg, args) { guard(); return Reflect.apply(target as unknown as (...a: unknown[]) => unknown, thisArg, args); },
+      construct(target, args, newTarget) { guard(); return Reflect.construct(target as unknown as new (...a: unknown[]) => object, args, newTarget); },
+    });
     try {
-      expect(typeof (globalThis as { Buffer?: unknown }).Buffer).toBe('undefined');
       const r = await net.transport.obliviousFetch(SITE_URL);
       expect(obliviousFetchJson(r)).toEqual({ ok: true });
     } finally {
       globalThis.Buffer = NodeBuffer;
     }
+    expect(touched).toEqual([]);
   });
 
   // M3 (security review, 2026-12-15): unpinned, the key config is fetched from the device, which the gateway operator sees.
