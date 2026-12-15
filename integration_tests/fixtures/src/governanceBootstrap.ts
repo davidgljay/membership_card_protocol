@@ -134,7 +134,7 @@ function buildGovernancePayload(
 ): string {
   return execFileSync(
     'cargo',
-    ['run', '--manifest-path', `${scriptsDir}/Cargo.toml`, '--bin', 'build_governance_payload', '--quiet', '--', '--op', op, '--version', String(version), ...binding, ...fields],
+    ['run', '--manifest-path', `${scriptsDir}/Cargo.toml`, '--bin', 'build_governance_payload', '--quiet', '--', '--op', op, '--version', String(version), '--valid-for', '600', ...binding, ...fields],
     { encoding: 'utf-8' }
   ).trim();
 }

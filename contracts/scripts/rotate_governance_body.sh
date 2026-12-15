@@ -81,6 +81,9 @@ source "$SCRIPT_DIR/contract_helpers.sh"
 
 # §6.0: payloads bind the chain and the STORAGE contract.
 STORAGE_ADDR="${STORAGE_ADDRESS:-$(python3 -c "import json; print(json.load(open('$CONTRACTS_DIR/deployments/sepolia.json'))['contracts']['storage_contract'])")}"
+# Audit D2: the signers may take days to return their signatures, so this payload expires
+# after 7 days (override with PAYLOAD_VALID_FOR, in seconds).
+export PAYLOAD_VALID_FOR="${PAYLOAD_VALID_FOR:-604800}"
 payload_binding_env "$RPC" "$STORAGE_ADDR"
 
 build_gov_payload() {

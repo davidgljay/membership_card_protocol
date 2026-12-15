@@ -24,7 +24,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
 import { createPublicClient, createWalletClient, http, parseAbi, encodeFunctionData, keccak256 as viemKeccak, toHex, type Hex } from 'viem';
-import { privateKeyToAccount } from 'viem/accounts';
+import { privateKeyToAccount, generatePrivateKey } from 'viem/accounts';
 import { arbitrumSepolia } from 'viem/chains';
 import { p256 } from '@noble/curves/p256';
 import { keccak_256 } from '@noble/hashes/sha3';
@@ -54,6 +54,15 @@ const sel = (sig: string) => viemKeccak(toHex(sig)).slice(0, 10);
 const E49 = sel('PayloadCalldataMismatch()');
 const E43 = sel('InvalidDnsParameter()');
 const E_INVALID_PAYLOAD = sel('InvalidPayload()');
+const E_EXPIRED = sel('PayloadExpired()');
+const E_ALREADY_INITIALIZED = sel('AlreadyInitialized()');
+// The logic contract reverts with a 4-byte selector. The storage contract reverts with the raw
+// ASCII of the error name, so its first four bytes are the letters "NotI".
+const E_NOT_INITIALIZER = sel('NotInitializer()');
+const STORAGE_NOT_INITIALIZER = `0x${Buffer.from('NotI').toString('hex')}`;
+// OffchainLabs/nitro-devnode's public pre-funded account: deploy.sh local signs with it, so
+// it is the address compiled into the contracts as PROTOCOL_INITIALIZER on this stack.
+const DEVNODE_DEPLOYER_KEY = (process.env.PRIVATE_KEY ?? '0xb6b15c8cb491557369f3c7d2c287b053eb229daa9c22138887752191c9520659') as Hex;
 const ROOT = 0, PRESS_REGISTRY = 1, DNS = 2;
 
 const enc = new TextEncoder();
@@ -208,6 +217,92 @@ describe('governance payload binding (§6.2 step 0), W4 limits and the W6 path r
 
     await send('authorizePress', [policy, otherPress, Array.from(key), hash, payload, sigs]);
     expect(await tryCall('revokePress', [policy, otherPress, payload, sigs])).toBe(E49);
+    await send('revokePress', [policy, otherPress, revoke.payload, revoke.sigs]);
+  }, 180_000);
+
+  it('initialize (audit D1): only the deployer compiled into the contracts may call it, on logic and on storage', async () => {
+    const stranger = privateKeyToAccount(generatePrivateKey());
+    const deployer = privateKeyToAccount(DEVNODE_DEPLOYER_KEY);
+    const initAbi = parseAbi([
+      'function initialize(address storage_address, address verifier_address) external',
+      'function initialize(address initial_logic_address, uint8[] deployer_secp256r1_pubkey) external',
+    ]);
+    const callAs = async (account: typeof stranger, to: Hex, data: Hex) => {
+      try {
+        await publicClient.call({ account, to, data });
+        return undefined;
+      } catch (err) {
+        return revertSelector(err) ?? 'reverted (no data)';
+      }
+    };
+    const logicInit = encodeFunctionData({ abi: initAbi, functionName: 'initialize', args: [storage, storage] as any });
+    const storageInit = encodeFunctionData({ abi: initAbi, functionName: 'initialize', args: [logic, Array.from(randomBytes(64))] as any });
+    // A random account (it holds nothing) is refused before anything else is checked.
+    expect(await callAs(stranger, logic, logicInit)).toBe(E_NOT_INITIALIZER);
+    expect(await callAs(stranger, storage, storageInit)).toBe(STORAGE_NOT_INITIALIZER);
+    // So is the press gas wallet, an account the stack funds and uses.
+    expect(await callAs(walletClient.account as typeof stranger, logic, logicInit)).toBe(E_NOT_INITIALIZER);
+    // The deployer passes the D1 check and then meets the re-initialisation guard, which is a
+    // different error. This shows the compiled-in address is the one that signed the deploy.
+    expect(await callAs(deployer, logic, logicInit)).toBe(E_ALREADY_INITIALIZED);
+    expect(await callAs(deployer, storage, storageInit)).not.toBe(STORAGE_NOT_INITIALIZER);
+  }, 60_000);
+
+  it('AuthorizePress (audit D3): re-authorising or rotating a press keeps next_sequence, so old payloads stay dead', async () => {
+    const entry = async () =>
+      (await publicClient.readContract({ address: storage, abi: STORAGE_ABI, functionName: 'getPressAuthorization', args: [policy, press] })) as {
+        mldsa44_key_hash: Hex; next_sequence: bigint; active: boolean;
+      };
+    // Spend some sequence numbers so a reset to 0 would show.
+    await registerCard(bytes32(), 'd3-a');
+    await registerCard(bytes32(), 'd3-b');
+    const before = await entry();
+    expect(before.next_sequence).toBeGreaterThanOrEqual(2n);
+
+    const authorize = async (pubkey: Uint8Array) => {
+      const fields = { policy_address: b64h(policy), press_address: b64h(press), press_pubkey: b64(pubkey), mldsa44_key_hash: b64h(before.mldsa44_key_hash) };
+      const { payload, sigs } = await gov(PRESS_REGISTRY, 'authorize_press', fields);
+      await send('authorizePress', [policy, press, Array.from(pubkey), before.mldsa44_key_hash, payload, sigs]);
+    };
+    const pressPub = p256.getPublicKey(pressKey, false).slice(1);
+
+    // 1. Re-authorise with the same key while active.
+    await authorize(pressPub);
+    expect((await entry()).next_sequence).toBe(before.next_sequence);
+
+    // 2. Revoke, then re-authorise: the sequence must not return to 0.
+    const revoke = await gov(PRESS_REGISTRY, 'revoke_press', { policy_address: b64h(policy), press_address: b64h(press) });
+    await send('revokePress', [policy, press, revoke.payload, revoke.sigs]);
+    expect((await entry()).active).toBe(false);
+    await authorize(pressPub);
+    const after = await entry();
+    expect(after.active).toBe(true);
+    expect(after.next_sequence).toBe(before.next_sequence);
+
+    // 3. Rotate A -> B -> A: still no reset, and the press keeps working with A.
+    const keyB = p256.getPublicKey(p256.utils.randomPrivateKey(), false).slice(1);
+    await authorize(keyB);
+    expect((await entry()).next_sequence).toBe(before.next_sequence);
+    await authorize(pressPub);
+    expect((await entry()).next_sequence).toBe(before.next_sequence);
+    await registerCard(bytes32(), 'd3-c');
+    expect((await entry()).next_sequence).toBe(before.next_sequence + 1n);
+  }, 300_000);
+
+  it('governance valid_until (audit D2): a quorum payload past its expiry is refused, a malformed one is refused, a live one lands', async () => {
+    const otherPress = bytes32();
+    const key = p256.getPublicKey(p256.utils.randomPrivateKey(), false).slice(1);
+    const hash = bytes32();
+    const fields = { policy_address: b64h(policy), press_address: b64h(otherPress), press_pubkey: b64(key), mldsa44_key_hash: b64h(hash) };
+    const call = (p: { payload: number[]; sigs: number[][] }) => tryCall('authorizePress', [policy, otherPress, Array.from(key), hash, p.payload, p.sigs]);
+
+    expect(await call(await gov(PRESS_REGISTRY, 'authorize_press', fields, { valid_until: 1 }))).toBe(E_EXPIRED);
+    expect(await call(await gov(PRESS_REGISTRY, 'authorize_press', fields, { valid_until: 'soon' }))).toBe(E_INVALID_PAYLOAD);
+
+    const now = Math.floor(Date.now() / 1000);
+    const live = await gov(PRESS_REGISTRY, 'authorize_press', fields, { valid_until: now + 3600 });
+    await send('authorizePress', [policy, otherPress, Array.from(key), hash, live.payload, live.sigs]);
+    const revoke = await gov(PRESS_REGISTRY, 'revoke_press', { policy_address: b64h(policy), press_address: b64h(otherPress) }, { valid_until: now + 3600 });
     await send('revokePress', [policy, otherPress, revoke.payload, revoke.sigs]);
   }, 180_000);
 

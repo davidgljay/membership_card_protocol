@@ -121,4 +121,8 @@ payload_binding_env() {
     export PAYLOAD_CHAIN_ID="$id"
     export PAYLOAD_REGISTRY="$storage"
     REGISTRY_B64=$(echo -n "${storage#0x}" | xxd -r -p | base64 | tr '+/' '-_' | tr -d '=\n')
+    # Audit D2: payloads built by these scripts expire (`valid_until`), so one that is signed and
+    # never submitted cannot land later. 30 minutes covers the confirmation prompts. A script
+    # that waits on several signers sets a longer PAYLOAD_VALID_FOR before building.
+    export PAYLOAD_VALID_FOR="${PAYLOAD_VALID_FOR:-1800}"
 }

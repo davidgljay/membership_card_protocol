@@ -74,6 +74,8 @@ echo ""
 export PAYLOAD_CHAIN_ID
 PAYLOAD_CHAIN_ID=$(cast chain-id --rpc-url "$ARBITRUM_SEPOLIA_RPC")
 export PAYLOAD_REGISTRY="$STORAGE"
+# Audit D2: payloads expire 30 minutes after they are built.
+export PAYLOAD_VALID_FOR="${PAYLOAD_VALID_FOR:-1800}"
 
 # ── Helper: sign a governance payload ────────────────────────────────────────
 

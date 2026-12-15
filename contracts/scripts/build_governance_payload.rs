@@ -15,7 +15,12 @@
 //!   build_governance_payload --op <op> --version <governance_version> \
 //!     --chain-id <n> --registry 0x<20-byte storage address> [--nonce <s>] \
 //!     [--b64 name=0x<hex>]... [--num name=<n>]... [--str name=<text>]... \
-//!     [--keys name=0x<flat hex>:<count>] [--strs name=<a>,<b>,...]
+//!     [--keys name=0x<flat hex>:<count>] [--strs name=<a>,<b>,...] \
+//!     [--valid-until <unix s> | --valid-for <s>]
+//!
+//! Audit D2: `--valid-until` / `--valid-for` add a `valid_until` field (unix seconds); the
+//! contract refuses the payload after it. `PAYLOAD_VALID_FOR` (seconds) sets the default.
+//! Use a window long enough to collect the quorum's signatures and submit.
 //!
 //! §6.0: every payload also carries `chain_id` (the chain's `block.chainid`, a JSON
 //! number) and `registry` (the storage contract's address, base64url). Both are
@@ -130,6 +135,13 @@ fn main() {
     let mut op = String::new();
     let mut version: Option<u64> = None;
     let mut nonce: Option<String> = None;
+    // Audit D2: optional expiry, unix seconds. The contract refuses the payload after it.
+    // `PAYLOAD_VALID_FOR` (seconds from now) is the default when no flag is given, so shell
+    // scripts set one expiry for every payload they build. Unset or empty: no expiry.
+    let mut valid_until: Option<u64> = env::var("PAYLOAD_VALID_FOR").ok().filter(|v| !v.is_empty()).map(|v| {
+        let secs: u64 = v.parse().unwrap_or_else(|_| die("PAYLOAD_VALID_FOR must be a number of seconds"));
+        SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) + secs
+    });
     let mut chain_id: Option<u64> = env::var("PAYLOAD_CHAIN_ID").ok().filter(|v| !v.is_empty()).map(|v| v.parse().unwrap_or_else(|_| die("PAYLOAD_CHAIN_ID must be a number")));
     let mut registry: Option<Vec<u8>> = env::var("PAYLOAD_REGISTRY").ok().filter(|v| !v.is_empty()).map(|v| registry_bytes(&v));
     let mut fields = Map::new();
@@ -142,6 +154,12 @@ fn main() {
             "--chain-id" => chain_id = Some(val.parse().unwrap_or_else(|_| die("--chain-id must be a number"))),
             "--registry" => registry = Some(registry_bytes(val)),
             "--nonce" => nonce = Some(plain(val, "--nonce")),
+            "--valid-until" => valid_until = Some(val.parse().unwrap_or_else(|_| die("--valid-until must be unix seconds"))),
+            "--valid-for" => {
+                let secs: u64 = val.parse().unwrap_or_else(|_| die("--valid-for must be a number of seconds"));
+                let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+                valid_until = Some(now + secs);
+            }
             "--b64" => {
                 let (k, v) = split_kv(val);
                 fields.insert(k.into(), Value::String(b64url(&hex_bytes(v, k))));
@@ -203,6 +221,9 @@ fn main() {
     fields.insert("governance_version".into(), Value::from(version));
     fields.insert("nonce".into(), Value::String(nonce));
     fields.insert("timestamp".into(), Value::String(timestamp()));
+    if let Some(v) = valid_until {
+        fields.insert("valid_until".into(), Value::from(v));
+    }
     // serde_json's Map is a BTreeMap here (no preserve_order), so keys come out sorted.
     print!("{}", serde_json::to_string(&Value::Object(fields)).unwrap());
 }

@@ -71,7 +71,7 @@ function bodyKeys(body: GovernanceBody): string[] {
 export function buildGovernancePayload(args: string[]): string {
   return execFileSync(
     'cargo',
-    ['run', '--manifest-path', `${CONTRACTS_SCRIPTS_DIR}/Cargo.toml`, '--bin', 'build_governance_payload', '--quiet', '--', ...args],
+    ['run', '--manifest-path', `${CONTRACTS_SCRIPTS_DIR}/Cargo.toml`, '--bin', 'build_governance_payload', '--quiet', '--', ...(args.includes('--valid-for') || args.includes('--valid-until') ? [] : ['--valid-for', '600']), ...args],
     { encoding: 'utf-8' },
   ).trim();
 }

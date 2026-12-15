@@ -96,6 +96,16 @@ const LOGIC_ABI = parseAbi([
 // DnsGovernanceBody body_id = 2
 const DNS_GOVERNANCE_BODY = 2;
 
+/**
+ * Audit D2: every payload carries `valid_until` (unix seconds) and the contract refuses it
+ * afterwards, so a signed payload that is never submitted cannot land later.
+ * Script payloads are signed and sent in one step (the press uses the same 300 s). Board
+ * escalation payloads wait for human signers, so they get 72 hours.
+ */
+const SCRIPT_PAYLOAD_VALID_SECS = 300;
+const BOARD_PAYLOAD_VALID_SECS = 72 * 3600;
+const validUntil = (secs: number): number => Math.floor(Date.now() / 1000) + secs;
+
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
@@ -295,6 +305,7 @@ export function createDnsGovRegistryClient(config: GovScriptConfig): DnsGovRegis
       governance_version: version,
       nonce,
       timestamp: new Date().toISOString(),
+      valid_until: validUntil(SCRIPT_PAYLOAD_VALID_SECS),
     };
     const payloadBytes = canonicalize(payload);
     const hash = keccak256(payloadBytes);
@@ -525,6 +536,7 @@ export function createDnsGovRegistryClient(config: GovScriptConfig): DnsGovRegis
       governance_version: version,
       nonce,
       timestamp: new Date().toISOString(),
+      valid_until: validUntil(BOARD_PAYLOAD_VALID_SECS),
     };
     const payloadBytes = canonicalize(payload);
     const hash = keccak256(payloadBytes);
