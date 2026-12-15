@@ -33,7 +33,7 @@ describe.runIf(hasBuildOutput)('bundled node-server smoke test', () => {
   let harness: NodeServerHarness;
 
   beforeAll(async () => {
-    harness = await startNodeServerHarness();
+    harness = await startNodeServerHarness({ env: { OHTTP_CORS_ORIGINS: 'https://my.membershipcard.io' } });
   }, 20_000);
 
   afterAll(async () => {
@@ -50,6 +50,39 @@ describe.runIf(hasBuildOutput)('bundled node-server smoke test', () => {
     const parsed = JSON.parse(body);
     expect(typeof parsed.challenge).toBe('string');
     expect(typeof parsed.expires_at).toBe('string');
+  });
+
+  it('GET /ohttp/key-config has CORS for an allowlisted origin only; no other route has CORS (wallet.md §7.9)', async () => {
+    const allowed = await fetch(`${harness.baseUrl}/ohttp/key-config`, { headers: { origin: 'https://my.membershipcard.io' } });
+    expect(allowed.status).toBe(200);
+    expect(allowed.headers.get('access-control-allow-origin')).toBe('https://my.membershipcard.io');
+    expect(allowed.headers.get('access-control-allow-credentials')).toBeNull();
+    expect(allowed.headers.get('vary')).toContain('Origin');
+    expect(typeof (await allowed.json()).publicKey).toBe('string');
+
+    const other = await fetch(`${harness.baseUrl}/ohttp/key-config`, { headers: { origin: 'https://evil.example' } });
+    expect(other.status).toBe(200);
+    expect(other.headers.get('access-control-allow-origin')).toBeNull();
+
+    const pre = await fetch(`${harness.baseUrl}/ohttp/key-config`, {
+      method: 'OPTIONS',
+      headers: { origin: 'https://my.membershipcard.io', 'access-control-request-method': 'GET' },
+    });
+    expect(pre.status).toBe(204);
+    expect(pre.headers.get('access-control-allow-methods')).toBe('GET');
+    expect(pre.headers.get('access-control-max-age')).toBe('600');
+
+    const badPre = await fetch(`${harness.baseUrl}/ohttp/key-config`, {
+      method: 'OPTIONS',
+      headers: { origin: 'https://evil.example', 'access-control-request-method': 'GET' },
+    });
+    expect(badPre.status).toBe(403);
+    expect(badPre.headers.get('access-control-allow-origin')).toBeNull();
+
+    for (const [method, route] of [['POST', '/accounts/challenge'], ['POST', '/ohttp/gateway'], ['GET', '/health']] as const) {
+      const r = await fetch(`${harness.baseUrl}${route}`, { method, headers: { origin: 'https://my.membershipcard.io' } });
+      expect(r.headers.get('access-control-allow-origin'), route).toBeNull();
+    }
   });
 
   it('GET /health does not crash with ERR_PACKAGE_PATH_NOT_EXPORTED', async () => {

@@ -10,6 +10,49 @@ Each section gives the code location, its status, the fix, any spec impact, and 
 
 Spec changes wait for David's approval of a change summary (Checkpoint B). Contract changes need his approval of the diff (Checkpoint C).
 
+## Status at step 1.9 (2026-12-14, main at 88c27dd)
+
+Checked against the code on main, not against earlier notes. "Proving test" names the test that fails if the fix is undone. Commit hashes in the older sections below (for example `d071d78a`, `e9b88d0b`) come from the packages' own histories before they joined this repo, and don't resolve here.
+
+CI on 88c27dd: `integration_tests/run.sh` passed inside the Deploy Pipeline's `test / integration` job (run 49243880931), and Wallet SDK CI, Wallet Service CI and Notary CI passed. `run.sh` does **not** run the Python verifier's tests (`verifier-py` has no `package.json`, so `pnpm -r test` skips it). I ran them by hand on 88c27dd: 305 passed (`PYTHONPATH=src pytest`).
+
+| Gap | Status | Evidence | Proving test |
+|---|---|---|---|
+| G-MAINNET | Decided, not done | D16: redeploy fresh in Phase 4 (step 4.3) | None yet |
+| G-SIG | FIXED, both ports | PR 36 (11b0617 TS, e1981d7 Python) | `verifier/test/cardSignatures.test.ts`; `verifier-py/tests/test_card_signatures.py`; vectors PMC-07, PMC-08 |
+| G1 | FIXED, both ports | PR 36 (56dfbd7, 658a4b2); PR 39 (D25, b2ff962) | `stages/stage3.test.ts` and `test_stage3.py` (`ANCESTRY_MISMATCH`); `card_validation.spec.ts:294` and `:312` (live chain); PMC-11 (scope) |
+| G2 | FIXED; follow-up OPEN | Event-log replay and Stage 4 history check (before this plan) | The C3 history reader doesn't exist yet (no match for a history reader in the verifier or wallet SDK) |
+| G3 | FIXED, both ports | PR 36 (4714801, b68978a) | `stage2-phase2-fields.test.ts`; `test_stage2_phase2_fields.py`; PMC-10 |
+| G4 | FIXED (D33) | PR 40 (6a23333) | `app-sdk/test/messaging/inbound.test.ts:226` ("every signer, and trust (G4)") |
+| G5 | FIXED in source; not deployed anywhere | 6.4a/6.4b; PR 43 (H1, §6.0 chain and registry binding); PR 44 (parser hardening); PR 45 (audit D1 to D4) | `contracts/protocol-types/tests/press_write_binding.rs`, `deployment_binding.rs`, `governance_binding.rs`, `audit_poc.rs`; devnode `registry_write_gate.spec.ts`, `governance_payload_binding.spec.ts`. Still open: `rotate_on_chain_key_scheme` is unbound (audit F12, review L3) and has no guard test; audit D1 and D3 have no devnode test |
+| G6 | FIXED | PR 41 (4583933) | `wallet-sdk/test/wallet/setupWallet.test.ts` (`invocationCallOrder`) |
+| G7 (F13) | FIXED | PR 46 (549b0c2, 4b318fc) | `press/test/unit/issuance.test.ts` (`policyAddressOf`); `policy_creation.spec.ts:462` (a policy edit keeps its address). The planned live `include_children: true` login test was not found; `card_login.spec.ts` only uses `false` |
+| G8 (F10) | OPEN | `wallet-sdk/.../wallet/deviceSubCard.ts` still sets no `kem_pubkey` | None |
+| G9 | Code FIXED; device check OPEN | PR 42 | `sdk-providers-rn` device-independent tests; real devices wait on 0.1 |
+| G10 | FIXED | PR 36 (56dfbd7, b68978a) | `verifier-py/tests/stages/test_stage4.py`; PMC-09 |
+| G11 | NOT-A-BUG | `readCard` documented as not a verification (PR 41) | Usage rule for SdkCore |
+| G12 | OPEN | Opt-outs still in `verifier/src/notary/contributor.ts:87,106` and `notary/policy.ts:77` | None |
+| G13 | OPEN | `contracts/scripts/setup_dns.sh:92` still sets an all-zero `MLDSA_HASH` | None |
+| G14 | TO CHECK | Not reproduced | None |
+| G15 | FIXED, both ports | PR 36 (658a4b2) | `stages/stage2.test.ts`, `stage2-login-service.test.ts`, `test_stage2.py` (`APP_CARD_CHAIN_NOT_TRUSTED`) |
+
+Missing SDK functions (M1 to M14), spot-checked by grep on 2026-12-14. "Not checked" means I didn't look, not that it's missing.
+
+| # | Status | Evidence |
+|---|---|---|
+| M1 | FIXED (D18) | PR 41: `fetchOpenOffer`, `parseOfferLink`; press `GET /api/open-offer/:id` (`press/test/unit/open-offer-hosting.test.ts`) |
+| M2 | NOT-A-BUG | G11 |
+| M3 | FIXED | PR 41: `openOfferSlots`, `getOpenOfferUseCount` |
+| M4 | Not checked in full | `deriveDecryptionKey` is no longer exported from `wallet-sdk/src/index.ts` |
+| M5 | FIXED by 1.10 | `cancelRecoveryFromDevice` and `cancelRecoveryWithBackupFactor` (`wallet/devices.ts:751,771`) |
+| M6 | FIXED (D19) | `recoveryUserHandle` in setup and device add; `recoveryIdsFromUserHandle` (`wallet/recoveryIds.ts`) |
+| M7 | OPEN | No recovered-card list found in `recoverWallet`'s result |
+| M8 | FIXED (D14) | `notification_channels` is optional in `wallet-service/src/routes/create-backup.ts` |
+| M9 | OPEN | No `listBackups` or `listPendingRecoveries` found |
+| M10 | FIXED | `PUT .../backups/:id/notification-channels` (`wallet-service/src/ohttp-router.ts:353`) |
+| M11 | FIXED (D20) | Paper backup in wallet-service and wallet-sdk (`paper_verifier`; `recovery.test.ts`, `backupRegistration.test.ts`) |
+| M12, M13, M14 | Not checked | |
+
 ## Read first: two findings that change the plan
 
 **G-MAINNET: Arbitrum One contracts already exist.**
@@ -94,6 +137,7 @@ Spec changes wait for David's approval of a change summary (Checkpoint B). Contr
 - **Note:** v1 has no Messages (v1.1), but login and offers use the same path. Fix it in Phase 1 anyway, because the security review will read it.
 
 ### G5: the contract doesn't bind the signed payload to the calldata: FIXED in source, OPEN where deployed
+- **Update 2026-12-14 (1.9):** step 1.7 added the H1 quorum fix and §6.0 chain and registry binding (PR 43), the audit's parser fixes (PR 44) and audit decisions D1 to D4 (PR 45). Nothing is deployed: the Sepolia redeploy is blocked (see the Phase 1 summary). `rotate_on_chain_key_scheme` is still unbound, with no guard test.
 - **Code:**
   - 93a16a90 (6.4a, E-49) and 996d9b9f (6.4b) bind the payload on every card, sub-card, DNS, governance and upgrade write (the full list is in the audit transcript).
   - Unit tests: `protocol-types` (17). Devnode tests: `registry_write_gate.spec.ts` and `governance_payload_binding.spec.ts`.
@@ -106,10 +150,12 @@ Spec changes wait for David's approval of a change summary (Checkpoint B). Contr
 - **Proving test:** `registry_write_gate.spec.ts` against Sepolia after the upgrade (read-only probes where possible), plus a unit test that `rotate_on_chain_key_scheme` reverts while the phase is below 1.
 
 ### G6: `setupWallet` order: FIXED (order test added 2026-12-11)
+- **Update 2026-12-14 (1.9):** the follow-up below is done. `setupWallet.test.ts` asserts the order with `invocationCallOrder` (PR 41).
 - **Code:** `wallet-sdk/.../wallet/setupWallet.ts` registers the device sub-card (:361) before the backups (:412, :432). Fixed in d071d78a.
 - **Follow-up:** `setupWallet.test.ts` doesn't assert the order. Add an `invocationCallOrder` assertion so it can't regress.
 
-### G7 (F13): policy addressing: OPEN
+### G7 (F13): policy addressing: FIXED 2026-12-13 (PR 46)
+- **Update 2026-12-14 (1.9):** the press derives the policy address as `keccak256(policy.recipient_pubkey)` (`policyAddressOf`), fixtures and scripts follow, and `policy_creation.spec.ts:462` proves a policy edit keeps its address. The runbook has the dev-data migration note. Not found: a live `include_children: true` login test.
 - **Code:**
   - The press derives `policy_address = keccak256(policy CID)` (`press/src/handlers/issue.ts:153`, `open-offer.ts:132`).
   - The contracts accept any `bytes32`.
@@ -126,6 +172,7 @@ Spec changes wait for David's approval of a change summary (Checkpoint B). Contr
 - **Proving test:** a live-stack `include_children` login test; a policy edit keeps the address.
 
 ### G8 (F10): no KEM key on sub-cards: PARTIAL (deferred to v1.1)
+- **Update 2026-12-14 (1.9):** still open. `deviceSubCard.ts` sets no `kem_pubkey`, so the v1 part of the fix below is not done.
 - **Already done:**
   - The spec is closed: an optional `kem_pubkey` on SubCardDocument (28c3c158).
   - app-sdk emits it, and the notary reads it.
@@ -165,6 +212,7 @@ Spec changes wait for David's approval of a change summary (Checkpoint B). Contr
 - **D25 too (2026-12-11):** the contributor adapter also opts out of Stage 2 step 13a (`checkScopeAttenuation: false`), because the generated worlds carry no policy snapshots at real CIDs. Fix alongside the signatures: put each primary card's policy in the world at its CID, regenerate, port the check to `notary-cards`, then drop this opt-out too.
 
 ### G13: the DNS press is bootstrapped with an all-zero ML-DSA hash: OPEN
+- **Update 2026-12-14 (1.9):** still open (`setup_dns.sh:92`). It must be fixed before the Sepolia redeploy's DNS setup, or DNS-press cards fail the D24 press-key check.
 - **Detail:** `contracts/scripts/setup_dns.sh` authorizes the DNS press with `MLDSA_HASH` of zeros. Under D24 every card that press writes fails the press-key check.
 - **Fix:** derive the hash from the DNS press's real ML-DSA key in the script, and re-run it on Sepolia (step 1.7).
 
@@ -217,3 +265,29 @@ Each entry gives what exists today, followed by what's needed. Ordered by which 
 7. **Native custody:** G9 (RN PRF) via the 0.1 spike. If PRF isn't available on a target, Checkpoint A applies.
 
 Everything above maps to the Phase 1 steps in the implementation plan. Phase 1's step list should be re-cut against this order when it starts.
+
+## Published versions (1.9)
+
+**No Phase 1 code is published to npm.** The newest versions on npm are from 2026-08-10, before this plan started.
+
+**Why.** The Deploy Pipeline (`.github/workflows/deploy-pipeline.yml`) fails on every push to main. All 77 of its runs on main have failed; none has succeeded. The `test / integration` job passes, then `Deploy (dev)` fails in `scripts/deploy-all.sh dev`. The run for 3ad4c3c (2026-08-10) still published all seven packages before failing later in that job. Every run since has failed at the first step, "publish verifier", so nothing after it runs.
+
+- Latest run: 49243880931, on 88c27dd (2026-12-14). Four more runs checked, on f2fa4c8, faa69f8, a4a2020 and 1e0a09f, fail the same way. Logs for runs from August to October have expired, so I couldn't read their failing step.
+- npm answers the `PUT` for `@membership-card-protocol/verifier` with `E404 Not Found`, after "Publishing ... with tag next and public access".
+- The log has no provenance line. With npm Trusted Publishing (OIDC) working, npm prints one. So the OIDC token is most likely not being accepted. The likeliest cause is that the package's Trusted Publisher settings on npmjs.com don't match the workflow: they need GitHub Actions, repository `davidgljay/membership_card_protocol`, workflow `deploy-pipeline.yml`, environment `dev`. **David has to check and fix this on npmjs.com.** It is an inference from the log, not confirmed.
+
+**Last published dist-tags** (`npm view @membership-card-protocol/<pkg> dist-tags versions --json`, 2026-12-14). Every package in `scripts/deploy-all.sh` is at the same two commits.
+
+| Package | `latest` (01ed96d4, 2026-08-02) | `next` (3ad4c3c, 2026-08-10) |
+|---|---|---|
+| `verifier` | `0.1.0-dev.01ed96d4.1785635396` | `0.1.0-dev.3ad4c3c.1786378770` |
+| `verifier-ipfs-provider` | `0.1.0-dev.01ed96d4.1785635759` | `0.1.0-dev.3ad4c3c.1786378791` |
+| `verifier-rpc-provider` | `0.1.0-dev.01ed96d4.1785635793` | `0.1.0-dev.3ad4c3c.1786378800` |
+| `app-sdk` | `0.0.1-dev.01ed96d4.1785636007` | `0.0.1-dev.3ad4c3c.1786378810` |
+| `sdk-providers-web` | `0.0.1-dev.01ed96d4.1785636567` | `0.0.1-dev.3ad4c3c.1786378826` |
+| `sdk-providers-rn` | `0.0.1-dev.01ed96d4.1785636605` | `0.0.1-dev.3ad4c3c.1786378843` |
+| `wallet-sdk` | `0.0.1-dev.01ed96d4.1785636619` | `0.0.1-dev.3ad4c3c.1786378862` |
+
+The dev pipeline publishes under the `next` tag. The plan's 1.9 text says `dev`; there is no `dev` dist-tag on npm.
+
+**Pinned versions:** none yet. Once the publisher settings are fixed and the pipeline is green, the Phase 1 versions get pinned here, `dev-tests` runs, and 1.9 is done.

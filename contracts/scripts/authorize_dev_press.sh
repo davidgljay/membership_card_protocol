@@ -18,6 +18,11 @@
 # plain args -- only the corresponding private keys must stay out of any
 # agent session.
 #
+# Expiry (audit D2): build_governance_payload signs a `valid_until` of now +
+# 900 s, so the transaction must be sent within 15 minutes of signing or the
+# contract refuses it (PayloadExpired). Export PAYLOAD_VALID_FOR=<seconds> for a
+# longer window.
+#
 # Usage:
 #   source dev-tests/.env   # provides DEV_TESTS_PRESS_GOV_PRIVKEY_1/2/3
 #   export PRIVATE_KEY=...              # Ethereum wallet paying gas

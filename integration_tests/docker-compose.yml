@@ -89,6 +89,11 @@ services:
       OBLIVIOUS_TARGETS_PATH: /app/config/oblivious_targets.json
       DB_PATH: /data/registry.db
       NODE_EXTRA_CA_CERTS: /caddy-data/caddy/pki/authorities/local/root.crt
+      # Every suite reaches the relay from the one host address, so the
+      # per-client /ohttp rate limit (default 120/min) is off here, the same
+      # way ACCOUNT_CREATION_RATE_LIMIT is raised for this stack. Keep the
+      # default in production.
+      OHTTP_RATE_LIMIT_PER_MINUTE: "0"
     depends_on:
       redis:
         condition: service_healthy

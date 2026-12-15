@@ -67,6 +67,12 @@ import {
 import { handleRecoveryApprove, handleRecoveryCancel, handleRecoveryRelease, handleRecoveriesList } from './routes/recovery-actions.js';
 import { handleRecoveryInitiate } from './routes/recovery-initiate.js';
 import type { OhttpEnvelope, OhttpResponseEnvelope } from './ohttp-gateway.js';
+import { handleLoginChallenge, handleLogin } from './routes/passkey-login.js';
+import { handleServiceSecretGet } from './routes/devices.js';
+import { sessionTokenId } from './auth/session-token.js';
+import { kvKeys } from './kv.js';
+import { createKvStore } from '../server/utils/kv-store.js';
+import { checkSlidingWindow } from '../server/utils/rate-limit.js';
 
 export interface DispatchContext {
   pool: Pool;
@@ -308,6 +314,34 @@ export async function dispatch(
     });
     if (!outcome.ok) return fail(outcome.statusCode, outcome.statusMessage);
     return ok(204, null);
+  }
+
+  // ---- Passkey login and service_secret retrieval (wallet.md §7.1, §7.12; 2026-12-15).
+  // A browser wallet has no direct path to this service (only the key config
+  // has CORS), so the existing-wallet login and unlock must be reachable here.
+  if (envelope.method === 'POST' && envelope.path === '/auth/passkey/challenge') {
+    const o = await handleLoginChallenge({ pool, body: decodeBody(envelope.body) });
+    return o.ok ? okBody(o) : failOutcome(o);
+  }
+  if (envelope.method === 'POST' && envelope.path === '/auth/passkey/login') {
+    const o = await handleLogin({ pool, body: decodeBody(envelope.body) });
+    return o.ok ? okBody(o) : failOutcome(o);
+  }
+  const serviceSecretMatch = envelope.method === 'GET' ? /^\/accounts\/([^/]+)\/service-secret$/.exec(envelope.path) : null;
+  if (serviceSecretMatch) {
+    // Same per-session-token limit as the plaintext route (10 per token lifetime), same KV counter.
+    const authorization = envelope.headers?.authorization;
+    if (authorization?.startsWith('Bearer ')) {
+      const rate = await checkSlidingWindow(
+        createKvStore(),
+        kvKeys.serviceSecretCalls(sessionTokenId(authorization.slice('Bearer '.length))),
+        10,
+        15 * 60
+      );
+      if (!rate.allowed) return fail(429, 'Too Many Requests', rate.retryAfterSeconds);
+    }
+    const o = await handleServiceSecretGet({ pool, cardHash: serviceSecretMatch[1], authorizationHeader: authorization });
+    return o.ok ? okBody(o) : failOutcome(o);
   }
 
   // ---- Devices, transfer mailbox, delayed security actions, early approval (wallet.md §7.12, §7.4)

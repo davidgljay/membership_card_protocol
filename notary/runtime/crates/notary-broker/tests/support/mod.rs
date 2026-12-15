@@ -295,6 +295,9 @@ pub struct Registry {
     pub submissions: Vec<Value>,
     /// Withhold the version / sequence reads (a host that doesn't answer).
     pub silent: bool,
+    /// How far the chain's block time runs ahead of the network clock (`Net::now`), in ms: the gate checks `valid_until`
+    /// against the block time (§6.0a), so a large skew stands for a submission that lands late.
+    pub block_time_skew_ms: i64,
     /// The chain and storage contract (b64u) the gate expects every payload to name (§6.0), and what the host reports.
     pub chain_id: u64,
     pub registry: String,
@@ -478,10 +481,18 @@ impl Net {
         Ok(())
     }
 
-    /// §6.0: `chain_id` is this chain's, as a JSON number, and `registry` is the storage contract's address.
+    /// §6.0: `chain_id` is this chain's, as a JSON number, and `registry` is the storage contract's address. §6.0a: a
+    /// `valid_until` that is there is a whole number, and the block time is not past it.
     fn registry_deployment(&self, payload: &Value) -> Result<(), String> {
         if payload["chain_id"].as_u64() != Some(self.registry.chain_id) || payload["registry"].as_str() != Some(self.registry.registry.as_str()) {
             return Err("PAYLOAD_CALLDATA_MISMATCH".into());
+        }
+        if let Some(v) = payload.get("valid_until") {
+            let until = v.as_u64().ok_or_else(|| "INVALID_PAYLOAD".to_string())?;
+            let block_time = ((self.now + self.registry.block_time_skew_ms) / 1000) as u64;
+            if block_time > until {
+                return Err("PAYLOAD_EXPIRED".into());
+            }
         }
         Ok(())
     }

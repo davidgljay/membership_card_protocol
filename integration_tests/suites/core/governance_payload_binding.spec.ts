@@ -54,6 +54,9 @@ const sel = (sig: string) => viemKeccak(toHex(sig)).slice(0, 10);
 const E49 = sel('PayloadCalldataMismatch()');
 const E43 = sel('InvalidDnsParameter()');
 const E_INVALID_PAYLOAD = sel('InvalidPayload()');
+const E_EXPIRED = sel('PayloadExpired()');
+const E_SEQUENCE = sel('SequenceMismatch()');
+const E_REVOKED = sel('PressRevoked()');
 const ROOT = 0, PRESS_REGISTRY = 1, DNS = 2;
 
 const enc = new TextEncoder();
@@ -347,4 +350,95 @@ describe('governance payload binding (§6.2 step 0), W4 limits and the W6 path r
     await send('governanceSetPolicyAddress', good);
     expect(await publicClient.readContract({ address: logic, abi: LOGIC_ABI, functionName: 'lookupPolicyAddress', args: [utf8(domain), utf8('/members')] })).toBe(admin);
   }, 300_000);
+  // ── Audit D2 and D3 (2026-12-13) ───────────────────────────────────────────
+
+  it('valid_until (D2): an expired or malformed governance payload is refused; a live one is accepted', async () => {
+    const otherPress = bytes32();
+    const key = p256.getPublicKey(p256.utils.randomPrivateKey(), false).slice(1);
+    const hash = bytes32();
+    const fields = { policy_address: b64h(policy), press_address: b64h(otherPress), press_pubkey: b64(key), mldsa44_key_hash: b64h(hash) };
+    const args = (g: { payload: number[]; sigs: number[][] }) => [policy, otherPress, Array.from(key), hash, g.payload, g.sigs] as const;
+    const now = Math.floor(Date.now() / 1000);
+
+    // Quorum-signed, bound to this call, but past its expiry: refused (the F4 window closes).
+    expect(await tryCall('authorizePress', args(await gov(PRESS_REGISTRY, 'authorize_press', { ...fields, valid_until: 1 })))).toBe(E_EXPIRED);
+    expect(await tryCall('authorizePress', args(await gov(PRESS_REGISTRY, 'authorize_press', { ...fields, valid_until: now - 3600 })))).toBe(E_EXPIRED);
+    // A field that is there must be one shortest-form number.
+    for (const bad of ['soon', String(now + 600), -1, 1.5, null]) {
+      expect(await tryCall('authorizePress', args(await gov(PRESS_REGISTRY, 'authorize_press', { ...fields, valid_until: bad }))), JSON.stringify(bad)).toBe(E_INVALID_PAYLOAD);
+    }
+    // Other operations and bodies check it the same way (simulated).
+    const target = toHex(randomBytes(20));
+    const upgrade = await gov(ROOT, 'propose_logic_upgrade', { new_logic_address: b64h(target), valid_until: 1 });
+    expect(await tryCall('proposeLogicUpgrade', [target, upgrade.payload, upgrade.sigs])).toBe(E_EXPIRED);
+    // What the governance scripts now sign by default (build_governance_payload: now + 900 s) is accepted.
+    const live = await gov(PRESS_REGISTRY, 'authorize_press', { ...fields, valid_until: now + 900 });
+    expect(await tryCall('authorizePress', args(live))).toBeUndefined();
+    await send('authorizePress', args(live));
+    const revoke = await gov(PRESS_REGISTRY, 'revoke_press', { policy_address: b64h(policy), press_address: b64h(otherPress), valid_until: now + 900 });
+    await send('revokePress', [policy, otherPress, revoke.payload, revoke.sigs]);
+  }, 240_000);
+
+  it('AuthorizePress keeps next_sequence (D3): payloads signed before a revoke, re-authorise or key rotation stay spent', async () => {
+    const d3Press = bytes32();
+    const keyA = p256.utils.randomPrivateKey();
+    const keyB = p256.utils.randomPrivateKey();
+    const pub = (k: Uint8Array) => p256.getPublicKey(k, false).slice(1);
+    const hash = bytes32();
+    const seqOf = async () =>
+      Number(((await publicClient.readContract({ address: storage, abi: STORAGE_ABI, functionName: 'getPressAuthorization', args: [policy, d3Press] })) as { next_sequence: bigint }).next_sequence);
+    const authorize = async (k: Uint8Array) => {
+      const { payload, sigs } = await gov(PRESS_REGISTRY, 'authorize_press', { policy_address: b64h(policy), press_address: b64h(d3Press), press_pubkey: b64(pub(k)), mldsa44_key_hash: b64h(hash) });
+      await send('authorizePress', [policy, d3Press, Array.from(pub(k)), hash, payload, sigs]);
+    };
+    const revoke = async () => {
+      const { payload, sigs } = await gov(PRESS_REGISTRY, 'revoke_press', { policy_address: b64h(policy), press_address: b64h(d3Press) });
+      await send('revokePress', [policy, d3Press, payload, sigs]);
+    };
+    /** A register_card for a fresh card, signed by `k` as d3Press at `sequence`. */
+    const registration = (k: Uint8Array, sequence: number) => {
+      const card = bytes32();
+      const genesis = cid(`d3-${sequence}`);
+      const body = { op: 'register_card', card_address: b64h(card), initial_log_cid: b64(genesis), policy_address: b64h(policy), ...deployment(), press_address: b64h(d3Press), sequence, timestamp: new Date().toISOString() };
+      const payload = enc.encode(canonicalize(body));
+      const sig = p256.sign(keccak_256(payload), k, { lowS: true, prehash: false }).toCompactRawBytes();
+      return [card, Array.from(genesis), policy, d3Press, Array.from(payload), Array.from(sig)] as const;
+    };
+
+    // A new press starts at 0.
+    await authorize(keyA);
+    expect(await seqOf()).toBe(0);
+    // Signed at 0 and 1 by key A but never submitted: the payloads a re-authorisation used to revive (F3).
+    const heldAt0 = registration(keyA, 0);
+    const heldAt1 = registration(keyA, 1);
+    // The press uses sequences 0 and 1 for other cards.
+    await send('registerCard', registration(keyA, 0));
+    await send('registerCard', registration(keyA, 1));
+    expect(await seqOf()).toBe(2);
+    expect(await tryCall('registerCard', heldAt0)).toBe(E_SEQUENCE);
+
+    // Revoke, then authorise the same key again: the sequence is kept, the held payloads stay dead.
+    await revoke();
+    expect(await tryCall('registerCard', registration(keyA, 2))).toBe(E_REVOKED);
+    await authorize(keyA);
+    expect(await seqOf()).toBe(2);
+    expect(await tryCall('registerCard', heldAt0)).toBe(E_SEQUENCE);
+    expect(await tryCall('registerCard', heldAt1)).toBe(E_SEQUENCE);
+    await send('registerCard', registration(keyA, 2));
+    expect(await seqOf()).toBe(3);
+
+    // Rotate A -> B -> A while active (AuthorizePress on a live press): still kept.
+    await authorize(keyB);
+    expect(await seqOf()).toBe(3);
+    expect(await tryCall('registerCard', registration(keyB, 0))).toBe(E_SEQUENCE);
+    await send('registerCard', registration(keyB, 3));
+    await authorize(keyA);
+    expect(await seqOf()).toBe(4);
+    for (const held of [heldAt0, heldAt1, registration(keyA, 2), registration(keyA, 3)]) {
+      expect(await tryCall('registerCard', held)).toBe(E_SEQUENCE);
+    }
+    await send('registerCard', registration(keyA, 4));
+    expect(await seqOf()).toBe(5);
+    await revoke();
+  }, 600_000);
 });

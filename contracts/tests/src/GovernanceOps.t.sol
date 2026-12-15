@@ -92,19 +92,46 @@ contract GovernanceOpsTest is Test {
         assertTrue(storage_.is_press_active(POLICY_ADDR, PRESS_ADDR));
     }
 
-    function test_authorize_press_resets_sequence() public {
+    /// Audit D3 (2026-12-13): re-authorising a press keeps next_sequence (it used to reset
+    /// it to 0, which revived every payload the press had already signed).
+    function test_authorize_press_keeps_sequence() public {
         _registerPolicy();
         // Set initial sequence to non-zero.
         vm.prank(address(logic));
         storage_.set_press_auth_entry(POLICY_ADDR, PRESS_ADDR, DEPLOYER_KEY, bytes32(0), 0, true, 5, uint64(block.timestamp), 0);
         assertEq(storage_.get_next_sequence(POLICY_ADDR, PRESS_ADDR), 5);
 
-        // Re-authorize resets sequence to 0.
+        // Re-authorize (a key rotation on a live press) keeps the sequence.
         logic.authorize_press(
             POLICY_ADDR, PRESS_ADDR, DEPLOYER_KEY, bytes32(0),
             bytes32(0), keccak256("reauth_nonce"), _govVersion(1), governanceSigsTrue
         );
+        assertEq(storage_.get_next_sequence(POLICY_ADDR, PRESS_ADDR), 5);
+        assertTrue(storage_.is_press_active(POLICY_ADDR, PRESS_ADDR));
+    }
+
+    /// Audit D3: revoke then re-authorise keeps the sequence too; a new press starts at 0.
+    function test_authorize_press_after_revoke_keeps_sequence() public {
+        _registerPolicy();
+        logic.authorize_press(
+            POLICY_ADDR, PRESS_ADDR, DEPLOYER_KEY, bytes32(0),
+            bytes32(0), keccak256("d3_auth"), _govVersion(1), governanceSigsTrue
+        );
         assertEq(storage_.get_next_sequence(POLICY_ADDR, PRESS_ADDR), 0);
+        vm.startPrank(address(logic));
+        storage_.increment_press_sequence(POLICY_ADDR, PRESS_ADDR);
+        storage_.increment_press_sequence(POLICY_ADDR, PRESS_ADDR);
+        vm.stopPrank();
+        assertEq(storage_.get_next_sequence(POLICY_ADDR, PRESS_ADDR), 2);
+
+        logic.revoke_press(POLICY_ADDR, PRESS_ADDR, bytes32(0), keccak256("d3_revoke"), _govVersion(1), governanceSigsTrue);
+        assertFalse(storage_.is_press_active(POLICY_ADDR, PRESS_ADDR));
+        logic.authorize_press(
+            POLICY_ADDR, PRESS_ADDR, DEPLOYER_KEY, bytes32(0),
+            bytes32(0), keccak256("d3_reauth"), _govVersion(1), governanceSigsTrue
+        );
+        assertTrue(storage_.is_press_active(POLICY_ADDR, PRESS_ADDR));
+        assertEq(storage_.get_next_sequence(POLICY_ADDR, PRESS_ADDR), 2);
     }
 
     function test_authorize_press_unknown_policy_reverts() public {

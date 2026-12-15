@@ -40,6 +40,15 @@ pub const KEY_GRACE_MS: i64 = HOUR_MS;
 pub const MIN_KEY_PERIOD_MS: i64 = HOUR_MS;
 /// Registration retries after a failed chain submission.
 pub const MAX_REGISTRATION_TRIES: u32 = 3;
+/// Life of a signed registry payload, in seconds (audit D2, registry_contract §6.0a). Every press payload the enclave
+/// signs carries `valid_until` = attested signing time + this, so a submission the host held back or the enclave gave
+/// up on (and re-signed with a fresh sequence) can't land later. The press uses the same window.
+pub const PAYLOAD_VALIDITY_SECS: i64 = 300;
+
+/// `valid_until` for a payload signed at `now_ms` (attested time): unix seconds, a JSON number (§6.0a).
+pub(crate) fn valid_until(now_ms: i64) -> i64 {
+    now_ms.div_euclid(1000) + PAYLOAD_VALIDITY_SECS
+}
 
 /// Headers the cards waiting in a pool name as their `chain_ref`: kept while the card waits (R3).
 pub(crate) fn pinned_blocks(derive: &BTreeMap<(String, String), Book>) -> BTreeSet<[u8; 32]> {
@@ -827,7 +836,8 @@ impl Broker {
     }
 
     /// Signs `RegisterCardPayload` (registry_contract §4.1) with `K_chain` and asks the host to submit it with the calldata
-    /// the payload names. Every field is unpadded base64url, which is what the write gate compares (§6.1 step 8).
+    /// the payload names. Every field is unpadded base64url, which is what the write gate compares (§6.1 step 8). The payload
+    /// expires `PAYLOAD_VALIDITY_SECS` after signing (`valid_until`, §6.0a); a retry is signed afresh.
     fn submit_registration(&mut self, io: &mut dyn HostIo, key: &(String, String), reg: Reg, policy_address: &str, sequence: u64, now: i64) {
         let card = &key.0;
         let Some((chain_id, registry)) = self.deployment(io) else { return };
@@ -838,7 +848,7 @@ impl Broker {
         let payload = json!({
             "card_address": b(&reg.card_address), "chain_id": chain_id, "initial_log_cid": b(reg.cid.as_bytes()), "op": "register_card",
             "policy_address": b(&policy_bytes), "press_address": b(&press_bytes), "registry": registry, "sequence": sequence,
-            "timestamp": formats::format_timestamp(now),
+            "timestamp": formats::format_timestamp(now), "valid_until": valid_until(now),
         });
         let Ok(bytes) = jcs::canonical(&payload) else { return };
         let Ok(sig) = ident.chain.sign_digest(&notary_crypto::keccak256(&bytes)) else { return };

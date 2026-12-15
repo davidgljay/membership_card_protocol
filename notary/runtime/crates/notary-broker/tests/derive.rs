@@ -839,6 +839,67 @@ fn registration_payloads_are_bound_to_their_calldata_in_the_registrys_encodings(
     assert_ne!(forged["payload"]["initial_log_cid"], forged["calldata"]["initial_log_cid"]);
 }
 
+/// §6.0a (audit D2): every registration the enclave signs carries `valid_until`, its attested signing time plus
+/// `PAYLOAD_VALIDITY_SECS`, as a top-level JSON number, and the `K_chain` signature covers it: the same payload with a later
+/// expiry, or none, no longer verifies.
+#[test]
+fn registration_payloads_carry_a_signed_valid_until() {
+    let mut w = World::new();
+    let p = w.period();
+    for m in 1..=3 {
+        w.obtain(&Holder::new(m), p);
+    }
+    let b = w.boundary_after(w.net.now);
+    w.net.advance(b - w.net.now + 1000, 300_000);
+    let subs = w.net.registry.submissions.clone();
+    assert_eq!((subs.len(), w.net.registry.cards.len()), (3, 3));
+    let key = w.net.nodes[0].chain_pubkey.clone();
+    for m in &subs {
+        let pl = &m["payload"];
+        let signed_ms = formats::parse_timestamp(pl["timestamp"].as_str().unwrap()).unwrap();
+        let until = pl["valid_until"].as_u64().expect("valid_until is a JSON number");
+        assert_eq!(until as i64, signed_ms.div_euclid(1000) + notary_broker::derive::PAYLOAD_VALIDITY_SECS);
+        let bytes = jcs::canonical(pl).unwrap();
+        assert!(String::from_utf8(bytes.clone()).unwrap().contains(&format!("\"valid_until\":{until}")), "top level, shortest form");
+        let sig = b64u::decode(m["signature"].as_str().unwrap()).unwrap();
+        assert!(notary_crypto::p256_verify_digest(&key, &notary_crypto::keccak256(&bytes), &sig));
+        let mut later = pl.clone();
+        later["valid_until"] = json!(until + 3600);
+        assert!(!notary_crypto::p256_verify_digest(&key, &notary_crypto::keccak256(&jcs::canonical(&later).unwrap()), &sig), "a later expiry is not signed");
+        let mut none = pl.clone();
+        none.as_object_mut().unwrap().remove("valid_until");
+        assert!(!notary_crypto::p256_verify_digest(&key, &notary_crypto::keccak256(&jcs::canonical(&none).unwrap()), &sig), "nor is no expiry");
+    }
+}
+
+/// §6.0a: a registration that reaches the chain after its `valid_until` is refused (PAYLOAD_EXPIRED), so a submission the
+/// host holds back can't land late; the enclave gives up after its retries and raises an alert. Inside the window it lands.
+#[test]
+fn a_registration_that_lands_after_valid_until_is_refused() {
+    let late = (notary_broker::derive::PAYLOAD_VALIDITY_SECS + 1) * 1000;
+    let mut w = World::new();
+    let p = w.period();
+    for m in 1..=3 {
+        w.obtain(&Holder::new(m), p);
+    }
+    w.net.registry.block_time_skew_ms = late;
+    let b = w.boundary_after(w.net.now);
+    w.net.advance(b - w.net.now + 1000, 300_000);
+    assert!(!w.net.registry.submissions.is_empty());
+    assert!(w.net.registry.cards.is_empty(), "every late submission is refused");
+    assert!(w.net.nodes.iter().any(|n| n.alerts.iter().any(|a| a == "registration_failed")), "the enclave gives up and says so");
+
+    let mut w = World::new();
+    let p = w.period();
+    for m in 1..=3 {
+        w.obtain(&Holder::new(m), p);
+    }
+    w.net.registry.block_time_skew_ms = late - 2000;
+    let b = w.boundary_after(w.net.now);
+    w.net.advance(b - w.net.now + 1000, 300_000);
+    assert_eq!(w.net.registry.cards.len(), 3, "inside the window it lands");
+}
+
 /// §6.0: a payload signed for another chain or another registry is refused by the registry (E-49), so a host that reports
 /// the wrong deployment gets nothing registered; and a host that reports an implausible one gets nothing signed at all.
 #[test]
@@ -1144,6 +1205,9 @@ fn a_source_revocation_is_propagated_within_the_batching_window_with_the_mapped_
     // §6.0: the batch payload names the chain and the registry's storage contract, like every registry payload
     assert_eq!(sub["payload"]["chain_id"].as_u64(), Some(w.net.registry.chain_id));
     assert_eq!(sub["payload"]["registry"], w.net.registry.registry.as_str());
+    // §6.0a (audit D2): and it expires PAYLOAD_VALIDITY_SECS after it was signed
+    let signed_ms = formats::parse_timestamp(sub["payload"]["timestamp"].as_str().unwrap()).unwrap();
+    assert_eq!(sub["payload"]["valid_until"].as_i64(), Some(signed_ms.div_euclid(1000) + notary_broker::derive::PAYLOAD_VALIDITY_SECS));
 
     let kid = w.net.nodes[0].broker.identity_pubkey_for_tests(&card).unwrap();
     for (h, (want, g)) in hs.iter().zip([(Some(820), &genesis[0]), (Some(920), &genesis[1]), (None, &genesis[2]), (None, &genesis[3])]) {

@@ -28,6 +28,11 @@
 # live getGovernanceKeyset read on 2026-07-30), so CURRENT_GOV_SECP256R1_PRIVKEY
 # below is that deployer key for now -- one signature is sufficient.
 #
+# Expiry (audit D2): build_governance_payload signs a `valid_until` of now +
+# 900 s, so the transaction must be sent within 15 minutes of signing or the
+# contract refuses it (PayloadExpired). Export PAYLOAD_VALID_FOR=<seconds> for a
+# longer window.
+#
 # Usage:
 #   source contracts/.env
 #   export LOGIC_ADDRESS=0x...          # from deployments/sepolia.json
