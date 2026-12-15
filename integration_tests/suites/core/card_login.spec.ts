@@ -83,7 +83,7 @@ const forSite = (w: LoginWorld) => w.verifier as never;
 
 /** The wallet: validate, match, and sign with the user's device sub-card. */
 async function walletRespond(w: LoginWorld, site: ReturnType<typeof createSite>, url: string, via: LoginHandoff['via'] = 'router') {
-  const validated = await fetchAndValidateLoginRequest({ handoff: { requestUri: url, via }, verifier: w.verifier, fetch: site.fetch });
+  const validated = await fetchAndValidateLoginRequest({ handoff: { requestUri: url, via }, verifier: w.verifier, bypass: true, fetch: site.fetch }); // tests reach the in-process site directly
   if (!validated.valid) throw new Error(`wallet rejected the request: ${validated.code}: ${validated.reason}`);
   const matches = await matchLoginCredentials({ request: validated.request, heldCards: [{ pubkey: w.user.pubkey }], chain: w.chain });
   if (matches.length === 0) return { validated, matches, response: undefined, envelope: undefined, messageId: undefined };

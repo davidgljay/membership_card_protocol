@@ -40,6 +40,14 @@ export interface ObliviousProtocolTransport {
    * @returns The decapsulated response.
    */
   request(destination: ObliviousDestination, options: RequestOptions): Promise<ObliviousResponse>;
+
+  /**
+   * Optional convenience: GET a login site's public JSON through the wallet
+   * service's gateway (`GET /fetch`, oblivious_transport.md §Oblivious
+   * Fetch). Any transport can do the same with the standalone
+   * `obliviousFetch(transport, url)`, which is built on {@link request}.
+   */
+  obliviousFetch?(url: string, options?: { bypass?: boolean }): Promise<{ status: number; contentType: string; body: Uint8Array }>;
 }
 
 export type ObliviousDestination = { kind: 'wallet_service' } | { kind: 'press'; baseUrl: string };

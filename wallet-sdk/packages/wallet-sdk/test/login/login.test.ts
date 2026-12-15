@@ -12,6 +12,7 @@ import {
   base64UrlToBytes,
   buildMessagePayload,
   signMessageEnvelope,
+  type ObliviousProtocolTransport,
 } from '@membership-card-protocol/app-sdk';
 import { createDevSecureKeyProvider } from '@membership-card-protocol/app-sdk/testing';
 import { checkDomainBindingSignature, requestHash, type CardVerifier, type AuthenticationRequest } from '@membership-card-protocol/verifier';
@@ -32,6 +33,7 @@ import {
   routerRegistrationUrl,
   signWalletRegistrationToken,
   resolveEffectiveServices,
+  fetchLoginServiceMetadata,
   type ValidatedLoginRequest,
 } from '../../src/login/index.js';
 import { handleSubCardRequest } from '../../src/subcards/handleSubCardRequest.js';
@@ -74,10 +76,28 @@ function verifierStub(verdict: 'valid' | 'invalid' = 'valid', warnings: string[]
     ),
   } as unknown as CardVerifier;
 }
-const fetchJson = (body: unknown, status = 200) => vi.fn().mockResolvedValue({ status, json: async () => body }) as unknown as typeof fetch;
+/**
+ * A wallet-service transport whose gateway answers `GET /fetch` (oblivious
+ * fetch, wallet.md §7.9) with `serve(url)`: the site's status and JSON body.
+ */
+function siteTransport(serve: (url: string) => { status: number; body: unknown }): ObliviousProtocolTransport & { request: ReturnType<typeof vi.fn> } {
+  const request = vi.fn(async (_dest: unknown, opts: { method: string; path: string; body?: Uint8Array }) => {
+    expect(opts.method).toBe('GET');
+    expect(opts.path).toBe('/fetch');
+    const { url } = JSON.parse(new TextDecoder().decode(opts.body)) as { url: string };
+    const site = serve(url);
+    const answer =
+      site.status === 200
+        ? { status: 200, content_type: 'application/json', body: b64(new TextEncoder().encode(JSON.stringify(site.body))) }
+        : { error: 'FETCH_UPSTREAM_STATUS', upstream_status: site.status };
+    return { status: site.status === 200 ? 200 : 502, headers: {}, body: new TextEncoder().encode(JSON.stringify(answer)) };
+  });
+  return { request } as never;
+}
+const fetchJson = (body: unknown, status = 200) => siteTransport(() => ({ status, body }));
 
 async function validated(over: Partial<AuthenticationRequest> = {}, warnings: string[] = []): Promise<ValidatedLoginRequest> {
-  const r = await fetchAndValidateLoginRequest({ handoff: { requestUri: `${ORIGIN}/r/1`, via: 'router' }, verifier: verifierStub('valid', warnings), fetch: fetchJson(makeRequest(over)), now: NOW });
+  const r = await fetchAndValidateLoginRequest({ handoff: { requestUri: `${ORIGIN}/r/1`, via: 'router' }, verifier: verifierStub('valid', warnings), transport: fetchJson(makeRequest(over)), now: NOW });
   if (!r.valid) throw new Error(r.code);
   return r;
 }
@@ -96,7 +116,7 @@ describe('§7a.1 parseLoginHandoff', () => {
 
 describe('§7a.2 fetchAndValidateLoginRequest (card_login.md steps 10–16)', () => {
   const run = (body: unknown, verifier = verifierStub(), status = 200) =>
-    fetchAndValidateLoginRequest({ handoff: { requestUri: `${ORIGIN}/r/1`, via: 'router' }, verifier, fetch: fetchJson(body, status), now: NOW });
+    fetchAndValidateLoginRequest({ handoff: { requestUri: `${ORIGIN}/r/1`, via: 'router' }, verifier, transport: fetchJson(body, status), now: NOW });
 
   it('valid request → valid with origin, hash, and the login service card', async () => {
     const request = makeRequest();
@@ -115,6 +135,66 @@ describe('§7a.2 fetchAndValidateLoginRequest (card_login.md steps 10–16)', ()
     ['server card rejected by the verifier → its code', () => run(makeRequest(), verifierStub('invalid')), 'LOGIN_ORIGIN_NOT_BOUND'],
   ])('%s', async (_label, call, code) => {
     expect(await call()).toMatchObject({ valid: false, code });
+  });
+});
+
+describe('login-site fetches go through oblivious fetch (card_login.md step 10, §Service Discovery; 2026-12-15)', () => {
+  const handoff = { requestUri: `${ORIGIN}/r/1`, via: 'router' as const };
+
+  it('step 10 asks the wallet service gateway for GET /fetch { url: request_uri }, and nothing goes to the site', async () => {
+    const t = fetchJson(makeRequest());
+    const siteFetch = vi.fn();
+    const r = await fetchAndValidateLoginRequest({ handoff, verifier: verifierStub(), transport: t, now: NOW });
+    expect(r.valid).toBe(true);
+    expect(t.request).toHaveBeenCalledTimes(1);
+    expect(t.request.mock.calls[0]![0]).toEqual({ kind: 'wallet_service' });
+    expect(JSON.parse(new TextDecoder().decode((t.request.mock.calls[0]![1] as { body: Uint8Array }).body))).toEqual({ url: `${ORIGIN}/r/1` });
+    expect(siteFetch).not.toHaveBeenCalled();
+  });
+
+  it.each(['FETCH_REFUSED_ADDRESS', 'FETCH_TIMEOUT', 'FETCH_TOO_LARGE', 'FETCH_RATE_LIMITED', 'FETCH_REFUSED_CONTENT_TYPE', 'FETCH_UNAVAILABLE'])(
+    'a gateway refusal %s → LOGIN_REQUEST_UNAVAILABLE',
+    async (code) => {
+      const transport = { request: vi.fn(async () => ({ status: 502, headers: {}, body: new TextEncoder().encode(JSON.stringify({ error: code })) })) } as ObliviousProtocolTransport;
+      expect(await fetchAndValidateLoginRequest({ handoff, verifier: verifierStub(), transport, now: NOW })).toMatchObject({ valid: false, code: 'LOGIN_REQUEST_UNAVAILABLE', reason: code });
+    }
+  );
+
+  it('a JSON body that is not an object → LOGIN_REQUEST_MALFORMED; a non-JSON body → LOGIN_REQUEST_UNAVAILABLE', async () => {
+    expect(await fetchAndValidateLoginRequest({ handoff, verifier: verifierStub(), transport: fetchJson(null), now: NOW })).toMatchObject({ code: 'LOGIN_REQUEST_MALFORMED' });
+    const notJson = { request: vi.fn(async () => ({ status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ status: 200, content_type: 'application/json', body: b64(new TextEncoder().encode('<html>')) })) })) } as ObliviousProtocolTransport;
+    expect(await fetchAndValidateLoginRequest({ handoff, verifier: verifierStub(), transport: notJson, now: NOW })).toMatchObject({ code: 'LOGIN_REQUEST_UNAVAILABLE' });
+  });
+
+  it('bypass: true with fetch reads the site directly (tests only), with no credentials', async () => {
+    const f = vi.fn(async () => new Response(JSON.stringify(makeRequest()), { status: 200, headers: { 'content-type': 'application/json' } }));
+    const r = await fetchAndValidateLoginRequest({ handoff, verifier: verifierStub(), bypass: true, fetch: f as unknown as typeof fetch, now: NOW });
+    expect(r.valid).toBe(true);
+    expect(f).toHaveBeenCalledWith(`${ORIGIN}/r/1`, { method: 'GET', credentials: 'omit', headers: { accept: 'application/json' } });
+    const gone = vi.fn(async () => new Response('gone', { status: 410 }));
+    expect(await fetchAndValidateLoginRequest({ handoff, verifier: verifierStub(), bypass: true, fetch: gone as unknown as typeof fetch, now: NOW })).toMatchObject({ code: 'LOGIN_REQUEST_UNAVAILABLE' });
+  });
+
+  it('without a transport (and without bypass) it refuses to fetch at all', async () => {
+    await expect(fetchAndValidateLoginRequest({ handoff, verifier: verifierStub(), fetch: vi.fn() } as never)).rejects.toThrow(/oblivious transport/);
+    await expect(fetchLoginServiceMetadata({ origin: ORIGIN, verifier: verifierStub() } as never)).rejects.toThrow(/oblivious transport/);
+  });
+
+  it('discovery: a gateway refusal means the service is unavailable (null)', async () => {
+    const transport = { request: vi.fn(async () => ({ status: 403, headers: {}, body: new TextEncoder().encode(JSON.stringify({ error: 'FETCH_REFUSED_ADDRESS' })) })) } as ObliviousProtocolTransport;
+    expect(await fetchLoginServiceMetadata({ origin: ORIGIN, verifier: verifierStub(), transport, now: NOW })).toBeNull();
+  });
+
+  it('runs without a global Buffer', async () => {
+    const t = fetchJson(makeRequest());
+    const NodeBuffer = globalThis.Buffer;
+    // @ts-expect-error removing a Node global on purpose
+    delete globalThis.Buffer;
+    try {
+      expect((await fetchAndValidateLoginRequest({ handoff, verifier: verifierStub(), transport: t, now: NOW })).valid).toBe(true);
+    } finally {
+      globalThis.Buffer = NodeBuffer;
+    }
   });
 });
 
@@ -273,10 +353,15 @@ describe('§7a.8 resolveEffectiveServices', () => {
       server_card: keccak256(server.publicKey), server_card_pubkey: b64(server.publicKey), start_url: `${ORIGIN}/start`, updated_at: NOW.toISOString(), version: '1',
     });
     const signed = (body: object) => ({ metadata: body, signature: b64(mlDsa44Sign(server.secretKey, canonicalize(body))) });
-    const fetchMock = vi.fn().mockImplementation(async (url: string) =>
-      url.startsWith(ORIGIN) ? { status: 200, json: async () => signed(metaBody(policyAddr)) } : { status: 200, json: async () => signed({ ...metaBody(policyAddr), origin: 'https://other.example.org' }) }
-    ) as unknown as typeof fetch;
-    const services = await resolveEffectiveServices({ cardFields: { policy_id: 'bafypolicy' }, chain, verifier: verifierStub(), fetch: fetchMock, now: NOW });
+    const transport = siteTransport((url) =>
+      url.startsWith(ORIGIN) ? { status: 200, body: signed(metaBody(policyAddr)) } : { status: 200, body: signed({ ...metaBody(policyAddr), origin: 'https://other.example.org' }) }
+    );
+    const services = await resolveEffectiveServices({ cardFields: { policy_id: 'bafypolicy' }, chain, verifier: verifierStub(), transport, now: NOW });
+    // Discovery went through oblivious fetch, for each listed origin's well-known document.
+    expect(transport.request.mock.calls.map((c) => JSON.parse(new TextDecoder().decode((c[1] as { body: Uint8Array }).body)).url)).toEqual([
+      `${ORIGIN}/.well-known/membership-login`,
+      'https://other.example.org/.well-known/membership-login',
+    ]);
     // The second service's metadata names a start_url on another origin, so it is dropped.
     expect(services.map((s) => s.name)).toEqual(['Forum (from policy)']);
   });

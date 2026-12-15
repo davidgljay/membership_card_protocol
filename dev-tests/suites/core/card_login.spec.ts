@@ -99,7 +99,7 @@ describe.skipIf(!sdkHasLogin || !provisioned)('card_login.md (dev environment)',
       return new Response(JSON.stringify(r.body ?? null), { status: r.status });
     }) as typeof fetch;
     const { devChain } = await import('../../support/devVerifier.js');
-    const validated = (await ws['fetchAndValidateLoginRequest']!({ handoff: { requestUri: `${origin}/login/r/${issued.requestId}`, via: 'router' }, verifier, fetch: siteFetch })) as { valid: boolean; request: unknown };
+    const validated = (await ws['fetchAndValidateLoginRequest']!({ handoff: { requestUri: `${origin}/login/r/${issued.requestId}`, via: 'router' }, verifier, bypass: true, fetch: siteFetch })) as { valid: boolean; request: unknown };
     expect(validated.valid).toBe(true);
     const matches = (await ws['matchLoginCredentials']!({ request: validated.request, heldCards: [{ pubkey: env('DEV_LOGIN_USER_PK') }], chain: devChain() })) as { card: string }[];
     expect(matches.length).toBe(1);

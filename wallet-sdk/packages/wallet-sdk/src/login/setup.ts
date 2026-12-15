@@ -3,6 +3,7 @@
  * server card authorization (site operator's wallet), domain binding (DNS
  * admin's wallet + code 520), login router registration, and services.
  */
+import { fetchLoginSiteJson, type LoginSiteFetchOptions } from './siteFetch.js';
 import {
   canonicalize,
   mlDsa44Sign,
@@ -151,12 +152,11 @@ export async function resolveEffectiveServices(options: {
   cardAddress?: string;
   chain: ChainContext;
   verifier: CardVerifier;
-  fetch: typeof globalThis.fetch;
   now?: Date;
-}): Promise<EffectiveService[]> {
+} & LoginSiteFetchOptions): Promise<EffectiveService[]> {
   const out: EffectiveService[] = [];
   for (const service of await effectivePreferredServices(options.cardFields, options.chain)) {
-    const metadata = await fetchServiceMetadata(service.origin, options);
+    const metadata = await fetchLoginServiceMetadata({ ...options, origin: service.origin });
     if (!metadata) continue;
     const accepts = await matchMcardQuery(
       options.cardFields,
@@ -169,18 +169,20 @@ export async function resolveEffectiveServices(options: {
   return out;
 }
 
-async function fetchServiceMetadata(
-  origin: string,
-  options: { verifier: CardVerifier; fetch: typeof globalThis.fetch; now?: Date }
+/**
+ * card_login.md §Service Discovery for one origin: fetches
+ * `https://<origin>/.well-known/membership-login` through oblivious fetch (or
+ * directly with `bypass`, tests only) and returns it only if it is valid and
+ * signed by a valid server card for that origin; otherwise null ("service
+ * unavailable").
+ */
+export async function fetchLoginServiceMetadata(
+  options: { origin: string; verifier: CardVerifier; now?: Date } & LoginSiteFetchOptions
 ): Promise<LoginServiceMetadata | null> {
-  let doc: LoginServiceMetadata;
-  try {
-    const res = await options.fetch(`${origin}/.well-known/membership-login`, { credentials: 'omit' });
-    if (res.status !== 200) return null;
-    doc = (await res.json()) as LoginServiceMetadata;
-  } catch {
-    return null;
-  }
+  const origin = options.origin;
+  const fetched = await fetchLoginSiteJson<LoginServiceMetadata>(`${origin}/.well-known/membership-login`, options);
+  if (!fetched.ok) return null;
+  const doc = fetched.value;
   const m = doc?.metadata;
   if (!m || m.version !== '1' || m.origin !== origin || new URL(m.start_url).origin !== origin) return null;
   if (!domainCovers(new URL(origin).hostname, origin)) return null;
