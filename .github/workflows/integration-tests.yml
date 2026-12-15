@@ -27,7 +27,14 @@ on:
 
 jobs:
   integration:
-    runs-on: ubuntu-latest
+    # Pinned, not ubuntu-latest: as of 2026-12-15 ubuntu-latest resolves to
+    # Ubuntu 26.04 ("resolute"), where `playwright install --with-deps` fails
+    # in its `apt-get update` (packages.microsoft.com returns 403 for
+    # resolute, "repository is no longer signed"), which fails run.sh's
+    # login-router and harness-web browser steps and so gates every deploy.
+    # 24.04 is Playwright's supported Linux. Revisit once Playwright and that
+    # apt repo support 26.04.
+    runs-on: ubuntu-24.04
     # The full pyramid (every component's unit tests + the whole stack +
     # every suite/harness) comfortably exceeds the 60-minute GitHub Actions
     # default job timeout on a cold cache.
