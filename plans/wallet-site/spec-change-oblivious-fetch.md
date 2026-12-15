@@ -1,6 +1,6 @@
 # Spec change: login-site fetches through oblivious transport
 
-*Drafted 2026-12-15 for David's approval (Checkpoint B). Nothing here is in the specs or code yet.*
+**Status: approved by David, 2026-12-15 ("Approve as drafted"); implemented on PR 73.** *(Drafted 2026-12-15 for his approval at Checkpoint B.)*
 
 ## Why
 

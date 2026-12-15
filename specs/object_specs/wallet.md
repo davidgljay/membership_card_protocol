@@ -7,6 +7,8 @@
 
 **Changelog (1.10 seventh security review, 2026-12-14, approved by David):** A reviewer showed that two synced passkeys a thief holds could each cancel the other's `backup_removal`: the service refused only the asserting backup's *own* removal, nothing made a `cancel_credential` unique per account, and the lookup by credential took the oldest match. §7.12: `POST /security-actions/{id}/cancel` on a `backup_removal` is accepted **only** with the primary card key signature together with the session of an active device of the account; any backup-factor assertion is `403` (message prefix `backup_removal_needs_primary_key`), checked right after the assertion is verified and before the action's status is answered. The other kinds are unchanged. §7.4: `POST /accounts/{card_hash}/backups` with a `cancel_credential` whose `webauthn_credential_id` is already on a live backup registration of the account, or on its pending `backup_add`, is `409` (message prefix `cancel_credential_taken`), on the immediate and the delayed path, under a lock per (account, credential); an identical retry under a chosen `backup_id` still gets its original success first. A `backup_add` whose credential became a live registration's before it falls due is marked `failed` (`failure_reason` prefix `cancel_credential_taken`) and registers nothing. Data model: migration `1772402300000_cancel-credential-unique` flags newer live registrations that share a credential with an older one of the same account (`cancel_credential` cleared, `needs_reregistration`), cancels duplicate pending adds (`cancelled_by: duplicate_cancel_credential`), and adds partial unique indexes `backup_registrations_cancel_credential_key` (`holder_id`, credential id; live rows) and `pending_security_actions_backup_add_cancel_credential_key` (`holder_id`, credential id; pending `backup_add`s). Implemented in `wallet-service/` and `wallet-sdk/`.
 
+**Changelog (oblivious fetch) (2026-12-15, approved by David; plans/wallet-site/spec-change-oblivious-fetch.md):** §7.9: new gateway-only `GET /fetch`. Through the OHTTP gateway, the service fetches a login site's `request_uri` or `/.well-known/membership-login` for a wallet (`https`, port 443, DNS names, public addresses only, pinned to the checked address, no redirects, 5 s, 256 KiB, JSON only, per-host and global limits) and answers `{ status, content_type, body }` or a `FETCH_*` code. It has no plaintext route. Implemented in `wallet-service/src/oblivious-fetch/`.
+
 **Changelog (key-config CORS, 2026-12-15, approved by David):** §7.9: `GET /ohttp/key-config` answers browsers from the origins in `OHTTP_CORS_ORIGINS` (exact-origin allowlist, `GET` and its `OPTIONS` preflight only, no credentials). No other route has CORS.
 
 **Changelog (OHTTP gateway login routes, 2026-12-15, bug fix found by the 0.1 runtime spike):** §7.1, §7.12: `POST /auth/passkey/challenge`, `POST /auth/passkey/login` and `GET /accounts/{card_hash}/service-secret` are also reachable through the OHTTP gateway (same limits), so a browser wallet that reaches this service only through the relay can log in and unlock; the gateway had answered `404` for them.
@@ -436,6 +438,32 @@ All three endpoints require the admin bearer token (§6.6); `401` without it or 
 *Browser access (2026-12-15).* A web wallet fetches this route directly from the page, never through the relay, so it is the one wallet-service route with CORS. `OHTTP_CORS_ORIGINS` lists exact origins (comma-separated; empty by default, meaning no CORS headers). `Access-Control-Allow-Origin` is the request's `Origin` only on an exact match; `Vary: Origin` is always set; never `*`, never credentials. `OPTIONS /ohttp/key-config` from an allowed origin asking for `GET` returns 204 with `Access-Control-Allow-Methods: GET` and `Access-Control-Max-Age: 600`; otherwise 403 with no CORS headers. Every other call from a browser goes through the relay (`relay.md §7.9`).
 
 **`POST /ohttp/gateway`** — No auth (the HPKE envelope is the trust boundary). Request: `{ enc, ciphertext }` — an HPKE-encapsulated inner request. Decapsulates the envelope, dispatches in-process to the same logic module the corresponding plaintext route would call (`accounts-challenge`, `accounts-create`, `keyrings-get`, `messages-create`, and the sub-card registration/deregistration handlers all support this dual entry point), and encapsulates the response back through the same HPKE context. The relay forwards to this endpoint as a stateless oblivious forwarder (`POST /ohttp/{target_id}` on the relay side); it never decrypts the request and sees only the relay's IP as the connecting peer, not the device's.
+
+**`GET /fetch`** (gateway-only) (2026-12-15, approved by David; plans/wallet-site/spec-change-oblivious-fetch.md) — Oblivious fetch (`oblivious_transport.md §Oblivious Fetch`). Reached **only** as a sealed request to `POST /ohttp/gateway`; there is no plaintext route (`404`). Request: `{ method: "GET", path: "/fetch", body: { url } }`; no session, and no header or other field of the envelope is used. The service fetches `url` and answers `{ status, content_type, body }` (`body` is the response bytes, base64url) with `Cache-Control: no-store`, or a refusal `{ error: <code> }`. Rules:
+
+- `url` is `https:`, port 443, no userinfo, a DNS name with at least two labels (no IP literal), at most 2,048 bytes.
+- The service resolves the name itself and refuses if **any** address is not public unicast: `0/8`, `10/8`, `100.64/10`, `127/8`, `169.254/16` (including `169.254.169.254`), `172.16/12`, `192.0.0/24`, `192.0.2/24`, `192.88.99/24`, `192.168/16`, `198.18/15`, `198.51.100/24`, `203.0.113/24`, `224/4`, `240/4` (including broadcast); for IPv6 anything outside `2000::/3` (so `::`, `::1`, IPv4-mapped and -compatible, NAT64 `64:ff9b::/96`, `fc00::/7`, `fe80::/10`, `ff00::/8`), and `2001::/23` (Teredo), `2001:db8::/32`, `2002::/16` (6to4), `3fff::/20`.
+- It connects to the address it checked (never resolving again, so DNS rebinding can't switch targets), with TLS verified against the hostname.
+- No redirects (any non-2xx is `FETCH_UPSTREAM_STATUS`), no cookies, no credentials, fixed headers only (`Accept: application/json`, `User-Agent: membership-card-fetch/1`).
+- 5 s total; the body is read as a stream and cut at 256 KiB; the content type must be `application/json` or `application/*+json`.
+- Limits, per instance and in memory: `FETCH_RATE_LIMIT_PER_HOST` per destination host per minute (default 60) and `FETCH_RATE_LIMIT_GLOBAL` per minute (default 600). Nothing is stored or cached.
+- The URL and host are never logged (a `request_uri` is a capability); only counts and codes.
+- Runs only where the address pin can be kept (the Node deployment). On workerd (the Cloudflare preset) the route fails closed with `FETCH_UNAVAILABLE`.
+- `FETCH_ALLOW_PRIVATE_FOR_TESTS=1` lifts the address rule for a local test site. The service refuses to start with it unless `NODE_ENV=test` or `WALLET_SERVICE_INSECURE_DEV=1`.
+
+| Code | Status | Meaning |
+|---|---|---|
+| `FETCH_BAD_REQUEST` | 400 | No `url`, or not a URL |
+| `FETCH_REFUSED_SCHEME` | 400 | Not `https:` |
+| `FETCH_REFUSED_URL` | 400 | Port, userinfo, IP literal, single-label name, or over 2,048 bytes |
+| `FETCH_REFUSED_ADDRESS` | 403 | A resolved address is not public |
+| `FETCH_RATE_LIMITED` | 429 | Per-host or global limit (`Retry-After`) |
+| `FETCH_UPSTREAM_STATUS` | 502 | The site answered non-2xx (`upstream_status` included) |
+| `FETCH_REFUSED_CONTENT_TYPE` | 502 | Not a JSON content type |
+| `FETCH_TOO_LARGE` | 502 | Over 256 KiB |
+| `FETCH_UPSTREAM_ERROR` | 502 | DNS, connection or TLS failure |
+| `FETCH_TIMEOUT` | 504 | Over 5 s |
+| `FETCH_UNAVAILABLE` | 503 | This runtime can't keep the address pin |
 
 *Client IP for rate limits (2026-12-13, second review).* Per-IP limits use the connecting peer's address. `X-Forwarded-For` is honoured only when that peer is listed in the `TRUSTED_RELAY_IPS` configuration (comma-separated; empty by default), and then only its rightmost entry, the address that trusted peer saw. From any other peer the header is ignored, so a client cannot pick its own rate-limit bucket. Under oblivious transport every request arrives from the relay, so a per-IP limit there counts the relay: no limit that a stranger can use up is allowed to block a holder's own security calls (§7.12).
 

@@ -4,6 +4,8 @@
 **Date:** 2026-07-04
 **Status:** Draft
 
+**Changelog (2026-12-15, approved by David; plans/wallet-site/spec-change-oblivious-fetch.md):** new §Oblivious Fetch, a third use of this transport after calls to the wallet service and to presses: a device fetches a login site's public JSON through the wallet service's gateway (`wallet.md §7.9 GET /fetch`).
+
 **Changelog (2026-12-15, approved by David):** a web wallet may speak this transport straight from the browser to the relay. New §Browser Clients and Pinned Key Configurations: the relay's CORS allowlist, size cap and rate limit on `POST /ohttp/{target_id}`, the destination's key config fetched directly (with CORS on `GET /ohttp/key-config`), optional pinned key configs in the SDK, and the same-operator caveat restated for the browser case.
 
 **Changelog (2026-11-11, notaries, ADR-013):** the **notary host** (`object_specs/notary_host.md`) becomes a third destination kind. Its announcement and input routes are oblivious-only. For inputs, the HPKE body this transport carries is itself a second, inner HPKE envelope sealed to an enclave's job key (`protocol-objects.md §24`), so the destination host can't read it. See §Notary Host Destination.
@@ -163,6 +165,20 @@ This is the default transport for every in-scope call, with no separate "enable 
 **Double envelope.** For `POST /jobs/{job_hash}/inputs`, the `body` inside this transport's HPKE envelope is a `SealedInput`, sealed to the enclave's job key with X-Wing. The relay sees the device's IP and `target_id`. The notary host sees the job and an opaque ciphertext, but not the IP. Only the enclave sees the content. The response carries a host receipt in the clear, and the enclave's validation receipt sealed under a key exported from the inner context.
 
 The Honest Caveat below applies unchanged. If the relay and the notary host are run by the same party, that party learns contributors' IP addresses (notary threat-model assumption T10).
+
+---
+
+## Oblivious Fetch
+
+*(2026-12-15, approved by David; plans/wallet-site/spec-change-oblivious-fetch.md)* The third use of this transport, after calls to the wallet service and to presses: fetching a login site's public JSON, the `request_uri` and `/.well-known/membership-login` (`card_login.md` step 10, §Service Discovery). The device seals `{ method: "GET", path: "/fetch", body: { url } }` to its wallet service and sends it through the relay like any other call; the gateway fetches the site and seals the answer back (`wallet.md §7.9` lists the gateway's rules and `FETCH_*` codes). No new relay route and no new CORS.
+
+| Observable | Relay | Wallet service (gateway) | Site |
+|---|---|---|---|
+| Device's IP | Yes | No | No (sees the gateway's IP) |
+| Which site | No | Yes | n/a |
+| Which card or session | No | No (the request carries none) | No |
+
+The web wallet always uses it, so its CSP needs no login-site origins. Native wallets use it by default too, since a direct fetch would show the site the phone's IP; the direct bypass is for tests only. §Honest Caveat applies unchanged: an operator of both the relay and the wallet service can join the halves. What the gateway learns in card login is in `card_login.md §Security Considerations`.
 
 ---
 

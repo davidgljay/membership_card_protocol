@@ -3,6 +3,7 @@
 **Version:** 0.1 (draft)  
 **Date:** 2026-11-08  
 **Status:** Draft — pending review at checkpoint CP2 (`plans/card-login-implementation-plan.md`)  
+**Changelog (2026-12-15, approved by David; plans/wallet-site/spec-change-oblivious-fetch.md):** step 10 and §Service Discovery: the wallet fetches the site through oblivious fetch (`oblivious_transport.md §Oblivious Fetch`), so the site never sees the holder's IP. Two security notes and a site note on per-IP limits added.  
 **Amended 2026-12-11:** holder details (`holder_details.md §8`). Optional `details_requests` on the request, a share sheet on the prompt, and an optional `holder_details` attachment on the response (steps 11, 18–21, 24a). Specified, not yet implemented.
 
 > Feature spec: `card_protocol_spec.md §8`. Objects: `protocol-objects.md §8` (`AuthenticationRequest`), `§9` (`AuthenticationResponse`), `§17` (`DomainBindingAttestation`), `§18` (`LoginServiceMetadata`), `§19` (`WalletRegistrationToken`). Router: `object_specs/login_router.md`. Design record: `plans/card-login-strategic-plan.md`.
@@ -53,6 +54,8 @@ Three properties drive the design:
 4. The login service card has an account at a wallet service (so messages to it can be routed), and each server instance registers UUIDs for its server card there and keeps a realtime connection to the relay (`object_specs/app_sdk.md §9.3–9.5`). Required only for `mcard_message`.
 5. The site serves a signed `LoginServiceMetadata` document at `/.well-known/membership-login` (`protocol-objects.md §18`).
 
+**Note (per-IP limits).** Wallets fetch `request_uri` and `/.well-known/membership-login` through a wallet service's gateway, so the site sees one address for many holders. Per-IP rate limits on these two routes should allow for that. Both must be served as JSON over `https` on port 443, without redirects, and under 256 KiB (`wallet.md §7.9`).
+
 ### Per login
 
 - The user's wallet is registered with the login router (normally done when the user accepted their first card — `login_router.md §4`), or the user has the wallet app on a phone for QR.
@@ -90,7 +93,7 @@ Three properties drive the design:
 
 Every check here happens before anything is shown to the user. A failure is a **rejection**: the wallet shows only "This login request isn't valid" with the error code, and sends nothing to the site. Error codes: §Error Codes.
 
-10. **Fetch.** `GET request_uri` over HTTPS with no cookies or credentials. Non-`https` URL, non-200 response, or non-JSON body → `LOGIN_REQUEST_UNAVAILABLE`.
+10. **Fetch.** `GET request_uri` over HTTPS with no cookies or credentials, through oblivious fetch where the wallet's SDK supports it (`oblivious_transport.md §Oblivious Fetch`): the wallet service's gateway fetches it, so the site never sees the holder's IP. Non-`https` URL, non-200 response (redirects are not followed), non-JSON body, or any `FETCH_*` refusal from the gateway (`wallet.md §7.9`) → `LOGIN_REQUEST_UNAVAILABLE`.
 11. **Shape.** `version` is `"2"`; every required field is present and well-formed; `details_requests`, if present, is an array of well-formed request objects (`holder_details.md §3`); `response_mode` is a known value; `response_uri` is an absolute `https:` URL with default port, no fragment, no userinfo; `dcql_query.credentials` has exactly one entry with `format: "mcard"` and at least one policy → else `LOGIN_REQUEST_MALFORMED`. `expires_at` has passed, or is more than 10 minutes (+ 60 s clock skew) in the future → `LOGIN_REQUEST_EXPIRED`.
 12. **Signature.** `keccak256(requester_pubkey) == requester_card` → else `LOGIN_REQUESTER_BINDING_MISMATCH`. `request_signature` verifies → else `LOGIN_REQUEST_SIGNATURE_INVALID`.
 13. **Server card.** Run `verifyServerCard(requester_pubkey)` (`card_verifier.md §6.4`). It confirms: the server card is a registered, active, unexpired sub-card listed in the login service card's `active_subcards`; `app_card == holder_primary_card`; `attestation_level == "S1"`; `capabilities` includes `auth_request`; the login service card chains to `loginServiceCertificationRoot`. Not a server card → `LOGIN_REQUESTER_NOT_SERVER_CARD`. Login service card not under the login service branch → `LOGIN_SERVICE_NOT_CERTIFIED`.
@@ -151,7 +154,7 @@ A card's **effective services list**:
 2. If that policy has `preferred_services` (even `[]`), that is the list. Stop.
 3. Otherwise move to the parent policy along the issuance chain (`protocol-objects.md §2, §8.1`) and repeat. If no policy on the chain has the field, the list is empty.
 
-For each entry, the wallet fetches `https://<origin>/.well-known/membership-login` (`protocol-objects.md §18`), validates it, and shows the service only if `metadata.accepts` matches the card (`§8.1` step 1). The wallet displays the policy entry's `name` and `icon`, not the site's own.
+For each entry, the wallet fetches `https://<origin>/.well-known/membership-login` (`protocol-objects.md §18`) through oblivious fetch where its SDK supports it (a gateway refusal means the service is unavailable and is not shown), validates it, and shows the service only if `metadata.accepts` matches the card (`§8.1` step 1). The wallet displays the policy entry's `name` and `icon`, not the site's own.
 
 ## Router Registration
 
@@ -249,6 +252,8 @@ Signature, chain, and revocation failures on the presented card are reported as 
 - **Response delivered to the wrong browser.** `form_post` requires the `state` cookie; `mcard_message` requires the cookie and the code.
 - **Replay.** `state` and the one-time code are single-use; `request_hash`, `nonce`, and freshness limits bind a response to one request.
 - **Login CSRF.** Logging a victim in as the attacker requires the victim's `state` cookie value, which appears only in the victim's browser and the `request_uri` document; `request_uri` is unguessable and is not sent to the router host (fragment only).
+- **The fetch gateway sees `request_uri`.** Under oblivious fetch the wallet service's gateway fetches `request_uri`, so it is no longer seen only by the browser and the site (Login CSRF, above). A gateway that kept it could fetch the request object itself, but it still can't finish a `form_post` login without the browser's `state` cookie, and for `mcard_message` it doesn't hold the card key. The gateway never logs the URL or the host.
+- **What the fetch gateway operator learns.** Which sites are fetched, and when, but not the holder's IP, card or session. Timing could still link a fetch to an OHTTP call the same device made moments earlier, since all of them reach the same operator. A separate relay operator fixes the IP half of this; the timing half remains (`oblivious_transport.md §Honest Caveat`).
 - **Router compromise.** A compromised router can misroute or drop requests; it cannot read, forge, or alter a request (signed by the server card) or a response (verified by the site).
 - **Fan-out to login service card sub-cards.** `mcard_message` responses are encrypted to every active sub-card of the login service card. A site operator who also uses that card on a personal device receives copies of users' login responses. Site operators should use a card dedicated to login.
 - **Identifier correlation.** The site learns the presented card's pointer, which is the same at every site. Per-service identifiers are a P2 item.
