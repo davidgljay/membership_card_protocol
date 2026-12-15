@@ -34,7 +34,58 @@ import type {
  * - The sealed envelope itself (before encryption) is
  *   `{ path, method, headers, body: base64url | undefined }`; the sealed
  *   response is `{ status, headers, body: base64url | undefined }`.
+ *
+ * The key config is always fetched from the destination itself, never
+ * through the relay: the relay must not be able to hand the client a key of
+ * its choosing. An app can go further and pin it (`pinnedKeyConfigs`), so
+ * a key served by the destination's origin cannot be swapped either
+ * (oblivious_transport.md §Pinned key configurations, 2026-12-15).
+ *
+ * Works unchanged in a browser: global `fetch`, no `Buffer`, and the relay
+ * POST carries the spec's custom `content-type`
+ * (`application/x-card-protocol-ohttp+hpke`, oblivious_transport.md §Request
+ * Path). It is not CORS-safelisted, so a browser preflights the POST; the
+ * relay answers for its allowlisted origins. The gateways parse the JSON
+ * body whatever the content type.
  */
+
+/** A key config as published at `GET {destination}/ohttp/key-config`. */
+export interface PublishedKeyConfig {
+  kemId: number;
+  kdfId: number;
+  aeadId: number;
+  /** base64url public key. */
+  publicKey: string;
+  targetId: string;
+}
+
+/**
+ * A key config the app ships with for one destination.
+ *
+ * - `mode: 'use'` (default): the pinned config is used as is and the
+ *   destination's `/ohttp/key-config` is never fetched.
+ * - `mode: 'verify'`: the config is still fetched from the destination (and
+ *   cached as usual), but every field must equal the pinned one, or the
+ *   request is refused with {@link PinnedKeyConfigMismatchError} before
+ *   anything is sealed or sent. For a key that rotates with app updates: an
+ *   out-of-date app stops instead of trusting a key it was not shipped with.
+ */
+export interface PinnedKeyConfig extends PublishedKeyConfig {
+  mode?: 'use' | 'verify';
+}
+
+export class PinnedKeyConfigMismatchError extends Error {
+  constructor(
+    readonly destinationBaseUrl: string,
+    readonly field: keyof PublishedKeyConfig
+  ) {
+    super(
+      `ObliviousProtocolTransport: the OHTTP key config served by ${destinationBaseUrl} does not match the pinned one (${field} differs); refusing to send. Update the app if the destination rotated its key.`
+    );
+    this.name = 'PinnedKeyConfigMismatchError';
+  }
+}
+
 export interface HpkeObliviousProtocolTransportOptions {
   relayBaseUrl: string;
   walletServiceBaseUrl: string;
@@ -42,6 +93,12 @@ export interface HpkeObliviousProtocolTransportOptions {
   fetch?: typeof fetch;
   /** How long a fetched key config is cached before being re-fetched. Default 5 minutes. */
   keyConfigTtlMs?: number;
+  /**
+   * Key configs pinned per destination base URL (the wallet service's
+   * `walletServiceBaseUrl`, or a press's `baseUrl`; a trailing slash is
+   * ignored). Destinations not listed behave as before: fetched and cached.
+   */
+  pinnedKeyConfigs?: Record<string, PinnedKeyConfig>;
 }
 
 interface KeyConfigCacheEntry {
@@ -65,18 +122,44 @@ interface SealedResponseEnvelope {
 
 const DEFAULT_KEY_CONFIG_TTL_MS = 5 * 60 * 1000;
 
+/** oblivious_transport.md §Request Path. */
+export const OHTTP_RELAY_CONTENT_TYPE = 'application/x-card-protocol-ohttp+hpke';
+
+function toCacheEntry(json: PublishedKeyConfig): KeyConfigCacheEntry {
+  return {
+    config: {
+      kemId: json.kemId,
+      kdfId: json.kdfId,
+      aeadId: json.aeadId,
+      publicKey: base64UrlToBytes(json.publicKey),
+    },
+    targetId: json.targetId,
+    fetchedAt: Date.now(),
+  };
+}
+
 export class HpkeObliviousProtocolTransport implements ObliviousProtocolTransport {
   readonly #relayBaseUrl: string;
   readonly #walletServiceBaseUrl: string;
   readonly #fetch: typeof fetch;
   readonly #keyConfigTtlMs: number;
   readonly #keyConfigCache = new Map<string, KeyConfigCacheEntry>();
+  readonly #pinned = new Map<string, PinnedKeyConfig>();
 
   constructor(options: HpkeObliviousProtocolTransportOptions) {
     this.#relayBaseUrl = options.relayBaseUrl.replace(/\/$/, '');
     this.#walletServiceBaseUrl = options.walletServiceBaseUrl.replace(/\/$/, '');
     this.#fetch = options.fetch ?? globalThis.fetch.bind(globalThis);
     this.#keyConfigTtlMs = options.keyConfigTtlMs ?? DEFAULT_KEY_CONFIG_TTL_MS;
+    for (const [baseUrl, pin] of Object.entries(options.pinnedKeyConfigs ?? {})) {
+      if (pin.mode !== undefined && pin.mode !== 'use' && pin.mode !== 'verify') {
+        throw new Error(`ObliviousProtocolTransport: pinned key config mode must be 'use' or 'verify' (${baseUrl})`);
+      }
+      if (!pin.targetId || typeof pin.publicKey !== 'string' || base64UrlToBytes(pin.publicKey).length === 0) {
+        throw new Error(`ObliviousProtocolTransport: pinned key config for ${baseUrl} needs a publicKey and targetId`);
+      }
+      this.#pinned.set(baseUrl.replace(/\/$/, ''), pin);
+    }
   }
 
   async request(
@@ -103,7 +186,7 @@ export class HpkeObliviousProtocolTransport implements ObliviousProtocolTranspor
 
     const relayResponse = await this.#fetch(`${this.#relayBaseUrl}/ohttp/${targetId}`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': OHTTP_RELAY_CONTENT_TYPE },
       body: JSON.stringify({
         enc: bytesToBase64Url(request.enc),
         ciphertext: bytesToBase64Url(request.ciphertext),
@@ -141,34 +224,31 @@ export class HpkeObliviousProtocolTransport implements ObliviousProtocolTranspor
   }
 
   async #getKeyConfig(baseUrl: string): Promise<KeyConfigCacheEntry> {
+    const pin = this.#pinned.get(baseUrl);
+    if (pin && (pin.mode ?? 'use') === 'use') {
+      return toCacheEntry(pin);
+    }
+
     const cached = this.#keyConfigCache.get(baseUrl);
     if (cached && Date.now() - cached.fetchedAt < this.#keyConfigTtlMs) {
       return cached;
     }
 
+    // Always straight from the destination, never via the relay.
     const response = await this.#fetch(`${baseUrl}/ohttp/key-config`);
     if (!response.ok) {
       throw new Error(
         `ObliviousProtocolTransport: failed to fetch OHTTP key config from ${baseUrl} (${response.status})`
       );
     }
-    const json = (await response.json()) as {
-      kemId: number;
-      kdfId: number;
-      aeadId: number;
-      publicKey: string;
-      targetId: string;
-    };
-    const entry: KeyConfigCacheEntry = {
-      config: {
-        kemId: json.kemId,
-        kdfId: json.kdfId,
-        aeadId: json.aeadId,
-        publicKey: base64UrlToBytes(json.publicKey),
-      },
-      targetId: json.targetId,
-      fetchedAt: Date.now(),
-    };
+    const json = (await response.json()) as PublishedKeyConfig;
+    if (pin) {
+      // mode 'verify': nothing is cached or sealed unless every field matches.
+      for (const field of ['publicKey', 'kemId', 'kdfId', 'aeadId', 'targetId'] as const) {
+        if (json[field] !== pin[field]) throw new PinnedKeyConfigMismatchError(baseUrl, field);
+      }
+    }
+    const entry = toCacheEntry(json);
     this.#keyConfigCache.set(baseUrl, entry);
     return entry;
   }

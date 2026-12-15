@@ -80,6 +80,11 @@ services:
       DB_PATH: /data/registry.db
       APP_REGISTRY_PATH: /app/config/apps.json
       OBLIVIOUS_TARGETS_PATH: /app/config/oblivious_targets.json
+      # The relay's TCP peer is always Caddy (no relay port is published), so
+      # trust X-Forwarded-For only from the compose network's private ranges:
+      # the per-client OHTTP rate limit then keys on the address Caddy
+      # appended. OHTTP_CORS_ORIGINS goes in the env_file (DEPLOYMENT.md).
+      TRUSTED_PROXY_IPS: "172.16.0.0/12,192.168.0.0/16"
     volumes:
       - relay_dev_data:/data
     depends_on:
@@ -111,6 +116,11 @@ services:
       DB_PATH: /data/registry.db
       APP_REGISTRY_PATH: /app/config/apps.json
       OBLIVIOUS_TARGETS_PATH: /app/config/oblivious_targets.json
+      # The relay's TCP peer is always Caddy (no relay port is published), so
+      # trust X-Forwarded-For only from the compose network's private ranges:
+      # the per-client OHTTP rate limit then keys on the address Caddy
+      # appended. OHTTP_CORS_ORIGINS goes in the env_file (DEPLOYMENT.md).
+      TRUSTED_PROXY_IPS: "172.16.0.0/12,192.168.0.0/16"
     volumes:
       - relay_prod_data:/data
     depends_on:

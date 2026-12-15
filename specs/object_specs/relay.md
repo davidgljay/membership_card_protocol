@@ -18,6 +18,8 @@ What is dropped, because it was purely serverless-infrastructure-specific: the D
 
 **Changelog (spec-consistency Phase 3, Tier 1 items 11, 13):** §7.9/§10 error-code strings corrected to match the deployed code (`UNKNOWN_TARGET`→`NOT_FOUND`, `BAD_GATEWAY`→`GATEWAY_UNREACHABLE`; status codes were already correct, only the label strings differed), and §10's master error table gained rows for both; file-path citation typo fixed (`oblivious-targets.ts`→`oblivious_targets.ts`, underscore matching the codebase's actual naming). See `plans/spec-consistency/inconsistencies/phase-3-consolidated-fixes.md`.
 
+**Changelog (2026-12-15, approved by David):** §7.9 gains browser-client protections, on that route only: an exact-origin CORS allowlist with an `OPTIONS` preflight, a body size cap, and a per-client rate limit (§7.9 "Browser clients"); §10 gains `PAYLOAD_TOO_LARGE`, `RATE_LIMITED` and `GATEWAY_RESPONSE_TOO_LARGE`.
+
 ---
 
 ## Table of Contents
@@ -562,10 +564,23 @@ Whatever status code and body the destination gateway returns, passed through un
 |---|---|---|
 | 404 | `NOT_FOUND` | `target_id` not found in the oblivious target registry |
 | 502 | `GATEWAY_UNREACHABLE` | Destination gateway unreachable or returned a transport-level error on the relay's outbound leg |
+| 413 | `PAYLOAD_TOO_LARGE` | Body over `OHTTP_MAX_BODY_BYTES` |
+| 429 | `RATE_LIMITED` | Client over `OHTTP_RATE_LIMIT_PER_MINUTE` (`Retry-After` set) |
+| 502 | `GATEWAY_RESPONSE_TOO_LARGE` | Gateway response over `OHTTP_MAX_BODY_BYTES` |
+
+#### Browser clients (2026-12-15)
+
+A web wallet calls this route from a page, so it is the one relay route with CORS. Native clients send no `Origin` and see no change.
+
+- **CORS.** `OHTTP_CORS_ORIGINS` lists exact origins (empty: no CORS headers at all). On `POST`, `Access-Control-Allow-Origin` is the request's `Origin` only on an exact match. `Vary: Origin` is always set on this route. Never `*`, never `Access-Control-Allow-Credentials`, no exposed response headers. `OPTIONS /ohttp/{target_id}` from an allowed origin asking for `POST` returns 204 with `Access-Control-Allow-Methods: POST`, `Access-Control-Allow-Headers: content-type`, `Access-Control-Max-Age: 600`; from any other origin, 403 with no CORS headers. A request from a non-allowed origin is still forwarded (the browser keeps the page from reading the answer); the body is sealed, so it is worth no more than the same request from curl.
+- **Size cap.** `OHTTP_MAX_BODY_BYTES`, default 2,621,440 (2.5 MiB): just above the largest legitimate request, a holder-details upload at the wallet service's 1 MiB ciphertext limit, which is about 2.49 MB after three base64url layers and HPKE. Reading stops at the cap and the relay returns 413 `PAYLOAD_TOO_LARGE` and closes the connection. A gateway response over the same cap is not forwarded (502 `GATEWAY_RESPONSE_TOO_LARGE`).
+- **Rate limit.** `OHTTP_RATE_LIMIT_PER_MINUTE` per client (default 120, 0 disables), an in-memory token bucket holding at most 10,000 clients (least recently used evicted). Over the limit: 429 `RATE_LIMITED` with `Retry-After`. The client is the TCP peer, or, when the peer is in `TRUSTED_PROXY_IPS` (IPs or CIDRs, e.g. the TLS proxy in front of the relay), the rightmost `X-Forwarded-For` entry; from any other peer that header is ignored. Client addresses are never logged and never forwarded to the gateway.
+
+CORS headers are set on every response from the route, errors included.
 
 #### Implementation
 
-`relay/src/routes/ohttp.ts` (route handler); `relay/src/utils/oblivious_targets.ts` (target registry loader/resolver) — matching this spec's `relay/src/...` file-layout convention (see the v0.9 changelog at the top of this document; the earlier Nitro-style `relay/server/...` convention was explicitly abandoned).
+`relay/src/routes/ohttp.ts` (route handler); `relay/src/utils/ohttp_guard.ts` (CORS, size cap, rate limit); `relay/src/utils/oblivious_targets.ts` (target registry loader/resolver) — matching this spec's `relay/src/...` file-layout convention (see the v0.9 changelog at the top of this document; the earlier Nitro-style `relay/server/...` convention was explicitly abandoned).
 
 ---
 
@@ -646,6 +661,9 @@ The device handles this silent push by calling `POST /register` (replenishment i
 | `INTERNAL_ERROR` | 500 | Unexpected error (Redis failure, config inconsistency) |
 | `NOT_FOUND` | 404 | (§7.9) `target_id` not found in the oblivious target registry. Added 2026-07-16, Phase 3 Tier 1 item 11 — this table had never been updated with the OHTTP endpoint's codes. |
 | `GATEWAY_UNREACHABLE` | 502 | (§7.9) Destination gateway unreachable or returned a transport-level error on the relay's outbound leg. Added 2026-07-16, Phase 3 Tier 1 item 11. |
+| `PAYLOAD_TOO_LARGE` | 413 | (§7.9) Body over `OHTTP_MAX_BODY_BYTES`. Added 2026-12-15. |
+| `RATE_LIMITED` | 429 | (§7.9) Client over `OHTTP_RATE_LIMIT_PER_MINUTE`. Added 2026-12-15. |
+| `GATEWAY_RESPONSE_TOO_LARGE` | 502 | (§7.9) Gateway response over `OHTTP_MAX_BODY_BYTES`. Added 2026-12-15. |
 
 ---
 

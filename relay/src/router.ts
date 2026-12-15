@@ -6,6 +6,7 @@ import { handleSSE } from "./routes/sse.js";
 import { handlePending, handleAck } from "./routes/pending.js";
 import { handleOhttpForward } from "./routes/ohttp.js";
 import { sendJson } from "./utils/http.js";
+import { handleOhttpPreflight } from "./utils/ohttp_guard.js";
 
 type Handler = (
   req: IncomingMessage,
@@ -36,6 +37,8 @@ const routes: Route[] = [
   { method: "POST", pattern: /^\/register$/, paramNames: [], handler: handleRegister },
   { method: "POST", pattern: /^\/deliver\/([^/]+)$/, paramNames: ["uuid"], handler: handleDeliver },
   { method: "POST", pattern: /^\/ohttp\/([^/]+)$/, paramNames: ["target_id"], handler: handleOhttpForward },
+  // CORS preflight for browser wallets -- this route only (relay.md, browser clients).
+  { method: "OPTIONS", pattern: /^\/ohttp\/([^/]+)$/, paramNames: ["target_id"], handler: handleOhttpPreflight },
   { method: "GET",  pattern: /^\/ws\/([^/]+)$/, paramNames: ["uuid"], handler: handleWs },
   { method: "GET",  pattern: /^\/sse$/, paramNames: [], handler: handleSSE },
   { method: "GET",  pattern: /^\/pending$/, paramNames: [], handler: handlePending },

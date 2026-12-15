@@ -1,4 +1,5 @@
 import { parseTrustedRelayIps } from './client-ip.js';
+import { parseOhttpCorsOrigins } from './ohttp-cors.js';
 
 /**
  * Validates all required environment variables at startup.
@@ -47,6 +48,12 @@ export interface WalletServiceConfig {
    * ignored and the TCP peer address is the client IP (src/client-ip.ts).
    */
   TRUSTED_RELAY_IPS: string[];
+  /**
+   * Exact origins (comma-separated in the environment, empty by default)
+   * allowed to read `GET /ohttp/key-config` from a browser (wallet.md §7.9).
+   * The only route with CORS; empty means no CORS headers at all.
+   */
+  OHTTP_CORS_ORIGINS: string[];
   /**
    * Account creations (`POST /accounts/challenge` and `POST /accounts`, one
    * shared counter) per hashed client IP per hour. Default 5 (Step 6.1); keep
@@ -133,6 +140,15 @@ function parsePeerList(raw: string): PeerConfig[] {
   return parsed as PeerConfig[];
 }
 
+function parseOhttpCorsOriginsOrExit(raw: string | undefined): string[] {
+  try {
+    return parseOhttpCorsOrigins(raw);
+  } catch (err) {
+    console.error(`Wallet service startup error: ${(err as Error).message}`);
+    process.exit(1);
+  }
+}
+
 let cached: WalletServiceConfig | null = null;
 
 export function loadConfig(): WalletServiceConfig {
@@ -167,6 +183,7 @@ export function loadConfig(): WalletServiceConfig {
     PEER_LIST: parsePeerList(optionalEnv('PEER_LIST', '[]')),
     RELAY_BASE_URL: requireEnv('RELAY_BASE_URL'),
     TRUSTED_RELAY_IPS: parseTrustedRelayIps(process.env['TRUSTED_RELAY_IPS']),
+    OHTTP_CORS_ORIGINS: parseOhttpCorsOriginsOrExit(process.env['OHTTP_CORS_ORIGINS']),
     ACCOUNT_CREATION_RATE_LIMIT: parseAccountCreationRateLimit(process.env['ACCOUNT_CREATION_RATE_LIMIT']),
     ADMIN_API_KEY: requireEnv('ADMIN_API_KEY'),
     ARBITRUM_RPC_URL: requireEnv('ARBITRUM_RPC_URL'),

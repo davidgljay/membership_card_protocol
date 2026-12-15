@@ -338,6 +338,19 @@ above):
 docker compose -f docker-compose.droplet.yml up -d relay-dev
 ```
 
+### Browser wallets on `/ohttp` (`OHTTP_CORS_ORIGINS`)
+
+A web wallet calls `POST /ohttp/<target_id>` straight from the page, so the
+relay must answer its CORS preflight. Put the wallet's exact origin in the
+env file, e.g. `OHTTP_CORS_ORIGINS=https://my-dev.membershipcard.io` in
+`.env.dev.droplet` and `OHTTP_CORS_ORIGINS=https://my.membershipcard.io` in
+`.env.prod.droplet`. Only that route gets CORS. The route also has a body
+cap (`OHTTP_MAX_BODY_BYTES`, default 2.5 MiB) and a per-client rate limit
+(`OHTTP_RATE_LIMIT_PER_MINUTE`, default 120). The compose file already sets
+`TRUSTED_PROXY_IPS` to the Docker private ranges so the limit keys on the
+client address Caddy appends, not on Caddy itself. See README.md's
+environment table.
+
 ## Why App Platform, not a Droplet
 
 See `plans/deployment/strategic-plan.md` Open Question 2 for the full
