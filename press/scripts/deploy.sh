@@ -95,9 +95,36 @@ pnpm install --frozen-lockfile
 echo "Building press (cloudflare-module preset)..."
 NITRO_PRESET=cloudflare-module npx nitro build
 
+# `wrangler secret put` refuses to run when the Worker's latest uploaded
+# version is not the currently deployed one ("You attempted to modify a
+# secret, but the latest version of your Worker isn't currently deployed"),
+# e.g. after an upload that was never deployed. Every successful secret put
+# deploys its own new version, so once latest == deployed the loop below
+# keeps working -- this is a one-time stuck state. Self-heal it: on that
+# specific error, deploy the freshly built Worker once to realign, then retry.
+# (Found live in the first CI run to reach this step: deploy-pipeline run
+# 49610893879, 2026-12-15.)
+ALIGNED_DEPLOY_DONE=0
+put_secret() {
+  local var="$1" out
+  if out=$(printf '%s' "${!var}" | npx wrangler secret put "$var" --env "$ENVIRONMENT" 2>&1); then
+    echo "$out"
+    return 0
+  fi
+  if [[ "$ALIGNED_DEPLOY_DONE" == "0" && "$out" == *"isn't currently deployed"* ]]; then
+    echo "Worker's latest version is not deployed; deploying once to realign, then retrying secret put..." >&2
+    npx wrangler deploy --env "$ENVIRONMENT"
+    ALIGNED_DEPLOY_DONE=1
+    printf '%s' "${!var}" | npx wrangler secret put "$var" --env "$ENVIRONMENT"
+    return
+  fi
+  echo "$out" >&2
+  return 1
+}
+
 echo "Setting Worker secrets for env=$ENVIRONMENT..."
 for var in "${WORKER_SECRETS[@]}"; do
-  printf '%s' "${!var}" | npx wrangler secret put "$var" --env "$ENVIRONMENT"
+  put_secret "$var"
 done
 
 echo "Deploying press ($ENVIRONMENT)..."
