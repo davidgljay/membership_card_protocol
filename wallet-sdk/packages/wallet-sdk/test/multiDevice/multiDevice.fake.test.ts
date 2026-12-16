@@ -37,6 +37,7 @@ import {
   WalletMigrationRequiredError,
   type UnlockedWallet,
 } from '../../src/wallet/deviceSession.js';
+import { backUpKeyring } from '../../src/wallet/backupKeyring.js';
 import {
   beginDeviceAddAsTarget,
   authorizeDeviceAdd,
@@ -207,6 +208,52 @@ describe('unlock (withUnlockedWallet): passkey login → service secret → devi
     expect(answers).toHaveLength(1);
     expect(answers[0]!.length).toBeGreaterThan(0);
     expect(answers[0]!.every((b) => b === 0)).toBe(true);
+  });
+
+  it('backUpKeyring: a card only this device holds is uploaded, and a card another device added is adopted; only public data comes back', async () => {
+    const svc = new FakeWalletService();
+    const w = await seedWallet(svc);
+
+    // A card key held only in this device's cache (accepted before keys were uploaded).
+    const local = mlDsa44GenerateKeypair();
+    const localAddress = keccak256(local.publicKey);
+    const cached = encryptKeyring(
+      [
+        { cardAddress: w.cardHash, privateKey: w.primary.secretKey.slice() },
+        { cardAddress: localAddress, privateKey: local.secretKey.slice() },
+      ],
+      w.decryptionKey
+    );
+    await w.storage.set('keyring', cached);
+
+    const uploaded = await backUpKeyring(w.unlock);
+    expect(uploaded.outcome).toBe('uploaded');
+    expect(uploaded.cardAddresses).toEqual([w.cardHash, localAddress]);
+    expect(svc.accounts.get(w.cardHash)!.keyringId).toBe(uploaded.keyringId);
+    expect(textContainsSecret(JSON.stringify(uploaded), local.secretKey)).toBe(false);
+    expect(textContainsSecret(JSON.stringify(uploaded), w.decryptionKey)).toBe(false);
+
+    // Nothing more to do.
+    expect((await backUpKeyring(w.unlock)).outcome).toBe('in_sync');
+
+    // Another device added a card: the service keyring moved on, and this device adopts it.
+    const other = mlDsa44GenerateKeypair();
+    const otherAddress = keccak256(other.publicKey);
+    const newer = encryptKeyring(
+      [
+        { cardAddress: w.cardHash, privateKey: w.primary.secretKey.slice() },
+        { cardAddress: localAddress, privateKey: local.secretKey.slice() },
+        { cardAddress: otherAddress, privateKey: other.secretKey.slice() },
+      ],
+      w.decryptionKey
+    );
+    const newerId = computeKeyringId(newer);
+    svc.keyrings.set(newerId, newer);
+    svc.accounts.get(w.cardHash)!.keyringId = newerId;
+    const adopted = await backUpKeyring(w.unlock);
+    expect(adopted).toMatchObject({ outcome: 'adopted', keyringId: newerId });
+    expect(adopted.cardAddresses).toEqual([w.cardHash, localAddress, otherAddress]);
+    expect(computeKeyringId((await w.storage.get('keyring'))!)).toBe(newerId);
   });
 
   it('maps service refusals and local problems to DeviceAccessError codes', async () => {
