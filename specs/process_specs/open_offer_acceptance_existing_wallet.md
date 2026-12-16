@@ -68,11 +68,12 @@ For first-time recipients who need to create a wallet, see `open_offer_acceptanc
 5. The client generates a fresh ML-DSA-44 keypair specifically for this new card:
    - **Do not reuse** any existing card keypair, sub-card key, or primary card key.
    - Each card owns a distinct keypair.
+   - "Fresh" means never used to sign and never disclosed. A key staged for an offer whose upload failed may be reused for that same offer only.
 
 6. The client stores the new private key in the existing keyring before proceeding:
-   - Decrypt the keyring (using `KDF(passkey_output, service_secret)`).
-   - Append the new keypair entry (card address → private key) to the keyring blob.
-   - Re-encrypt the keyring blob and send it to the wallet service, which stores it under a new `keyring_id` and replicates it to every other wallet service in the federation (see `wallet_backup_and_recovery.md §Keyring Storage and Replication`).
+   - Unlock the keyring through this device's wrapper: passkey login returns `service_secret` and the device wrapper, which unwraps `decryption_key` (`wallet_backup_and_recovery.md §Keyring Key and Device Wrappers`); decrypt the keyring with it.
+   - Add the new keypair entry (card address → private key) to the keyring.
+   - Re-encrypt the keyring under the same `decryption_key` and send it as a keyring-only `PUT /accounts/{card_hash}/keyring` (`rotate_service_secret: false`, no `device`) with `expected_keyring_id`, under the device session (`wallet.md §7.3`). The wallet service stores it under a new `keyring_id` and replicates it to every other wallet service in the federation (see `wallet_backup_and_recovery.md §Keyring Storage and Replication`). On `409 stale_keyring` the client fetches the current keyring, merges as in `wallet_backup_and_recovery.md` Process 2a step 9 (its own entries trusted), and retries.
    - Wait for the wallet service to confirm the updated keyring is stored before proceeding to claim submission.
 
    The private key must be in the keyring before countersigning so that it is recoverable via the YubiKey backup flow even if the device is lost after signing but before the card is received.
@@ -190,3 +191,5 @@ For first-time recipients who need to create a wallet, see `open_offer_acceptanc
 **Changelog:** Fix #12 (`plans/spec-consistency/inconsistencies/phase-2-consolidated-fixes.md`) — corrected `openOfferUseCounts` to the PascalCase `OpenOfferUseCounts` used by `registry_contract.md §3.5`.
 
 **Changelog (2026-12-06, wallet v1 D18):** Step 1 now describes routing through the login router to the recipient's own wallet and fetching the offer from the hosting press; `w` is ignored for existing wallets.
+
+**Changelog (2026-12-16, card key backup, approved by David 2026-12-16, `plans/wallet-site/spec-change-card-key-backup.md`):** Step 5: "fresh" means never used to sign and never disclosed; a key staged for an offer whose upload failed may be reused for that same offer only. Step 6: replaced the v0.4 key model (`KDF(passkey_output, service_secret)`) with unlocking through the device wrapper, then a keyring-only `PUT` naming `expected_keyring_id` under a device session, with the stale-keyring merge.

@@ -51,7 +51,7 @@ For React Native, replace `sdk-providers-web` with `@membership-card-protocol/sd
 
 1. **The primary card private key never leaves `setupWallet`/`recoverWallet`** — once setup is complete, there is no general "unlock the wallet" primitive that re-derives or returns the primary card key. The wallet-holder must re-derive it through their own authentication flow (asserting their passkey, fetching the current service secret from the service endpoint) whenever it's needed, and keep it scoped to the minimal function call that requires it.
 
-2. **Per-card acceptance keys are "persist before sign"** — when a wallet accepts a new card offer, a fresh keypair is generated, the keyring is updated and persisted to storage first, and only then is the acceptance signed. If the wallet crashes between these two steps, the keypair exists (recoverable from the keyring); it's never left in a signed-but-unpersisted state.
+2. **Per-card acceptance keys are "persist before sign"** — when a wallet accepts a new card offer, a fresh keypair is generated, the whole keyring (re-encrypted under the same `decryption_key`) is stored by the wallet service as a keyring-only update naming the keyring it replaces, then cached locally, and only then is the acceptance signed or the claim submitted. If the upload fails, nothing is signed and a retry for the same offer reuses the same staged key (a different offer never gets it: it gets a fresh key); a later call for an offer that already got a confirmed key gets that same key, so one offer is never signed by two card keys. Calls are serialized per keyring (in-process, and across contexts by Web Locks or an injected `lock`). The key is therefore recoverable by any backup, never left in a signed-but-unbacked-up state. The acceptance functions take `transport`, `cardHash` and a device `sessionToken` for this. `syncKeyringWithService` reconciles a device's cached keyring with the service's (and uploads card keys an older SDK kept only locally); `recoverWallet` merges the account's current keyring into the backup's (backup entries win; only valid new entries are added), throws a retryable `RecoveryKeyringError` if the current keyring cannot be fetched intact and `current_keyring_unreadable` if it does not open under the backup's key (unless `acceptLossOfCardsSinceBackup: true`), and returns the recovered card keys in `cardKeys` and how the current keyring was used in `currentKeyring`. If `acceptOpenOfferForNewWallet` throws `WalletCreatedClaimFailedError` after signing, it carries the signed claim and `resubmitClaim` sends it again unchanged.
 
 3. **The primary card key is cleared after use** — all functions that handle the primary card key clear it in a `finally` block. The wallet integrator is responsible for keeping the decryption key scoped and cleared as well.
 
@@ -132,13 +132,14 @@ if (!approvedOffer.approved) {
 
 // Counter-sign and finalize
 const result = await WalletSDK.acceptTargetedOffer({
-  approvedOffer,
-  decryptionKey, // obtained from your auth flow
-  primaryPublicKey,
-  holderCardHash,
-  secureKeyProvider,
+  offer,
+  chainVerification,
   storageProvider,
-  issuerCardVerification,
+  decryptionKey, // obtained from your unlock flow
+  // The keyring with the new card key is stored by the wallet service before countersigning:
+  transport,
+  cardHash, // the wallet's card_hash
+  sessionToken, // a session of this device (passkeyLogin)
 });
 
 console.log('Card accepted. New card public key:', result.countersignedOffer);

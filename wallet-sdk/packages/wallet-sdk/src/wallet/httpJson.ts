@@ -48,7 +48,9 @@ export async function requestOutcome<T>(
   method: 'GET' | 'POST' | 'PUT' | 'DELETE',
   path: string,
   body?: unknown,
-  headers?: Record<string, string>
+  headers?: Record<string, string>,
+  /** Zero the raw response bytes after parsing (bodies that carry `service_secret` / `device_wrapper`). */
+  wipeResponseBody = false
 ): Promise<ServiceOutcome<T>> {
   const response = await transport.request(
     { kind: 'wallet_service' },
@@ -69,6 +71,9 @@ export async function requestOutcome<T>(
     } catch {
       parsed = {};
     }
+    // A body carrying secrets (service_secret, device_wrapper) is not left
+    // behind in the raw response bytes once parsed.
+    if (wipeResponseBody) response.body.fill(0);
   }
   const retryHeader = response.headers?.['retry-after'] ?? response.headers?.['Retry-After'];
   const retry = retryHeader !== undefined ? Number(retryHeader) : NaN;

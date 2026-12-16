@@ -7,7 +7,8 @@ import { base64UrlToBytes } from '@membership-card-protocol/app-sdk';
 import type { SignedTargetedOffer } from '@membership-card-protocol/app-sdk';
 import type { ApprovedTargetedOffer } from '../../src/offers/offerVerification.js';
 import { acceptTargetedOfferAndCountersign } from '../../src/offers/countersign.js';
-import { encryptKeyring } from '../../src/wallet/keyring.js';
+import { decryptKeyring } from '../../src/wallet/keyring.js';
+import { seedWalletOnFakeService } from '../helpers/fakeWalletService.js';
 import { IndexedDBStorageProvider } from '@membership-card-protocol/sdk-providers-web';
 
 /**
@@ -36,7 +37,6 @@ if (!globalThis.crypto.subtle) {
 }
 
 const DECRYPTION_KEY = new Uint8Array(32).fill(7);
-const PRIMARY_CARD_ADDRESS = 'aa'.repeat(32);
 
 function makeApprovedTargetedOffer(): ApprovedTargetedOffer {
   const issuer = mlDsa44GenerateKeypair();
@@ -81,11 +81,8 @@ describe('acceptTargetedOfferAndCountersign end-to-end (real IndexedDBStoragePro
     // Seed the keyring exactly as setupWallet would have left it: one
     // entry (the primary key), encrypted under DECRYPTION_KEY, written to
     // the real IndexedDB-backed store this provider wraps.
-    const primary = mlDsa44GenerateKeypair();
-    const initialBlob = encryptKeyring(
-      [{ cardAddress: PRIMARY_CARD_ADDRESS, privateKey: primary.secretKey }],
-      DECRYPTION_KEY
-    );
+    const wallet = await seedWalletOnFakeService(DECRYPTION_KEY);
+    const initialBlob = wallet.blob;
     await storageProvider.set('keyring', initialBlob);
 
     // Sanity: confirm this really round-tripped through IndexedDB (not an
@@ -104,6 +101,9 @@ describe('acceptTargetedOfferAndCountersign end-to-end (real IndexedDBStoragePro
     const result = await acceptTargetedOfferAndCountersign(approved, {
       storageProvider,
       decryptionKey: DECRYPTION_KEY,
+      transport: wallet.svc.transport,
+      cardHash: wallet.cardHash,
+      sessionToken: wallet.sessionToken,
     });
 
     // The new card's private key must now be persisted in the real
@@ -113,6 +113,10 @@ describe('acceptTargetedOfferAndCountersign end-to-end (real IndexedDBStoragePro
     const updatedBlob = await storageProvider.get('keyring');
     expect(updatedBlob).toBeDefined();
     expect(Array.from(updatedBlob!)).not.toEqual(Array.from(initialBlob));
+    // ...and it is the keyring the wallet service now holds, with the new key.
+    const serviceKeyring = wallet.svc.keyrings.get(wallet.svc.accounts.get(wallet.cardHash)!.keyringId)!;
+    expect(Array.from(serviceKeyring)).toEqual(Array.from(updatedBlob!));
+    expect(decryptKeyring(serviceKeyring, DECRYPTION_KEY).map((e) => e.cardAddress)).toContain(keccak256(result.newCardPublicKey));
 
     // And the signature this call produced verifies against the new
     // card's public key over the exact offer-plus-recipient-pubkey
@@ -133,6 +137,9 @@ describe('acceptTargetedOfferAndCountersign end-to-end (real IndexedDBStoragePro
       acceptTargetedOfferAndCountersign(approved, {
         storageProvider,
         decryptionKey: DECRYPTION_KEY,
+        transport: { request: async () => { throw new Error('no request may be sent'); } },
+        cardHash: 'ab'.repeat(32),
+        sessionToken: 'unused',
       })
     ).rejects.toThrow(/no keyring found in storage/);
   });

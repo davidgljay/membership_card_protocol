@@ -13,6 +13,7 @@ export {
   acceptTargetedOfferAndCountersign,
   acceptOpenOfferAndCountersign,
   type KeyringWriteOptions,
+  type KeyringLock,
   type AcceptTargetedOfferResult,
   type OpenOfferClaimPayload,
   type OpenOfferClaimSubmission,
@@ -21,6 +22,7 @@ export {
 export { submitOpenOfferClaim, type SubmitOpenOfferClaimResult } from './openOfferClaim.js';
 export {
   acceptOpenOfferForNewWallet,
+  WalletCreatedClaimFailedError,
   type AcceptOpenOfferForNewWalletOptions,
   type AcceptOpenOfferForNewWalletResult,
   type AcceptedOpenOfferForNewWallet,

@@ -126,6 +126,8 @@ describe.skipIf(!process.env['DATABASE_URL'])('H3: interrupted keyring flows res
 
         const resumed = await resumePendingKeyring({ transport: svc.transport, passkeyProvider: auth, storageProvider: storage });
         expect(resumed).toMatchObject({ flow: 'setup', cardHash: pending!.cardHash, alreadyFinalized });
+        // A fresh wallet holds no card keys besides the primary's.
+        expect(resumed.cardKeys).toEqual([]);
         expect(await getPendingKeyring(storage)).toBeNull();
         const blob = (await storage.get('keyring'))!;
         expect(computeKeyringId(blob)).toBe(resumed.keyringId);
@@ -298,6 +300,8 @@ describe.skipIf(!process.env['DATABASE_URL'])('H3: interrupted keyring flows res
         const after = await opened({ transport: svc.transport, passkeyProvider: t.newAuth, cardHash: t.w.cardHash, storageProvider: t.storage });
         expect(after.primarySecretKey).toEqual(t.before.primarySecretKey);
         expect(after.decryptionKey).not.toEqual(t.before.decryptionKey);
+        // The card keys of the finished keyring, as public facts (none but the primary's here).
+        expect(resumed.cardKeys.map((k) => k.cardAddress)).toEqual(after.cardAddresses.filter((a) => a !== t.w.cardHash));
         // The lost device is no longer an active device of the account.
         await expect(opened(t.w.unlock)).rejects.toBeDefined();
       });
@@ -372,21 +376,32 @@ describe.skipIf(!process.env['DATABASE_URL'])('H3: interrupted keyring flows res
       const second = await startedRecovery(a.w.cardHash, a.w.r.syncedPasskeyBackupId, bAuth, bStorage);
       const released = await releaseRecoveryKey(svc.transport, second.id);
       if (released.status !== 'released') throw new Error(`not released: ${released.status}`);
-      const b = await recoverWallet({
-        transport: svc.transport,
-        storageProvider: bStorage,
-        secureKeyProvider: makeSecureKeyProvider(),
-        passkeyProvider: bAuth,
-        walletAppCard: makeWalletAppCard(),
-        registerSubCard: makeRegisterSubCard().fn,
-        cardVerifier: makeTrustingCardVerifier(),
-        capabilities: ['auth_response'],
-        cardHash: a.w.cardHash,
-        method: 'synced_passkey',
-        wrappedBlob: released.wrappedBlob,
-        keyringId: released.keyringId,
-        recoveryId: second.id,
-      });
+      const recoverOnB = (extra: { acceptLossOfCardsSinceBackup?: boolean } = {}) =>
+        recoverWallet({
+          transport: svc.transport,
+          storageProvider: bStorage,
+          secureKeyProvider: makeSecureKeyProvider(),
+          passkeyProvider: bAuth,
+          walletAppCard: makeWalletAppCard(),
+          registerSubCard: makeRegisterSubCard().fn,
+          cardVerifier: makeTrustingCardVerifier(),
+          capabilities: ['auth_response'],
+          cardHash: a.w.cardHash,
+          method: 'synced_passkey',
+          wrappedBlob: released.wrappedBlob,
+          keyringId: released.keyringId,
+          recoveryId: second.id,
+          ...extra,
+        });
+      // A's provisional keyring is under A's new key, which the backup does not
+      // open: by default B stops before changing anything (that keyring could
+      // hold cards accepted since the backup)...
+      const keyringBeforeB = (await svc.query<{ keyring_id: string }>('SELECT keyring_id FROM holder_accounts WHERE card_hash = $1', [a.w.cardHash]))[0]!.keyring_id;
+      await expect(recoverOnB()).rejects.toMatchObject({ name: 'RecoveryKeyringError', code: 'current_keyring_unreadable' });
+      expect((await svc.query<{ keyring_id: string }>('SELECT keyring_id FROM holder_accounts WHERE card_hash = $1', [a.w.cardHash]))[0]!.keyring_id).toBe(keyringBeforeB);
+      // ...and goes ahead from the backup's keyring once the holder accepts that.
+      const b = await recoverOnB({ acceptLossOfCardsSinceBackup: true });
+      expect(b.currentKeyring).toBe('unreadable_accepted');
       expect((await svc.query<{ status: string }>('SELECT status FROM holder_devices WHERE webauthn_credential_id = $1', [aCredential]))[0]!.status).toBe('removed');
       const snapshot = async () => ({
         account: (await svc.query<{ keyring_id: string; service_secret_enc: string }>('SELECT keyring_id, service_secret_enc FROM holder_accounts WHERE card_hash = $1', [a.w.cardHash]))[0]!,

@@ -90,7 +90,20 @@ export class FakeWalletService {
     serviceSecretAfterRegister?: Uint8Array;
     mailbox?: (blob: string) => string;
     loginStatus?: { status: number; error: string };
+    /** Return a response to answer a keyring PUT with it instead (nothing stored), or undefined to handle it. */
+    keyringPut?: (body: Record<string, unknown>) => ObliviousResponse | undefined;
+    /** Store the keyring PUT, then answer with this instead of the success (an answer lost in transit). */
+    keyringPutAnswerAfterStore?: () => ObliviousResponse | undefined;
   } = {};
+  /** Holder notifications sent (kind per keyring-only PUT: `keyring_replaced`, wallet.md §7.3). */
+  readonly notices: Array<{ cardHash: string; kind: string }> = [];
+
+  /** A session for an active device of `cardHash` (what a passkey login would return). */
+  openSession(cardHash: string, deviceId?: string): string {
+    const a = this.accounts.get(cardHash)!;
+    const d = deviceId ? a.devices.find((x) => x.id === deviceId)! : a.devices.find((x) => x.status === 'active')!;
+    return this.newSession(cardHash, d.id).session_token;
+  }
 
   addAccount(a: Omit<FakeAccount, 'devices'> & { device: Omit<FakeDevice, 'id' | 'status' | 'addedAt' | 'addedViaTransferId' | 'description'> & Partial<FakeDevice> }, keyringBlob: Uint8Array) {
     const device: FakeDevice = {
@@ -231,6 +244,37 @@ export class FakeWalletService {
       const s = this.session(a.cardHash, authorization);
       if (!s) return fail(401, 'Invalid session.');
       return res(200, { service_secret: bytesToBase64Url(a.serviceSecret), device_wrapper: s.device.wrapper, keyring_id: a.keyringId });
+    }
+    if (method === 'PUT' && sub === 'keyring') {
+      // wallet-service src/routes/keyring-put.ts, rotate_service_secret: false
+      // only (rotations are recovery's, not modelled here).
+      const b = body ?? {};
+      if (typeof b['new_encrypted_keyring_blob'] !== 'string' || typeof b['challenge'] !== 'string' || typeof b['signature'] !== 'string') {
+        return fail(400, 'challenge, signature, and new_encrypted_keyring_blob are all required.');
+      }
+      if (typeof b['expected_keyring_id'] !== 'string') return fail(400, 'expected_keyring_id is required: the current keyring_id this update replaces.');
+      if (b['rotate_service_secret'] !== false) return fail(400, 'fake service: only rotate_service_secret: false is modelled.');
+      const s = this.session(a.cardHash, authorization);
+      if (!s) return fail(401, 'Invalid session.');
+      const device = b['device'] as { webauthn_credential_id?: string; device_wrapper?: string } | undefined;
+      if (device && device.webauthn_credential_id !== s.device.credentialId) return fail(403, "A device's wrapper can only be installed from that device's own session.");
+      const { challenge: _c, signature: _s, ...payload } = b;
+      void _c;
+      void _s;
+      const bad = this.verifySigned(a, 'keyring-update', b, payload);
+      if (bad) return bad;
+      if (a.keyringId !== b['expected_keyring_id']) return fail(409, 'stale_keyring: expected_keyring_id is not the current keyring_id; another update replaced it.');
+      const injected = this.overrides.keyringPut?.(b);
+      if (injected) return injected;
+      const blob = base64UrlToBytes(b['new_encrypted_keyring_blob']);
+      const id = keccak256(blob);
+      this.keyrings.set(id, blob);
+      a.keyringId = id;
+      if (device?.device_wrapper) s.device.wrapper = device.device_wrapper;
+      else this.notices.push({ cardHash: a.cardHash, kind: 'keyring_replaced' });
+      const lost = this.overrides.keyringPutAnswerAfterStore?.();
+      if (lost) return lost;
+      return res(200, { service_secret: bytesToBase64Url(a.serviceSecret), keyring_id: id });
     }
     if (method === 'GET' && sub === 'devices') {
       const s = this.session(a.cardHash, authorization);
@@ -407,4 +451,34 @@ export class FakeWalletService {
   keccakOfEntryKem(transferId: string): string {
     return keccak256(this.kemPkOf(transferId));
   }
+}
+
+/**
+ * A wallet as `setupWallet` leaves it, on a fresh fake service: one account
+ * whose keyring (primary key only, under `decryptionKey`) the service holds,
+ * one active device and a session for it. `blob` is what the device caches.
+ */
+export async function seedWalletOnFakeService(decryptionKey: Uint8Array): Promise<{
+  svc: FakeWalletService;
+  cardHash: string;
+  sessionToken: string;
+  blob: Uint8Array;
+}> {
+  const { mlDsa44GenerateKeypair } = await import('@membership-card-protocol/app-sdk');
+  const { encryptKeyring, computeKeyringId } = await import('../../src/wallet/keyring.js');
+  const primary = mlDsa44GenerateKeypair();
+  const cardHash = keccak256(primary.publicKey);
+  const blob = encryptKeyring([{ cardAddress: cardHash, privateKey: primary.secretKey }], decryptionKey);
+  const svc = new FakeWalletService();
+  svc.addAccount(
+    {
+      cardHash,
+      primaryPublicKey: primary.publicKey,
+      serviceSecret: new Uint8Array(32).fill(3),
+      keyringId: computeKeyringId(blob),
+      device: { credentialId: 'cred-seed', publicKey: 'pk-seed', wrapper: 'wrapper-seed' },
+    },
+    blob
+  );
+  return { svc, cardHash, sessionToken: svc.openSession(cardHash), blob };
 }

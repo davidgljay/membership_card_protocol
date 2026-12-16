@@ -108,9 +108,16 @@ export async function runScenario(config: HarnessConfig): Promise<ScenarioResult
       cardVerifier,
       capabilities: ['card_offer_accept'],
       notificationChannels: { email: 'harness@integration-tests.local' },
-      postSetupHook: async (decryptionKey) => {
+      postSetupHook: async (decryptionKey, wallet) => {
         step = 'accept-offer';
-        const acceptResult = await acceptTargetedOfferAndCountersign(reviewResult, { storageProvider, decryptionKey });
+        // The new card key is stored with the wallet service (keyring-only PUT) before countersigning.
+        const acceptResult = await acceptTargetedOfferAndCountersign(reviewResult, {
+          storageProvider,
+          decryptionKey,
+          transport,
+          cardHash: wallet.cardHash,
+          sessionToken: wallet.sessionToken,
+        });
 
         step = 'finalize-with-press';
         const finalizeRes = await fetch(`${config.pressBaseUrl}/api/issue/finalize`, {

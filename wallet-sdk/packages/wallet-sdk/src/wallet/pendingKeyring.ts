@@ -11,7 +11,7 @@ import {
 } from '@membership-card-protocol/app-sdk';
 import type { ObliviousProtocolTransport, PasskeyProvider, StorageProvider } from '@membership-card-protocol/app-sdk';
 import { passkeyOutputFromPrf } from './kdf.js';
-import { encryptKeyring, decryptKeyring, computeKeyringId, type KeyringEntry } from './keyring.js';
+import { encryptKeyring, decryptKeyring, computeKeyringId, cardKeysOf, type KeyringEntry, type RecoveredCardKey } from './keyring.js';
 import { wrapForDevice, unwrapDeviceWrapper, KEYRING_KEY_LENGTH } from './deviceWrapper.js';
 import { requestJson, requestOutcome, isOk } from './httpJson.js';
 import { serviceChallengeBytes } from './signingGuards.js';
@@ -311,6 +311,12 @@ export interface ResumePendingKeyringResult {
   sessionExpiresAt: string;
   /** True when the service already held this device's wrapper and keyring (only the local cache was missing). */
   alreadyFinalized: boolean;
+  /**
+   * Every card key the finished keyring holds besides the primary card's (cards
+   * accepted with this wallet), as public facts, so the host can rebuild its
+   * card index after a resumed recovery (the same list `recoverWallet` returns).
+   */
+  cardKeys: RecoveredCardKey[];
 }
 
 /**
@@ -418,7 +424,8 @@ export async function resumePendingKeyring(options: ResumePendingKeyringOptions)
       'GET',
       `/accounts/${cardHash}/service-secret`,
       undefined,
-      { authorization: `Bearer ${session.sessionToken}` }
+      { authorization: `Bearer ${session.sessionToken}` },
+      true
     );
     if (!isOk(secret.status)) throw new PendingKeyringError('finalize_failed', `GET service-secret returned status ${secret.status}`);
     serviceSecret = base64UrlToBytes(secret.body.service_secret);
@@ -481,6 +488,7 @@ export async function resumePendingKeyring(options: ResumePendingKeyringOptions)
       sessionToken: session.sessionToken,
       sessionExpiresAt: session.expiresAt,
       alreadyFinalized,
+      cardKeys: cardKeysOf(entries, cardHash),
     };
   } finally {
     session?.prfOutput?.fill(0);
