@@ -33,6 +33,8 @@ import type { SignedOpenCardOffer, Scip, ObliviousProtocolTransport, StorageProv
  * @property storageProvider - Storage provider for keyring persistence during countersigning.
  * @property decryptionKey - The wallet's current `decryption_key` — caller-supplied, never derived internally.
  * @property storageKey - Optional key name for storage; defaults to standard keyring storage key.
+ * @property cardHash - The wallet's `card_hash`: the keyring update is signed by its primary card key.
+ * @property sessionToken - A session of an active device of this card (from the unlock that produced `decryptionKey`).
  */
 export interface AcceptOpenOfferForExistingWalletOptions {
   /** Register with the login router after acceptance (card_login.md §Router Registration). */
@@ -44,6 +46,10 @@ export interface AcceptOpenOfferForExistingWalletOptions {
   storageProvider: StorageProvider;
   decryptionKey: Uint8Array;
   storageKey?: string;
+  /** The wallet's `card_hash`; the keyring update to the wallet service is signed by its primary card key. */
+  cardHash: string;
+  /** A session of an active device of this card (`withUnlockedWallet`, `passkeyLogin`): the keyring update needs it (wallet.md §7.3). */
+  sessionToken: string;
 }
 
 /**
@@ -73,10 +79,15 @@ export async function acceptOpenOfferForExistingWallet(
     return review;
   }
 
-  // Countersign, keyring update only — the write happens before the sign,
-  // enforced by acceptOpenOfferAndCountersign itself, not re-implemented
-  // here.
+  // Countersign, keyring update only — the keyring (with the new key) is
+  // stored by the wallet service before the sign and before any claim
+  // (step 6: "wait for the wallet service to confirm"), enforced by
+  // acceptOpenOfferAndCountersign itself, not re-implemented here. If it
+  // throws, no claim is submitted.
   const { claimSubmission, newCardPublicKey } = await acceptOpenOfferAndCountersign(review, {
+    transport: options.transport,
+    cardHash: options.cardHash,
+    sessionToken: options.sessionToken,
     storageProvider: options.storageProvider,
     decryptionKey: options.decryptionKey,
     ...(options.storageKey ? { storageKey: options.storageKey } : {}),

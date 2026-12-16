@@ -21,6 +21,7 @@ export {
 export { submitOpenOfferClaim, type SubmitOpenOfferClaimResult } from './openOfferClaim.js';
 export {
   acceptOpenOfferForNewWallet,
+  WalletCreatedClaimFailedError,
   type AcceptOpenOfferForNewWalletOptions,
   type AcceptOpenOfferForNewWalletResult,
   type AcceptedOpenOfferForNewWallet,

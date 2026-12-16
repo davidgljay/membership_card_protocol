@@ -158,8 +158,21 @@ export interface WalletSetupOptions<T = void> {
    * inline") — without duplicating this entire function's body, and
    * without `decryptionKey` ever crossing this function's own return
    * boundary the way it never has.
+   *
+   * `wallet` carries what a hook needs to store a keyring change with the
+   * wallet service (`wallet/keyringSync.ts`): the card, this setup's device
+   * session, and the keyring the service holds now (the one cached locally).
    */
-  postSetupHook?: (decryptionKey: Uint8Array) => Promise<T>;
+  postSetupHook?: (decryptionKey: Uint8Array, wallet: PostSetupHookContext) => Promise<T>;
+}
+
+/** What `postSetupHook` gets besides `decryptionKey`. Nothing secret. */
+export interface PostSetupHookContext {
+  cardHash: string;
+  /** This setup's device session (`POST /accounts`), valid for a keyring-only PUT. */
+  sessionToken: string;
+  /** The service's (and the local cache's) keyring_id when the hook starts. */
+  keyringId: string;
 }
 
 export interface WalletSetupResult<T = void> {
@@ -168,6 +181,7 @@ export interface WalletSetupResult<T = void> {
   /** Raw ML-DSA-44 primary public key bytes. Public; safe to expose. */
   primaryPublicKey: Uint8Array;
   accountId: string | number;
+  /** The account's keyring now: after `postSetupHook`, the keyring it stored (if it stored one). */
   keyringId: string;
   sessionToken: string;
   expiresAt: string;
@@ -543,14 +557,23 @@ export async function setupWallet<T = void>(options: WalletSetupOptions<T>): Pro
     // runs inside this try block, before the finally clears primarySecretKey,
     // so decryptionKey is valid for the hook's entire execution. ---
     const postSetupHookResult = (
-      postSetupHook ? await postSetupHook(decryptionKey) : undefined
+      postSetupHook
+        ? await postSetupHook(decryptionKey, {
+            cardHash,
+            sessionToken: accountsCreateResponse.session_token,
+            keyringId: keyringUpdateResponse.keyring_id,
+          })
+        : undefined
     ) as T;
+    // A hook that added a card stored a new keyring (service first, then the
+    // local cache): report the keyring the account holds now.
+    const cachedAfterHook = postSetupHook ? await storageProvider.get(storageKey) : undefined;
 
     return {
       cardHash,
       primaryPublicKey,
       accountId: accountsCreateResponse.account_id,
-      keyringId: keyringUpdateResponse.keyring_id,
+      keyringId: cachedAfterHook ? computeKeyringId(cachedAfterHook) : keyringUpdateResponse.keyring_id,
       sessionToken: accountsCreateResponse.session_token,
       expiresAt: accountsCreateResponse.expires_at,
       passkeyCredentialId: registration.credentialId,

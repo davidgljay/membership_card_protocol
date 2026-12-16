@@ -314,6 +314,8 @@ describe('acceptOpenOfferForExistingWallet', () => {
       transport,
       storageProvider,
       decryptionKey,
+      cardHash: walletSetup.cardHash,
+      sessionToken: walletSetup.sessionToken,
     });
 
     // No new passkey was created by this call — passkeyProvider isn't even
@@ -342,6 +344,78 @@ describe('acceptOpenOfferForExistingWallet', () => {
     expect(entries).toHaveLength(2);
     expect(entries[0]!.cardAddress).toBe(walletSetup.cardHash);
     expect(entries[1]!.cardAddress).toBe(keccak256(result.newCardPublicKey));
+
+    // Step 6: the wallet service stores that same keyring (the one recovery
+    // will fetch), and it did so before the claim was submitted.
+    expect(finalAccount.keyringId).toBe(keccak256(finalBlob));
+    const serviceEntries = decryptKeyring(base64UrlToBytes(state.keyringBlobsById.get(finalAccount.keyringId)!), finalDecryptionKey);
+    expect(serviceEntries.map((e) => e.cardAddress)).toEqual([walletSetup.cardHash, keccak256(result.newCardPublicKey)]);
+    const calls = (transport.request as ReturnType<typeof vi.fn>).mock.calls as Array<[ObliviousDestination, RequestOptions]>;
+    const keyringPutAt = calls.map(([, o], i) => (o.method === 'PUT' && o.path === `/accounts/${walletSetup.cardHash}/keyring` ? i : -1)).filter((i) => i >= 0).pop()!;
+    const claimAt = calls.findIndex(([d]) => d.kind === 'press');
+    expect(keyringPutAt).toBeLessThan(claimAt);
+    const putBody = readJsonBody(calls[keyringPutAt]![1]);
+    expect(putBody.rotate_service_secret).toBe(false);
+    expect(putBody.expected_keyring_id).toBe(walletSetup.keyringId);
+    expect(calls[keyringPutAt]![1].headers?.['authorization']).toBe(`Bearer ${walletSetup.sessionToken}`);
+  });
+
+  it('submits no claim when the wallet service does not store the updated keyring', async () => {
+    const { transport, state } = makeCombinedTransport();
+    const attestationObject = new TextEncoder().encode('existing-wallet-attestation-2');
+    const credentialId = new TextEncoder().encode('existing-wallet-credential-2');
+    const storageProvider = makeFakeStorageProvider();
+    const walletSetup = await setupWallet({
+      passkeyProvider: makeFakePasskeyProvider(attestationObject, credentialId),
+      storageProvider,
+      transport,
+      secureKeyProvider: makeFakeSecureKeyProvider(),
+      walletAppCard: makeFakeWalletAppCard(),
+      registerSubCard: makeFakeRegisterSubCard(),
+      cardVerifier: makeAlwaysTrustingCardVerifier(),
+      capabilities: CAPABILITIES,
+      notificationChannels: NOTIFICATION_CHANNELS,
+    });
+    const account = state.accounts.get(walletSetup.cardHash)!;
+    const decryptionKey = unwrapDeviceWrapper(passkeyOutputFromPrf(attestationObject), account.serviceSecret, base64UrlToBytes(account.deviceWrapper!), { cardHash: walletSetup.cardHash, credentialId: base64UrlToBytes(account.deviceCredentialId!) });
+    const cachedBefore = storageProvider.store.get('keyring')!;
+
+    const issuer = mlDsa44GenerateKeypair();
+    const issuerAddress = keccak256(issuer.publicKey);
+    const { offer } = await assembleAndSignOpenOffer({
+      secureKeyProvider: makeIssuerSigner(issuer),
+      issuerSigningKeyId: 'issuer-key',
+      policyId: 'policy-cid',
+      pressCard: PRESS_CARD,
+      issuerCard: issuerAddress,
+      issuerPubkey: issuer.publicKey,
+      maxAcceptances: 50,
+      proposedFields: {},
+    });
+    const rpc = makeHappyPathRpc(issuerAddress);
+    const cardVerifierForReview = createCardVerifier({ rpc, ipfs: fakeIpfs, appCertificationRoot: issuerAddress, loginServiceCertificationRoot: '5e'.repeat(32), trustedRoots: [issuerAddress] });
+
+    // The wallet service is down for keyring updates from here on.
+    const inner = transport.request;
+    const failing: ObliviousProtocolTransport = {
+      request: async (d, o) => (o.method === 'PUT' && o.path?.endsWith('/keyring') ? jsonResponse(503, { error: 'unavailable' }) : inner(d, o)),
+    };
+
+    await expect(
+      acceptOpenOfferForExistingWallet({
+        offer,
+        chainVerification: { cardVerifier: cardVerifierForReview, rpc, policyAddress: POLICY_ADDRESS, pressAddress: PRESS_CARD },
+        pressBaseUrl: PRESS_BASE_URL,
+        transport: failing,
+        storageProvider,
+        decryptionKey,
+        cardHash: walletSetup.cardHash,
+        sessionToken: walletSetup.sessionToken,
+      })
+    ).rejects.toThrow(/returned status 503/);
+    expect(state.openOfferClaims).toHaveLength(0);
+    expect(storageProvider.store.get('keyring')).toEqual(cachedBefore);
+    expect(state.accounts.get(walletSetup.cardHash)!.keyringId).toBe(walletSetup.keyringId);
   });
 
   it('rejects the offer before touching the keyring or submitting any claim when verification fails', async () => {
@@ -375,6 +449,8 @@ describe('acceptOpenOfferForExistingWallet', () => {
       transport,
       storageProvider,
       decryptionKey,
+      cardHash: 'ab'.repeat(32),
+      sessionToken: 'unused',
     });
 
     expect(result.approved).toBe(false);

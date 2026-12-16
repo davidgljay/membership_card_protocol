@@ -69,6 +69,26 @@ interface ClaimHookResult {
   scip: Scip;
 }
 
+/**
+ * The wallet was created, but adding the card failed: the keyring with the
+ * new card key was not stored by the wallet service (no claim was signed or
+ * submitted), or the claim itself failed. Do not call
+ * `acceptOpenOfferForNewWallet` again (it would create a second wallet):
+ * unlock the wallet `cardHash` names and retry with
+ * `acceptOpenOfferForExistingWallet`, which reuses the card key this attempt
+ * staged on this device.
+ */
+export class WalletCreatedClaimFailedError extends Error {
+  readonly cardHash: string;
+  readonly cause: unknown;
+  constructor(cardHash: string, cause: unknown) {
+    super(`The wallet ${cardHash} was created, but accepting the card failed: ${cause instanceof Error ? cause.message : String(cause)}`);
+    this.name = 'WalletCreatedClaimFailedError';
+    this.cardHash = cardHash;
+    this.cause = cause;
+  }
+}
+
 export async function acceptOpenOfferForNewWallet(
   options: AcceptOpenOfferForNewWalletOptions
 ): Promise<AcceptOpenOfferForNewWalletResult> {
@@ -77,22 +97,40 @@ export async function acceptOpenOfferForNewWallet(
     return review;
   }
 
-  const walletSetup = await setupWallet<ClaimHookResult>({
-    ...options,
-    postSetupHook: async (decryptionKey) => {
-      const { claimSubmission, newCardPublicKey } = await acceptOpenOfferAndCountersign(review, {
-        storageProvider: options.storageProvider,
-        decryptionKey,
-        ...(options.storageKey ? { storageKey: options.storageKey } : {}),
-      });
-      const { cardCid, scip } = await submitOpenOfferClaim(
-        options.transport,
-        { baseUrl: options.pressBaseUrl },
-        claimSubmission
-      );
-      return { newCardPublicKey, cardCid, scip };
-    },
-  });
+  let createdCardHash: string | undefined;
+  let walletSetup: WalletSetupResult<ClaimHookResult>;
+  try {
+    walletSetup = await setupWallet<ClaimHookResult>({
+      ...options,
+      postSetupHook: async (decryptionKey, wallet) => {
+        createdCardHash = wallet.cardHash;
+        // The keyring setupWallet just uploaded holds the primary key only: the
+        // new card key is added and the whole keyring stored by the wallet
+        // service (Phase 3 step 11; error table: no claim until the keyring blob
+        // is stored and replicated) before the claim is signed or submitted.
+        const { claimSubmission, newCardPublicKey } = await acceptOpenOfferAndCountersign(review, {
+          transport: options.transport,
+          cardHash: wallet.cardHash,
+          sessionToken: wallet.sessionToken,
+          storageProvider: options.storageProvider,
+          decryptionKey,
+          ...(options.storageKey ? { storageKey: options.storageKey } : {}),
+        });
+        const { cardCid, scip } = await submitOpenOfferClaim(
+          options.transport,
+          { baseUrl: options.pressBaseUrl },
+          claimSubmission
+        );
+        return { newCardPublicKey, cardCid, scip };
+      },
+    });
+  } catch (err) {
+    // The wallet exists (setup finished before the hook ran): a retry must
+    // not set up a second wallet. It goes through the existing-wallet flow,
+    // which reuses the card key staged by this attempt.
+    if (createdCardHash !== undefined) throw new WalletCreatedClaimFailedError(createdCardHash, err);
+    throw err;
+  }
 
   const { postSetupHookResult, ...walletSetupWithoutHookResult } = walletSetup;
 

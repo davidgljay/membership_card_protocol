@@ -1,4 +1,16 @@
-export { setupWallet, registerCancelCredential, type WalletSetupOptions, type WalletSetupResult } from './setupWallet.js';
+export { setupWallet, registerCancelCredential, type WalletSetupOptions, type WalletSetupResult, type PostSetupHookContext } from './setupWallet.js';
+export {
+  syncKeyringWithService,
+  uploadKeyring,
+  mergeKeyringEntries,
+  KeyringSyncError,
+  type KeyringSyncErrorCode,
+  type KeyringSyncTarget,
+  type SyncKeyringOptions,
+  type SyncKeyringResult,
+  type UploadKeyringParams,
+  type UploadKeyringResult,
+} from './keyringSync.js';
 export { deriveDecryptionKey, passkeyOutputFromPrf } from './kdf.js';
 export {
   encryptKeyring,
@@ -39,6 +51,7 @@ export {
   type ReleaseRecoveryKeyOutcome,
   type RecoverWalletOptions,
   type RecoverWalletResult,
+  type RecoveredCardKey,
 } from './recovery.js';
 // Paper recovery code (wallet_backup_and_recovery.md §Recovery Code, §Byte Formats "Recovery proof"; review 3;
 // review 4: Ed25519 verifier, and the sheet carries card_hash and backup_id)
