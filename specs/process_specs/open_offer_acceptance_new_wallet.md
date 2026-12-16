@@ -78,11 +78,11 @@ For recipients who already have a wallet, see `open_offer_acceptance_existing_wa
 6. The wallet service guides the recipient through passkey creation:
    - The client generates a platform-bound passkey (WebAuthn, using the device's authenticator — Face ID, Touch ID, Windows Hello, etc.).
    - The wallet service generates a `service_secret` — a random value retained by the service.
-   - The **keyring decryption key** is derived as: `KDF(passkey_output, service_secret)`. Neither alone is sufficient to decrypt the keyring.
+   - The client generates the **keyring decryption key** (`decryption_key`) as a random 256-bit key and stores it at the wallet service only as this device's wrapper, encrypted under `KDF(device_passkey_output, service_secret)` (`wallet_backup_and_recovery.md §Keyring Key and Device Wrappers`). Neither the passkey output nor `service_secret` alone is sufficient to unwrap it.
 
 7. The client generates the recipient's **primary card keypair** (ML-DSA-44):
-   - The private key is stored in the keyring encrypted with the keyring decryption key.
-   - The keyring blob (append-only encrypted store) is sent to the wallet service, which stores it and replicates it to every other wallet service in the federation (see `wallet_backup_and_recovery.md §Keyring Storage and Replication`).
+   - The private key is stored in the keyring encrypted with `decryption_key`.
+   - The keyring blob (the encrypted store of every card private key the holder holds) is sent to the wallet service, which stores it and replicates it to every other wallet service in the federation (see `wallet_backup_and_recovery.md §Keyring Storage and Replication`).
    - The primary card private key is never stored in plaintext outside secure storage.
 
 8. The client generates a **device sub-card keypair**:
@@ -95,13 +95,13 @@ For recipients who already have a wallet, see `open_offer_acceptance_existing_wa
 10. Wallet creation is complete. The recipient now has:
     - A primary card keypair (private key in the keyring, stored with the wallet service and replicated across the wallet service federation).
     - A device sub-card keypair (private key in secure device storage).
-    - A passkey for re-deriving the keyring decryption key.
+    - A device-bound passkey that, with `service_secret`, unwraps this device's wrapper of the keyring decryption key.
 
 ### Phase 3: Claim Submission
 
 11. The client generates a fresh ML-DSA-44 keypair specifically for this new card:
-    - **Do not reuse** the primary card or sub-card keys for issued card ownership.
-    - The private key is stored in the keyring before proceeding (ensuring recoverability).
+    - **Do not reuse** the primary card or sub-card keys for issued card ownership. "Fresh" means never used to sign and never disclosed. A key staged for an offer whose upload failed may be reused for that same offer only.
+    - The private key is stored in the keyring before proceeding (ensuring recoverability). The keyring uploaded at setup (step 7) holds the primary key alone, so the client adds the new key to the keyring it still holds under `decryption_key`, then sends a keyring-only `PUT /accounts/{card_hash}/keyring` (`rotate_service_secret: false`, no `device`) with `expected_keyring_id` under the device session from setup (`wallet.md §7.3`). On `409 stale_keyring` it fetches the current keyring, merges as in `wallet_backup_and_recovery.md` Process 2a step 9 (its own entries trusted), and retries (§Keyring Storage and Replication). The new key signs nothing until the wallet service confirms the updated keyring.
 
 12. The client assembles the `claim_payload`:
     ```json
@@ -201,3 +201,5 @@ For recipients who already have a wallet, see `open_offer_acceptance_existing_wa
 **Changelog:** Fix #12 (`plans/spec-consistency/inconsistencies/phase-2-consolidated-fixes.md`) — corrected `openOfferUseCounts` to the PascalCase `OpenOfferUseCounts` used by `registry_contract.md §3.5`. Fix #14 — flagged the Precondition/Step 1 claim-link hosting assumption as an open architecture question; cross-referenced `wallet.md`'s `OQ-WALLET-6`.
 
 **Changelog (2026-12-06, wallet v1 D18):** Claim links go through the login router to a wallet app, which fetches the offer from the press that hosts it and checks it (step 1). The new wallet's service comes from the link's `w` parameter. Removed the open architecture question (OQ-WALLET-6, closed).
+
+**Changelog (2026-12-16, card key backup, approved by David 2026-12-16, `plans/wallet-site/spec-change-card-key-backup.md`):** Steps 6, 7 and 10: replaced the v0.4 key model (`KDF(passkey_output, service_secret)`) with the current one, a random `decryption_key` wrapped per device. Step 11: the new card key is uploaded with a keyring-only `PUT` naming `expected_keyring_id`, under a device session, with the stale-keyring merge, and confirmed before it signs anything; "fresh" means never used to sign and never disclosed, and a key staged for an offer whose upload failed may be reused for that same offer only.

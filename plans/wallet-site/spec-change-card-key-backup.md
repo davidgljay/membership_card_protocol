@@ -1,7 +1,8 @@
 # Spec change: backing up card keys accepted after setup
 
-Status: draft, awaiting David's approval (Checkpoint B). The wallet-sdk code on branch
-`h1-keyring-backup` already behaves this way; nothing under `specs/` changes until approved.
+Status: Approved by David 2026-12-16; applied
+
+The wallet-sdk code on branch `h1-keyring-backup` already behaves this way.
 
 ## Why
 
