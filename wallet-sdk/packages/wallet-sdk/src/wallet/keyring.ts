@@ -1,6 +1,6 @@
 import { gcm } from '@noble/ciphers/aes.js';
 import { randomBytes } from '@noble/hashes/utils.js';
-import { base64UrlToBytes, bytesToBase64Url, keccak256 } from '@membership-card-protocol/app-sdk';
+import { base64UrlToBytes, bytesToBase64Url, keccak256, mlDsa44GetPublicKey } from '@membership-card-protocol/app-sdk';
 
 /**
  * The append-only encrypted keyring blob (`wallet_backup_and_recovery.md
@@ -85,4 +85,19 @@ function bytesToBase64(bytes: Uint8Array): string {
 
 function base64ToBytes(value: string): Uint8Array {
   return base64UrlToBytes(value);
+}
+
+/** A card key of the keyring other than the primary card's, as public facts. */
+export interface RecoveredCardKey {
+  /** keccak256 of the card's public key (hex, no 0x), as the keyring records it. */
+  cardAddress: string;
+  /** The card's ML-DSA-44 public key (its `recipient_pubkey`). Public. */
+  publicKey: Uint8Array;
+}
+
+/** The non-primary keys of a keyring (cards accepted with this wallet), as public facts. */
+export function cardKeysOf(entries: KeyringEntry[], cardHash: string): RecoveredCardKey[] {
+  return entries
+    .filter((e) => e.cardAddress !== cardHash)
+    .map((e) => ({ cardAddress: e.cardAddress, publicKey: mlDsa44GetPublicKey(e.privateKey) }));
 }

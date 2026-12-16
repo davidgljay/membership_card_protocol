@@ -167,6 +167,48 @@ describe('unlock (withUnlockedWallet): passkey login → service secret → devi
     }
   });
 
+  it('reports keyringBehindService when the service names another keyring than the cached one, without adopting it; the raw service-secret response is zeroed', async () => {
+    const svc = new FakeWalletService();
+    const w = await seedWallet(svc);
+    const cachedId = computeKeyringId((await w.storage.get('keyring'))!);
+    expect(await withUnlockedWallet(w.unlock, async (u) => [u.keyringBehindService, u.serviceKeyringId, u.keyringId])).toEqual([false, cachedId, cachedId]);
+
+    // Another device added a card: the service keyring moved on.
+    const other = mlDsa44GenerateKeypair();
+    const newer = encryptKeyring(
+      [
+        { cardAddress: w.cardHash, privateKey: w.primary.secretKey.slice() },
+        { cardAddress: keccak256(other.publicKey), privateKey: other.secretKey },
+      ],
+      w.decryptionKey
+    );
+    const newerId = computeKeyringId(newer);
+    svc.keyrings.set(newerId, newer);
+    svc.accounts.get(w.cardHash)!.keyringId = newerId;
+
+    // The raw bytes of the service-secret answer, as handed to the SDK.
+    const answers: Uint8Array[] = [];
+    const transport: ObliviousProtocolTransport = {
+      async request(dest, options) {
+        const r = await svc.transport.request(dest, options);
+        if (options.path === `/accounts/${w.cardHash}/service-secret`) answers.push(r.body);
+        return r;
+      },
+    };
+    const seen = await withUnlockedWallet({ ...w.unlock, transport }, async (u) => ({
+      behind: u.keyringBehindService,
+      serviceKeyringId: u.serviceKeyringId,
+      keyringId: u.keyringId,
+      addresses: u.entries.map((e) => e.cardAddress),
+    }));
+    expect(seen).toEqual({ behind: true, serviceKeyringId: newerId, keyringId: cachedId, addresses: [w.cardHash] });
+    // Not adopted: the cache is unchanged.
+    expect(computeKeyringId((await w.storage.get('keyring'))!)).toBe(cachedId);
+    expect(answers).toHaveLength(1);
+    expect(answers[0]!.length).toBeGreaterThan(0);
+    expect(answers[0]!.every((b) => b === 0)).toBe(true);
+  });
+
   it('maps service refusals and local problems to DeviceAccessError codes', async () => {
     const svc = new FakeWalletService();
     const w = await seedWallet(svc);

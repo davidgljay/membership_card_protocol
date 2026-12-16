@@ -13,6 +13,7 @@ export {
   acceptTargetedOfferAndCountersign,
   acceptOpenOfferAndCountersign,
   type KeyringWriteOptions,
+  type KeyringLock,
   type AcceptTargetedOfferResult,
   type OpenOfferClaimPayload,
   type OpenOfferClaimSubmission,

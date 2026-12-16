@@ -61,7 +61,13 @@ export type KeyringSyncErrorCode =
   /** The service's current keyring does not open under this `decryption_key` (the wallet key was rotated): unlock again. */
   | 'wallet_key_changed'
   /** The service answered with a keyring that is not the one sent or asked for. */
-  | 'server_mismatch';
+  | 'server_mismatch'
+  /**
+   * The service's keyring and this device's disagree on a key (same card
+   * address, different private key) and this device's own entry is not valid
+   * either, so neither copy can be trusted to win. Nothing was changed.
+   */
+  | 'keyring_conflict';
 
 export class KeyringSyncError extends Error {
   readonly code: KeyringSyncErrorCode;
@@ -106,14 +112,19 @@ function authorization(target: KeyringSyncTarget): Record<string, string> {
   return { authorization: `Bearer ${target.sessionToken}` };
 }
 
-/** The account's current `keyring_id` (`GET /accounts/{card_hash}/service-secret`, wallet.md §7.3). */
+/**
+ * The account's current `keyring_id` (`GET /accounts/{card_hash}/service-secret`, wallet.md §7.3).
+ * The same response carries `service_secret` and this device's `device_wrapper`,
+ * which are not needed here: the raw response bytes are zeroed once parsed.
+ */
 async function currentServiceKeyringId(target: KeyringSyncTarget): Promise<string> {
   const r = await requestOutcome<{ keyring_id?: string }>(
     target.transport,
     'GET',
     `/accounts/${target.cardHash}/service-secret`,
     undefined,
-    authorization(target)
+    authorization(target),
+    true
   );
   if (!isOk(r.status) || typeof r.body.keyring_id !== 'string') {
     throw new KeyringSyncError('upload_failed', `GET service-secret returned status ${r.status}; cannot read the current keyring_id.`, r.status);
@@ -232,6 +243,43 @@ export async function uploadKeyring(p: UploadKeyringParams): Promise<UploadKeyri
   }
 }
 
+/**
+ * Whether the service's keyring can be adopted as is: a valid primary entry for
+ * `cardHash`, every entry's private key the key of its address, and byte-equal
+ * private keys wherever it shares an address with this device's keyring.
+ */
+function remoteAgreesWithLocal(remote: KeyringEntry[], local: KeyringEntry[], cardHash: string): boolean {
+  try {
+    primaryKeyringEntry(remote, cardHash);
+  } catch {
+    return false;
+  }
+  if (!remote.every(keyringEntryIsConsistent)) return false;
+  const byAddress = new Map(local.map((e) => [e.cardAddress, e.privateKey]));
+  return remote.every((e) => {
+    const mine = byAddress.get(e.cardAddress);
+    return mine === undefined || bytesEqual(mine, e.privateKey);
+  });
+}
+
+/** Throws `keyring_conflict` when an address holds different keys on each side and this device's entry is not valid. */
+function assertNoUnresolvableConflict(remote: KeyringEntry[], local: KeyringEntry[]): void {
+  const byAddress = new Map(remote.map((e) => [e.cardAddress, e.privateKey]));
+  for (const e of local) {
+    const theirs = byAddress.get(e.cardAddress);
+    if (theirs !== undefined && !bytesEqual(theirs, e.privateKey) && !keyringEntryIsConsistent(e)) {
+      throw new KeyringSyncError('keyring_conflict', `The service's keyring and this device's hold different keys for ${e.cardAddress}, and this device's is not valid either.`);
+    }
+  }
+}
+
+function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a[i]! ^ b[i]!;
+  return diff === 0;
+}
+
 function openOrThrow(blob: Uint8Array, key: Uint8Array, code: KeyringSyncErrorCode, message: string): KeyringEntry[] {
   try {
     return decryptKeyring(blob, key);
@@ -255,10 +303,14 @@ export interface SyncKeyringOptions extends KeyringSyncTarget {
 export interface SyncKeyringResult {
   /**
    * `'in_sync'`: the cached keyring is the service's. `'adopted'`: the service
-   * held everything this device has, and more; the cache now holds the
-   * service's keyring. `'uploaded'`: this device held keys the service did not
-   * (cards accepted by an SDK version that never uploaded them); they were
-   * merged with the service's keyring and uploaded.
+   * held everything this device has, and more, and every entry of it is valid
+   * (a valid primary entry for this card, each private key the key of its
+   * address, and the same bytes as this device's copy for every shared
+   * address); the cache now holds the service's keyring. `'uploaded'`: this
+   * device held keys the service did not (cards accepted by an SDK version that
+   * never uploaded them), or the service's keyring failed one of those checks;
+   * this device's entries, kept as they are, were merged with the valid entries
+   * of the service's keyring and uploaded.
    */
   outcome: 'in_sync' | 'adopted' | 'uploaded';
   keyringId: string;
@@ -297,11 +349,17 @@ export async function syncKeyringWithService(options: SyncKeyringOptions): Promi
     try {
       const remoteAddresses = new Set(remote.map((e) => e.cardAddress));
       const missing = localEntries.filter((e) => !remoteAddresses.has(e.cardAddress));
-      if (missing.length === 0) {
+      const trustworthy = remoteAgreesWithLocal(remote, localEntries, options.cardHash);
+      if (missing.length === 0 && trustworthy) {
         await options.storageProvider.set(storageKey, remoteBlob);
         return { outcome: 'adopted', keyringId: current, cardAddresses: remote.map((e) => e.cardAddress) };
       }
-      const merged = mergeKeyringEntries(remote, localEntries);
+      // This device's entries are kept as they are; the service's keyring adds
+      // only valid entries at new addresses. When the service's copy failed a
+      // check, a shared address whose local entry is not valid either cannot be
+      // settled from here.
+      if (!trustworthy) assertNoUnresolvableConflict(remote, localEntries);
+      const merged = mergeKeyringEntries(localEntries, remote);
       const uploaded = await uploadKeyring({ target, decryptionKey: options.decryptionKey, blob: encryptKeyring(merged, options.decryptionKey), expectedKeyringId: current });
       await options.storageProvider.set(storageKey, uploaded.blob);
       const finalEntries = decryptKeyring(uploaded.blob, options.decryptionKey);

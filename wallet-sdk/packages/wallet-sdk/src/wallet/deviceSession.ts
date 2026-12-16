@@ -196,7 +196,20 @@ export interface UnlockedWallet {
   serviceSecret: Uint8Array;
   decryptionKey: Uint8Array;
   keyringBlob: Uint8Array;
+  /** keccak256 of the keyring cached on this device (`keyringBlob`), the keyring `entries` come from. */
   keyringId: string;
+  /** The account's current `keyring_id` as `GET service-secret` reported it, when the service sent one. */
+  serviceKeyringId?: string;
+  /**
+   * True when the service reported a current keyring other than the cached one:
+   * another device (or an earlier attempt of this one) replaced the keyring and
+   * this device's cache is behind (or diverged). Nothing is adopted
+   * automatically; `entries` are still the cached keyring's. Run
+   * `syncKeyringWithService` to bring the cache up to date (it validates the
+   * service's keyring before adopting it). A keyring update from this cache
+   * still merges with the service's keyring, so it never drops a card.
+   */
+  keyringBehindService: boolean;
   entries: KeyringEntry[];
   primarySecretKey: Uint8Array;
   primaryPublicKey: Uint8Array;
@@ -237,6 +250,7 @@ interface Opened {
   serviceSecret: Uint8Array;
   deviceWrapper: Uint8Array | null;
   keyringBlob: Uint8Array;
+  serviceKeyringId?: string;
 }
 
 async function open(options: UnlockOptions): Promise<Opened> {
@@ -247,12 +261,13 @@ async function open(options: UnlockOptions): Promise<Opened> {
   const devicePasskeyOutput = passkeyOutputFromPrf(login.prfOutput);
   login.prfOutput.fill(0);
   try {
-    const secret = await requestOutcome<{ service_secret: string; device_wrapper: string | null }>(
+    const secret = await requestOutcome<{ service_secret: string; device_wrapper: string | null; keyring_id?: string }>(
       options.transport,
       'GET',
       `/accounts/${options.cardHash}/service-secret`,
       undefined,
-      { authorization: `Bearer ${login.sessionToken}` }
+      { authorization: `Bearer ${login.sessionToken}` },
+      true
     );
     if (!isOk(secret.status)) {
       throw new DeviceAccessError('login_failed', `GET service-secret returned status ${secret.status}`);
@@ -265,6 +280,7 @@ async function open(options: UnlockOptions): Promise<Opened> {
       serviceSecret: base64UrlToBytes(secret.body.service_secret),
       deviceWrapper: secret.body.device_wrapper ? base64UrlToBytes(secret.body.device_wrapper) : null,
       keyringBlob,
+      ...(typeof secret.body.keyring_id === 'string' ? { serviceKeyringId: secret.body.keyring_id } : {}),
     };
   } catch (err) {
     devicePasskeyOutput.fill(0);
@@ -309,6 +325,7 @@ export async function withUnlockedWallet<T>(options: UnlockOptions, fn: (wallet:
       throw new DeviceAccessError('keyring_mismatch', 'The cached keyring does not decrypt under this wallet key.');
     }
     const primary = primaryOf(entries, options.cardHash);
+    const keyringId = computeKeyringId(opened.keyringBlob);
     const wallet: UnlockedWallet = {
       cardHash: options.cardHash,
       sessionToken: opened.login.sessionToken,
@@ -318,7 +335,9 @@ export async function withUnlockedWallet<T>(options: UnlockOptions, fn: (wallet:
       serviceSecret: opened.serviceSecret,
       decryptionKey,
       keyringBlob: opened.keyringBlob,
-      keyringId: computeKeyringId(opened.keyringBlob),
+      keyringId,
+      ...(opened.serviceKeyringId !== undefined ? { serviceKeyringId: opened.serviceKeyringId } : {}),
+      keyringBehindService: opened.serviceKeyringId !== undefined && opened.serviceKeyringId !== keyringId,
       entries,
       primarySecretKey: primary.secretKey,
       primaryPublicKey: primary.publicKey,

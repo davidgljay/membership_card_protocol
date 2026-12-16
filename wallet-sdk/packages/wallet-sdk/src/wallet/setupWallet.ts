@@ -166,7 +166,12 @@ export interface WalletSetupOptions<T = void> {
   postSetupHook?: (decryptionKey: Uint8Array, wallet: PostSetupHookContext) => Promise<T>;
 }
 
-/** What `postSetupHook` gets besides `decryptionKey`. Nothing secret. */
+/**
+ * What `postSetupHook` gets besides `decryptionKey`. `sessionToken` is a bearer
+ * credential for this device's session (it authorizes keyring updates and other
+ * device calls until it expires): keep it in memory, never log or persist it.
+ * `cardHash` and `keyringId` are public.
+ */
 export interface PostSetupHookContext {
   cardHash: string;
   /** This setup's device session (`POST /accounts`), valid for a keyring-only PUT. */

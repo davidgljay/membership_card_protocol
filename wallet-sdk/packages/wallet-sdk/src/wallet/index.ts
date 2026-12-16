@@ -43,6 +43,8 @@ export {
   shouldPromptCardMigration,
   RecoveryInitiationError,
   type RecoveryInitiationErrorCode,
+  RecoveryKeyringError,
+  type RecoveryKeyringErrorCode,
   type RecoveryFactorProof,
   type RecoveryMethod,
   type InitiateRecoveryResult,
