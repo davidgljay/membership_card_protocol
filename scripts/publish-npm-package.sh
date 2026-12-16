@@ -168,3 +168,15 @@ echo "[$PACKAGE_NAME] Publishing $(node -p "require('./package.json').version") 
 npm publish "${PUBLISH_ARGS[@]}"
 
 echo "[$PACKAGE_NAME] Published successfully to '$DIST_TAG' ($ENVIRONMENT)."
+
+# Record the exact dev version just published, so a dependent package
+# published later in this same run pins it (scripts/rewrite-file-deps.mjs).
+# `npm view <pkg>@next` right after a publish can still return the previous
+# version for a while (registry cache), which is how wallet-sdk
+# 0.0.1-dev.903977d shipped depending on an app-sdk build without
+# obliviousFetch. Only real (non-dry-run) dev publishes are recorded.
+if [[ "$ENVIRONMENT" == "dev" && "$DRY_RUN_FLAG" != "--dry-run" ]]; then
+  PUBLISHED_VERSIONS_DIR="${PUBLISHED_VERSIONS_DIR:-${TMPDIR:-/tmp}/mcp-published-versions}"
+  mkdir -p "$PUBLISHED_VERSIONS_DIR"
+  node -p "require('./package.json').version" > "$PUBLISHED_VERSIONS_DIR/$(node -p "require('./package.json').name.replace('/', '__')")"
+fi
