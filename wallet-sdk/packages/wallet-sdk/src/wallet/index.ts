@@ -11,6 +11,7 @@ export {
   type UploadKeyringParams,
   type UploadKeyringResult,
 } from './keyringSync.js';
+export { backUpKeyring } from './backupKeyring.js';
 export { deriveDecryptionKey, passkeyOutputFromPrf } from './kdf.js';
 export {
   encryptKeyring,

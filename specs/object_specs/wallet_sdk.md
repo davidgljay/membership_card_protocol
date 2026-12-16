@@ -339,7 +339,7 @@ Every function that signs with the primary card key (`authorizeDeviceAdd`, `comp
 
 **Deferred sub-card revocations.** A deferred revocation is not left to the host to remember: `removeDevice` stores it in the `StorageProvider` (`DeferredSubCardRevocation`: card, device, reason, the sub-card target, attempts, last error; no key material). Every later `withUnlockedWallet` on that device retries the stored ones after its callback, best effort: a device still suspended is left for later, a device active again (restored by a backup factor) is dropped without revoking, and a device the service no longer lists has its sub-card revoked with the primary card key, the record cleared only when that succeeds. `retryDeferredSubCardRevocations` does the same on demand and reports `{ revoked, dropped, notFinal, failed }`; `getDeferredSubCardRevocations` lists what is outstanding; `discardDeferredSubCardRevocation` gives one up (for instance one the press keeps refusing because it is already revoked).
 
-**Transfer mailbox.** `authorizeDeviceAdd` derives `read_key = HKDF-SHA3-256(transfer_secret, salt = transfer_id, info = "card-protocol-transfer-mailbox-read-v1")` and uploads it with the sealed hand-off (`PUT /transfer/{id}/payload` `{ mailbox_blob, mailbox_read_key }`), then wipes it. The service never receives `transfer_secret`. `completeDeviceAddAsTarget` reads the mailbox with an `Authorization: TransferRead <issued_at>.<mac>` header, which proves it knows `transfer_secret` (`wallet_backup_and_recovery.md §Byte Formats`, Mailbox read proof). The mailbox is not deleted on read. It stays until this device registers, or the transfer expires or is cancelled. So a crash after the read but before registration is safe: the resumed call reads it again. A 425 (not yet released) or 429 (too many failed proofs against this transfer) answers `'waiting'`. A 410 means the hand-off is gone (registered, cancelled or expired). Someone who knows only `transfer_id` cannot read the mailbox; someone who photographed the QR code or the 24 words can, but gets only ciphertext for `target_kem_sk`, and cannot delete it (`wallet_backup_and_recovery.md` Process 4 Step 10).
+**Transfer mailbox.** `authorizeDeviceAdd` derives `read_key = HKDF-SHA3-256(transfer_secret, salt = transfer_id, info = "card-protocol-transfer-mailbox-read-v1")` and uploads it with the sealed hand-off (`PUT /transfer/{id}/payload` `{ mailbox_blob, mailbox_read_key }`), then wipes it. The service never receives `transfer_secret`. `completeDeviceAddAsTarget` reads the mailbox with an `Authorization: TransferRead <issued_at>.<mac>` header, which proves it knows `transfer_secret` (`wallet_backup_and_recovery.md §Byte Formats`, Mailbox read proof). The mailbox is not deleted on read. It stays until this device registers, or the transfer expires or is cancelled. So a crash after the read but before registration is safe: the resumed call reads it again. A 425 (not yet released) or 429 (too many failed proofs against this transfer) answers `'waiting'` with `retryAfterSeconds` (no display text: the app words it). A 410 means the hand-off is gone (registered, cancelled or expired). Someone who knows only `transfer_id` cannot read the mailbox; someone who photographed the QR code or the 24 words can, but gets only ciphertext for `target_kem_sk`, and cannot delete it (`wallet_backup_and_recovery.md` Process 4 Step 10).
 
 Failures throw `DeviceTransferError`, whose `retryable` says whether calling `completeDeviceAddAsTarget` again can succeed with nothing discarded. A read proof refused as too old or from the future (the service's `401` carries `server_time`, `wallet.md §7.12`) throws `mailbox_clock_skew`, retryable, with `serverTime` (ms since the epoch) and `clockSkewMs` (this device's clock minus the service's) when the service reported its time: the host asks the holder to correct the clock. A mailbox blob that does not open for this device throws `handoff_invalid`, retryable: the pending add is **kept** and the next call reads the mailbox again (a blob corrupted on the way then succeeds; a substituted one keeps failing and registers nothing, until the transfer expires or the host calls `abandonDeviceAdd`). Other mailbox failures throw `mailbox_failed`, retryable. `deriveMailboxReadKey` and `mailboxReadAuthorization` are exported from `wallet/transfer.ts` for tests and are not part of the package index.
 
@@ -666,25 +666,48 @@ This implements W1–W15 (`notary_lifecycle.md` Appendix A.2) exactly, using the
 
 ### 7b.3 Consent model
 
+**The SDK returns structured facts and codes; the wallet app writes every sentence the holder sees.** The SDK is the infrastructure for engaging with a wallet service and holds no front-end UX decisions, so nothing in `NotaryConsent` is display copy. The holder must still be told every fact below before consenting (`notary_lifecycle.md` step 25, `derived_card_revocation_propagation.md` §8); the wallet app words each one.
+
 ```ts
 type NotaryConsent = {
   collects: FieldDefinition[];                       // notary.input_schema
   program: { allowlisted: true; name: string; version: string; auditReport: string }
-         | { allowlisted: false };                   // "custom program — not independently audited"
+         | { allowlisted: false };                   // the app says the program is custom and not independently audited
   recipients: { public: boolean; jobRequester: boolean; cards: string[] };
   privacy: { kMin: number; transforms: Record<string, object> };
   notaries: { notaryCard: string; operatorCard: string; platform: string }[];
   closesAt?: string; endsAt?: string;
-  disclosures: string[];                             // derived_card_revocation_propagation.md §8;
-                                                     // participation disclosure (lifecycle step 31);
-                                                     // single-operator quorum disclosure (lifecycle step 25)
-                                                     // 6.5a: who can end the card, and what the source issuer sees (§8)
+  disclosures: NotaryDisclosure[];                   // codes with parameters, built from policy fields only
   singleOperatorQuorum: boolean;                     // L4: one operator's replicas reach q
-  requesterText?: string;                            // shown only as labelled requester text
+  contributorPolicies: string[] | null;              // 6.0a: the closed set of contributor policies; null if open
+  requesterText?: string;                            // the requester's words, as data; shown only as labelled requester text
 };
+
+type DerivedCardRevealedItem = "source_policy" | "field_names_and_values" | "issuing_notary" | "expiry_date";
+
+// sourcePolicy is the job's source_policy parameter, or null when it has none.
+type NotaryDisclosure =
+  | { code: "participation_visible_to_operator" }    // lifecycle step 31 fallback: the operator learns this card took part
+  | { code: "single_operator_quorum" }               // lifecycle step 25, L4
+  | { code: "derived_card_expiry_only"; sourcePolicy: string | null }             // propagation §8, expiry_only
+  | { code: "who_can_end"; sourcePolicy: string | null; fraudOnly: boolean }      // propagation §8 (6.5a)
+  | { code: "sealed_link"; sourcePolicy: string | null }                          // propagation §8, sealed_link
+  | { code: "batched_issuance"; interval: string; minAnonymitySet: number }       // propagation §8, any mode
+  | { code: "derived_card_reveals"; sourcePolicy: string | null;                  // propagation §8, any mode
+      projectedFields: string[]; reveals: DerivedCardRevealedItem[] };
 ```
 
-*(6.5a)* Algorithm W step 6b: for a derived-card job the wallet reads the source policy's `derivable` flags and refuses the job (`JOB_FIELD_NOT_DERIVABLE`) if a projected field is not derivable. The consent shows the "who can end this card" line for the template's `propagated_codes` (`derived_card_revocation_propagation.md` §8).
+| Code | When | The fact the app must convey |
+|---|---|---|
+| `participation_visible_to_operator` | the `contributor_predicate` has no `issued_under_template` policy (step-31 fallback) | the operator will learn that the holder's card took part |
+| `single_operator_quorum` | one operator's replicas reach q (L4) | one operator runs enough of the job's notaries to close it alone; the count can include contributors that operator invents; the holder's own input stays private either way |
+| `derived_card_expiry_only` | derived card, `expiry_only` | the card lasts until the end of its period; if the source card is revoked, it is not renewed |
+| `who_can_end` | derived card, any mode | `fraudOnly: false`: the source issuer can end this card by ending the source card. `fraudOnly: true` (`sealed_link` whose `propagated_codes` are all 9xx): it cannot end it by ending the source card (leaving, being let go), only by revoking that card for fraud or compromise. Either way it can see that the job exists, but not who took part |
+| `sealed_link` | derived card, `sealed_link` | the notary keeps a sealed link to the source card so it can revoke this card; the link is held only in the enclave and is lost if every replica fails; in small communities revocation timing may hint at the link |
+| `batched_issuance` | derived card, any mode | cards are issued in batches every `interval` (default `PT6H`), only once at least `minAnonymitySet` (default 10) people share the same values; the holder's may take longer |
+| `derived_card_reveals` | derived card, any mode | anyone who sees the card learns the source policy, the projected field names and values, the issuing notary and the expiry date |
+
+*(6.5a)* Algorithm W step 6b: for a derived-card job the wallet reads the source policy's `derivable` flags and refuses the job (`JOB_FIELD_NOT_DERIVABLE`) if a projected field is not derivable. The consent carries `who_can_end` with `fraudOnly` set from the template's `propagated_codes` (`derived_card_revocation_propagation.md` §8).
 
 The consent is built **only** from the policy (at its current head) and the job's signed fields. `requesterText` is never merged into any other field.
 
@@ -888,6 +911,7 @@ Carried forward from `plans/sdk-split-strategic-plan.md`'s resolved decisions an
 
 ## Changelog
 
+- §5.8, §7b.3 (2026-12-16, approved by David 2026-12-16): the SDK returns structured facts and codes; the wallet app writes every sentence the holder sees ("the SDK should not include front end UX decisions, just the infrastructure for engaging with a wallet service"). `NotaryConsent.disclosures` is `NotaryDisclosure[]` (codes `participation_visible_to_operator`, `single_operator_quorum`, `derived_card_expiry_only`, `who_can_end`, `sealed_link`, `batched_issuance`, `derived_card_reveals`, with their parameters) instead of English lines; a non-allowlisted `program` is `{ allowlisted: false }` with no label; `CUSTOM_PROGRAM_LABEL` and `PARTICIPATION_DISCLOSURE` are removed. `completeDeviceAddAsTarget`'s `'waiting'` outcome is `{ status, retryAfterSeconds }` with no `message`; `'gone'` keeps `message` as the service's own error text (`''` when there is none). The facts the holder must be told are unchanged.
 - §5.5, §5.8 (2026-12-14, 1.10 seventh review, approved by David): no backup factor cancels a backup removal, its own or another backup's; only the primary card key from an active device does (`wallet.md §7.12`), so two synced passkeys a thief holds can't cancel each other's removal. `cancelSecurityAction` with `BackupFactorAuth` on a `backup_removal` returns `{ ok: false, status: 403, reason: 'backup_removal_needs_primary_key' }`, a new reason (before, its own removal gave `rejected`); `removeBackup`'s documentation says only the device path cancels the removal. `registerBackup` throws a clear error on `409 cancel_credential_taken`, a `cancelCredential` already on a live backup, or a pending backup add, of the account (`wallet.md §7.4`).
 - §5.5 (2026-12-14, 1.10 sixth review, code-only): `findRecoveryIdsWithYubiKey` takes `{ backupTypeOf? }` and returns `{ ok, ids, credentialId, backupType }`, or `{ ok: false, reason: 'not_yubikey' }` when the ids found name a backup that is not a YubiKey (a provider that also reached the synced passkey). Hosts should use a roaming-only provider for it.
 - §5.8 (2026-12-14, 1.10 fifth review, code-only): `addBackupsFromDevice` creates the synced passkey with the user handle `0x02 || card_hash || backup_id` (its `backup_id` chosen first), as `setupWallet` does; before, it got a random handle. New `removeBackup(options: UnlockOptions & { backupId })` (`DELETE /accounts/{card_hash}/backups/{backup_id}`, session plus the `backup-removal` signed action), returning the pending 72-hour `backup_removal` action, or `recovery_pending`, `not_found`, `unauthorized`.
