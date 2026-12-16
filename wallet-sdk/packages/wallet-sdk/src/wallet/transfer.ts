@@ -849,7 +849,9 @@ export interface CompleteDeviceAddOptions {
 }
 
 export type CompleteDeviceAddOutcome =
-  | { status: 'waiting'; retryAfterSeconds: number; message: string }
+  /** Not released yet: call again after `retryAfterSeconds`. The app words what the holder sees. */
+  | { status: 'waiting'; retryAfterSeconds: number }
+  /** The transfer expired, was cancelled or already registered. `message` is the service's own error text, or `''` (for logs, not display). */
   | { status: 'gone'; message: string }
   | {
       status: 'completed';
@@ -903,10 +905,10 @@ export async function completeDeviceAddAsTarget(options: CompleteDeviceAddOption
     const probe = await requestOutcome<{ status: string }>(transport, 'GET', `/transfer/${record.transfer_id}/target`);
     if (probe.status === 410 || probe.status === 404) {
       await abandonDeviceAdd(storageProvider);
-      return { status: 'gone', message: probe.body.error ?? 'The transfer expired or was cancelled.' };
+      return { status: 'gone', message: probe.body.error ?? '' };
     }
     if (isOk(probe.status) && probe.body.status === 'open') {
-      return { status: 'waiting', retryAfterSeconds: 5, message: 'The source has not authorized this device yet.' };
+      return { status: 'waiting', retryAfterSeconds: 5 };
     }
   }
 
@@ -952,12 +954,12 @@ export async function completeDeviceAddAsTarget(options: CompleteDeviceAddOption
       );
       if (mailbox.status === 425 || mailbox.status === 429) {
         prf.fill(0);
-        return { status: 'waiting', retryAfterSeconds: mailbox.retryAfterSeconds ?? 5, message: mailbox.body.error ?? 'Not released yet.' };
+        return { status: 'waiting', retryAfterSeconds: mailbox.retryAfterSeconds ?? 5 };
       }
       if (mailbox.status === 410 || mailbox.status === 404) {
         prf.fill(0);
         await abandonDeviceAdd(storageProvider);
-        return { status: 'gone', message: mailbox.body.error ?? 'The transfer is gone.' };
+        return { status: 'gone', message: mailbox.body.error ?? '' };
       }
       if (mailbox.status === 401) {
         // A stale proof (the service reports its clock) is this device's clock,

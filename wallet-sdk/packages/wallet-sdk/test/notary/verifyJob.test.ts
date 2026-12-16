@@ -1,4 +1,3 @@
-import { SINGLE_OPERATOR_DISCLOSURE } from "@membership-card-protocol/verifier/notary";
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
@@ -11,7 +10,7 @@ import type { AcceptedRuntime, AllowlistedProgram, NotarySection } from "@member
 import { verifyNotaryJob } from "../../src/notary/verifyJob.js";
 import type { NotaryChainReads, PolicyRead, VerifyJobOptions } from "../../src/notary/verifyJob.js";
 import type { NotaryConfig } from "../../src/notary/config.js";
-import { CUSTOM_PROGRAM_LABEL, PARTICIPATION_DISCLOSURE } from "../../src/notary/consent.js";
+import type { NotaryDisclosure } from "../../src/notary/consent.js";
 import type { JobAnnouncement, NotaryJob } from "../../src/notary/types.js";
 
 const VEC = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..", "..", "notary", "vectors");
@@ -154,7 +153,7 @@ describe("single-operator quorums (lifecycle L4, W7; protocol-objects.md §34)",
     expect(r.valid).toBe(true);
     if (!r.valid) return;
     expect(r.consent.singleOperatorQuorum).toBe(true);
-    expect(r.consent.disclosures).toContain(SINGLE_OPERATOR_DISCLOSURE);
+    expect(r.consent.disclosures).toContainEqual({ code: "single_operator_quorum" });
   });
   it("allowed when the list says nothing or \"allowed\" (the bootstrap allowance)", async () => {
     expect((await verifyNotaryJob(opts({ lists: { acceptedRuntimes: accepted, programAllowlist: allowlist, singleOperatorQuorums: "allowed" } }))).valid).toBe(true);
@@ -165,7 +164,7 @@ describe("single-operator quorums (lifecycle L4, W7; protocol-objects.md §34)",
     const { buildConsent } = await import("../../src/notary/consent.js");
     const c = buildConsent({ job: baseAnn.job, notary: notarySection, allowlisted: allowlist[0], notaries: [{ notaryCard: CARD1 }], operatorCards: { [CARD1]: "operator-1" }, platform: "simulator", singleOperatorQuorum: false });
     expect(c.singleOperatorQuorum).toBe(false);
-    expect(c.disclosures).not.toContain(SINGLE_OPERATOR_DISCLOSURE);
+    expect(c.disclosures.map((x) => x.code)).not.toContain("single_operator_quorum");
   });
 });
 
@@ -195,10 +194,10 @@ describe("consent model (wallet_sdk.md §7b.3)", () => {
   it("labels a non-allowlisted program and shows the participation disclosure for non-snapshotable predicates", async () => {
     const { buildConsent } = await import("../../src/notary/consent.js");
     const c = buildConsent({ job: baseAnn.job, notary: { ...notarySection, contributor_predicate: { card_field_matches: { field: "x" } } }, allowlisted: undefined, notaries: [], operatorCards: {}, platform: "simulator" });
-    expect(c.program).toEqual({ allowlisted: false, label: CUSTOM_PROGRAM_LABEL });
-    expect(c.disclosures).toContain(PARTICIPATION_DISCLOSURE);
+    expect(c.program).toEqual({ allowlisted: false });
+    expect(c.disclosures).toContainEqual({ code: "participation_visible_to_operator" });
     const d = buildConsent({ job: baseAnn.job, notary: notarySection, allowlisted: allowlist[0], notaries: [], operatorCards: {}, platform: "simulator" });
-    expect(d.disclosures).not.toContain(PARTICIPATION_DISCLOSURE);
+    expect(d.disclosures.map((x) => x.code)).not.toContain("participation_visible_to_operator");
   });
   it("the consent model names the policies whose cards can contribute, or null for an open predicate (6.0a)", async () => {
     const { buildConsent } = await import("../../src/notary/consent.js");
@@ -211,8 +210,31 @@ describe("consent model (wallet_sdk.md §7b.3)", () => {
     const { buildConsent } = await import("../../src/notary/consent.js");
     const notary: NotarySection = { ...notarySection, output_action: "card", mode: "per_input", derived_card: { min_anonymity_set: 10 }, revocation_propagation: { mode: "sealed_link" } };
     const c = buildConsent({ job: { ...baseAnn.job, parameters: { source_policy: "bafk-source" } }, notary, allowlisted: allowlist[0], notaries: [], operatorCards: {}, platform: "simulator" });
-    expect(c.disclosures.some((l) => l.includes("sealed link"))).toBe(true);
-    expect(c.disclosures.some((l) => l.includes("at least 10 people"))).toBe(true);
+    expect(c.disclosures).toContainEqual({ code: "sealed_link", sourcePolicy: "bafk-source" });
+    expect(c.disclosures).toContainEqual({ code: "batched_issuance", interval: "PT6H", minAnonymitySet: 10 });
+    expect(c.disclosures).toContainEqual({ code: "derived_card_reveals", sourcePolicy: "bafk-source", projectedFields: [], reveals: ["source_policy", "field_names_and_values", "issuing_notary", "expiry_date"] });
+    expect(c.disclosures.map((x) => x.code)).not.toContain("derived_card_expiry_only");
+  });
+  it("expiry_only derived cards disclose the expiry-only rule and no sealed link; batch interval and anonymity set come from the policy", async () => {
+    const { buildConsent } = await import("../../src/notary/consent.js");
+    const notary: NotarySection = { ...notarySection, output_action: "card", mode: "per_input", derived_card: { min_anonymity_set: 25, issuance_batch_interval: "PT12H" }, revocation_propagation: { mode: "expiry_only" } };
+    const c = buildConsent({ job: { ...baseAnn.job, parameters: { source_policy: "bafk-source", projected_fields: ["role", "team"] } }, notary, allowlisted: allowlist[0], notaries: [], operatorCards: {}, platform: "simulator", singleOperatorQuorum: false });
+    expect(c.disclosures).toEqual<NotaryDisclosure[]>([
+      { code: "derived_card_expiry_only", sourcePolicy: "bafk-source" },
+      { code: "who_can_end", sourcePolicy: "bafk-source", fraudOnly: false },
+      { code: "batched_issuance", interval: "PT12H", minAnonymitySet: 25 },
+      { code: "derived_card_reveals", sourcePolicy: "bafk-source", projectedFields: ["role", "team"], reveals: ["source_policy", "field_names_and_values", "issuing_notary", "expiry_date"] },
+    ]);
+  });
+  it("disclosures carry no display copy: a job without source_policy gives sourcePolicy null, and non-card jobs get no derived-card codes", async () => {
+    const { buildConsent } = await import("../../src/notary/consent.js");
+    const notary: NotarySection = { ...notarySection, output_action: "card", mode: "per_input", derived_card: {}, revocation_propagation: { mode: "sealed_link" } };
+    const c = buildConsent({ job: { ...baseAnn.job, parameters: {} }, notary, allowlisted: allowlist[0], notaries: [], operatorCards: {}, platform: "simulator", singleOperatorQuorum: false });
+    const withSource = c.disclosures.filter((x) => "sourcePolicy" in x);
+    expect(withSource.map((x) => x.code)).toEqual(["who_can_end", "sealed_link", "derived_card_reveals"]);
+    expect(withSource.every((x) => (x as { sourcePolicy: unknown }).sourcePolicy === null)).toBe(true);
+    const plain = buildConsent({ job: baseAnn.job, notary: notarySection, allowlisted: allowlist[0], notaries: [], operatorCards: {}, platform: "simulator", singleOperatorQuorum: false });
+    expect(plain.disclosures).toEqual([]);
   });
 });
 
@@ -222,15 +244,13 @@ describe("6.5a: field control and who can end a derived card", () => {
     const { buildConsent } = await import("../../src/notary/consent.js");
     for (const rp of [{ mode: "expiry_only" }, { mode: "sealed_link" }, { mode: "sealed_link", propagated_codes: ["8xx", "9xx"] }]) {
       const c = buildConsent({ job: { ...baseAnn.job, parameters: { source_policy: "bafk-source" } }, notary: derivedNotary(rp), allowlisted: allowlist[0], notaries: [], operatorCards: {}, platform: "simulator", singleOperatorQuorum: false });
-      expect(c.disclosures.some((l) => l.includes("can end this card by ending your bafk-source card") && l.includes("not who took part"))).toBe(true);
-      expect(c.disclosures.some((l) => l.includes("cannot end this card"))).toBe(false);
+      expect(c.disclosures.filter((x) => x.code === "who_can_end")).toEqual([{ code: "who_can_end", sourcePolicy: "bafk-source", fraudOnly: false }]);
     }
   });
   it("a template that propagates 9xx only says the issuer can end it only for fraud or compromise", async () => {
     const { buildConsent } = await import("../../src/notary/consent.js");
     const c = buildConsent({ job: { ...baseAnn.job, parameters: { source_policy: "bafk-source" } }, notary: derivedNotary({ mode: "sealed_link", propagated_codes: ["9xx"] }), allowlisted: allowlist[0], notaries: [], operatorCards: {}, platform: "simulator", singleOperatorQuorum: false });
-    expect(c.disclosures.some((l) => l.includes("cannot end this card by ending your") && l.includes("only by revoking your card for fraud or compromise") && l.includes("not who took part"))).toBe(true);
-    expect(c.disclosures.some((l) => l.includes("can end this card by ending"))).toBe(false);
+    expect(c.disclosures.filter((x) => x.code === "who_can_end")).toEqual([{ code: "who_can_end", sourcePolicy: "bafk-source", fraudOnly: true }]);
   });
 });
 

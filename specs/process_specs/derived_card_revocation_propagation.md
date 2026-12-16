@@ -5,6 +5,8 @@
 **Status:** Draft. `expiry_only` and `sealed_link` are in v1. `escrowed_link` is **specified, not implemented in v1**.  
 **Architecture:** `ARCHITECTURE.md` ADR-013 · **Objects:** `protocol-objects.md` §1 (`expires_at`), §2.1, §2.2, §20–§24, §26, §28, §31, §32 · **Lifecycle:** `notary_lifecycle.md` · **Replication:** `notary_replication_and_recovery.md` · **Design record:** `plans/notary-design-decisions.md` §2.6
 
+**Amended 2026-12-16, approved by David 2026-12-16:** §8 states the facts the holder is told and the wallet SDK code for each; the SDK returns codes and the wallet app writes the sentences. The facts are unchanged.
+
 **Amended 2026-11-15 (6.4), for David's review; security items D1, D2, D4 and D8 approved by David 2026-11-19, the rest still for review** (`plans/notary-questions-6.4.md`): §1 `source_policy` in the `dup_tag` input is the policy CID's UTF-8 bytes (the registry's CID-bytes convention); the ratchet label is followed by `p` as 8 bytes big-endian; the key's period travels in the template handoff, and two seeds of one generation settle on the lower SHA-256; §3 an offer whose boundary passes is replaced when the holder resubmits the same signed input (the header of its `chain_ref` stays pinned for the period), and the countersign answers `DERIVE_OFFER_UNKNOWN`, `DERIVE_OFFER_STALE` or `DERIVE_COUNTERSIGN_INVALID`; check D4 compares the program's output with the projected values; `projected_fields` never names a protocol field; a v1 runtime serves a derived-card job with one replica and `expiry_only`.
 
 **Amended 2026-11-19 (6.5), for David's review** (`plans/notary-questions-6.5.md`): §3 step 6 the sealed link is made when the card is released (E7); §6 step 2 a source update counts only if it decrypts under the source card's content key **and** a certified press of the source policy signed it (E4, decided by David 2026-11-19); §6 step 3, after the holder names a successor under the same source policy, only 801 and 810 end the link without propagating; every other revocation is propagated (E2, decided by David 2026-11-19); §6 a source-policy snapshot runs through the same test as an update; §7 step 1 eligibility counts from the later of the block time and the enclave's receipt of the update (E3).
@@ -268,22 +270,22 @@ The exact source subcode is never copied: 9xx subcodes say why someone was revok
    - *Threat note:* the host can withhold the transaction, which delays the revocation (expiry still applies). After the write-gate fix it cannot alter the entries. It cannot learn which source revocation caused which entry.
 5. **Mixing across communities.** `T` holds derived cards from every source policy, so a batch mixes revocations from many communities.
 
-**Residual linkage, stated to users.** An observer who matches source-revocation events with derived-revocation batches can narrow a derived revocation to the source revocations within the window. That is at least `min_revocation_batch` events, and more when the window is busy. Small communities with rare revocations get the weakest protection (L8). The consent screen says so (§8).
+**Residual linkage, stated to users.** An observer who matches source-revocation events with derived-revocation batches can narrow a derived revocation to the source revocations within the window. That is at least `min_revocation_batch` events, and more when the window is busy. Small communities with rare revocations get the weakest protection (L8). The holder is told so on the consent screen (§8).
 
 ---
 
 ## §8 Wallet disclosures
 
-The wallet builds these lines from `T` and the job, and shows them before the holder consents:
+The holder is told these facts before consenting. The wallet SDK builds them from `T` and the job as structured codes with parameters (`wallet_sdk.md` §7b.3, `NotaryDisclosure`); the wallet app writes every sentence the holder sees.
 
-| Mode | Line |
-|---|---|
-| `expiry_only` | "This card lasts until {expires_at}. If your {source policy name} card is revoked, this card won't be renewed." |
-| `sealed_link` | "The notary keeps a sealed link between this card and your {source policy name} card, so it can revoke this card if that one is revoked. The link is held only inside the secure enclave and is lost if every copy of the notary fails. In small communities, the timing of a revocation may hint at the link." |
-| `expiry_only`, or `sealed_link` whose `propagated_codes` include an 8xx code | "{source policy name} can end this card by ending your {source policy name} card. It can see that this job exists, but not who took part." |
-| `sealed_link` whose `propagated_codes` name 9xx codes only | "{source policy name} cannot end this card by ending your card (leaving, being let go). It can end it only by revoking your card for fraud or compromise. It can see that this job exists, but not who took part." |
-| any | "Cards are issued in batches every {issuance_batch_interval}, and only once at least {min_anonymity_set} people share the same values. Yours may take longer." |
-| any | "Anyone who sees this card learns: {source policy name}, {projected field names and values}, the issuing notary, and the expiry date." |
+| Mode | SDK code | Fact the holder is told |
+|---|---|---|
+| `expiry_only` | `derived_card_expiry_only` | The card lasts until its expiry. If the holder's {source policy} card is revoked, this card won't be renewed. |
+| `sealed_link` | `sealed_link` | The notary keeps a sealed link between this card and the holder's {source policy} card, so it can revoke this card if that one is revoked. The link is held only inside the secure enclave and is lost if every copy of the notary fails. In small communities, the timing of a revocation may hint at the link. |
+| `expiry_only`, or `sealed_link` whose `propagated_codes` include an 8xx code | `who_can_end`, `fraudOnly: false` | {source policy} can end this card by ending the holder's {source policy} card. It can see that this job exists, but not who took part. |
+| `sealed_link` whose `propagated_codes` name 9xx codes only | `who_can_end`, `fraudOnly: true` | {source policy} cannot end this card by ending the holder's card (leaving, being let go). It can end it only by revoking that card for fraud or compromise. It can see that this job exists, but not who took part. |
+| any | `batched_issuance` (`interval`, `minAnonymitySet`) | Cards are issued in batches every {issuance_batch_interval}, and only once at least {min_anonymity_set} people share the same values. The holder's may take longer. |
+| any | `derived_card_reveals` (`projectedFields`, `reveals`) | Anyone who sees this card learns: {source policy}, {projected field names and values}, the issuing notary, and the expiry date. |
 
 ---
 
