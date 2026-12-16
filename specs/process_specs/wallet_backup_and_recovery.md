@@ -297,6 +297,7 @@ This flow runs when the holder has lost their primary device and has a synced pa
 6. If no cancellation is received after 72 hours, the backup service releases:
    - The `keyring_id` of the encrypted keyring blob.
    - The `wrapped_decryption_key_cloud` blob.
+   - The account's current keyring id (`current_keyring_id`), which may be newer than the backup's keyring because of cards accepted since (§Keyring Storage and Replication).
 
 **Decryption:**
 
@@ -364,6 +365,7 @@ This flow runs when the holder has a YubiKey registered and prefers the higher-s
 5. If no cancellation is received after 72 hours, the backup service releases:
    - The `keyring_id` of the encrypted keyring blob.
    - The `wrapped_decryption_key_yubikey` blob.
+   - The account's current keyring id (`current_keyring_id`), which may be newer than the backup's keyring because of cards accepted since (§Keyring Storage and Replication).
 
 **Decryption:**
 

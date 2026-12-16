@@ -146,7 +146,7 @@ For recipients who already have a wallet, see `open_offer_acceptance_existing_wa
 ### Phase 5: Completion
 
 21. The wallet service receives the confirmation. It:
-    - Updates the recipient's keyring to include the new card address and its associated private key.
+    - Records the new card in the wallet's card list. (Its private key is already in the wallet service's keyring: step 11 uploaded it before the claim.)
     - Presents a confirmation screen: card details, issuer identity summary, and a link to view the card.
 
 21a. If the recipient chose to share any requested details with the issuer, the wallet sends a `holder_details` message from the new card to `issuer_card` (`card_offering_and_acceptance.md` Phase 7). The details are never part of the `OpenOfferClaimSubmission` and never reach the press. The new wallet's details profiles are included in its encrypted backup alongside the keyring (`wallet_backup_and_recovery.md`).
