@@ -45,7 +45,7 @@
     "@membership-card-protocol/verifier-ipfs-provider": "file:../../../membership_card_verifier/packages/verifier-ipfs-provider",
     "@noble/ciphers": "^2.4.0",
     "@noble/hashes": "^2.5.0",
-    "@noble/post-quantum": "^0.7.1",
+    "@noble/post-quantum": "^0.8.0",
     "hpke-js": "^1.8.1"
   },
   "devDependencies": {

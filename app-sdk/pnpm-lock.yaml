@@ -27,8 +27,8 @@ importers:
         specifier: 2.5.0
         version: 2.5.0
       '@noble/post-quantum':
-        specifier: ^0.7.1
-        version: 0.7.1
+        specifier: ^0.8.0
+        version: 0.8.0
       hpke-js:
         specifier: ^1.8.1
         version: 1.8.1
@@ -338,6 +338,10 @@ packages:
 
   '@noble/post-quantum@0.7.1':
     resolution: {integrity: sha512-+P9981IiAnVh+rmcubozzVwrEy3XsN/tMhTnvsjV9VDaYpOnNCqWqKo2FLWxbu92YHfjGIlE5XnW175UK+ln+Q==}
+    engines: {node: '>= 20.19.0'}
+
+  '@noble/post-quantum@0.8.0':
+    resolution: {integrity: sha512-9ce7fJde2iItyW7zUS4GH3d3xhOshmLs9+a7Lv1nKyNELuLs0ylq9+wT6ASuERGjac0wH0MqaNlMcCAJRDYAtw==}
     engines: {node: '>= 20.19.0'}
 
   '@rollup/rollup-android-arm-eabi@4.62.2':
@@ -1358,6 +1362,11 @@ snapshots:
   '@noble/post-quantum@0.7.1':
     dependencies:
       '@noble/ciphers': 2.4.0
+      '@noble/curves': 2.5.0
+      '@noble/hashes': 2.5.0
+
+  '@noble/post-quantum@0.8.0':
+    dependencies:
       '@noble/curves': 2.5.0
       '@noble/hashes': 2.5.0
 
