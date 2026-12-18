@@ -58,7 +58,7 @@
     "@membership-card-protocol/notary-attestation": "file:../../../notary/attestation-ts",
     "@membership-card-protocol/sdk-providers-rn": "file:../../../sdk-providers-rn/packages/sdk-providers-rn",
     "@membership-card-protocol/sdk-providers-web": "file:../../../sdk-providers-web/packages/sdk-providers-web",
-    "@types/node": "^22.0.0",
+    "@types/node": "^26.6.12",
     "@typescript-eslint/eslint-plugin": "^8.75.0",
     "@typescript-eslint/parser": "^8.75.0",
     "eslint": "^9.0.0",
