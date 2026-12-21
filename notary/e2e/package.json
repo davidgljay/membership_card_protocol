@@ -23,7 +23,7 @@
     "@noble/hashes": "^2.5.0",
     "@noble/post-quantum": "^0.8.0",
     "hpke-js": "^1.8.0",
-    "viem": "^2.58.11"
+    "viem": "^2.58.14"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
