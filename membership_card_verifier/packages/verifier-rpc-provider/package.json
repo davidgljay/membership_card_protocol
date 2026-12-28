@@ -29,12 +29,12 @@
     "test:integration": "NODE_OPTIONS=--experimental-global-webcrypto vitest run test/integration.test.ts"
   },
   "peerDependencies": {
-    "ethers": "^6.0.0"
+    "ethers": "^6.18.0"
   },
   "devDependencies": {
     "@membership-card-protocol/verifier": "workspace:*",
-    "@types/node": "^26.6.11",
-    "ethers": "^6.0.0",
+    "@types/node": "^26.6.12",
+    "ethers": "^6.18.0",
     "typescript": "^5.8.3",
     "vitest": "^5.1.2"
   }
