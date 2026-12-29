@@ -70,6 +70,7 @@ cast send 0x0000000000000000000000000000000000000071 'codehashKeepalive(bytes32)
 | **D. C on another EVM chain** | Arbitrum-specific risk | That chain's admin risk | C plus deployment and client changes |
 | **E. Non-EVM chain** | Not assessed | Not assessed | Largest rewrite; P-256 and attestation support unchecked |
 | **F. Hybrid: presses certify card updates, chain keeps governance** (to explore, after C) | Chain dependence for most writes; most per-write gas | Chain for governance, press list and periodic anchors | A distributed protocol to design and audit; enough independent press operators |
+| **G. No chain: governance-signed rules, press-run logic** (to explore, after C; owner's proposal 2026-12-29) | All chain dependence, all gas, Stylus | Optional hash anchors for timing | F's distributed protocol, plus governance, press list and rules all off chain; a bootstrap and freshness story |
 
 ### F in detail
 
@@ -154,7 +155,69 @@ No design prevents refusal to record. It shrinks only with more honest paths for
 
 These stack. A strong version of F would combine per-card hash chains (already in place), key-transparency-style snapshots of all card heads published by presses, independent witnesses co-signing snapshots, and hash-based anchoring of snapshots to one or more public chains. The anchoring protects history even if P-256 or the quorum later fails. Not designed or tested.
 
-**Requirement on C now.** The Solidity storage design should not assume each card head is written on chain one at a time, so moving card heads to certified roots later is a logic upgrade, not a new storage address.
+**Requirement on C now (also serves G).** The Solidity storage design should not assume each card head is written on chain one at a time, so moving card heads to certified roots later is a logic upgrade, not a new storage address.
+
+### G in detail
+
+Added 2026-12-29 from the owner's proposal. Explore only; it is not part of the 2027-01-31 decision. It is F with the remaining chain functions moved off chain. The owner's reasons: some communities resist anything on a chain, and presses would never need to hold gas.
+
+**How it would work**
+
+1. **Governance as signed records.** Governance keyset rotations, the approved-press list, and the hash of each approved logic version are hash-chained statements signed by the governance quorum (today's `PressRegistryBody`, `RootPolicyBody` and related bodies in `registry_contract.md §3.6, §6.2`). Presses and verifiers check them from a genesis hash built into released software. The closest existing design is TUF (The Update Framework): threshold-signed roles, version numbers, expiry and a freshness statement.
+2. **Rules as a deterministic program.** The registry logic becomes a function from current state and a proposed update to accept or reject. Governance signs the hash of each approved version. Every press runs the same version. The program need not be Solidity. The current logic is Rust compiled to wasm, so most of it could run natively or in a wasm runtime with local storage in place of chain storage. The P-256 verifier needs no precompile off chain. Reusing it keeps one codebase and avoids the Solidity port, at the price of a determinism review (no clocks, no floating point, no unordered iteration).
+3. **Certified updates.** As in F, a card update counts only with a quorum certificate from the listed presses. Each press runs the rules before signing. Verifiers check the certificate, the press-list version and the governance chain. They do not re-run the logic.
+4. **Timing anchors.** Presses periodically co-sign a Merkle root of all card heads and the governance chain head. That root is published for timing (see below). It gives "this state existed before time T" and bounds how far back a rollback or backdated update could reach.
+5. **No gas.** Nothing is paid per write or per operator. Anchoring is the only outward publication.
+
+**Anchoring without holding gas**
+
+The owner wants hashes of the registry posted so state can be dated. Options, none tested, and none requires a press to hold funds:
+
+| Anchor | What it proves | Notes |
+|---|---|---|
+| OpenTimestamps | The root existed before a Bitcoin block | Free; calendar servers aggregate; uses a chain, but the protocol holds no coins and does not depend on it for correctness. May still meet the cultural objection. |
+| RFC 3161 timestamp authorities | A named third party saw the root at time T | Several independent authorities can be used; each is a trusted party |
+| Transparency log with witnesses (Sigstore Rekor style, or Sigsum) | The root is in a public append-only log that independent witnesses co-sign | No chain; needs witnesses to exist |
+| Roughtime and witness co-signing | Press clocks agree with several external clocks | Checks time, not history |
+| Many public mirrors (git hosts, archives) | Weak: a copy existed publicly | Cheap extra evidence only |
+
+The anchor is for timing and rollback evidence, so a protocol that finds all of these objectionable can use only the log and witness option.
+
+**What this removes and what it adds**
+
+| Concern | On chain today | Under G |
+|---|---|---|
+| Stylus activation pause; contract expiry | Blocks upgrades; deadline 2027 | Gone |
+| Gas | Press pays per write | None |
+| Governance upgrades | 7-day on-chain timelock | Presses honor a governance-signed delay against their own clocks, backed by anchors |
+| Press list | `PressAuthorizations` | Governance-signed list, versioned |
+| Ordering of contended rules (domains, open-offer counters, policy registration) | Chain order | Governance signers act as sequencer for the rare ones; open offers remain the hard case (see F) |
+| Time | Block time | Quorum timestamps bracketed by anchors (see "Trusted time") |
+| Uptime floor | Arbitrum | Whatever the press operators provide |
+
+**New risks specific to G**
+
+1. **Governance freshness (the main gap).** A new press or an offline verifier can be shown an old but validly signed press list or keyset. Mitigations: version numbers, short expiry (`valid_until` is already in the payload format), a governance-signed "current as of T" statement renewed often, and verifier rules that reject statements past expiry. A fresh verifier still depends on whoever gives it the first copy, as with any root of trust.
+2. **Governance equivocation.** Two conflicting signed press lists are provable afterwards, not prevented. A public, witnessed log of governance statements limits the window.
+3. **Governance key capture.** With no outside timelock observer, capture is visible only to those watching the log. This raises the bar on keeping governance keys with several independent holders. Mainnet governance already needs 3 or more keys (memory note; `contract_audit_decisions`).
+4. **Determinism.** Every press must compute the same accept or reject. A divergence stalls certification for the affected updates.
+5. **Notary.** The notary anchors `epoch_started` and close records to chain (EAS) and binds notarizations to `chain_state` (`protocol-objects.md §27`). Under G these bind to co-signed roots, and the N13 anchor-first rule needs an equivalent.
+6. **All of F's open problems still apply:** liveness above one third offline, independent operators, contended objects, membership changes and the attack of registering many bad-faith presses.
+
+**Phasing that keeps the option open**
+
+- Do C as recommended. Keep the storage design free of per-write chain assumptions (the "Requirement on C now" below).
+- Treat the governance statement format, the rules-as-program interface and the root format as the things to design early. They are the same shape whether the substrate is a chain or a press quorum.
+- A first G deployment could run a small set of presses under one organization, with the governance chain and anchors in place. That trusts the operator, and says so openly, but does not change the data model when more operators join.
+- Mainnet has no recorded activity, so there is no migration to carry. This is cheapest to adopt before real users.
+
+**Open questions for the owner**
+
+1. Is any chain-based anchor acceptable (OpenTimestamps), or must anchors be non-chain (witnessed log, timestamp authorities)?
+2. Is a single-organization first deployment acceptable as a stepping stone, given the independence caveat?
+3. Who holds governance keys, and how many independent holders are realistic in year one?
+4. Should the rules program stay Rust and wasm for consistency, or be a separately specified language?
+5. How long a governance expiry window is tolerable, given the cost of renewing it often?
 
 ### Trusted time without per-write chain anchoring
 
