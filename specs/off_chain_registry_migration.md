@@ -2,7 +2,7 @@
 
 **Version:** 0.1 (draft)
 **Date:** 2026-09-07
-**Status:** Draft — pre-implementation, exploratory
+**Status:** Draft — pre-implementation, exploratory (§11 added 2026-12-28 as a proposal)
 
 **Relationship to existing specs:** This spec assumes the current Arbitrum One registry contract (`object_specs/registry_contract.md`) as the system of record for the foreseeable future. It defines (a) the target-state design for a press-operated gossip network that could eventually replace the registry's authoritative role, and (b) the migration path from one to the other, so that today's registry contract can be built without foreclosing this option. Nothing in this spec requires code changes now. It is a design reference for a future ADR, not itself an ADR.
 
@@ -159,6 +159,7 @@ Independent of when or whether the gossip network gets built, the per-card log f
 - **Gossip interval and fan-out limits at scale.** Full mesh (§3.2) is fine now; the threshold at which it needs revisiting, and what replaces it, isn't specified here.
 - **Freshness-attestation alternative (§7).** Worth a dedicated spec once real usage patterns exist.
 - **Provisional-period length and advancement criteria (§4).** 90 days is a placeholder; should probably be a governance-tunable parameter rather than fixed in this spec.
+- **Card body redaction and gated reads (§11).** Proposed, not decided; see §11.6 for its own open questions.
 - **Does DNS/domain-admin card logic (`registry_contract.md` §3.8–3.11) ever need to move off-chain**, or does it stay on-chain permanently alongside press authorization? This spec assumes the latter but doesn't argue for it strongly.
 
 ---
@@ -219,3 +220,77 @@ A press refusing to ever *issue* a revocation in the first place — as opposed 
 | Stale-state replay | Not possible (chain ordering) | Possible without explicit protection | Enforced monotonicity on `round_id` (§10.5) |
 | Compromise exposure window | ~One block | Scales with gossip interval/coverage | Tight gossip interval; N-of-M for high-stakes ops |
 | Press refuses to issue revocation | Possible | Possible (no change) | Governance/authorization, not a substrate fix |
+
+---
+
+## 11. Card body control: redaction and gated reads (proposed)
+
+**Status:** Proposed 2026-12-28, not decided. Added after the owner asked whether a press-hosted store could support two things the registry contract cannot: (1) deleting old versions of a card, and (2) gating a card so it is readable only by someone who holds another kind of card. Both are about who can read or keep card *content*, which lives on IPFS today, not about the head pointer the registry stores. They share one structural change, so they are specified together.
+
+### 11.1 Why the registry alone cannot do this
+
+- **Deletion.** IPFS gives no deletion guarantee. Unpinning stops only the original publisher from serving a CID, and any node that cached it can keep it (`ARCHITECTURE.md`, ADR-009-AMEND). The registry also leaves a permanent record on chain: every `CardHeadUpdated` event and transaction carries the CID it wrote.
+- **Gating.** Today a card's content key is `HKDF-SHA3-256(recipient_pubkey, "card-content-v1")` (`object_specs/ipfs_card.md §3`). The public key is the input, so anyone who has seen it can decrypt the card. That scheme obscures content; it does not control access. IPFS also serves any CID to anyone.
+
+Moving card content from IPFS into press-operated storage gives the protocol a place to enforce both. That is separable from the head-pointer question: a press could host content while the registry stays on chain. It fits naturally with the quorum design (Option F in `plans/chain-risk-decision.md`), where presses already replicate card state and co-sign changes.
+
+### 11.2 Layout: public header, controlled body
+
+Split each card object (the genesis `CardDocument` and each `LogEntry`) into two parts.
+
+**Header: always public, never redacted.** Everything a verifier needs to check a card without reading its body:
+
+- Genesis: `policy_id`, `issuer_card`, `press_card`, `protocol_version`, `recipient_pubkey`, `issued_at`, `ancestry_pubkeys`, `past_keys`, and all signatures.
+- Log entry: `version`, `code`, `entry_type`, `prev_log_root`, `history`, `revocation.effective_date`, and the press and intent signatures.
+- New in both: `body_commitment = SHA3-256(canonical RFC 8785 JSON of the body)`, plus `body_status` (`present`, `redacted`, or `gated`).
+
+**Body: controlled.** `card_state`, `field_updates`, `updater_message`, `revocation.note`, and policy-defined fields.
+
+Signatures cover the header, and therefore the commitment. A body can then be removed or withheld without invalidating any signature, and a reader who obtains a body can check it against the commitment. This changes what `LogEntry` and `CardDocument` signatures cover (`protocol-objects.md §1, §3`), so it needs a spec amendment before it is buildable. Mainnet has no recorded activity, so the change costs less now than it will after real use.
+
+### 11.3 Redaction (deleting old versions)
+
+**What can be redacted.** The body of any log entry older than the current head. Every entry already carries the full `card_state` (`protocol-objects.md §3`), so current state never depends on older bodies. The header, hash chain and `history` stay, so the chain still walks and every CID remains verifiable.
+
+**What cannot be redacted.**
+- The current head's body.
+- Any header, including revocation code and effective date. A revocation must stay readable by everyone for as long as the card exists.
+- The genesis header.
+
+**Who can request it.** Proposed default: the holder, by a signature from the card's key, and the issuing press when the policy's `redaction_policy` allows it. A policy may also set a retention rule (for example, bodies older than N days are redacted automatically). Whether the issuer or policy can force a redaction without the holder is an open question.
+
+**Mechanism.** A `RedactionNotice` names the card, the entry versions, and the body commitments to be removed, signed by the requester and the press. Under Option F, a quorum certificate over the notice makes it binding on every press. Each press deletes the body bytes, keeps the header, and marks the entry `redacted`. A press that later serves a redacted body is provably in breach, because the certified notice and the body commitment are both public.
+
+**Limits, stated plainly.**
+- This stops honest presses from serving old bodies. It cannot recall copies a verifier, wallet or press already made.
+- Because the old content key derives from a public key (§11.1), a copy cached before redaction stays readable by anyone who saw that key.
+- Redaction covers press-hosted content only. Anything already on IPFS before the move stays there.
+
+### 11.4 Gated reads
+
+**Gate definition.** A policy may declare a `read_gate`: a predicate over a card the requester presents, such as "holds a card issued under policy P" or "has an issuer chain that includes card X". It should reuse the predicate machinery already used by `update_policy` and by `audience` rules in `holder_details.md`, so there is one predicate language. Granularity is the whole body in v1. A policy may list `public_fields`, which stay readable by anyone, for fields verifiers need.
+
+**Enforcement, two levels.**
+
+1. **Press-checked.** The requester signs a challenge with the presented card's key. The press runs the chain walk, evaluates the predicate, and serves the body. This is simple, but a dishonest replica can serve the body to anyone, so it only protects against honest presses and outside observers.
+2. **Cryptographic.** The body is encrypted under a random per-card body key, not under a key derived from `recipient_pubkey`. The key is wrapped to the holder and released to qualifying requesters by a threshold of presses (t of n), each checking the predicate before contributing a share. Replicas hold only ciphertext, so a single dishonest press cannot leak it. This needs a key-release protocol that is not designed here.
+
+Gated bodies must never use the `card-content-v1` derivation, since that key is public-derivable.
+
+**Privacy.** Presenting a card to a press tells that press which card the requester holds, which cuts against the protocol's unlinkability goal. Requests should travel through the existing oblivious fetch path (`GET /fetch` over OHTTP), and the proof should come from a derived or sub-card instead of the primary card where the predicate allows. Proving a predicate without revealing which card satisfied it is a harder problem and is left open.
+
+### 11.5 Interactions with the rest of this spec
+
+- **Provenance verification.** Today an auditor replays `CardRegistered` and `CardHeadUpdated` events (`protocol-objects.md §3`). Under the press-hosted design the replay runs over certified headers instead. Redacted entries still verify, since the header and commitment remain.
+- **Notary acceptance at a past time.** `notary_lifecycle.md` assumes entries are never deleted. That holds for headers. If any check reads an old *body*, redaction breaks it, so each such check must be listed and moved to the header or to `public_fields`.
+- **Chain walks.** A verifier reads headers only, so gated and redacted bodies do not block lineage checks.
+- **Replication and fork handling (§5).** The body commitment lets two presses prove they hold the same content without exchanging it.
+
+### 11.6 Open questions
+
+- Who may redact: holder only, or also issuer and policy? What does the holder see when an issuer redacts?
+- Is whole-body gating enough, or do policies need per-field gates in v1?
+- The key-release protocol for cryptographic gating: threshold scheme, share distribution, and what happens when presses are offline (the liveness problem from §10 applies).
+- How to prove a gate predicate without revealing which card satisfied it.
+- Whether the header/body split should be adopted before real use even if the press-hosted registry is never built, since it also helps today's IPFS design (a commitment-based body can later be moved without re-signing).
+- Retention minimums: whether a policy may require bodies to be kept for a period, for example for notary acceptance windows.
