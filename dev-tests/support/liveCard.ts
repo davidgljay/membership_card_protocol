@@ -23,6 +23,9 @@ import { keccak256 } from '@membership-card-protocol/app-sdk';
 export const PRESS_BASE_URL = (process.env.DEV_PRESS_URL ?? '').replace(/\/$/, '');
 export const WALLET_SERVICE_BASE_URL = (process.env.DEV_WALLET_SERVICE_URL ?? '').replace(/\/$/, '');
 export const RELAY_BASE_URL = (process.env.DEV_RELAY_URL ?? '').replace(/\/$/, '');
+/** The dev wallet service's WEBAUTHN_RP_ID / WEBAUTHN_ORIGIN: what a test passkey must claim for its assertions to verify there. */
+export const WEBAUTHN_RP_ID = process.env.DEV_WEBAUTHN_RP_ID ?? '';
+export const WEBAUTHN_ORIGIN = process.env.DEV_WEBAUTHN_ORIGIN ?? '';
 export const ARBITRUM_RPC_URL = process.env.DEV_ARBITRUM_RPC_URL ?? '';
 export const REGISTRY_CONTRACT_ADDRESS = process.env.DEV_REGISTRY_CONTRACT_ADDRESS ?? '';
 // The Stylus logic/storage contract split (see contracts/deployments/*.json's

@@ -39,7 +39,15 @@ for (const [dep, spec] of Object.entries(pkg.dependencies ?? {})) {
     // currently published under the 'next' dist-tag instead. This also
     // enforces publish order for free: publishing a dependent package
     // before its dependency has a 'next' version fails here, loudly.
-    try {
+    // Prefer the version a publish earlier in this run recorded (see the
+    // end of publish-npm-package.sh): the registry's 'next' tag can lag a
+    // just-finished publish. Only trusted if it was built from this
+    // commit, so a stale file from an earlier local run is ignored.
+    const recorded = readRecordedVersion(dep);
+    if (recorded) {
+      console.log(`[rewrite-file-deps] ${dep}: using version published earlier in this run`);
+      resolved = recorded;
+    } else try {
       resolved = execSync(`npm view ${dep}@next version`, { encoding: 'utf-8' }).trim();
     } catch {
       console.error(
@@ -65,4 +73,22 @@ for (const [dep, spec] of Object.entries(pkg.dependencies ?? {})) {
 
 if (changed) {
   fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + '\n');
+}
+
+function readRecordedVersion(dep) {
+  const dir = process.env.PUBLISHED_VERSIONS_DIR ?? path.join(process.env.TMPDIR ?? '/tmp', 'mcp-published-versions');
+  let version;
+  try {
+    version = fs.readFileSync(path.join(dir, dep.replace('/', '__')), 'utf-8').trim();
+  } catch {
+    return undefined;
+  }
+  let head;
+  try {
+    head = execSync('git rev-parse --short HEAD', { encoding: 'utf-8' }).trim();
+  } catch {
+    return undefined;
+  }
+  // Dev versions are <base>-dev.<sha>.<timestamp>.
+  return version.includes(`-dev.${head}.`) ? version : undefined;
 }

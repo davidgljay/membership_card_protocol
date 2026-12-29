@@ -46,7 +46,7 @@ export default defineNitroConfig({
   // (Step 3.5) — only notification retries need a periodic sweep (Step
   // 3.3).
   scheduledTasks: {
-    '*/5 * * * *': ['sweep-notification-retries'],
+    '*/5 * * * *': ['sweep-notification-retries', 'execute-security-actions'],
     '0 3 * * 0': ['prune-routing-nonces'], // weekly, Sunday 03:00 (Step 4.1)
     '0 4 * * *': ['prune-expired-uuids'], // nightly, 04:00 (Step 5.3)
     '0 * * * *': ['prune-subcard-uuid-registration-nonces'], // hourly (v0.9 subcard registration/deregistration replay window is 5 minutes)

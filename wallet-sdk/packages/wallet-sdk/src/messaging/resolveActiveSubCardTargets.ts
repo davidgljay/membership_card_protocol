@@ -1,4 +1,4 @@
-import { keccak256 } from '@membership-card-protocol/app-sdk';
+import { base64UrlToBytes, keccak256 } from '@membership-card-protocol/app-sdk';
 import type { CardDocument } from '@membership-card-protocol/app-sdk';
 
 /**
@@ -47,7 +47,7 @@ export function resolveActiveSubCardTargets(primaryCard: CardDocument): SubCardM
     .map((pubkeyB64) => {
       let pubkeyBytes: Uint8Array;
       try {
-        pubkeyBytes = new Uint8Array(Buffer.from(pubkeyB64, 'base64url'));
+        pubkeyBytes = base64UrlToBytes(pubkeyB64);
       } catch {
         // If base64url decode fails, skip this entry
         return null;

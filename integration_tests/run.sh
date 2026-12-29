@@ -102,6 +102,12 @@ run_unit_tests() {
   step "contracts: cargo test -p protocol-types" \
     bash -c "cd '$ROOT/contracts' && cargo test -p protocol-types"
 
+  # The governance payload builder and signer the shell scripts and fixtures
+  # use (their own workspace). Its tests check that every payload carries a
+  # signed `valid_until` the contract's own parser reads (audit D2).
+  step "contracts/scripts: cargo test" \
+    bash -c "cd '$ROOT/contracts/scripts' && cargo test"
+
   # Built here, before press/wallet-service's own steps below, not down with
   # the rest of the SDK chain (line ~160) -- press and wallet-service both
   # depend on membership_card_verifier's *built* dist/ (a `file:` dependency

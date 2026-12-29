@@ -38,11 +38,12 @@ See `.env.example` for the full list with inline documentation. Summary by conce
 
 ## Scheduled tasks
 
-Three tasks run via Nitro's `scheduledTasks` (`nitro.config.ts`) — note `experimental: { tasks: true }` is required for these to register at all; without it, Nitro silently never invokes them (a real bug found and fixed during this implementation — see `plans/wallet-service/milestones/phase-3-summary.md`).
+Four tasks run via Nitro's `scheduledTasks` (`nitro.config.ts`) — note `experimental: { tasks: true }` is required for these to register at all; without it, Nitro silently never invokes them (a real bug found and fixed during this implementation — see `plans/wallet-service/milestones/phase-3-summary.md`).
 
 | Task | Schedule | Purpose |
 |---|---|---|
 | `sweep-notification-retries` | every 5 min | Retries failed recovery notification dispatches with exponential backoff |
+| `execute-security-actions` | every 5 min | Executes delayed (72-hour) security actions that came due (device removal becoming final, notification-channel changes, backup removals), expires and prunes transfer mailboxes. Handlers also execute due actions lazily for the holder they serve, so the sweep only bounds how long an unserved account waits |
 | `prune-routing-nonces` | weekly, Sunday 03:00 | Deletes replay-prevention nonces older than the 24h window they protect |
 | `prune-expired-uuids` | nightly, 04:00 | Deletes expired + already-consumed `uuid_pools` rows |
 

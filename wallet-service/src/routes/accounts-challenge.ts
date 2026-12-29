@@ -23,9 +23,9 @@ import { checkSlidingWindow } from '../../server/utils/rate-limit.js';
 import { createKvStore } from '../../server/utils/kv-store.js';
 import { auditLog } from '../../server/utils/audit-log.js';
 import { kvKeys } from '../kv.js';
+import { loadConfig } from '../config.js';
 import { hashIp } from '../crypto.js';
 
-const RATE_LIMIT = 5;
 const RATE_WINDOW_SECONDS = 60 * 60;
 
 export type AccountsChallengeOutcome =
@@ -38,12 +38,14 @@ export async function handleAccountsChallenge(params: {
 }): Promise<AccountsChallengeOutcome> {
   const { pool, ip } = params;
 
+  // Per hashed IP per hour, shared with POST /accounts (config, default 5).
+  const limit = loadConfig().ACCOUNT_CREATION_RATE_LIMIT;
   const rateKey = kvKeys.accountCreationRate(hashIp(ip));
-  const rate = await checkSlidingWindow(createKvStore(), rateKey, RATE_LIMIT, RATE_WINDOW_SECONDS);
+  const rate = await checkSlidingWindow(createKvStore(), rateKey, limit, RATE_WINDOW_SECONDS);
   if (!rate.allowed) {
     auditLog('warn', 'rate_limit_exceeded', {
       key: rateKey,
-      limit: RATE_LIMIT,
+      limit,
       window_seconds: RATE_WINDOW_SECONDS,
     });
     return {

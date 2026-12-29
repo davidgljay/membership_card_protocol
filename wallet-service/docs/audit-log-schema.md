@@ -20,10 +20,19 @@ All audit events are structured JSON, one event per line, emitted via `server/ut
 | `recovery_initiated` | info | `card_hash`, `recovery_id` | `POST /accounts/{card_hash}/recovery` |
 | `recovery_cancelled` | info | `recovery_id` | `POST /recovery/{recovery_id}/cancel` |
 | `recovery_key_released` | info | `recovery_id` | `GET /recovery/{recovery_id}/release` |
+| `transfer_window_opened` | info | `card_hash` | `POST /accounts/{card_hash}/transfer-window` |
+| `device_add_authorized` | info | `card_hash`, `immediate` | `POST /accounts/{card_hash}/transfer` |
+| `device_added` | info | `card_hash` | `POST /accounts/{card_hash}/devices` |
+| `device_retired` / `device_suspended` / `device_restored` / `device_add_reversed` | info | `card_hash` (`device_restored` also `issuer_suspended`) | `DELETE /accounts/{card_hash}/devices/{device_id}`, `POST /security-actions/{id}/cancel` |
+| `security_action_created` / `security_action_cancelled` | info | `card_hash`, `kind` | `PUT .../notification-channels`, `DELETE /accounts/{card_hash}/backups/{backup_id}`, `POST /security-actions/{id}/cancel` |
+| `security_action_executed` | info | `kind` | `src/security/execute.ts` (lazy, per handler, and the `execute-security-actions` task) |
+| `recovery_approved_early` | info | `card_hash`, `recovery_id` | `POST /recovery/{recovery_id}/approve` |
 | `binding_announcement_processed` | info | `card_hash`, `peer_wallet_id`, `outcome` (`accepted` \| `rejected_conflict`) | `POST /bindings/announce` |
 | `binding_announcement_rejected` | warn | `card_hash`, `peer_wallet_id`, `outcome` (verification failure reason \| `nonce_replay`) | `POST /bindings/announce` |
 | `rate_limit_exceeded` | warn | `key`, `limit`, `window_seconds` | `server/utils/enforce-rate-limit.ts` (all rate-limited endpoints) |
 | `secrets_backend_failure` | error | `operation` (`encryptSecret` \| `decryptSecret`), `card_hash`, `error` | Anywhere `SecretsService` is called |
+
+Device endpoints (wallet.md §7.12) log `card_hash` and an action kind only, never a `device_id`, credential id or session: the service must not link a device to a card in its logs.
 
 `session_token_id` is `sha256(token)` (see `src/auth/session-token.ts`'s `sessionTokenId`) — never the raw token. `key` in `rate_limit_exceeded` is always either a non-reversible hash (hashed IP, via `hashIp`) or an already-opaque identifier (`card_hash`, `subcard_hash`, `session_token_id`, `wallet_service_id`) — never a raw IP or session token.
 

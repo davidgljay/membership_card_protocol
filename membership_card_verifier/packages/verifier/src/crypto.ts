@@ -4,11 +4,12 @@ import { sha3_256 } from "@noble/hashes/sha3.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { ml_dsa44 } from "@noble/post-quantum/ml-dsa.js";
 import { p256 } from "@noble/curves/nist.js";
+import { bytesToHex } from "@noble/hashes/utils.js";
 import { CardProtocolError } from "./errors.js";
 
 export function keccak256(input: Uint8Array): string {
-  const hash = keccak_256(input);
-  return Buffer.from(hash).toString("hex");
+  // No Node `Buffer`: wallets run this in browsers and under Hermes.
+  return bytesToHex(keccak_256(input));
 }
 
 const STANDARD_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -42,9 +43,8 @@ export function bytesToBase64Url(bytes: Uint8Array): string {
  * "base64url")` — the browser `buffer` polyfill used when this package is
  * bundled for a browser target (e.g. the web SDK harness) doesn't support
  * the `"base64url"` encoding argument, throwing `Unknown encoding:
- * base64url` (confirmed empirically). `Buffer.from(bytes).toString("hex")`
- * elsewhere in this file is unaffected — only the from-base64url decode
- * direction hits the polyfill gap.
+ * base64url` (confirmed empirically). Browsers and Hermes have no global
+ * `Buffer` at all, so this package uses none.
  */
 export function base64UrlToBytes(input: string): Uint8Array {
   const cleaned = input.replace(/-/g, "+").replace(/_/g, "/");

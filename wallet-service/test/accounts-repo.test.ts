@@ -3,10 +3,10 @@ import { Pool } from 'pg';
 import {
   createAccount,
   findAccountByCardHash,
-  updateWebAuthnSignCount,
   updateServiceSecretAndKeyring,
 } from '../server/db/accounts.js';
 import { insertKeyringBlob } from '../server/db/keyrings.js';
+import { findDeviceByCredentialId, listDevicesForHolder, recordDeviceLogin } from '../server/db/devices.js';
 
 const DATABASE_URL =
   process.env['DATABASE_URL'] ?? 'postgres://wallet_service:wallet_service@localhost:5433/wallet_service';
@@ -39,11 +39,17 @@ describe('holder_accounts repository', () => {
     const input = randomAccountInput();
     const created = await createAccount(pool, input);
     expect(created.card_hash).toBe(input.cardHash);
-    expect(created.webauthn_sign_count).toBe('0');
+    // v0.5: the first WebAuthn credential is a holder_devices row, registered in the same transaction.
+    const device = await findDeviceByCredentialId(pool, input.webauthnCredentialId);
+    expect(device?.id).toBe(created.device_id);
+    expect(device?.holder_id).toBe(created.id);
+    expect(device?.webauthn_sign_count).toBe('0');
+    expect(device?.status).toBe('active');
+    expect(device?.device_wrapper).toBeNull();
 
     const found = await findAccountByCardHash(pool, input.cardHash);
     expect(found?.id).toBe(created.id);
-    expect(found?.webauthn_credential_id).toBe(input.webauthnCredentialId);
+    expect((await listDevicesForHolder(pool, created.id)).map((d) => d.id)).toEqual([created.device_id]);
   });
 
   it('returns null for an unknown card_hash', async () => {
@@ -66,14 +72,25 @@ describe('holder_accounts repository', () => {
     ).rejects.toThrow();
   });
 
-  it('updates the WebAuthn sign count after a verified login', async () => {
+  it('updates the device WebAuthn sign count and last-unlock time after a verified login', async () => {
     const input = randomAccountInput();
-    await createAccount(pool, input);
+    const created = await createAccount(pool, input);
 
-    await updateWebAuthnSignCount(pool, input.cardHash, 7);
+    await recordDeviceLogin(pool, created.device_id, 7);
 
-    const found = await findAccountByCardHash(pool, input.cardHash);
-    expect(found?.webauthn_sign_count).toBe('7');
+    const device = await findDeviceByCredentialId(pool, input.webauthnCredentialId);
+    expect(device?.webauthn_sign_count).toBe('7');
+    expect(device?.last_unlocked_at).toBeInstanceOf(Date);
+  });
+
+  it('rolls the account back when the first credential cannot be registered', async () => {
+    const inputA = randomAccountInput();
+    const inputB = randomAccountInput();
+    await createAccount(pool, inputA);
+    await expect(
+      createAccount(pool, { ...inputB, webauthnCredentialId: inputA.webauthnCredentialId })
+    ).rejects.toThrow();
+    expect(await findAccountByCardHash(pool, inputB.cardHash)).toBeNull();
   });
 
   it('replaces service_secret and keyring_id on rotation (Step 2.4)', async () => {

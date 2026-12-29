@@ -185,3 +185,9 @@ See `/specs` for the current specification documents.
 ## Instructions for Running Card Infrastructure
 
 *Coming soon!*
+
+---
+
+## License
+
+This project is licensed under the [Apache License 2.0](LICENSE). The `notary` Rust workspace additionally declares `Apache-2.0 OR MIT` in its `Cargo.toml`, so it may also be used under the MIT license.

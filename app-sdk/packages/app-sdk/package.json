@@ -45,17 +45,17 @@
     "@membership-card-protocol/verifier-ipfs-provider": "file:../../../membership_card_verifier/packages/verifier-ipfs-provider",
     "@noble/ciphers": "^2.4.0",
     "@noble/hashes": "^2.5.0",
-    "@noble/post-quantum": "^0.7.1",
+    "@noble/post-quantum": "^0.8.0",
     "hpke-js": "^1.8.1"
   },
   "devDependencies": {
-    "@types/node": "^22.0.0",
+    "@types/node": "^26.6.12",
     "@typescript-eslint/eslint-plugin": "^8.75.0",
     "@typescript-eslint/parser": "^8.75.0",
     "eslint": "^10.16.0",
     "prettier": "^3.10.2",
     "typescript": "npm:@typescript/typescript6@^6.0.2",
     "typescript7": "npm:typescript@^7.0.2",
-    "vitest": "^3.2.4"
+    "vitest": "^5.1.2"
   }
 }

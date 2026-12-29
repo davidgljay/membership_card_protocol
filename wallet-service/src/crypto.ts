@@ -1,6 +1,7 @@
 /** Shared hashing helpers used across account creation, keyring storage, and federation routing. */
 
-import { keccak_256 } from '@noble/hashes/sha3';
+import { hmac } from '@noble/hashes/hmac';
+import { keccak_256, sha3_256 } from '@noble/hashes/sha3';
 import { sha256 } from '@noble/hashes/sha256';
 
 /**
@@ -26,4 +27,16 @@ export function keccak256OfBase64Url(base64url: string): string {
  */
 export function hashIp(ip: string): string {
   return Buffer.from(sha256(new TextEncoder().encode(ip))).toString('hex');
+}
+
+/**
+ * HMAC-SHA3-256 (paper recovery proof, mailbox read proof). Not
+ * `node:crypto`'s `createHmac('sha3-256', …)`: under workerd (the
+ * Cloudflare Workers runtime, `nodejs_compat`) node:crypto is backed by
+ * BoringSSL, which has no SHA-3, so that call throws "Digest method not
+ * supported" and the request fails with a 500. Compare the result with
+ * `timingSafeEqual`, which workerd does provide.
+ */
+export function hmacSha3_256(key: Uint8Array, message: Uint8Array): Uint8Array {
+  return hmac(sha3_256, key, message);
 }

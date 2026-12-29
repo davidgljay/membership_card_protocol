@@ -3,6 +3,9 @@ import { setupWallet } from '../../src/wallet/setupWallet.js';
 import { decryptKeyring } from '../../src/wallet/keyring.js';
 import { deriveDecryptionKey, passkeyOutputFromPrf } from '../../src/wallet/kdf.js';
 import { unwrapDecryptionKey } from '../../src/wallet/backupRegistration.js';
+import { unwrapDeviceWrapper, type DeviceWrapperBinding } from '../../src/wallet/deviceWrapper.js';
+import { coseKeyFromAttestationObject } from '../../src/wallet/webauthn.js';
+import { fakeAttestationObject, FakeAuthenticator } from '../helpers/webauthn.js';
 import type { NotificationChannels } from '../../src/wallet/backupRegistration.js';
 import {
   keccak256,
@@ -69,20 +72,26 @@ function makeFakePasskeyProvider(
   devicePrfOutput: Uint8Array = attestationObject
 ): PasskeyProvider {
   let registerCallCount = 0;
+  // v0.5: setupWallet extracts the credential's COSE public key from the
+  // attestationObject (the service verifies later passkey logins against it),
+  // so the fake returns a well-formed one. The `attestationObject` argument is
+  // still the seed of the device PRF output, as before.
+  const deviceAttestation = fakeAttestationObject(credentialId);
   return {
     register: vi.fn(async (_challenge: Uint8Array) => {
       registerCallCount += 1;
       if (registerCallCount === 1) {
         return {
           credentialId,
-          attestationObject,
+          attestationObject: deviceAttestation,
           clientDataJSON: new TextEncoder().encode('fake-client-data'),
           prfOutput: devicePrfOutput,
         };
       }
+      const syncedCredentialId = new TextEncoder().encode(`synced-credential-${registerCallCount}`);
       return {
-        credentialId: new TextEncoder().encode(`synced-credential-${registerCallCount}`),
-        attestationObject: new TextEncoder().encode(`synced-attestation-${registerCallCount}`),
+        credentialId: syncedCredentialId,
+        attestationObject: fakeAttestationObject(syncedCredentialId),
         clientDataJSON: new TextEncoder().encode('fake-client-data'),
         prfOutput: syncedPasskeyPrfOutput,
       };
@@ -215,6 +224,7 @@ function makeStubWalletService(options: { fixedServiceSecret: Uint8Array }) {
     keyringUpdateCalls: 0,
     storedKeyringBlobsByCardHash: new Map<string, string>(),
     lastAccountsCreateBody: undefined as Record<string, unknown> | undefined,
+    lastKeyringPutBody: undefined as Record<string, unknown> | undefined,
     backupRegistrations: [] as Array<{ authorization: string | undefined; body: Record<string, unknown> }>,
   };
   let backupIdCounter = 0;
@@ -222,7 +232,7 @@ function makeStubWalletService(options: { fixedServiceSecret: Uint8Array }) {
   let challengeCounter = 0;
   const nextChallenge = () => {
     challengeCounter += 1;
-    return bytesToBase64Url(new TextEncoder().encode(`challenge-${challengeCounter}`));
+    return bytesToBase64Url(new TextEncoder().encode(`challenge-${challengeCounter}`.padEnd(32, '.')));
   };
 
   const transport: ObliviousProtocolTransport = {
@@ -264,6 +274,7 @@ function makeStubWalletService(options: { fixedServiceSecret: Uint8Array }) {
         const cardHash = keyringUpdateMatch[1]!;
         const body = readJsonBody(requestOptions);
         state.keyringUpdateCalls += 1;
+        state.lastKeyringPutBody = body;
         const newBlob = body.new_encrypted_keyring_blob as string;
         state.storedKeyringBlobsByCardHash.set(cardHash, newBlob);
         return jsonResponse(200, {
@@ -277,7 +288,8 @@ function makeStubWalletService(options: { fixedServiceSecret: Uint8Array }) {
         const body = readJsonBody(requestOptions);
         backupIdCounter += 1;
         state.backupRegistrations.push({ authorization: requestOptions.headers?.authorization, body });
-        return jsonResponse(200, { backup_id: `backup-${backupIdCounter}` });
+        // Review 4 part 4: the service keeps a client-chosen backup_id.
+        return jsonResponse(200, { backup_id: typeof body.backup_id === 'string' ? body.backup_id : `backup-${backupIdCounter}` });
       }
 
       throw new Error(`stub wallet service: unhandled ${requestOptions.method} ${requestOptions.path}`);
@@ -285,6 +297,24 @@ function makeStubWalletService(options: { fixedServiceSecret: Uint8Array }) {
   };
 
   return { transport, state };
+}
+
+/**
+ * v0.5: `decryption_key` is random; what the test can reproduce is this
+ * device's wrapper (from the PUT body) opened with the device passkey output
+ * and service_secret — exactly what a later unlock does.
+ */
+type PutState = { lastKeyringPutBody?: Record<string, unknown>; lastAccountsCreateBody?: Record<string, unknown> };
+
+/** The AAD binding of the wrapper in the last keyring PUT: this card and this device's credential. */
+function bindingOf(state: PutState): DeviceWrapperBinding {
+  const device = state.lastKeyringPutBody!.device as { webauthn_credential_id: string };
+  return { cardHash: state.lastAccountsCreateBody!.card_hash as string, credentialId: base64UrlToBytes(device.webauthn_credential_id) };
+}
+
+function decryptionKeyOf(state: PutState, devicePrfOutput: Uint8Array, serviceSecret: Uint8Array): Uint8Array {
+  const device = state.lastKeyringPutBody!.device as { device_wrapper: string };
+  return unwrapDeviceWrapper(passkeyOutputFromPrf(devicePrfOutput), serviceSecret, base64UrlToBytes(device.device_wrapper), bindingOf(state));
 }
 
 /** Assembles the common set of fixtures every test below needs. */
@@ -300,6 +330,41 @@ function makeFixtures(fixedServiceSecret: Uint8Array, attestationObject: Uint8Ar
 }
 
 describe('setupWallet', () => {
+  it("review 5 (L1): the synced-passkey backup's response is lost; the identical request is sent again and setup completes", async () => {
+    const attestationObject = new TextEncoder().encode('lost-response-attestation');
+    const credentialId = new TextEncoder().encode('lost-response-credential');
+    const { passkeyProvider, storageProvider, secureKeyProvider, walletAppCard, registerSubCard, cardVerifier, transport: stub, state } =
+      makeFixtures(new Uint8Array(32).fill(9), attestationObject, credentialId);
+    const backupBodies: string[] = [];
+    // The service processes the first backup registration, but its response never arrives.
+    const transport: ObliviousProtocolTransport = {
+      request: async (destination: ObliviousDestination, options: RequestOptions) => {
+        const response = await stub.request(destination, options);
+        if (options.method === 'POST' && /\/backups$/.test(options.path)) {
+          backupBodies.push(new TextDecoder().decode(options.body));
+          if (backupBodies.length === 1) throw new Error('connection reset');
+        }
+        return response;
+      },
+    };
+    const result = await setupWallet({
+      passkeyProvider,
+      storageProvider,
+      transport,
+      secureKeyProvider,
+      walletAppCard,
+      registerSubCard: registerSubCard.fn,
+      cardVerifier,
+      capabilities: CAPABILITIES,
+      notificationChannels: NOTIFICATION_CHANNELS,
+    });
+    expect(backupBodies).toHaveLength(2);
+    expect(backupBodies[1]).toBe(backupBodies[0]);
+    const chosen = (JSON.parse(backupBodies[0]!) as { backup_id: string }).backup_id;
+    expect(result.syncedPasskeyBackupId).toBe(chosen);
+    expect(state.backupRegistrations.every((r) => r.body.backup_id === chosen)).toBe(true);
+  });
+
   it('drives full setup against a stubbed wallet service and writes the keyring to StorageProvider', async () => {
     const attestationObject = new TextEncoder().encode('fixed-attestation-object-bytes');
     const credentialId = new TextEncoder().encode('fixed-credential-id');
@@ -347,23 +412,36 @@ describe('setupWallet', () => {
     expect(finalBlobOnServer).toBeDefined();
     expect(bytesToBase64Url(stored!)).toBe(finalBlobOnServer);
 
-    // The stored blob decrypts under the real decryption_key (derived the
-    // same way `setupWallet` derives it) to reveal the primary private key
-    // for this card_hash — confirming the final persisted state is
-    // protected by the dual-factor key, not the provisional passkey-only
-    // key.
-    // devicePasskeyOutput is derived from the fixed attestationObject, so
-    // it's fully reproducible here without needing setupWallet to expose it.
+    // v0.5: the final PUT installs this device's wrapper, without rotating
+    // service_secret, for this device's credential.
+    const put = state.lastKeyringPutBody!;
+    expect(put.rotate_service_secret).toBe(false);
+    expect((put.device as Record<string, string>).webauthn_credential_id).toBe(bytesToBase64Url(credentialId));
+
+    // The stored blob decrypts under decryption_key as this device recovers
+    // it on unlock: its wrapper, opened with the device passkey output AND
+    // service_secret. devicePasskeyOutput is derived from the fixed PRF seed,
+    // so it's fully reproducible here without setupWallet exposing it.
     const devicePasskeyOutput = passkeyOutputFromPrf(attestationObject);
-    const decryptionKey = deriveDecryptionKey(devicePasskeyOutput, fixedServiceSecret);
+    const decryptionKey = decryptionKeyOf(state, attestationObject, fixedServiceSecret);
     const entries = decryptKeyring(stored!, decryptionKey);
     expect(entries).toHaveLength(1);
     expect(entries[0]!.cardAddress).toBe(result.cardHash);
     expect(entries[0]!.privateKey.length).toBeGreaterThan(0);
 
-    // The provisional (passkey-only) key must NOT decrypt the final stored
-    // blob — proving the final blob genuinely requires both factors.
+    // Neither factor alone opens the wrapper or decrypts the keyring, and
+    // neither does the v0.4 derivation (the wrap key has its own HKDF label).
+    const wrapper = base64UrlToBytes((put.device as Record<string, string>).device_wrapper);
+    expect(() => unwrapDeviceWrapper(devicePasskeyOutput, new Uint8Array(32), wrapper, bindingOf(state))).toThrow();
+    expect(() => unwrapDeviceWrapper(new Uint8Array(32), fixedServiceSecret, wrapper, bindingOf(state))).toThrow();
+    // The right factors under another card or another credential do not open it either (AAD).
+    expect(() => unwrapDeviceWrapper(devicePasskeyOutput, fixedServiceSecret, wrapper, { ...bindingOf(state), cardHash: '00'.repeat(32) })).toThrow();
+    expect(() => unwrapDeviceWrapper(devicePasskeyOutput, fixedServiceSecret, wrapper, { ...bindingOf(state), credentialId: new Uint8Array(16) })).toThrow();
+    expect(unwrapDeviceWrapper(devicePasskeyOutput, fixedServiceSecret, wrapper, bindingOf(state))).toHaveLength(32);
     expect(() => decryptKeyring(stored!, devicePasskeyOutput)).toThrow();
+    expect(() => decryptKeyring(stored!, deriveDecryptionKey(devicePasskeyOutput, fixedServiceSecret))).toThrow();
+    // Both the provisional POST /accounts blob and the final one are under decryption_key, never a single factor.
+    expect(decryptKeyring(base64UrlToBytes(state.lastAccountsCreateBody!.encrypted_keyring_blob as string), decryptionKey)).toHaveLength(1);
   });
 
   it('never persists service_secret in plaintext beyond the derivation step', async () => {
@@ -439,25 +517,32 @@ describe('setupWallet', () => {
     });
 
     // Everything the server actually received/generated: webauthn_public_key
-    // (== attestationObject) from the account-creation body, plus
+    // (v0.5: the credential's COSE key, extracted from the attestation) from
+    // the account-creation body, this device's wrapper from the PUT, plus
     // service_secret (which the stub, like the real server, generates
     // itself).
-    const serverKnownAttestationObject = base64UrlToBytes(
-      (state.lastAccountsCreateBody!.webauthn_public_key as string)
-    );
-    expect(serverKnownAttestationObject).toEqual(attestationObject);
-    const serverReconstructedDevicePasskeyOutput = passkeyOutputFromPrf(serverKnownAttestationObject);
-    const serverReconstructedDecryptionKey = deriveDecryptionKey(
-      serverReconstructedDevicePasskeyOutput,
-      fixedServiceSecret
-    );
-
+    const serverKnownPublicKey = base64UrlToBytes(state.lastAccountsCreateBody!.webauthn_public_key as string);
+    const attestation = (await (passkeyProvider.register as ReturnType<typeof vi.fn>).mock.results[0]!.value) as { attestationObject: Uint8Array };
+    expect(serverKnownPublicKey).toEqual(coseKeyFromAttestationObject(attestation.attestationObject, credentialId));
+    const serverKnownWrapper = base64UrlToBytes((state.lastKeyringPutBody!.device as Record<string, string>).device_wrapper);
     const stored = storageProvider.store.get('keyring')!;
-    expect(() => decryptKeyring(stored, serverReconstructedDecryptionKey)).toThrow();
+    // The server's best guesses at device_passkey_output: anything derived from what it was sent.
+    for (const guess of [serverKnownPublicKey, attestation.attestationObject, attestationObject]) {
+      const guessedOutput = passkeyOutputFromPrf(guess);
+      expect(() => unwrapDeviceWrapper(guessedOutput, fixedServiceSecret, serverKnownWrapper, bindingOf(state))).toThrow();
+      expect(() => decryptKeyring(stored, deriveDecryptionKey(guessedOutput, fixedServiceSecret))).toThrow();
+    }
+    // The wire bodies never carry the PRF output or anything derived from it.
+    const devicePasskeyOutput = passkeyOutputFromPrf(devicePrfOutput);
+    for (const body of [state.lastAccountsCreateBody!, state.lastKeyringPutBody!]) {
+      const text = JSON.stringify(body);
+      expect(text).not.toContain(bytesToBase64Url(devicePrfOutput));
+      expect(text).not.toContain(bytesToBase64Url(devicePasskeyOutput));
+    }
 
-    // Meanwhile the real decryption_key (derived from the never-transmitted
-    // prfOutput) does decrypt it.
-    const realDecryptionKey = deriveDecryptionKey(passkeyOutputFromPrf(devicePrfOutput), fixedServiceSecret);
+    // Meanwhile the real path (the never-transmitted prfOutput + service_secret
+    // opening the wrapper) does decrypt it.
+    const realDecryptionKey = unwrapDeviceWrapper(devicePasskeyOutput, fixedServiceSecret, serverKnownWrapper, bindingOf(state));
     expect(decryptKeyring(stored, realDecryptionKey)[0]!.cardAddress).toBe(result.cardHash);
   });
 
@@ -636,9 +721,23 @@ describe('setupWallet', () => {
       // The wallet service never sees decryption_key: the wire body's
       // wrapped_blob is opaque ciphertext, distinct from decryption_key's
       // own bytes.
-      const decryptionKey = deriveDecryptionKey(passkeyOutputFromPrf(attestationObject), fixedServiceSecret);
+      const decryptionKey = decryptionKeyOf(state, attestationObject, fixedServiceSecret);
       const wrappedBlob = base64UrlToBytes(registration.body.wrapped_blob as string);
       expect(containsBytes(wrappedBlob, decryptionKey)).toBe(false);
+      for (const r of [state.lastAccountsCreateBody!, state.lastKeyringPutBody!, registration.body]) {
+        expect(JSON.stringify(r)).not.toContain(bytesToBase64Url(decryptionKey));
+      }
+
+      // v0.5: the synced passkey is also this backup's cancel credential (its COSE key).
+      const cancel = registration.body.cancel_credential as { webauthn_credential_id: string; webauthn_public_key: string };
+      const syncedReg = (await (passkeyProvider.register as ReturnType<typeof vi.fn>).mock.results[1]!.value) as {
+        credentialId: Uint8Array;
+        attestationObject: Uint8Array;
+      };
+      expect(cancel.webauthn_credential_id).toBe(bytesToBase64Url(syncedReg.credentialId));
+      expect(cancel.webauthn_public_key).toBe(
+        bytesToBase64Url(coseKeyFromAttestationObject(syncedReg.attestationObject, syncedReg.credentialId))
+      );
 
       // But it unwraps back to decryption_key using the synced-passkey PRF
       // output the fake PasskeyProvider's second register() call produced —
@@ -659,10 +758,12 @@ describe('setupWallet', () => {
         makeFixtures(fixedServiceSecret, attestationObject, credentialId);
 
       const fixedWrappingKey = new Uint8Array(32).fill(55);
+      const yubiKeyFido = new FakeAuthenticator();
       const yubiKeyProvider: YubiKeyProvider = {
         deriveWrappingKey: vi.fn(async (pin: string) => {
           expect(pin).toBe('1234');
-          return fixedWrappingKey;
+          // A copy, like a real derivation: setupWallet wipes the key it was handed once it has wrapped with it.
+          return fixedWrappingKey.slice();
         }),
       };
 
@@ -678,6 +779,7 @@ describe('setupWallet', () => {
         notificationChannels: NOTIFICATION_CHANNELS,
         yubiKeyProvider,
         yubiKeyPin: '1234',
+        yubiKeyCancelCredentialProvider: yubiKeyFido,
       });
 
       expect(yubiKeyProvider.deriveWrappingKey).toHaveBeenCalledTimes(1);
@@ -688,7 +790,13 @@ describe('setupWallet', () => {
       expect(yubiKeyRegistration).toBeDefined();
       expect(yubiKeyRegistration!.authorization).toBe(`Bearer ${result.sessionToken}`);
 
-      const decryptionKey = deriveDecryptionKey(passkeyOutputFromPrf(attestationObject), fixedServiceSecret);
+      const decryptionKey = decryptionKeyOf(state, attestationObject, fixedServiceSecret);
+      // Review 3: the YubiKey's FIDO2 credential is registered with it (before, it
+      // was optional and this test checked that none was sent); it is what proves
+      // the YubiKey when a recovery starts.
+      expect((yubiKeyRegistration!.body.cancel_credential as { webauthn_credential_id: string }).webauthn_credential_id).toBe(
+        bytesToBase64Url(yubiKeyFido.credentials[0]!.id)
+      );
       const wrappedBlob = base64UrlToBytes(yubiKeyRegistration!.body.wrapped_blob as string);
       const unwrapped = unwrapDecryptionKey(wrappedBlob, fixedWrappingKey);
       expect(unwrapped).toEqual(decryptionKey);
@@ -711,6 +819,7 @@ describe('setupWallet', () => {
         notificationChannels: NOTIFICATION_CHANNELS,
         yubiKeyProvider,
         yubiKeyPin: '1234',
+        yubiKeyCancelCredentialProvider: new FakeAuthenticator(),
       });
 
       const request = vi.mocked(transport.request);
@@ -749,8 +858,31 @@ describe('setupWallet', () => {
           capabilities: CAPABILITIES,
           notificationChannels: NOTIFICATION_CHANNELS,
           yubiKeyProvider,
+          yubiKeyCancelCredentialProvider: new FakeAuthenticator(),
         })
       ).rejects.toThrow(/yubiKeyPin is required/);
+    });
+
+    it('review 3: refuses a YubiKey without its FIDO2 credential provider before creating anything (it could never start a recovery)', async () => {
+      const { passkeyProvider, storageProvider, secureKeyProvider, walletAppCard, registerSubCard, cardVerifier, transport } =
+        makeFixtures(new Uint8Array(32).fill(45), new TextEncoder().encode('yk-nofido-attestation'), new TextEncoder().encode('yk-nofido-credential'));
+      await expect(
+        setupWallet({
+          passkeyProvider,
+          storageProvider,
+          transport,
+          secureKeyProvider,
+          walletAppCard,
+          registerSubCard: registerSubCard.fn,
+          cardVerifier,
+          capabilities: CAPABILITIES,
+          notificationChannels: NOTIFICATION_CHANNELS,
+          yubiKeyProvider: { deriveWrappingKey: vi.fn(async () => new Uint8Array(32)) },
+          yubiKeyPin: '1234',
+        })
+      ).rejects.toThrow(/yubiKeyCancelCredentialProvider is required/);
+      expect(vi.mocked(transport.request)).not.toHaveBeenCalled();
+      expect(vi.mocked(passkeyProvider.register)).not.toHaveBeenCalled();
     });
   });
 });

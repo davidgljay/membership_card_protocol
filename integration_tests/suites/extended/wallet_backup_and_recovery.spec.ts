@@ -13,9 +13,20 @@
  *   § Process 2a (Synced Passkey Recovery): initiation, multi-channel
  *     notification, the 72-hour cancellation window's "too early" (425)
  *     state, and cancellation via the primary card key.
- *   § Process 3 (Post-Recovery Re-registration): full recovery — unwrap,
- *     fetch, decrypt, re-register with a rotated service_secret/keyring_id,
- *     new device sub-card, and post-recovery sub-card deregistration.
+ *   Review 5 (2026-12-14): the primary card key cancels a security action
+ *     only with an active device's session; the YubiKey's credential carries
+ *     the recovery ids, so a new device with only the YubiKey starts a
+ *     recovery; the holder's device lists open recoveries
+ *     (`GET /accounts/{card_hash}/recoveries`).
+ *   § Process 2d (Early Approval): since the fourth 1.10 review
+ *     (2026-12-14) an early-approved recovery only adds the recovering
+ *     device — unwrap, fetch, decrypt, register the device with its own
+ *     wrapper, new device sub-card — and never rotates or deregisters.
+ *   § Process 3 (Post-Recovery Re-registration, the rotation) needs a
+ *     recovery that ran its full 72 hours unapproved, which this live stack
+ *     cannot make elapse; it is covered in-process (wallet-service
+ *     `test/review4-spec-change.test.ts`, `test/security-1-10.test.ts`;
+ *     wallet-sdk `test/wallet/recovery.test.ts`).
  *
  * This suite uses `@membership-card-protocol/wallet-sdk`'s real
  * orchestrating functions (`setupWallet`, `registerBackup`,
@@ -31,11 +42,12 @@
  * mismatch).
  *
  * `PasskeyProvider` (WebAuthn) has no real authenticator available in a
- * headless Node test — this suite supplies a minimal, deterministic
- * in-memory fake (`FakePasskeyProvider` below) satisfying the interface's
- * contract: `register()` returns a fresh credential with a fresh PRF
- * output; `assert()` without a `credentialId` resolves to the most
- * recently registered credential (mirroring "the synced passkey is the
+ * headless Node test — this suite uses app-sdk's software authenticator
+ * (`FakeAuthenticator` from `@membership-card-protocol/app-sdk/testing`):
+ * real P-256 credentials, a valid attestationObject (wallet-sdk extracts the
+ * COSE key from it), signed assertions the service verifies, and a stable
+ * per-credential PRF output. `assert()` without a `credentialId` resolves to
+ * the most recently registered credential (mirroring "the synced passkey is the
  * only credential registered for this purpose at this origin", per
  * `recovery.ts`'s own doc comment on `PasskeyProvider.assert()`), which is
  * correct for this suite's flow since `setupWallet` registers the device
@@ -53,18 +65,30 @@
  *     (`sharedSetup`, built once in `beforeAll`) rather than minting a
  *     fresh one per test — an earlier draft of this suite called
  *     `setupWallet()` once per test and consistently hit 429 by the
- *     fourth or fifth call, confirmed live. `describe` blocks are ordered
- *     so the one test that mutates `sharedSetup`'s keyring/service_secret
- *     (§Process 3's real `recoverWallet` call) runs last.
+ *     fourth or fifth call, confirmed live. (The cancellation tests'
+ *     own account, below, is the one exception.) `describe` blocks are ordered
+ *     so the one test that changes `sharedSetup`'s account (§Process 2d's
+ *     real `recoverWallet` call, which adds a device) runs last.
  *   - `POST /accounts/{card_hash}/recovery` (recovery initiation) is
- *     separately capped at 3 per `card_hash` per 24 hours
- *     (`wallet-service/server/routes/accounts/[card_hash]/recovery.post.ts`'s
- *     `RECOVERY_RATE_LIMIT`/`_WINDOW_SECONDS` — checked before the
- *     backup/account lookup, so even a request that 404s later still
- *     consumes the budget). §Process 2a below uses exactly 3 initiation
- *     calls against `sharedSetup.cardHash` total; the "unknown card_hash"
- *     error-path test below deliberately uses a throwaway random
- *     `card_hash` instead, so it doesn't compete for that budget.
+ *     separately capped at 3 per (`card_hash`, `backup_id`) per 24 hours
+ *     (`wallet-service/src/routes/recovery-initiate.ts`'s
+ *     `RECOVERY_RATE_LIMIT`; per backup since the fourth review, and a
+ *     same-device retry of a running recovery uses no slot). Since the third security review only calls
+ *     with a valid proof of the backup factor count (wallet.md §7.4); a
+ *     refused proof (401) is counted separately, 20 per `card_hash` per
+ *     hour, and never uses up the 3. `sharedSetup.cardHash` gets exactly 3
+ *     valid calls: §Process 2a's first test (initiation, same-device retry,
+ *     a third device's replacement; the forged attempt in between is a 401)
+ *     and §Process 3 spends the replacement window rather than starting
+ *     another. The cancellation tests need three more windows (synced
+ *     passkey, YubiKey, paper), so they run on a second account
+ *     (`cancelSetup`), which has its own 3-per-day budget. That second
+ *     `setupWallet()` brings this file to 4 account-creation calls per IP per
+ *     hour (2 per setup: challenge + create); production allows 5, and the
+ *     integration stack raises it (ACCOUNT_CREATION_RATE_LIMIT in
+ *     `env/wallet-service/.dev.vars`) because every harness here shares one
+ *     address. The "unknown card_hash" error-path test uses a throwaway
+ *     random `card_hash`, so it doesn't compete for either budget.
  *
  * **Other environment limits, confirmed against the actual code, not
  * assumed**:
@@ -116,10 +140,23 @@ import {
   releaseRecoveryKey,
   fetchKeyringBlob,
   registerBackup,
+  registerPaperBackup,
+  generatePaperSecret,
+  RecoveryInitiationError,
   wrapDecryptionKey,
-  deriveDecryptionKey,
-  passkeyOutputFromPrf,
+  openTransferWindow,
+  approveRecovery,
+  cancelRecoveryWithBackupFactor,
+  addBackupsFromDevice,
+  cancelSecurityAction,
+  listRecoveries,
+  registerCancelCredential,
+  findRecoveryIdsWithYubiKey,
+  newBackupId,
   type WalletSetupResult,
+  type InitiateRecoveryResult,
+  type RecoveringDeviceOptions,
+  type RecoveryFactorProof,
 } from '@membership-card-protocol/wallet-sdk';
 import {
   HpkeObliviousProtocolTransport,
@@ -130,13 +167,13 @@ import {
   base64UrlToBytes,
   canonicalize,
   createCardVerifier,
-  type PasskeyProvider,
   type StorageProvider,
   type WalletAppCardIdentity,
   type RegisterSubCardFn,
   type CardVerifier,
   type RpcProvider,
 } from '@membership-card-protocol/app-sdk';
+import { FakeAuthenticator } from '@membership-card-protocol/app-sdk/testing';
 import { InMemorySecureKeyProvider } from '@membership-card-protocol/integration-fixtures';
 import { PRESS_BASE_URL } from '../support/liveCard.js';
 
@@ -146,58 +183,25 @@ const RELAY_BASE_URL = (process.env.SUITE_RELAY_URL ?? 'http://localhost:3000').
 // --- Test doubles for wallet-sdk's injectable provider interfaces. ---
 
 /**
- * Minimal in-memory `PasskeyProvider`: no real WebAuthn authenticator is
- * available in a headless Node test. Each `register()` call mints a fresh
- * credential with a fresh, random PRF output (deterministic *within* a
- * credential, since the same stored value is returned every time that
- * credential is asserted against — the property `recovery.ts` actually
- * depends on for the synced-passkey path). `assert()` without a
- * `credentialId` resolves to the most recently registered credential.
+ * The stack's wallet-service checks every passkey assertion against its
+ * WEBAUTHN_RP_ID/WEBAUTHN_ORIGIN (integration_tests/env/wallet-service/
+ * .dev.vars), so the fake authenticator must claim the same ones.
  */
-class FakePasskeyProvider implements PasskeyProvider {
-  private credentials: Array<{ credentialId: Uint8Array; prfOutput: Uint8Array }> = [];
+const newPasskeyProvider = () => new FakeAuthenticator({ rpId: 'localhost', origin: 'http://localhost:3002' });
 
-  /** Registration order: index 0 is `setupWallet`'s device-bound passkey (Step 2), index 1 is its synced-passkey backup credential (Step 11). */
-  credentialAt(index: number): { credentialId: Uint8Array; prfOutput: Uint8Array } {
-    const cred = this.credentials[index];
-    if (!cred) throw new Error(`FakePasskeyProvider.credentialAt: no credential registered at index ${index}.`);
-    return cred;
-  }
+/**
+ * A recovering device (review 2, H1): `initiateRecovery` registers its
+ * device-bound passkey and binds it to the recovery window; only that device
+ * can later spend the recovery in the `service_secret` rotation.
+ */
+const newRecoveringDevice = () => ({ passkeyProvider: newPasskeyProvider(), storageProvider: new InMemoryStorageProvider() });
 
-  async register(_challenge: Uint8Array) {
-    const credentialId = crypto.getRandomValues(new Uint8Array(16));
-    const prfOutput = crypto.getRandomValues(new Uint8Array(32));
-    this.credentials.push({ credentialId, prfOutput });
-    return {
-      credentialId,
-      attestationObject: crypto.getRandomValues(new Uint8Array(64)),
-      clientDataJSON: crypto.getRandomValues(new Uint8Array(32)),
-      prfOutput,
-    };
-  }
-
-  async assert(_challenge: Uint8Array, credentialId?: Uint8Array) {
-    const cred = credentialId
-      ? this.credentials.find((c) => bytesEqual(c.credentialId, credentialId))
-      : this.credentials[this.credentials.length - 1];
-    if (!cred) {
-      throw new Error('FakePasskeyProvider.assert: no matching credential registered.');
-    }
-    return {
-      credentialId: cred.credentialId,
-      authenticatorData: crypto.getRandomValues(new Uint8Array(37)),
-      clientDataJSON: crypto.getRandomValues(new Uint8Array(32)),
-      signature: crypto.getRandomValues(new Uint8Array(64)),
-      prfOutput: cred.prfOutput,
-    };
-  }
-}
-
-function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
-  return true;
-}
+/**
+ * The proof of the backup factor `initiateRecovery` needs (review 3): an
+ * assertion by the backup's own WebAuthn credential, which `authenticator`
+ * must hold (a synced passkey, or the YubiKey).
+ */
+const viaPasskey = (authenticator: FakeAuthenticator): RecoveryFactorProof => ({ kind: 'webauthn', passkeyProvider: authenticator });
 
 /** Minimal in-memory `StorageProvider`. */
 class InMemoryStorageProvider implements StorageProvider {
@@ -296,30 +300,59 @@ function bypassTransport(): HpkeObliviousProtocolTransport {
   });
 }
 
+/** A fresh account via the real two-call bootstrap (each call spends one of the 5-per-IP-per-hour account-creation budget). */
+function setupTestWallet(passkeyProvider: FakeAuthenticator, storageProvider: StorageProvider, label: string) {
+  return setupWallet({
+    passkeyProvider,
+    storageProvider,
+    transport: bypassTransport(),
+    secureKeyProvider: new InMemorySecureKeyProvider(),
+    walletAppCard: makeStubWalletAppCard(),
+    registerSubCard: stubRegisterSubCard,
+    cardVerifier: makeAlwaysTrustingCardVerifier(),
+    capabilities: ['text', 'edit'],
+    notificationChannels: { email: `${label}-${Date.now()}@example.com` },
+  });
+}
+
 describe('wallet_backup_and_recovery.md (live stack)', () => {
   // Shared across (almost) every test in this file — see the rate-limit
   // note in the file-level doc comment for why this suite deliberately
   // creates exactly one account rather than one per test.
-  let sharedPasskeyProvider: FakePasskeyProvider;
+  let sharedPasskeyProvider: FakeAuthenticator;
   let sharedSetup: WalletSetupResult<void>;
+  /** The original device's storage (its keyring cache and credential id): Process 2d approves from that device. */
+  let sharedStorage: InMemoryStorageProvider;
 
   beforeAll(async () => {
     const health = await fetch(`${WALLET_SERVICE_BASE_URL}/ohttp/key-config`);
     expect(health.status).toBe(200);
 
-    sharedPasskeyProvider = new FakePasskeyProvider();
-    sharedSetup = await setupWallet({
-      passkeyProvider: sharedPasskeyProvider,
-      storageProvider: new InMemoryStorageProvider(),
-      transport: bypassTransport(),
-      secureKeyProvider: new InMemorySecureKeyProvider(),
-      walletAppCard: makeStubWalletAppCard(),
-      registerSubCard: stubRegisterSubCard,
-      cardVerifier: makeAlwaysTrustingCardVerifier(),
-      capabilities: ['text', 'edit'],
-      notificationChannels: { email: `holder-${Date.now()}@example.com` },
-    });
+    sharedPasskeyProvider = newPasskeyProvider();
+    sharedStorage = new InMemoryStorageProvider();
+    sharedSetup = await setupTestWallet(sharedPasskeyProvider, sharedStorage, 'holder');
   }, 30_000);
+
+  /**
+   * The device §Process 2a's first test starts its recovery on, and that
+   * §Process 3 later recovers on: its platform offers sharedSetup's synced
+   * passkey (cloud sync), and `initiateRecovery` adds its own device-bound
+   * passkey, which the recovery is bound to (review 2, H1). Built lazily so
+   * it reads `sharedPasskeyProvider` after `beforeAll`.
+   */
+  let recoveringDevice: RecoveringDeviceOptions & { passkeyProvider: FakeAuthenticator } | undefined;
+  const syncedPasskeyRecoveringDevice = () => {
+    if (!recoveringDevice) {
+      const passkeyProvider = newPasskeyProvider();
+      sharedPasskeyProvider.syncTo(passkeyProvider, syncedBackupCredentialId());
+      recoveringDevice = { passkeyProvider, storageProvider: new InMemoryStorageProvider() };
+    }
+    return recoveringDevice;
+  };
+  /** sharedSetup's synced passkey: the synced backup's own credential (setupWallet registers the device-bound one first). */
+  const syncedBackupCredentialId = () => sharedPasskeyProvider.credentials[1]!.id;
+  /** The recovery §Process 2a's first test ends with (on sharedSetup's synced-passkey backup) and §Process 3 spends. */
+  let pendingRecovery: InitiateRecoveryResult | undefined;
 
   describe('§Process 1: Initial Wallet Setup', () => {
     it('Steps 1-6: two-call service_secret/keyring bootstrap produces a real account, service_secret, and keyring_id', async () => {
@@ -522,17 +555,26 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
   });
 
   describe('§Process 2a: Synced Passkey Recovery — Initiation and Cancellation Window', () => {
-    // Both tests below together make exactly 3 calls to
-    // POST /accounts/{card_hash}/recovery against sharedSetup.cardHash —
-    // this account's entire 24-hour recovery-initiation budget (see the
-    // file-level doc comment). Order matters: this describe block must run
-    // before §Process 3 mutates sharedSetup's keyring/service_secret (it
-    // doesn't touch recovery windows, so ordering here is about budget
-    // bookkeeping, not correctness).
+    // The first test makes exactly 3 valid calls to POST
+    // /accounts/{card_hash}/recovery against sharedSetup.cardHash, this
+    // account's entire 24-hour recovery-initiation budget (see the file-level
+    // doc comment): the initiation, the same device's retry and a third
+    // device's replacement. The forged attempt between them is refused (401)
+    // and not counted. The replacement window stays pending for §Process 3,
+    // which spends it rather than starting another. The cancellation tests
+    // use their own account.
 
-    it('Steps 1-3 + Step 4 ("too early") + idempotency: initiates recovery, reports ~72h/notified_channels, gates release before the window closes, and a second initiation attempt is rejected rather than silently returning the existing window', async () => {
+    it('Steps 1-3 + Step 4 ("too early") + one window per backup: initiates recovery with a proof of the synced passkey, reports ~72h/notified_channels, gates release before the window closes, a retry from the same device gets the same window, a forged passkey is refused, and a fresh proof from another device replaces the window', async () => {
       const before = Date.now();
-      const initiation = await initiateRecovery(bypassTransport(), sharedSetup.cardHash, sharedSetup.syncedPasskeyBackupId);
+      const device = syncedPasskeyRecoveringDevice();
+      const initiation = await initiateRecovery(
+        bypassTransport(),
+        sharedSetup.cardHash,
+        sharedSetup.syncedPasskeyBackupId,
+        device,
+        viaPasskey(device.passkeyProvider)
+      );
+      expect(initiation.replacedRecoveryIds).toBeUndefined(); // nothing was pending
 
       expect(initiation.recoveryId).toBeTruthy();
       expect(initiation.expiresAt).toBeTruthy();
@@ -548,67 +590,291 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
         expect(outcome.retryAfterSeconds).toBeGreaterThan(0);
       }
 
-      // BUG, confirmed live: the wallet-service route
-      // (accounts/[card_hash]/recovery.post.ts) treats a second initiation
-      // against an already-pending backup as idempotent — it returns
-      // HTTP 409 with { recovery_id, expires_at } of the *existing* window,
-      // not an error. But wallet-sdk's `initiateRecovery` (wallet/
-      // recovery.ts) calls the shared `requestJson` helper, which throws
-      // on *any* non-2xx status and discards the response body — so the
-      // server's idempotent 409 response is indistinguishable, from this
-      // SDK function's perspective, from a genuine failure. A caller has
-      // no way to recover the existing recovery_id from this call the way
-      // the server intends. Not fixed here (out of a test-writing pass's
-      // scope) — demonstrated below and flagged in this suite's report.
-      await expect(
-        initiateRecovery(bypassTransport(), sharedSetup.cardHash, sharedSetup.syncedPasskeyBackupId)
-      ).rejects.toThrow(/returned status 409/);
+      // A retry from the same device (a client that lost the response) gets
+      // the same window back, bound to the same credential.
+      const retry = await initiateRecovery(
+        bypassTransport(),
+        sharedSetup.cardHash,
+        sharedSetup.syncedPasskeyBackupId,
+        device,
+        viaPasskey(device.passkeyProvider)
+      );
+      expect(retry.recoveryId).toBe(initiation.recoveryId);
+      expect(bytesToBase64Url(retry.credentialId)).toBe(bytesToBase64Url(initiation.credentialId));
+
+      // Review 3, part 1: a device that only claims the synced passkey's
+      // credential id, signing with its own key, is refused (401) and starts
+      // nothing; the pending window is untouched.
+      const forger = newRecoveringDevice();
+      forger.passkeyProvider.impersonate(syncedBackupCredentialId());
+      const forged = initiateRecovery(
+        bypassTransport(),
+        sharedSetup.cardHash,
+        sharedSetup.syncedPasskeyBackupId,
+        forger,
+        viaPasskey(forger.passkeyProvider)
+      );
+      await expect(forged).rejects.toBeInstanceOf(RecoveryInitiationError);
+      await expect(forged).rejects.toMatchObject({ code: 'backup_proof_rejected', status: 401 });
+      expect((await releaseRecoveryKey(bypassTransport(), initiation.recoveryId)).status).toBe('too_early');
+
+      // Review 3, part 3: another device that really holds the synced
+      // passkey replaces the pending window (wallet.md §7.4): a new window,
+      // bound to that device, with the 72 hours restarted; the old one is
+      // cancelled. A thief's window cannot lock the holder out.
+      const third = newRecoveringDevice();
+      sharedPasskeyProvider.syncTo(third.passkeyProvider, syncedBackupCredentialId());
+      const replacement = await initiateRecovery(
+        bypassTransport(),
+        sharedSetup.cardHash,
+        sharedSetup.syncedPasskeyBackupId,
+        third,
+        viaPasskey(third.passkeyProvider)
+      );
+      expect(replacement.recoveryId).not.toBe(initiation.recoveryId);
+      expect(replacement.replacedRecoveryIds).toEqual([initiation.recoveryId]);
+      expect(bytesToBase64Url(replacement.credentialId)).not.toBe(bytesToBase64Url(initiation.credentialId));
+      expect(replacement.notifiedChannels).toContain('email');
+      expect((await releaseRecoveryKey(bypassTransport(), initiation.recoveryId)).status).toBe('cancelled');
+      expect((await releaseRecoveryKey(bypassTransport(), replacement.recoveryId)).status).toBe('too_early');
+
+      // §Process 3 recovers on the device whose window is live.
+      pendingRecovery = replacement;
+      recoveringDevice = third;
     }, 30_000);
 
-    it('Steps 4-5: a cancellation signed by the registered primary card key aborts recovery; a wrong-key attempt is rejected and leaves the window pending', async () => {
-      // A second, independent backup on the same account (registerBackup
-      // is not rate-limited the way account creation/recovery-initiation
-      // are), with a cancellation_pubkey this test directly controls the
-      // secret key for — the "legitimate holder's device/primary key is
-      // still intact" threat model Process 2a's Security notes describe.
+    describe('Steps 4-5 cancellation (own account: two more recovery windows than sharedSetup\'s budget allows)', () => {
+      // A second account, so these two initiations don't compete with
+      // sharedSetup.cardHash's 3-per-24h budget (file-level doc comment).
+      // Its setup session registers backups at once (initial setup), each
+      // with a cancellation_pubkey this test controls the secret key for:
+      // the "legitimate holder's primary key is still intact" threat model
+      // of Process 2a's Security notes.
+      let cancelSetup: WalletSetupResult<void>;
       const primaryKeypair = mlDsa44GenerateKeypair();
-      const backup = await registerBackup({
-        transport: bypassTransport(),
-        sessionToken: sharedSetup.sessionToken,
-        cardHash: sharedSetup.cardHash,
-        type: 'yubikey',
-        decryptionKey: crypto.getRandomValues(new Uint8Array(32)),
-        wrappingKey: crypto.getRandomValues(new Uint8Array(32)),
-        keyringId: sharedSetup.keyringId,
-        notificationChannels: { email: `holder-cancel-${Date.now()}@example.com` },
-        cancellationPubkey: primaryKeypair.publicKey,
-      });
-      const initiation = await initiateRecovery(bypassTransport(), sharedSetup.cardHash, backup.backupId);
+      /**
+       * A backup with its own WebAuthn credential (`cancel_credential`), held
+       * by the returned authenticator: since review 3 that credential's
+       * assertion is what starts a recovery of the backup.
+       */
+      const registerCancellableBackup = async (type: 'synced_passkey' | 'yubikey') => {
+        const backupFactor = newPasskeyProvider();
+        const reg = await backupFactor.register(crypto.getRandomValues(new Uint8Array(32)));
+        const backup = await registerBackup({
+          transport: bypassTransport(),
+          sessionToken: cancelSetup.sessionToken,
+          cardHash: cancelSetup.cardHash,
+          type,
+          decryptionKey: crypto.getRandomValues(new Uint8Array(32)),
+          wrappingKey: crypto.getRandomValues(new Uint8Array(32)),
+          keyringId: cancelSetup.keyringId,
+          notificationChannels: { email: `holder-cancel-${type}-${Date.now()}@example.com` },
+          cancellationPubkey: primaryKeypair.publicKey,
+          cancelCredential: { credentialId: reg.credentialId, publicKey: backupFactor.coseFor(reg.credentialId) },
+        });
+        return { ...backup, backupFactor };
+      };
 
-      // Error path: wrong key rejected, window still pending.
-      const wrongKeypair = mlDsa44GenerateKeypair();
-      await expect(cancelRecovery(bypassTransport(), initiation.recoveryId, wrongKeypair.secretKey)).rejects.toThrow();
-      const stillPending = await releaseRecoveryKey(bypassTransport(), initiation.recoveryId);
-      expect(stillPending.status).toBe('too_early');
+      /** cancelSetup's device (its passkey and storage): review 5's tests unlock it. */
+      const cancelDeviceAuth = newPasskeyProvider();
+      const cancelDeviceStorage = new InMemoryStorageProvider();
+      const cancelDevice = () => ({ transport: bypassTransport(), passkeyProvider: cancelDeviceAuth, cardHash: cancelSetup.cardHash, storageProvider: cancelDeviceStorage });
 
-      // Correct key cancels.
-      const cancelResult = await cancelRecovery(bypassTransport(), initiation.recoveryId, primaryKeypair.secretKey);
-      expect(cancelResult.cancelled).toBe(true);
+      beforeAll(async () => {
+        cancelSetup = await setupTestWallet(cancelDeviceAuth, cancelDeviceStorage, 'holder-cancel');
+      }, 30_000);
 
-      // Postcondition (Step 5): release afterward is 'cancelled', never a
-      // key release, regardless of how much of the window has elapsed.
-      const releaseOutcome = await releaseRecoveryKey(bypassTransport(), initiation.recoveryId);
-      expect(releaseOutcome.status).toBe('cancelled');
-    }, 30_000);
+      it('Steps 4-5: a cancellation signed by the registered primary card key aborts a synced-passkey-started recovery; a wrong-key attempt is rejected and leaves the window pending', async () => {
+        const backup = await registerCancellableBackup('synced_passkey');
+        expect(backup.status).toBe('active');
+        const initiation = await initiateRecovery(
+          bypassTransport(),
+          cancelSetup.cardHash,
+          backup.backupId,
+          newRecoveringDevice(),
+          viaPasskey(backup.backupFactor)
+        );
+
+        // Error path: wrong key rejected (401), window still pending.
+        const wrongKeypair = mlDsa44GenerateKeypair();
+        await expect(cancelRecovery(bypassTransport(), initiation.recoveryId, wrongKeypair.secretKey)).rejects.toThrow(
+          /returned status 401/
+        );
+        const stillPending = await releaseRecoveryKey(bypassTransport(), initiation.recoveryId);
+        expect(stillPending.status).toBe('too_early');
+
+        // Correct key cancels.
+        const cancelResult = await cancelRecovery(bypassTransport(), initiation.recoveryId, primaryKeypair.secretKey);
+        expect(cancelResult.cancelled).toBe(true);
+
+        // Postcondition (Step 5): release afterward is 'cancelled', never a
+        // key release, regardless of how much of the window has elapsed.
+        const releaseOutcome = await releaseRecoveryKey(bypassTransport(), initiation.recoveryId);
+        expect(releaseOutcome.status).toBe('cancelled');
+      }, 30_000);
+
+      it('OQ-DEVICE-2: the primary card key cannot cancel a YubiKey-started recovery (403), and the window stays pending', async () => {
+        // A thief holding an unlocked device (and so the primary card key)
+        // must not be able to block the holder's YubiKey recovery; only a
+        // different backup factor's cancel_credential may cancel it
+        // (wallet-service src/recovery/cancellation-policy.ts).
+        const backup = await registerCancellableBackup('yubikey');
+        expect(backup.status).toBe('active');
+        // The YubiKey itself proves the backup: a recovery needs it (review 3).
+        const initiation = await initiateRecovery(
+          bypassTransport(),
+          cancelSetup.cardHash,
+          backup.backupId,
+          newRecoveringDevice(),
+          viaPasskey(backup.backupFactor)
+        );
+
+        await expect(cancelRecovery(bypassTransport(), initiation.recoveryId, primaryKeypair.secretKey)).rejects.toThrow(
+          /returned status 403/
+        );
+        expect((await releaseRecoveryKey(bypassTransport(), initiation.recoveryId)).status).toBe('too_early');
+
+        // Review 4, part 2 (S4): nor can the synced passkey, which syncs to
+        // the same phone a thief would hold. A second YubiKey can.
+        const synced = await registerCancellableBackup('synced_passkey');
+        expect(
+          await cancelRecoveryWithBackupFactor({ transport: bypassTransport(), recoveryId: initiation.recoveryId, passkeyProvider: synced.backupFactor })
+        ).toMatchObject({ ok: false, status: 403 });
+        expect((await releaseRecoveryKey(bypassTransport(), initiation.recoveryId)).status).toBe('too_early');
+        const secondYubiKey = await registerCancellableBackup('yubikey');
+        expect(
+          await cancelRecoveryWithBackupFactor({ transport: bypassTransport(), recoveryId: initiation.recoveryId, passkeyProvider: secondYubiKey.backupFactor })
+        ).toEqual({ ok: true });
+        expect((await releaseRecoveryKey(bypassTransport(), initiation.recoveryId)).status).toBe('cancelled');
+      }, 30_000);
+
+      it('Review 3/4: a paper backup starts a recovery only with the right words (an Ed25519 signature since review 4), and the secret never reaches the service', async () => {
+        const paperSecret = generatePaperSecret();
+        const wrongSecret = generatePaperSecret();
+        try {
+          const backup = await registerPaperBackup({
+            transport: bypassTransport(),
+            sessionToken: cancelSetup.sessionToken,
+            cardHash: cancelSetup.cardHash,
+            decryptionKey: crypto.getRandomValues(new Uint8Array(32)),
+            keyringId: cancelSetup.keyringId,
+            notificationChannels: { email: `holder-cancel-paper-${Date.now()}@example.com` },
+            cancellationPubkey: primaryKeypair.publicKey,
+            paperSecret,
+          });
+          expect(backup.status).toBe('active');
+
+          // Wrong words: 401, no window (and not counted toward the 3 a day).
+          await expect(
+            initiateRecovery(bypassTransport(), cancelSetup.cardHash, backup.backupId, newRecoveringDevice(), {
+              kind: 'paper',
+              paperSecret: wrongSecret,
+            })
+          ).rejects.toMatchObject({ code: 'backup_proof_rejected', status: 401 });
+
+          // A passkey is not a proof for a paper backup.
+          await expect(
+            initiateRecovery(bypassTransport(), cancelSetup.cardHash, backup.backupId, newRecoveringDevice(), viaPasskey(newPasskeyProvider()))
+          ).rejects.toMatchObject({ code: 'wrong_factor' });
+
+          const initiation = await initiateRecovery(bypassTransport(), cancelSetup.cardHash, backup.backupId, newRecoveringDevice(), {
+            kind: 'paper',
+            paperSecret,
+          });
+          expect(initiation.notifiedChannels).toContain('email');
+          expect((await releaseRecoveryKey(bypassTransport(), initiation.recoveryId)).status).toBe('too_early');
+        } finally {
+          paperSecret.fill(0);
+          wrongSecret.fill(0);
+        }
+      }, 30_000);
+
+      it('Review 5 part 1: cancelling a security action with the primary card key needs an active device session; the device path sends it', async () => {
+        // A backup add from an unlocked device after setup is a delayed security action.
+        const securityKey = newPasskeyProvider();
+        const added = await addBackupsFromDevice({
+          ...cancelDevice(),
+          notificationChannels: { email: `holder-cancel-r5-${Date.now()}@example.com` },
+          syncedPasskey: false,
+          yubiKey: { provider: { deriveWrappingKey: async () => crypto.getRandomValues(new Uint8Array(32)) }, pin: '123456', cancelCredentialProvider: securityKey },
+        });
+        expect(added.pendingBackups).toHaveLength(1);
+        const actionId = added.pendingBackups[0]!.securityActionId;
+        // Review 5 part 2: even this YubiKey, added later, carries its backup's ids.
+        expect((await findRecoveryIdsWithYubiKey(securityKey)).ids).toEqual({ cardHash: cancelSetup.cardHash, backupId: added.yubiKeyBackupId });
+
+        // No session: 401 before the signature is even looked at (it used to be 400, a missing signature).
+        const url = `${WALLET_SERVICE_BASE_URL}/security-actions/${actionId}/cancel`;
+        const bare = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+        expect(bare.status).toBe(401);
+        // With an active device's session the route reads the header and goes on to the signature (missing: 400).
+        const withSession = await fetch(url, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', authorization: `Bearer ${cancelSetup.sessionToken}` },
+          body: '{}',
+        });
+        expect(withSession.status).toBe(400);
+        // The SDK's device path signs with the primary card key and sends the unlock's session.
+        expect(await cancelSecurityAction({ transport: bypassTransport(), cardHash: cancelSetup.cardHash, securityActionId: actionId, auth: { kind: 'device', passkeyProvider: cancelDeviceAuth, storageProvider: cancelDeviceStorage } })).toEqual({
+          ok: true,
+          securityActionId: actionId,
+        });
+      }, 30_000);
+
+      it('Review 5 part 2 + part 1: phone lost, YubiKey only: the YubiKey gives a new device the ids, the recovery starts, and the holder\'s device lists it', async () => {
+        // A YubiKey registered at setup (the setup session registers at once), its
+        // cancel credential discoverable with the handle 0x02 || card_hash || backup_id.
+        const securityKey = newPasskeyProvider();
+        const backupId = newBackupId();
+        const cancelCredential = await registerCancelCredential(securityKey, { recoveryIds: { cardHash: cancelSetup.cardHash, backupId } });
+        const backup = await registerBackup({
+          transport: bypassTransport(),
+          sessionToken: cancelSetup.sessionToken,
+          cardHash: cancelSetup.cardHash,
+          type: 'yubikey',
+          decryptionKey: crypto.getRandomValues(new Uint8Array(32)),
+          wrappingKey: crypto.getRandomValues(new Uint8Array(32)),
+          keyringId: cancelSetup.keyringId,
+          notificationChannels: { email: `holder-cancel-yk-only-${Date.now()}@example.com` },
+          cancellationPubkey: primaryKeypair.publicKey,
+          cancelCredential,
+          backupId,
+        });
+        expect(backup).toMatchObject({ status: 'active', backupId });
+
+        // The new phone has only the YubiKey: a credential-less assertion on it gives both ids.
+        const found = await findRecoveryIdsWithYubiKey(securityKey);
+        expect(found.ids).toEqual({ cardHash: cancelSetup.cardHash, backupId });
+        const initiation = await initiateRecovery(bypassTransport(), found.ids!.cardHash, found.ids!.backupId, newRecoveringDevice(), viaPasskey(securityKey));
+        expect((await releaseRecoveryKey(bypassTransport(), initiation.recoveryId)).status).toBe('too_early');
+
+        // GET /accounts/{card_hash}/recoveries: the holder's device sees it.
+        const list = await listRecoveries({ transport: bypassTransport(), cardHash: cancelSetup.cardHash, sessionToken: cancelSetup.sessionToken });
+        expect(list.find((r) => r.recoveryId === initiation.recoveryId)).toEqual({
+          recoveryId: initiation.recoveryId,
+          backupId,
+          backupType: 'yubikey',
+          initiatedAt: expect.any(String),
+          releasesAt: initiation.expiresAt,
+          status: 'pending',
+          approved: false,
+        });
+        const noSession = await fetch(`${WALLET_SERVICE_BASE_URL}/accounts/${cancelSetup.cardHash}/recoveries`);
+        expect(noSession.status).toBe(401);
+      }, 30_000);
+    });
 
     it('Error path: initiating recovery against an unregistered card_hash returns 404 (no account)', async () => {
       // A random, never-set-up card_hash — a distinct rate-limit bucket
       // from sharedSetup.cardHash, so this doesn't compete for that
       // account's 3-per-24h recovery-initiation budget.
       const randomCardHash = '0x' + keccak256(mlDsa44GenerateKeypair().publicKey);
-      await expect(initiateRecovery(bypassTransport(), randomCardHash, 'any-backup-id')).rejects.toThrow(
-        /returned status 404/
-      );
+      // A well-formed backup id: the security-challenge route refuses a
+      // malformed one with 400 before it looks up the account.
+      const device = newRecoveringDevice();
+      await expect(
+        initiateRecovery(bypassTransport(), randomCardHash, crypto.randomUUID(), device, viaPasskey(device.passkeyProvider))
+      ).rejects.toMatchObject({ code: 'not_found', status: 404 });
     });
 
     it.todo(
@@ -618,103 +884,81 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
     );
   });
 
-  describe('§Process 3: Post-Recovery Re-registration', () => {
-    it('Steps 6-12: recovers sharedSetup\'s wallet from a manually-released blob, re-registers with a rotated service_secret/keyring_id, issues a new device sub-card, and batch-deregisters a previously-active sub-card', async () => {
-      // recoverWallet (wallet-sdk) takes an *already-released* wrappedBlob
-      // + keyringId (its own doc: "polling releaseRecoveryKey beforehand
-      // is the caller's concern"). Since this environment cannot make the
-      // 72-hour window genuinely elapse (see file-level doc comment), and
-      // since real release/cancel mechanics are already covered directly
-      // in §Process 2a above, this test constructs the post-release state
-      // directly: it independently re-derives the same decryption_key
-      // setupWallet used for the synced-passkey backup (assert() against
-      // the fake's most-recently-registered credential — the synced one —
-      // and GET .../service-secret with sharedSetup's still-live session
-      // token), wraps it the same way, and calls recoverWallet with that
-      // wrapped blob — exercising every one of recoverWallet's own steps
-      // (unwrap, fetch, decrypt, deregister, re-register, new device
-      // sub-card) against the real wallet service.
+  describe('§Process 2d / §Process 3: finishing a recovery', () => {
+    it('§Process 2d (review 4): a recovery approved early from the original device adds the recovering device — no rotation, no removal, no sub-card deregistration; both devices keep working', async () => {
+      // Since the fourth 1.10 review (wallet.md §7.3, §7.12) an early-approved
+      // recovery never rotates service_secret: recoverWallet registers the
+      // recovering device (POST /accounts/{card_hash}/devices with
+      // recovery_id) and installs its own wrapper, and the account is
+      // otherwise unchanged. (This test used to rotate here; that rotation is
+      // exactly what review 4 forbids. The rotation after a full, unapproved
+      // 72 hours cannot be reached on a live stack and is tested in-process.)
       //
-      // This is the one test in this file that mutates sharedSetup's
-      // account state (rotates service_secret/keyring_id and invalidates
-      // its session token) — it must run last within this file, hence
-      // §Process 3 is the final describe block.
-      //
-      // decryption_key = KDF(device_passkey_output, service_secret) is
-      // derived from the DEVICE-BOUND passkey (setupWallet's Step 2,
-      // credential index 0) — NOT the synced-passkey backup credential
-      // (Step 11, index 1). The synced-passkey backup only WRAPS this same
-      // decryption_key under the synced credential's own output; it does
-      // not re-derive it. Using the wrong credential here reproduces a
-      // real bug this suite hit while writing it: recoverWallet's
-      // `decryptKeyring` fails with "aes/gcm: invalid ghash tag" if the
-      // reconstructed decryption_key doesn't match the one the keyring was
-      // actually encrypted under.
-      const deviceCredential = sharedPasskeyProvider.credentialAt(0);
-      const syncedCredential = sharedPasskeyProvider.credentialAt(1);
-      const devicePasskeyOutput = passkeyOutputFromPrf(deviceCredential.prfOutput);
-      const syncedPasskeyOutput = passkeyOutputFromPrf(syncedCredential.prfOutput);
-      const serviceSecretRes = await fetch(`${WALLET_SERVICE_BASE_URL}/accounts/${sharedSetup.cardHash}/service-secret`, {
-        headers: { authorization: `Bearer ${sharedSetup.sessionToken}` },
-      });
-      expect(serviceSecretRes.status).toBe(200);
-      const { service_secret: serviceSecretB64 } = (await serviceSecretRes.json()) as { service_secret: string };
-      const decryptionKey = deriveDecryptionKey(devicePasskeyOutput, base64UrlToBytes(serviceSecretB64));
-      const wrappedBlob = wrapDecryptionKey(decryptionKey, syncedPasskeyOutput);
+      // The new device is the one whose recovery is live after §Process 2a's
+      // first test (the replacement window, bound to its own device-bound
+      // passkey); starting another would use up the backup's 3 a day.
+      if (!pendingRecovery || !recoveringDevice) throw new Error('§Process 2a\'s first test did not start the recovery this test spends');
+      const initiation = pendingRecovery;
+      const { passkeyProvider: newDeviceAuth, storageProvider: newDeviceStorage } = recoveringDevice;
+      const originalDevice = {
+        transport: bypassTransport(),
+        passkeyProvider: sharedPasskeyProvider,
+        cardHash: sharedSetup.cardHash,
+        storageProvider: sharedStorage,
+      };
+      const transferWindow = await openTransferWindow(originalDevice);
+      const approval = await approveRecovery({ ...originalDevice, recoveryId: initiation.recoveryId, transferWindowId: transferWindow.transferWindowId });
+      expect(approval.ok).toBe(true);
+      const released = await releaseRecoveryKey(bypassTransport(), initiation.recoveryId);
+      if (released.status !== 'released') throw new Error(`recovery not released: ${released.status}`);
+      expect(released.approvedEarly).toBe(true);
 
-      // A sub-card "active before the loss" (Step 12) — supplied by the
-      // caller, per recoverWallet's own doc ("neither the recovered
-      // keyring nor anything else this SDK persists tracks sub-card
-      // issuance"). It was never actually registered on press in this
-      // test, so the batch deregistration call against press is expected
-      // to report a failure outcome for it — this verifies recoverWallet
-      // drives the batch deregistration step at all, signed by the
-      // just-recovered primary key, and reports one outcome per supplied
-      // sub-card, regardless of whether press accepts it.
+      // A sub-card "active before the loss": supplied to show that a device
+      // add deregisters nothing (the holder's other devices approved it).
       const lostSecureKeyProvider = new InMemorySecureKeyProvider();
       const lostSubCardPubkey = await lostSecureKeyProvider.generateKey('lost-device-sub-card');
-      const expectedSubCardAddress = keccak256(lostSubCardPubkey);
 
       const recovered = await recoverWallet({
         transport: bypassTransport(),
-        storageProvider: new InMemoryStorageProvider(),
+        storageProvider: newDeviceStorage,
         secureKeyProvider: new InMemorySecureKeyProvider(),
-        passkeyProvider: sharedPasskeyProvider,
+        passkeyProvider: newDeviceAuth,
         walletAppCard: makeStubWalletAppCard(),
         registerSubCard: stubRegisterSubCard,
         cardVerifier: makeAlwaysTrustingCardVerifier(),
         capabilities: ['text', 'edit'],
         cardHash: sharedSetup.cardHash,
         method: 'synced_passkey',
-        wrappedBlob,
-        keyringId: sharedSetup.keyringId,
+        wrappedBlob: released.wrappedBlob,
+        keyringId: released.keyringId,
+        recoveryId: initiation.recoveryId,
+        deviceDescription: 'Recovered phone (live suite)',
         previouslyActiveSubCards: [{ subCardPublicKey: lostSubCardPubkey, press: { baseUrl: PRESS_BASE_URL } }],
       });
 
-      // Postconditions (§Postconditions): accessible from the "new
-      // device", dual-factor model restored with a rotated
-      // service_secret/keyring_id, compromised sub-card deregistration
-      // attempted.
+      expect(recovered.completion).toBe('device_added');
       expect(recovered.cardHash).toBe(sharedSetup.cardHash);
       expect(bytesToBase64Url(recovered.primaryPublicKey)).toBe(bytesToBase64Url(sharedSetup.primaryPublicKey));
-      expect(recovered.keyringId).not.toBe(sharedSetup.keyringId);
+      // The keyring is the account's current one, unchanged.
+      expect(released.currentKeyringId).toBeTruthy();
+      expect(recovered.keyringId).toBe(released.currentKeyringId);
+      expect(recovered.backupsNeedReRegistration).toBe(false);
       expect(recovered.subCardRegistered).toBe(true);
       expect(recovered.subCardDocument.holder_primary_card).toBe(sharedSetup.cardHash);
-      expect(recovered.subCardDeregistrations).toHaveLength(1);
-      expect(recovered.subCardDeregistrations?.[0]?.subCardAddress).toBe(expectedSubCardAddress);
+      expect(recovered.subCardDeregistrations).toBeUndefined();
 
-      // Confirm rotate_service_secret: true actually invalidated the old
-      // session token (Process 3 Step 10: "invalidating every session
-      // token previously issued for this card_hash").
+      // No rotation: the original device's session is still valid and its
+      // service_secret unchanged; the new device's own login works too.
       const oldSessionRes = await fetch(`${WALLET_SERVICE_BASE_URL}/accounts/${sharedSetup.cardHash}/service-secret`, {
         headers: { authorization: `Bearer ${sharedSetup.sessionToken}` },
       });
-      expect(oldSessionRes.status).toBe(401);
+      expect(oldSessionRes.status).toBe(200);
+      const oldBody = (await oldSessionRes.json()) as { keyring_id: string; device_wrapper?: string };
+      expect(oldBody.keyring_id).toBe(recovered.keyringId);
 
-      // The new keyring_id is fetchable (post-recovery re-registration
-      // re-broadcasts/stores it locally, same as initial setup).
-      const newBlob = await fetchKeyringBlob(bypassTransport(), recovered.keyringId);
-      expect(newBlob.length).toBeGreaterThan(0);
+      // The keyring is still fetchable under its unchanged id.
+      const blob = await fetchKeyringBlob(bypassTransport(), recovered.keyringId);
+      expect(blob.length).toBeGreaterThan(0);
     }, 30_000);
 
     it.todo(

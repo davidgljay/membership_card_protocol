@@ -7,6 +7,7 @@ import {
   type VerifyLoginResponseInput,
   type LoginVerificationResult,
 } from "./login/verify.js";
+import { bytesToHex } from "@noble/hashes/utils.js";
 import { decryptCardHead } from "./head.js";
 import { canonicalize } from "./canonicalize.js";
 import { checkHolderDetails, holderDetailsForSignature, holderDetailsForRejectedEnvelope, withoutHolderDetails } from "./holderDetails.js";
@@ -143,7 +144,7 @@ export class CardVerifier {
     // signatures cover only what it would be without it.
     const canonicalEnvelope = canonicalize(withoutHolderDetails(envelope));
     const envelopeIdDigest = await crypto.subtle.digest("SHA-256", Uint8Array.from(canonicalEnvelope));
-    const envelope_id = Buffer.from(envelopeIdDigest).toString("hex");
+    const envelope_id = bytesToHex(new Uint8Array(envelopeIdDigest));
 
     const signed = await Promise.all(
       envelope.signatures.map((entry) =>

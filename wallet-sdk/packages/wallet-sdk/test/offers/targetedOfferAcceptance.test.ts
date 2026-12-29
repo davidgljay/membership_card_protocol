@@ -11,7 +11,8 @@ import {
 } from '@membership-card-protocol/app-sdk';
 import { bytesToBase64Url, base64UrlToBytes } from '@membership-card-protocol/app-sdk';
 import { acceptTargetedOffer } from '../../src/offers/targetedOfferAcceptance.js';
-import { encryptKeyring, decryptKeyring } from '../../src/wallet/keyring.js';
+import { decryptKeyring } from '../../src/wallet/keyring.js';
+import { seedWalletOnFakeService } from '../helpers/fakeWalletService.js';
 import type {
   IpfsProvider,
   RpcProvider,
@@ -59,7 +60,6 @@ const POLICY_ADDRESS = 'cc'.repeat(32);
 const PRESS_CARD = 'dd'.repeat(32);
 const PRESS_BASE_URL = 'https://press.example';
 const RECIPIENT_DECRYPTION_KEY = new Uint8Array(32).fill(11);
-const RECIPIENT_PRIMARY_CARD_ADDRESS = 'ee'.repeat(32);
 
 const fakeIpfs: IpfsProvider = {
   fetch: async () => {
@@ -103,12 +103,8 @@ describe('targeted offer acceptance and press finalization', () => {
 
     // --- Recipient reviews and countersigns (this package), against their
     // own existing keyring. ---
-    const primary = mlDsa44GenerateKeypair();
-    const initialBlob = encryptKeyring(
-      [{ cardAddress: RECIPIENT_PRIMARY_CARD_ADDRESS, privateKey: primary.secretKey }],
-      RECIPIENT_DECRYPTION_KEY
-    );
-    const storageProvider = makeFakeStorageProvider(initialBlob);
+    const recipient = await seedWalletOnFakeService(RECIPIENT_DECRYPTION_KEY);
+    const storageProvider = makeFakeStorageProvider(recipient.blob);
     const rpc = makeHappyPathRpc(issuerAddress);
     const cardVerifier = createCardVerifier({ rpc, ipfs: fakeIpfs, appCertificationRoot: issuerAddress, loginServiceCertificationRoot: '5e'.repeat(32), trustedRoots: [issuerAddress] });
 
@@ -117,14 +113,20 @@ describe('targeted offer acceptance and press finalization', () => {
       chainVerification: { cardVerifier, rpc, policyAddress: POLICY_ADDRESS, pressAddress: PRESS_CARD },
       storageProvider,
       decryptionKey: RECIPIENT_DECRYPTION_KEY,
+      transport: recipient.svc.transport,
+      cardHash: recipient.cardHash,
+      sessionToken: recipient.sessionToken,
     });
     expect(acceptResult.approved).toBe(true);
     if (!acceptResult.approved) throw new Error('unreachable');
 
-    // Recipient's keyring now holds the new card's key alongside the primary.
+    // Recipient's keyring now holds the new card's key alongside the primary,
+    // locally and at the wallet service (card_offering_and_acceptance.md step 15).
     const recipientEntries = decryptKeyring(storageProvider.store.get('keyring')!, RECIPIENT_DECRYPTION_KEY);
     expect(recipientEntries).toHaveLength(2);
     expect(recipientEntries[1]!.cardAddress).toBe(keccak256(acceptResult.newCardPublicKey));
+    const serviceKeyring = recipient.svc.keyrings.get(recipient.svc.accounts.get(recipient.cardHash)!.keyringId)!;
+    expect(decryptKeyring(serviceKeyring, RECIPIENT_DECRYPTION_KEY).map((e) => e.cardAddress)).toEqual(recipientEntries.map((e) => e.cardAddress));
 
     // --- Offerer validates and forwards to the press (App SDK). ---
     const pressCalls: Array<{ destination: ObliviousDestination; body: Record<string, unknown> }> = [];
@@ -245,24 +247,24 @@ describe('targeted offer acceptance and press finalization', () => {
     const issuerAddress = keccak256(issuer.publicKey);
     const rpc = makeHappyPathRpc(issuerAddress);
     const cardVerifier = createCardVerifier({ rpc, ipfs: fakeIpfs, appCertificationRoot: issuerAddress, loginServiceCertificationRoot: '5e'.repeat(32), trustedRoots: [issuerAddress] });
-    const primary = mlDsa44GenerateKeypair();
-    const initialBlob = encryptKeyring(
-      [{ cardAddress: RECIPIENT_PRIMARY_CARD_ADDRESS, privateKey: primary.secretKey }],
-      RECIPIENT_DECRYPTION_KEY
-    );
-    const storageProvider = makeFakeStorageProvider(initialBlob);
+    const recipient = await seedWalletOnFakeService(RECIPIENT_DECRYPTION_KEY);
+    const storageProvider = makeFakeStorageProvider(recipient.blob);
 
     const result = await acceptTargetedOffer({
       offer,
       chainVerification: { cardVerifier, rpc, policyAddress: POLICY_ADDRESS, pressAddress: PRESS_CARD },
       storageProvider,
       decryptionKey: RECIPIENT_DECRYPTION_KEY,
+      transport: recipient.svc.transport,
+      cardHash: recipient.cardHash,
+      sessionToken: recipient.sessionToken,
     });
 
     expect(result.approved).toBe(false);
     if (result.approved) throw new Error('unreachable');
     expect(result.code).toBe('issuer_binding_mismatch');
-    // The keyring was never touched.
+    // The keyring was never touched, here or at the wallet service.
     expect(decryptKeyring(storageProvider.store.get('keyring')!, RECIPIENT_DECRYPTION_KEY)).toHaveLength(1);
+    expect(recipient.svc.log.filter((r) => r.method === 'PUT')).toHaveLength(0);
   });
 });

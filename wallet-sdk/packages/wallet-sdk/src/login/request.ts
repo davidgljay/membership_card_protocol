@@ -16,6 +16,7 @@ import {
   type ServerCardVerificationResult,
 } from '@membership-card-protocol/verifier';
 import { base64UrlToBytes, bytesToBase64Url, keccak256 } from '@membership-card-protocol/app-sdk';
+import { fetchLoginSiteJson, type LoginSiteFetchOptions } from './siteFetch.js';
 
 export type LoginHandoff = { requestUri: string; via: 'router' | 'deeplink' | 'qr' };
 
@@ -75,23 +76,24 @@ function shapeProblem(r: Partial<AuthenticationRequest>): string | null {
 /**
  * §7a.2 — card_login.md steps 10–16. Nothing from a request may be shown to
  * the user unless this returns `valid: true`.
+ *
+ * Step 10 goes through oblivious fetch (`transport`, the wallet service's
+ * gateway `GET /fetch`), so the site never sees this device's IP. `bypass:
+ * true` with `fetch` fetches the site directly: tests only.
  */
-export async function fetchAndValidateLoginRequest(options: {
-  handoff: LoginHandoff;
-  verifier: CardVerifier;
-  fetch: typeof globalThis.fetch;
-  now?: Date;
-}): Promise<ValidatedLoginRequest | { valid: false; code: string; reason: string }> {
+export async function fetchAndValidateLoginRequest(
+  options: {
+    handoff: LoginHandoff;
+    verifier: CardVerifier;
+    now?: Date;
+  } & LoginSiteFetchOptions
+): Promise<ValidatedLoginRequest | { valid: false; code: string; reason: string }> {
   const now = options.now ?? new Date();
-  // Step 10 — fetch with no credentials.
-  let request: AuthenticationRequest;
-  try {
-    const res = await options.fetch(options.handoff.requestUri, { credentials: 'omit', headers: { accept: 'application/json' } });
-    if (res.status !== 200) return reject('LOGIN_REQUEST_UNAVAILABLE', `request_uri returned ${res.status}`);
-    request = (await res.json()) as AuthenticationRequest;
-  } catch (e) {
-    return reject('LOGIN_REQUEST_UNAVAILABLE', String(e));
-  }
+  // Step 10 — fetch with no credentials, through oblivious fetch.
+  const fetched = await fetchLoginSiteJson<AuthenticationRequest>(options.handoff.requestUri, options);
+  if (!fetched.ok) return reject('LOGIN_REQUEST_UNAVAILABLE', fetched.reason);
+  const request = fetched.value;
+  if (!request || typeof request !== 'object' || Array.isArray(request)) return reject('LOGIN_REQUEST_MALFORMED', 'request is not a JSON object');
   // Step 11 — shape and expiry.
   const problem = shapeProblem(request);
   if (problem) return reject('LOGIN_REQUEST_MALFORMED', problem);

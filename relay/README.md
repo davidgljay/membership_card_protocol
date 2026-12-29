@@ -37,6 +37,11 @@ docker compose up --build
 | `NODE_ENV` | `development` | Node environment (`development` or `production`) |
 | `DELETE_JOB_POLL_INTERVAL_MS` | `60000` | Interval (milliseconds) for polling pending wallet deletes |
 | `MAX_DELETE_DELAY_SECONDS` | `21600` (6 hours) | Maximum random delay before deleting message from wallet |
+| `OBLIVIOUS_TARGETS_PATH` | unset | Oblivious-forwarding registry; unset disables `POST /ohttp/{target_id}` |
+| `OHTTP_CORS_ORIGINS` | empty | Exact origins (comma-separated) allowed to call `POST /ohttp/{target_id}` from a browser. Only that route (and its `OPTIONS` preflight) sends CORS headers; the origin is reflected on exact match only, never `*`, never credentials. Empty = no CORS headers. |
+| `OHTTP_MAX_BODY_BYTES` | `2621440` (2.5 MiB) | Cap on the `/ohttp` request body (413, streamed cutoff) and on the gateway response forwarded back (502). Just above the largest legitimate request: a 1 MiB holder-details upload, which is ~2.49 MB once base64url-wrapped three times and HPKE-sealed. |
+| `OHTTP_RATE_LIMIT_PER_MINUTE` | `120` | Per-client token bucket on `/ohttp` (429 + `Retry-After`); `0` disables. In-memory, at most 10,000 clients tracked (LRU); IPs are never logged. |
+| `TRUSTED_PROXY_IPS` | empty | IPs/CIDRs of reverse proxies (e.g. Caddy) whose `X-Forwarded-For` is honoured for the rate limit (rightmost entry). From any other peer the header is ignored. |
 
 ## App registry config (config/apps.json)
 

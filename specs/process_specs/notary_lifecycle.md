@@ -6,6 +6,8 @@
 **Architecture:** `ARCHITECTURE.md` ADR-013 · **Objects:** `protocol-objects.md` §2.1, §2.2, §20–§34 · **Design record:** `plans/notary-design-decisions.md` (approved at CP2)
 **Amended 2026-11-21 (notary step 6.5a), approved by David** (`plans/notary-spec-6.5a.md`, Q1–Q6): A.2 step 6b, step 17, A.7 step R6, Appendix B D5, the codes `JOB_FIELD_NOT_DERIVABLE` and `DERIVE_FIELD_NOT_DERIVABLE`.
 
+**Amended 2026-12-16:** step 25: the wallet SDK returns the consent facts as structured codes and the wallet app words every sentence the holder sees; the facts the holder is told are unchanged. Approved by David 2026-12-16.
+
 **Amended 2026-11-12:** new Appendix A.7, algorithm R (policy and requester reads, over vsock only); step 17 and W3–W5 point to it. L4 and T7 restated (a single-operator quorum can count forged contributors), with a consent disclosure (step 25), the `SINGLE_OPERATOR_QUORUM` warning in N, and the governance switch in W7 (`JOB_SINGLE_OPERATOR_REFUSED`) and in N (`NOT_SINGLE_OPERATOR_REFUSED`); enclaves don't enforce it (E34). Source: `plans/notary-spec-wording-e31.md`, approved by David 2026-11-12.
 
 **Amended 2026-11-13 (5.7 review):** Appendix B, B3: no wait for headers; the wallet retries (Q3). Source: `plans/notary-questions-5.7.md`, David approved 2026-11-13 (`plans/notary-questions-5.7.md`).
@@ -153,17 +155,17 @@ Each step names its **actor**, what it takes and produces, and how failure is ha
 
 24. **Wallet.** Runs **algorithm W** (Appendix A.2) on the newest announcement for the highest epoch it can find. Every check must pass before anything is encrypted.
     - *Failure:* any W or `ATT_` code. Show the reason and submit nothing.
-25. **Wallet.** Builds the consent screen **from the policy (current head) and the job only**:
+25. **Wallet.** Builds the consent screen **from the policy (current head) and the job only**. The wallet SDK returns these as structured facts and codes (`wallet_sdk.md` §7b.3); the wallet app writes every sentence the holder sees. The holder is told:
     - what is collected (`input_schema`);
-    - what is computed (the program's allowlist name and audit, or "custom program — not independently audited");
+    - what is computed (the program's allowlist name and audit, or that it is a custom program, not independently audited);
     - who receives the output (`output_recipients`);
     - the privacy bounds (`k_min` and the output transforms);
     - the notary operators and their platform;
-    - if the job has a single-operator quorum (L4): "One operator runs enough of this job's notaries to close it alone. The count can include contributors that operator invents. Your own input stays private either way."
+    - if the job has a single-operator quorum (L4): that one operator runs enough of this job's notaries to close it alone, that the count can include contributors that operator invents, and that the holder's own input stays private either way (code `single_operator_quorum`);
     - the close time;
-    - for derived cards, the disclosure lines in `derived_card_revocation_propagation.md`.
+    - for derived cards, the disclosures in `derived_card_revocation_propagation.md` §8.
 
-    If the step-31 fallback applies, it also shows: "The operator will learn that your card took part." `requester_text` appears only in a box labelled as the requester's own words.
+    If the step-31 fallback applies, the holder is also told that the operator will learn that their card took part (code `participation_visible_to_operator`). `requester_text` appears only in a box labelled as the requester's own words.
 26. **Contributor.** Approves or declines.
     - *Declined:* nothing is sent.
 
@@ -181,7 +183,7 @@ Each step names its **actor**, what it takes and produces, and how failure is ha
 29. **Wallet.** **Stores the signed `NotaryInput`** until it has seen a valid notarization for the job, plus 7 days. It needs it for resubmission after a new epoch.
 30. **Host.** Stores the `SealedInput` and signs a `HostReceipt` (`protocol-objects.md §25`). Then it passes `submit_input` to one of its enclaves holding the job.
 31. **Enclave (receiver).** Runs input validation **B1–B11** (Appendix B). It reads card documents only from `evidence`, and registry state only from **policy snapshots**: complete registry state for every card under each policy the job depends on, kept current by the host. It never asks for a single card by address.
-    - **Fallback.** A `contributor_predicate` with no `issued_under_template` policy can't be served from snapshots. The broker then fetches by address. The consent screen (step 25) has already said so.
+    - **Fallback.** A `contributor_predicate` with no `issued_under_template` policy can't be served from snapshots. The broker then fetches by address. The consent screen (step 25) has already told the holder so.
 32. **Enclave (receiver).** Forwards the sealed input to the other live replicas. Each runs B1–B11 itself and returns a signed acknowledgment. Once q replicas agree, the receiver signs a `ValidationReceipt` (`protocol-objects.md §26`) with `acks ≥ q`. Plaintext is zeroized whatever the result.
     - *Failure:* fewer than q acknowledgments within 60 s. No validation receipt; the wallet retries.
 33. **Host → wallet.** Returns `{ host_receipt, receipt_sealed }` through the outer envelope. `receipt_sealed` is encrypted under a key exported from the inner HPKE context, so the host can't read whether the input was accepted.

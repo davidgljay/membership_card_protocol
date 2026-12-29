@@ -46,9 +46,10 @@
   "dependencies": {
     "@membership-card-protocol/app-sdk": "file:../../../app-sdk/packages/app-sdk",
     "@membership-card-protocol/verifier": "file:../../../membership_card_verifier/packages/verifier",
-    "@noble/ciphers": "^2.4.0",
-    "@noble/hashes": "^2.5.0",
-    "@noble/post-quantum": "^0.7.1"
+    "@noble/ciphers": "^2.5.0",
+    "@noble/curves": "^2.5.2",
+    "@noble/hashes": "^2.5.1",
+    "@noble/post-quantum": "^0.8.1"
   },
   "devDependencies": {
     "@hpke/chacha20poly1305": "^1.8.1",
@@ -58,12 +59,12 @@
     "@membership-card-protocol/sdk-providers-rn": "file:../../../sdk-providers-rn/packages/sdk-providers-rn",
     "@membership-card-protocol/sdk-providers-web": "file:../../../sdk-providers-web/packages/sdk-providers-web",
     "@types/node": "^22.0.0",
-    "@typescript-eslint/eslint-plugin": "^8.75.0",
-    "@typescript-eslint/parser": "^8.75.0",
+    "@typescript-eslint/eslint-plugin": "^8.77.0",
+    "@typescript-eslint/parser": "^8.77.0",
     "eslint": "^9.0.0",
     "fake-indexeddb": "^6.2.9",
     "jsdom": "^25.0.0",
-    "prettier": "^3.10.2",
+    "prettier": "^3.10.3",
     "typescript": "^5.8.3",
     "vitest": "^3.2.4"
   },

@@ -15,7 +15,8 @@
 //!   build_governance_payload --op <op> --version <governance_version> \
 //!     --chain-id <n> --registry 0x<20-byte storage address> [--nonce <s>] \
 //!     [--b64 name=0x<hex>]... [--num name=<n>]... [--str name=<text>]... \
-//!     [--keys name=0x<flat hex>:<count>] [--strs name=<a>,<b>,...]
+//!     [--keys name=0x<flat hex>:<count>] [--strs name=<a>,<b>,...] \
+//!     [--valid-for <seconds> | --valid-until <unix seconds> | --no-expiry]
 //!
 //! §6.0: every payload also carries `chain_id` (the chain's `block.chainid`, a JSON
 //! number) and `registry` (the storage contract's address, base64url). Both are
@@ -23,6 +24,16 @@
 //! `PAYLOAD_CHAIN_ID` / `PAYLOAD_REGISTRY` environment variables (so shell scripts
 //! export them once). There is no default: a payload for the wrong chain or
 //! deployment is refused on chain (E-49), so guessing would only hide the mistake.
+//!
+//! Expiry (audit D2, `registry_contract.md §6.0a`): the payload carries a top-level
+//! `valid_until`, a unix time in seconds written as a JSON number, and the contract
+//! refuses it once the block time is past that (PAYLOAD_EXPIRED). By default it is
+//! the build time plus 900 s, which covers signing, the scripts' confirmation
+//! prompt and inclusion. `--valid-for <seconds>` (or `PAYLOAD_VALID_FOR`) changes
+//! the window, for a quorum whose signers need longer; `--valid-until` sets the time
+//! outright. `--no-expiry` (or `PAYLOAD_NO_EXPIRY=1`) leaves the field out: §6.0a
+//! allows that, and such a payload stays valid until its nonce is used or the
+//! body's version changes, so use it only when you mean to.
 //!
 //! Examples:
 //!   build_governance_payload --op register_policy --version 0 \
@@ -35,6 +46,10 @@ use rand_core::{OsRng, RngCore};
 use serde_json::{Map, Value};
 use std::env;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Default life of a payload, in seconds (audit D2): signing, the scripts'
+/// confirmation prompt and a few blocks of inclusion fit well inside it.
+const DEFAULT_VALID_FOR_SECS: u64 = 900;
 
 /// Action fields per operation (§4). The builder refuses a missing or extra one.
 const OPS: &[(&str, &[&str])] = &[
@@ -95,12 +110,23 @@ fn registry_bytes(s: &str) -> Vec<u8> {
     }
 }
 
+/// A whole number of seconds, at least 1.
+fn positive(s: &str, what: &str) -> u64 {
+    match s.parse::<u64>() {
+        Ok(n) if n > 0 => n,
+        _ => die(&format!("{what} must be a whole number of seconds, at least 1: {s}")),
+    }
+}
+
 fn split_kv(s: &str) -> (&str, &str) {
     s.split_once('=').unwrap_or_else(|| die(&format!("expected name=value, got {s}")))
 }
 
-fn timestamp() -> String {
-    let secs = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+fn now_secs() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or_else(|_| die("system clock is before 1970"))
+}
+
+fn timestamp(secs: u64) -> String {
     let (sec, min, hour) = (secs % 60, (secs / 60) % 60, (secs / 3600) % 24);
     let mut days = secs / 86400;
     let mut year = 1970u64;
@@ -132,9 +158,17 @@ fn main() {
     let mut nonce: Option<String> = None;
     let mut chain_id: Option<u64> = env::var("PAYLOAD_CHAIN_ID").ok().filter(|v| !v.is_empty()).map(|v| v.parse().unwrap_or_else(|_| die("PAYLOAD_CHAIN_ID must be a number")));
     let mut registry: Option<Vec<u8>> = env::var("PAYLOAD_REGISTRY").ok().filter(|v| !v.is_empty()).map(|v| registry_bytes(&v));
+    let mut valid_for: Option<u64> = env::var("PAYLOAD_VALID_FOR").ok().filter(|v| !v.is_empty()).map(|v| positive(&v, "PAYLOAD_VALID_FOR"));
+    let mut valid_until: Option<u64> = None;
+    let mut valid_for_flag = false;
+    let mut no_expiry = matches!(env::var("PAYLOAD_NO_EXPIRY").ok().as_deref(), Some("1") | Some("true"));
     let mut fields = Map::new();
     let mut it = raw.iter();
     while let Some(flag) = it.next() {
+        if flag == "--no-expiry" {
+            no_expiry = true;
+            continue;
+        }
         let val = it.next().unwrap_or_else(|| die(&format!("{flag} needs a value")));
         match flag.as_str() {
             "--op" => op = val.clone(),
@@ -142,6 +176,11 @@ fn main() {
             "--chain-id" => chain_id = Some(val.parse().unwrap_or_else(|_| die("--chain-id must be a number"))),
             "--registry" => registry = Some(registry_bytes(val)),
             "--nonce" => nonce = Some(plain(val, "--nonce")),
+            "--valid-for" => {
+                valid_for = Some(positive(val, "--valid-for"));
+                valid_for_flag = true;
+            }
+            "--valid-until" => valid_until = Some(positive(val, "--valid-until")),
             "--b64" => {
                 let (k, v) = split_kv(val);
                 fields.insert(k.into(), Value::String(b64url(&hex_bytes(v, k))));
@@ -202,7 +241,28 @@ fn main() {
     fields.insert("op".into(), Value::String(op));
     fields.insert("governance_version".into(), Value::from(version));
     fields.insert("nonce".into(), Value::String(nonce));
-    fields.insert("timestamp".into(), Value::String(timestamp()));
+    let now = now_secs();
+    fields.insert("timestamp".into(), Value::String(timestamp(now)));
+    if no_expiry {
+        if valid_until.is_some() || valid_for_flag {
+            die("--no-expiry can't be combined with --valid-for or --valid-until");
+        }
+    } else {
+        let until = match valid_until {
+            Some(t) => {
+                if valid_for_flag {
+                    die("give --valid-for or --valid-until, not both");
+                }
+                if t <= now {
+                    die(&format!("--valid-until {t} is not in the future (now {now})"));
+                }
+                t
+            }
+            None => now.checked_add(valid_for.unwrap_or(DEFAULT_VALID_FOR_SECS)).unwrap_or_else(|| die("--valid-for is too large")),
+        };
+        // §6.0a: a JSON number in shortest decimal form, top level, signed with the rest.
+        fields.insert("valid_until".into(), Value::from(until));
+    }
     // serde_json's Map is a BTreeMap here (no preserve_order), so keys come out sorted.
     print!("{}", serde_json::to_string(&Value::Object(fields)).unwrap());
 }

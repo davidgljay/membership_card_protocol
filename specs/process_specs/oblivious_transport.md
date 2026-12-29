@@ -4,6 +4,12 @@
 **Date:** 2026-07-04
 **Status:** Draft
 
+**Changelog (2026-12-15, approved by David: Workers deployment):** §Oblivious Fetch: the gateway's fetch also runs on Cloudflare Workers, with a best-effort address check (DNS-over-HTTPS before the fetch, not pinned), the deployment's own domains refused, and the residual stated.
+
+**Changelog (2026-12-15, approved by David; plans/wallet-site/spec-change-oblivious-fetch.md):** new §Oblivious Fetch, a third use of this transport after calls to the wallet service and to presses: a device fetches a login site's public JSON through the wallet service's gateway (`wallet.md §7.9 GET /fetch`). (security review fixes) Oblivious fetch requires the wallet service's key config to be pinned in `use` mode.
+
+**Changelog (2026-12-15, approved by David):** a web wallet may speak this transport straight from the browser to the relay. New §Browser Clients and Pinned Key Configurations: the relay's CORS allowlist, size cap and rate limit on `POST /ohttp/{target_id}`, the destination's key config fetched directly (with CORS on `GET /ohttp/key-config`), optional pinned key configs in the SDK, and the same-operator caveat restated for the browser case.
+
 **Changelog (2026-11-11, notaries, ADR-013):** the **notary host** (`object_specs/notary_host.md`) becomes a third destination kind. Its announcement and input routes are oblivious-only. For inputs, the HPKE body this transport carries is itself a second, inner HPKE envelope sealed to an enclave's job key (`protocol-objects.md §24`), so the destination host can't read it. See §Notary Host Destination.
 
 **Changelog (spec-consistency Phase 2):** Fix #6 — corrected the `relay/server/...` Nitro-style file-path citations in §Relay Target Registry to the actual `relay/src/...` convention (`relay.md`'s v0.9 changelog abandoned the Nitro-style layout); `app_sdk.md §4.7` still needs the same path correction in a future pass, since it wasn't in scope for this edit. Fix #8 — merged §Overview's "sub-card registration/deregistration" and "UUID pool registration/deregistration" wallet-service categories into one, per `wallet.md §7.7` (same endpoint pair). Fix #9 — changed §Request Path's wire format from `Content-Type: message/ohttp-req` (the RFC 9458 Binary HTTP media type, which conflicted with this document's own rejection of RFC 9458 encoding) to a custom `application/x-card-protocol-ohttp+hpke` type. Fix #10 — added a disambiguation note to §Related Specs distinguishing this document's OHTTP usage from `card_protocol_spec.md`'s unrelated wallet↔requesting-site CHAPI usage. See `plans/spec-consistency/inconsistencies/phase-2-consolidated-fixes.md`.
@@ -68,6 +74,19 @@ GET /ohttp/key-config
 ```
 
 returning its current HPKE public key and suite identifiers as JSON. The device fetches and caches this per destination, refreshed on a TTL — the same pattern a TLS certificate or a JWKS endpoint would use. There is exactly one such configuration for the wallet service (a device's SDK configuration names a single preferred wallet-service base URL — see `plans/wallet-service/` for why this SDK is not federation-aware in its core API). A press's key configuration is fetched and cached per press base URL the first time the device needs to talk to that press, since a policy may name more than one approved press and a given offer or update names one specific press at a time.
+
+---
+
+## Browser Clients and Pinned Key Configurations
+
+*(2026-12-15, approved by David.)* A web wallet runs this transport in the page, with no server of its own in the path:
+
+- **Key config direct from the destination.** The device always fetches `GET /ohttp/key-config` from the destination itself, never through the relay, so the relay cannot hand it a key of its choosing. For the browser, the destination answers CORS for an exact-origin allowlist on that route only (`wallet.md §7.9`). The fetch carries no credentials and nothing about the holder.
+- **Pinned key configs.** The SDK transport may be given a pinned key config per destination base URL. In `use` mode (the default for a pin) the pinned config is used and `/ohttp/key-config` is never fetched. In `verify` mode the config is fetched as usual and must equal the pin field by field (public key, suite ids, `target_id`), or the request is refused before anything is sealed. That suits a key that rotates with app releases: an out-of-date app stops rather than trusting a key it was not shipped with. Destinations without a pin behave as before.
+- **Relay protections on `POST /ohttp/{target_id}`** (`relay.md §7.9`): CORS for an exact-origin allowlist only (no `*`, no credentials, `Vary: Origin`); a body cap just above the largest legitimate request (default 2.5 MiB; 413 once passed, without reading the rest); a per-client rate limit (default 120 per minute, 429 with `Retry-After`), where the client is the TCP peer or, behind a trusted proxy, the address that proxy appended. No other relay route gets CORS.
+- **Content type.** The page POSTs `application/x-card-protocol-ohttp+hpke` (§Request Path). It is not CORS-safelisted, so every such POST is preflighted; that is expected and cached for 600 s.
+
+**Note (same-operator caveat in the browser).** The page's origin, the relay and the destination are separate hosts, but §Honest Caveat applies unchanged: if one party runs both the relay and the destination, the browser path hides nothing from that party. The browser adds one more party to the picture: whoever serves the page's code chooses the transport and the key, which is why pinning lives in the app bundle and the key config is never taken from the relay.
 
 ---
 
@@ -148,6 +167,24 @@ This is the default transport for every in-scope call, with no separate "enable 
 **Double envelope.** For `POST /jobs/{job_hash}/inputs`, the `body` inside this transport's HPKE envelope is a `SealedInput`, sealed to the enclave's job key with X-Wing. The relay sees the device's IP and `target_id`. The notary host sees the job and an opaque ciphertext, but not the IP. Only the enclave sees the content. The response carries a host receipt in the clear, and the enclave's validation receipt sealed under a key exported from the inner context.
 
 The Honest Caveat below applies unchanged. If the relay and the notary host are run by the same party, that party learns contributors' IP addresses (notary threat-model assumption T10).
+
+---
+
+## Oblivious Fetch
+
+*(2026-12-15, approved by David; plans/wallet-site/spec-change-oblivious-fetch.md)* The third use of this transport, after calls to the wallet service and to presses: fetching a login site's public JSON, the `request_uri` and `/.well-known/membership-login` (`card_login.md` step 10, §Service Discovery). The device seals `{ method: "GET", path: "/fetch", body: { url } }` to its wallet service and sends it through the relay like any other call; the gateway fetches the site and seals the answer back (`wallet.md §7.9` lists the gateway's rules and `FETCH_*` codes). No new relay route and no new CORS.
+
+| Observable | Relay | Wallet service (gateway) | Site |
+|---|---|---|---|
+| Device's IP | Yes | No | No (sees the gateway's IP) |
+| Which site | No | Yes | n/a |
+| Which card or session | No | No (the request carries none) | No |
+
+The web wallet always uses it, so its CSP needs no login-site origins. Native wallets use it by default too, since a direct fetch would show the site the phone's IP; the direct bypass is for tests only. §Honest Caveat applies unchanged: an operator of both the relay and the wallet service can join the halves. What the gateway learns in card login is in `card_login.md §Security Considerations`.
+
+*On Cloudflare Workers (2026-12-15, approved by David: Workers deployment).* The gateway may run on Cloudflare Workers. There it can't connect to the address it checked, so its address check is **best-effort**: it resolves A and AAAA over DNS-over-HTTPS before the fetch and refuses non-public answers, but the runtime's `fetch()` resolves the name again and is **not pinned**. It refuses the deployment's own domains outright (`FETCH_REFUSED_HOST`). The residual: a host can answer DNS differently at fetch time; on Workers that only reaches public destinations, since the deployment has no private network, VPC, tunnel or metadata service. Deployments that add such bindings **MUST NOT** use the Workers fetch path. `wallet.md §7.9` has the rules.
+
+*Pinned key config required (security review fixes, 2026-12-15).* Without a pin, the transport fetches `GET {walletService}/ohttp/key-config` straight from the device (§Browser Clients and Pinned Key Configurations), so the wallet service sees the device's IP moments before the sealed `/fetch` that follows, and its operator could link the two, and so the device to the site. A wallet that uses oblivious fetch **MUST** pin the wallet service's key config in `use` mode (`pinnedKeyConfigs`, `app_sdk.md §4.7`), so that key-config is never fetched from the device; `verify` mode still fetches it and does not meet this. Without a `use` pin the guarantee in the table above does not hold against the gateway operator. The SDK's `obliviousFetch` logs a one-time warning when the transport reports no such pin.
 
 ---
 

@@ -60,20 +60,33 @@ function planJobs(
   return jobs;
 }
 
-/** Enqueues + makes one inline dispatch attempt per configured channel. Returns the list of channels enqueued (implementation-plan.md §Step 3.2 `notified_channels`). */
-export async function fanOutRecoveryNotifications(
-  pool: Pool,
+/**
+ * Enqueues one durable job per configured channel, on `db`: pass the
+ * transaction client of the change the notice announces (outbox), so the
+ * jobs commit or roll back with it. Dispatch them after COMMIT with
+ * `dispatchRecoveryNotifications`.
+ */
+export async function enqueueRecoveryNotifications(
+  db: Pick<Pool, 'query'>,
   recovery: RecoveryWindowRow,
   backup: BackupRegistrationRow,
   kind: NotificationKind
-): Promise<NotificationChannel[]> {
-  const planned = planJobs(recovery, backup, kind);
+): Promise<NotificationJobRow[]> {
+  // Sequential: a transaction client runs one query at a time anyway.
+  const rows: NotificationJobRow[] = [];
+  for (const job of planJobs(recovery, backup, kind)) {
+    rows.push(await enqueueNotificationJob(db, recovery.id, job.channel, job.payload));
+  }
+  return rows;
+}
+
+/**
+ * One inline dispatch attempt per enqueued job (after their transaction
+ * committed). A failed attempt is left `pending` for the retry sweep.
+ * Returns the channels (implementation-plan.md §Step 3.2 `notified_channels`).
+ */
+export async function dispatchRecoveryNotifications(pool: Pool, rows: NotificationJobRow[]): Promise<NotificationChannel[]> {
   const deps = getDispatchDeps();
-
-  const rows: NotificationJobRow[] = await Promise.all(
-    planned.map((job) => enqueueNotificationJob(pool, recovery.id, job.channel, job.payload))
-  );
-
   await Promise.all(
     rows.map(async (row) => {
       try {
@@ -85,6 +98,15 @@ export async function fanOutRecoveryNotifications(
       }
     })
   );
+  return rows.map((row) => row.channel);
+}
 
-  return planned.map((job) => job.channel);
+/** Enqueues + makes one inline dispatch attempt per configured channel. Returns the list of channels enqueued (implementation-plan.md §Step 3.2 `notified_channels`). */
+export async function fanOutRecoveryNotifications(
+  pool: Pool,
+  recovery: RecoveryWindowRow,
+  backup: BackupRegistrationRow,
+  kind: NotificationKind
+): Promise<NotificationChannel[]> {
+  return dispatchRecoveryNotifications(pool, await enqueueRecoveryNotifications(pool, recovery, backup, kind));
 }

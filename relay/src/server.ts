@@ -3,6 +3,7 @@ import { router } from "./router.js";
 import { loadAppRegistry } from "./utils/apps.js";
 import { loadObliviousTargets } from "./utils/oblivious_targets.js";
 import { runStartupChecks } from "./startup.js";
+import { initOhttpGuard } from "./utils/ohttp_guard.js";
 import { stopWalletClearance } from "./utils/wallet_clearance.js";
 import { closeRedis } from "./utils/storage/redis.js";
 
@@ -16,6 +17,17 @@ if (!APP_REGISTRY_PATH) {
 loadAppRegistry(APP_REGISTRY_PATH);
 
 loadObliviousTargets(process.env.OBLIVIOUS_TARGETS_PATH);
+
+try {
+  const guard = initOhttpGuard();
+  console.log(
+    `[ohttp] CORS origins: ${guard.corsOrigins.size}, body cap: ${guard.maxBodyBytes} bytes, ` +
+      `rate limit: ${guard.rateLimitPerMinute || "off"}/min per client`
+  );
+} catch (err) {
+  console.error("Invalid OHTTP guard configuration:", (err as Error).message);
+  process.exit(1);
+}
 
 const server = http.createServer((req, res) => {
   Promise.resolve(router(req, res)).catch((err: unknown) => {

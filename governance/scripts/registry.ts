@@ -96,6 +96,19 @@ const LOGIC_ABI = parseAbi([
 // DnsGovernanceBody body_id = 2
 const DNS_GOVERNANCE_BODY = 2;
 
+/**
+ * Audit D2 (registry_contract.md §6.0a): every governance payload carries
+ * `valid_until` (unix seconds, a JSON number), and the contract refuses it
+ * after that time (PayloadExpired), so a signed payload that was never
+ * submitted doesn't stay valid indefinitely. A payload the script signs and
+ * submits itself gets the same window as contracts/scripts/
+ * build_governance_payload.rs; a board escalation payload, which operators sign
+ * by hand, gets a week.
+ */
+export const GOV_PAYLOAD_VALIDITY_SECS = 900;
+export const ESCALATION_PAYLOAD_VALIDITY_SECS = 7 * 86_400;
+const validUntil = (secs: number): number => Math.floor(Date.now() / 1000) + secs;
+
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
@@ -295,6 +308,7 @@ export function createDnsGovRegistryClient(config: GovScriptConfig): DnsGovRegis
       governance_version: version,
       nonce,
       timestamp: new Date().toISOString(),
+      valid_until: validUntil(GOV_PAYLOAD_VALIDITY_SECS),
     };
     const payloadBytes = canonicalize(payload);
     const hash = keccak256(payloadBytes);
@@ -525,6 +539,7 @@ export function createDnsGovRegistryClient(config: GovScriptConfig): DnsGovRegis
       governance_version: version,
       nonce,
       timestamp: new Date().toISOString(),
+      valid_until: validUntil(ESCALATION_PAYLOAD_VALIDITY_SECS),
     };
     const payloadBytes = canonicalize(payload);
     const hash = keccak256(payloadBytes);
@@ -539,7 +554,8 @@ export function createDnsGovRegistryClient(config: GovScriptConfig): DnsGovRegis
         `BOARD ACTION REQUIRED: ${operation}\n` +
         `Payload hash: ${payloadHash}\n` +
         `Each operator must sign keccak256(payload_bytes) with their DnsGovernanceBody secp256r1 key\n` +
-        `and submit the transaction via the governance CLI.\n` +
+        `and submit the transaction via the governance CLI before valid_until ` +
+        `(${new Date((payload.valid_until as number) * 1000).toISOString()}); after that the contract refuses it.\n` +
         `Payload JSON:\n${payloadJson}`,
     };
   }

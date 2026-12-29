@@ -10,10 +10,11 @@ Runs directly under jest/node — `AsyncStorageProvider`/`SecureEnclaveKeyProvid
 are the real `sdk-providers-rn` implementations with their native modules
 (`@react-native-async-storage/async-storage`, `react-native-keychain`)
 mocked at the jest level (`jest.config.js`'s `moduleNameMapper`, same
-fakes as `sdk-providers-rn`'s own unit tests). `PasskeyProvider` is a
-hand-rolled fake (`src/mockPasskeyProvider.ts`) — a WebAuthn ceremony
-can't be meaningfully simulated without a browser or real hardware, and
-`react-native-passkey`'s bridge needs one of those.
+fakes as `sdk-providers-rn`'s own unit tests). `PasskeyProvider` is
+app-sdk's software authenticator (`FakeAuthenticator` from
+`@membership-card-protocol/app-sdk/testing`: real P-256 keys, valid
+attestation and signed assertions), since `react-native-passkey`'s bridge
+needs a browser or real hardware.
 
 ```bash
 npm install

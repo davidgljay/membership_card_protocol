@@ -16,7 +16,7 @@ export interface KeyringBlobRow {
 }
 
 export async function insertKeyringBlob(
-  pool: Pool,
+  pool: Pick<Pool, 'query'>,
   keyringId: string,
   cardHash: string,
   encryptedBlob: string

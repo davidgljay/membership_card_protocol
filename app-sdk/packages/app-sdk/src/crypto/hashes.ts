@@ -1,5 +1,6 @@
 import { keccak_256, sha3_256 } from '@noble/hashes/sha3.js';
 import { hkdf } from '@noble/hashes/hkdf.js';
+import { bytesToHex } from '@noble/hashes/utils.js';
 
 /**
  * keccak256, used for on-chain address derivation from a public key
@@ -11,7 +12,8 @@ import { hkdf } from '@noble/hashes/hkdf.js';
  * between the two packages.
  */
 export function keccak256(input: Uint8Array): string {
-  return Buffer.from(keccak_256(input)).toString('hex');
+  // No Node `Buffer`: this runs in browsers and under Hermes too.
+  return bytesToHex(keccak_256(input));
 }
 
 /**

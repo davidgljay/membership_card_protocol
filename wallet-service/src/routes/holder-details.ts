@@ -85,7 +85,7 @@ export async function handleDetailsPut(params: {
   const { pool, cardHash, authorizationHeader, body } = params;
   if (!cardHash) return { ok: false, statusCode: 400, statusMessage: 'card_hash is required.' };
 
-  const session = await requireSessionForCard(authorizationHeader, cardHash);
+  const session = await requireSessionForCard(authorizationHeader, cardHash, pool);
   if (!session.ok) return session;
 
   const blob = body?.encrypted_details_blob;
@@ -140,7 +140,7 @@ export async function handlePhotoPost(params: {
   const { pool, cardHash, authorizationHeader, body } = params;
   if (!cardHash) return { ok: false, statusCode: 400, statusMessage: 'card_hash is required.' };
 
-  const session = await requireSessionForCard(authorizationHeader, cardHash);
+  const session = await requireSessionForCard(authorizationHeader, cardHash, pool);
   if (!session.ok) return session;
 
   const check = checkBase64urlCiphertext(
@@ -191,7 +191,7 @@ export async function handlePhotoDelete(params: {
   const { pool, cardHash, blobId, authorizationHeader } = params;
   if (!cardHash || !blobId) return { ok: false, statusCode: 400, statusMessage: 'card_hash and blob_id are required.' };
 
-  const session = await requireSessionForCard(authorizationHeader, cardHash);
+  const session = await requireSessionForCard(authorizationHeader, cardHash, pool);
   if (!session.ok) return session;
 
   // A blob owned by someone else is indistinguishable from a missing one.

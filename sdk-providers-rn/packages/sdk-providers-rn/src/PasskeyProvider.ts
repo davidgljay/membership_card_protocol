@@ -1,6 +1,6 @@
 import { Passkey } from 'react-native-passkey';
-import type { PasskeyProvider } from '@membership-card-protocol/app-sdk';
-import { bytesToBase64Url, base64UrlToBytes } from '@membership-card-protocol/app-sdk';
+import type { PasskeyProvider, PasskeyRegisterOptions } from '@membership-card-protocol/app-sdk';
+import { assertPasskeyUserHandle, bytesToBase64Url, base64UrlToBytes } from '@membership-card-protocol/app-sdk';
 import { assertSecureRandom } from './csprng.js';
 
 export interface ReactNativePasskeyProviderOptions {
@@ -36,7 +36,8 @@ const PRF_EXTENSION = { prf: { eval: { first: PRF_SALT } } };
 type PrfResults = { enabled?: boolean; results?: { first?: unknown } } | undefined;
 
 /**
- * Decodes a PRF result from the native bridge. iOS and Android have returned
+ * Decodes a binary value from the native bridge (a PRF result, or an
+ * assertion's user handle). iOS and Android have returned
  * both base64url and padded standard base64 across library versions, and
  * the type allows byte arrays too, so all of them are accepted.
  */
@@ -81,11 +82,16 @@ export class ReactNativePasskeyProvider implements PasskeyProvider {
     this.#options = options;
   }
 
-  async register(challenge: Uint8Array): ReturnType<PasskeyProvider['register']> {
+  /**
+   * `options.userHandle`, when given, becomes the credential's `user.id`
+   * (1 to 64 bytes); otherwise it is 16 random bytes, as before.
+   */
+  async register(challenge: Uint8Array, options?: PasskeyRegisterOptions): ReturnType<PasskeyProvider['register']> {
     const rpId = this.#options.rpId;
     const rpName = this.#options.rpName ?? rpId;
     const userName = this.#options.userName ?? 'Card Protocol Wallet';
-    const userId = bytesToBase64Url(crypto.getRandomValues(new Uint8Array(16)));
+    if (options?.userHandle !== undefined) assertPasskeyUserHandle(options.userHandle);
+    const userId = bytesToBase64Url(options?.userHandle ?? crypto.getRandomValues(new Uint8Array(16)));
 
     const result = await Passkey.create({
       challenge: bytesToBase64Url(challenge),
@@ -129,12 +135,16 @@ export class ReactNativePasskeyProvider implements PasskeyProvider {
     });
 
     const prfOutput = readPrfOutput(result.clientExtensionResults?.prf as PrfResults);
+    // The bridge's user handle is base64 text (base64url or standard, like PRF
+    // output); absent when the authenticator gave none.
+    const userHandle = decodePrfValue(result.response.userHandle);
     return {
       credentialId: base64UrlToBytes(result.rawId ?? result.id),
       authenticatorData: base64UrlToBytes(result.response.authenticatorData),
       clientDataJSON: base64UrlToBytes(result.response.clientDataJSON),
       signature: base64UrlToBytes(result.response.signature),
       ...(prfOutput ? { prfOutput } : {}),
+      ...(userHandle && userHandle.length > 0 ? { userHandle } : {}),
     };
   }
 }

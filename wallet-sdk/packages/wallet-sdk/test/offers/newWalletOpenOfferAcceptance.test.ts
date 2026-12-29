@@ -9,9 +9,13 @@ import {
   keccak256,
 } from '@membership-card-protocol/app-sdk';
 import { bytesToBase64Url, base64UrlToBytes } from '@membership-card-protocol/app-sdk';
-import { acceptOpenOfferForNewWallet } from '../../src/offers/newWalletOpenOfferAcceptance.js';
+import { acceptOpenOfferForNewWallet, WalletCreatedClaimFailedError } from '../../src/offers/newWalletOpenOfferAcceptance.js';
+import { acceptOpenOfferForExistingWallet } from '../../src/offers/existingWalletOpenOfferAcceptance.js';
+import { PENDING_CARD_KEY_SUFFIX } from '../../src/offers/countersign.js';
 import { decryptKeyring } from '../../src/wallet/keyring.js';
-import { deriveDecryptionKey, passkeyOutputFromPrf } from '../../src/wallet/kdf.js';
+import { passkeyOutputFromPrf } from '../../src/wallet/kdf.js';
+import { unwrapDeviceWrapper } from '../../src/wallet/deviceWrapper.js';
+import { fakeAttestationObject } from '../helpers/webauthn.js';
 import type {
   IpfsProvider,
   RpcProvider,
@@ -91,11 +95,13 @@ function makeFakePasskeyProvider(attestationObject: Uint8Array, credentialId: Ui
     register: vi.fn(async () => {
       registerCallCount += 1;
       if (registerCallCount === 1) {
-        return { credentialId, attestationObject, clientDataJSON: new TextEncoder().encode('x'), prfOutput: attestationObject };
+        // v0.5: a well-formed attestationObject (setupWallet extracts the COSE key); the argument still seeds the PRF output.
+        return { credentialId, attestationObject: fakeAttestationObject(credentialId), clientDataJSON: new TextEncoder().encode('x'), prfOutput: attestationObject };
       }
+      const syncedCredentialId = new TextEncoder().encode(`synced-credential-${registerCallCount}`);
       return {
-        credentialId: new TextEncoder().encode(`synced-credential-${registerCallCount}`),
-        attestationObject: new TextEncoder().encode(`synced-attestation-${registerCallCount}`),
+        credentialId: syncedCredentialId,
+        attestationObject: fakeAttestationObject(syncedCredentialId),
         clientDataJSON: new TextEncoder().encode('x'),
         prfOutput: new TextEncoder().encode('synced-prf-output'),
       };
@@ -162,7 +168,7 @@ function makeAlwaysTrustingCardVerifier(): CardVerifier {
 /** Combined stub wallet-service + press transport, matching how a single ObliviousProtocolTransport instance handles both destination kinds. */
 function makeCombinedTransport() {
   const state = {
-    accounts: new Map<string, { keyringId: string; serviceSecret: Uint8Array }>(),
+    accounts: new Map<string, { keyringId: string; serviceSecret: Uint8Array; deviceWrapper?: string; deviceCredentialId?: string }>(),
     keyringBlobsById: new Map<string, string>(),
     backupRegistrations: 0,
     openOfferClaims: [] as Array<{ baseUrl: string; body: Record<string, unknown> }>,
@@ -170,7 +176,7 @@ function makeCombinedTransport() {
   };
   const nextChallenge = () => {
     state.challengeCounter += 1;
-    return bytesToBase64Url(new TextEncoder().encode(`challenge-${state.challengeCounter}`));
+    return bytesToBase64Url(new TextEncoder().encode(`challenge-${state.challengeCounter}`.padEnd(32, '.')));
   };
 
   const transport: ObliviousProtocolTransport = {
@@ -227,13 +233,19 @@ function makeCombinedTransport() {
         const existing = state.accounts.get(cardHash);
         const serviceSecret = rotate ? crypto.getRandomValues(new Uint8Array(32)) : existing!.serviceSecret;
         state.keyringBlobsById.set(newKeyringId, newBlob);
-        state.accounts.set(cardHash, { keyringId: newKeyringId, serviceSecret });
+        // v0.5: `device` installs this device's wrapper; a PUT without one keeps it (no rotation).
+        const device = body.device as { device_wrapper: string; webauthn_credential_id: string } | undefined;
+        const deviceWrapper = device ? device.device_wrapper : rotate ? undefined : existing?.deviceWrapper;
+        const deviceCredentialId = device ? device.webauthn_credential_id : rotate ? undefined : existing?.deviceCredentialId;
+        state.accounts.set(cardHash, { keyringId: newKeyringId, serviceSecret, ...(deviceWrapper ? { deviceWrapper } : {}), ...(deviceCredentialId ? { deviceCredentialId } : {}) });
         return jsonResponse(200, { service_secret: bytesToBase64Url(serviceSecret), keyring_id: newKeyringId });
       }
       const backupsMatch = path.match(/^\/accounts\/([^/]+)\/backups$/);
       if (method === 'POST' && backupsMatch) {
         state.backupRegistrations += 1;
-        return jsonResponse(200, { backup_id: `backup-${state.backupRegistrations}` });
+        // Review 4 part 4: the service keeps a client-chosen backup_id.
+        const chosen = (readJsonBody(requestOptions) as { backup_id?: unknown }).backup_id;
+        return jsonResponse(200, { backup_id: typeof chosen === 'string' ? chosen : `backup-${state.backupRegistrations}` });
       }
 
       throw new Error(`stub wallet service: unhandled ${method} ${path}`);
@@ -315,16 +327,223 @@ describe('acceptOpenOfferForNewWallet', () => {
     // The keyring now holds both the wallet's primary key and the new card's key.
     const account = state.accounts.get(result.walletSetup.cardHash)!;
     const devicePasskeyOutput = passkeyOutputFromPrf(attestationObject);
-    const decryptionKey = deriveDecryptionKey(devicePasskeyOutput, account.serviceSecret);
+    const decryptionKey = unwrapDeviceWrapper(devicePasskeyOutput, account.serviceSecret, base64UrlToBytes(account.deviceWrapper!), { cardHash: result.walletSetup.cardHash, credentialId: base64UrlToBytes(account.deviceCredentialId!) });
     const storedBlob = storageProvider.store.get('keyring')!;
     const entries = decryptKeyring(storedBlob, decryptionKey);
     expect(entries).toHaveLength(2);
     expect(entries[0]!.cardAddress).toBe(result.walletSetup.cardHash);
     expect(entries[1]!.cardAddress).toBe(keccak256(result.newCardPublicKey));
 
+    // Phase 3 step 11 / error table: the wallet service holds that keyring
+    // (the copy recovery sees), stored before the claim was submitted, as a
+    // keyring-only update replacing the keyring setup installed.
+    expect(account.keyringId).toBe(keccak256(storedBlob));
+    expect(result.walletSetup.keyringId).toBe(account.keyringId);
+    const serviceEntries = decryptKeyring(base64UrlToBytes(state.keyringBlobsById.get(account.keyringId)!), decryptionKey);
+    expect(serviceEntries.map((e) => e.cardAddress)).toEqual([result.walletSetup.cardHash, keccak256(result.newCardPublicKey)]);
+    const calls = (transport.request as ReturnType<typeof vi.fn>).mock.calls as Array<[ObliviousDestination, RequestOptions]>;
+    const keyringPuts = calls
+      .map(([, o], i) => ({ o, i }))
+      .filter(({ o }) => o.method === 'PUT' && o.path === `/accounts/${result.walletSetup.cardHash}/keyring`);
+    const claimAt = calls.findIndex(([d]) => d.kind === 'press');
+    const cardPut = keyringPuts[keyringPuts.length - 1]!;
+    expect(cardPut.i).toBeLessThan(claimAt);
+    const cardPutBody = readJsonBody(cardPut.o);
+    expect(cardPutBody.rotate_service_secret).toBe(false);
+    expect(cardPutBody.device).toBeUndefined();
+    expect(cardPut.o.headers?.['authorization']).toMatch(/^Bearer /);
+
     // Wallet setup itself completed normally (sub-card, backups, etc.).
     expect(result.walletSetup.subCardRegistered).toBe(true);
     expect(result.walletSetup.syncedPasskeyBackupId).toBeTruthy();
+  });
+
+  it('the wallet service refuses the card keyring: no claim, a WalletCreatedClaimFailedError naming the wallet, and the existing-wallet retry reuses the staged key', async () => {
+    const issuer = mlDsa44GenerateKeypair();
+    const issuerAddress = keccak256(issuer.publicKey);
+    const { offer } = await assembleAndSignOpenOffer({
+      secureKeyProvider: {
+        generateKey: vi.fn(async () => issuer.publicKey),
+        sign: vi.fn(async (_id: string, message: Uint8Array) => mlDsa44Sign(issuer.secretKey, message)),
+        getPublicKey: vi.fn(async () => issuer.publicKey),
+        delete: vi.fn(),
+      },
+      issuerSigningKeyId: 'issuer-key',
+      policyId: 'policy-cid',
+      pressCard: PRESS_CARD,
+      issuerCard: issuerAddress,
+      issuerPubkey: issuer.publicKey,
+      maxAcceptances: 100,
+      proposedFields: {},
+    });
+    const rpc = makeHappyPathRpc(issuerAddress);
+    const chainVerification = {
+      cardVerifier: createCardVerifier({ rpc, ipfs: fakeIpfs, appCertificationRoot: issuerAddress, loginServiceCertificationRoot: '5e'.repeat(32), trustedRoots: [issuerAddress] }),
+      rpc,
+      policyAddress: POLICY_ADDRESS,
+      pressAddress: PRESS_CARD,
+    };
+    const { transport, state } = makeCombinedTransport();
+    // Keyring-only PUTs (the card's; setup's own PUT carries a device) fail.
+    let refuse = true;
+    const flaky: ObliviousProtocolTransport = {
+      request: async (d, o) => {
+        if (refuse && o.method === 'PUT' && o.path?.endsWith('/keyring') && readJsonBody(o).device === undefined) {
+          return jsonResponse(503, { error: 'unavailable' });
+        }
+        return transport.request(d, o);
+      },
+    };
+    const attestationObject = new TextEncoder().encode('device-attestation-flaky');
+    const storageProvider = makeFakeStorageProvider();
+
+    const err = await acceptOpenOfferForNewWallet({
+      offer,
+      chainVerification,
+      pressBaseUrl: PRESS_BASE_URL,
+      passkeyProvider: makeFakePasskeyProvider(attestationObject, new TextEncoder().encode('device-credential-flaky')),
+      storageProvider,
+      transport: flaky,
+      secureKeyProvider: makeFakeSecureKeyProvider(),
+      walletAppCard: makeFakeWalletAppCard(),
+      registerSubCard: makeFakeRegisterSubCard(),
+      cardVerifier: makeAlwaysTrustingCardVerifier(),
+      capabilities: CAPABILITIES,
+      notificationChannels: NOTIFICATION_CHANNELS,
+    }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(WalletCreatedClaimFailedError);
+    const cardHash = (err as WalletCreatedClaimFailedError).cardHash;
+    expect(state.accounts.has(cardHash)).toBe(true);
+    expect(state.openOfferClaims).toHaveLength(0);
+    // Nothing was signed, so there is no claim to resubmit.
+    expect((err as WalletCreatedClaimFailedError).claimSubmission).toBeUndefined();
+    const staged = JSON.parse(new TextDecoder().decode(storageProvider.store.get('keyring' + PENDING_CARD_KEY_SUFFIX)!)) as { card_address: string };
+
+    // Retry through the existing-wallet flow once the service is back.
+    refuse = false;
+    const account = state.accounts.get(cardHash)!;
+    const decryptionKey = unwrapDeviceWrapper(passkeyOutputFromPrf(attestationObject), account.serviceSecret, base64UrlToBytes(account.deviceWrapper!), {
+      cardHash,
+      credentialId: base64UrlToBytes(account.deviceCredentialId!),
+    });
+    const retried = await acceptOpenOfferForExistingWallet({
+      offer,
+      chainVerification,
+      pressBaseUrl: PRESS_BASE_URL,
+      transport: flaky,
+      storageProvider,
+      decryptionKey,
+      cardHash,
+      sessionToken: 'session-token-1',
+    });
+    if (!retried.approved) throw new Error('rejected');
+    expect(keccak256(retried.newCardPublicKey)).toBe(staged.card_address);
+    expect(state.openOfferClaims).toHaveLength(1);
+    const serviceEntries = decryptKeyring(base64UrlToBytes(state.keyringBlobsById.get(state.accounts.get(cardHash)!.keyringId)!), decryptionKey);
+    expect(serviceEntries.map((e) => e.cardAddress)).toEqual([cardHash, staged.card_address]);
+  });
+
+  it('the claim submission fails after signing: the error carries the signed claim (public data), resubmitClaim sends it unchanged, and an existing-wallet retry signs with the same key', async () => {
+    const issuer = mlDsa44GenerateKeypair();
+    const issuerAddress = keccak256(issuer.publicKey);
+    const { offer } = await assembleAndSignOpenOffer({
+      secureKeyProvider: {
+        generateKey: vi.fn(async () => issuer.publicKey),
+        sign: vi.fn(async (_id: string, message: Uint8Array) => mlDsa44Sign(issuer.secretKey, message)),
+        getPublicKey: vi.fn(async () => issuer.publicKey),
+        delete: vi.fn(),
+      },
+      issuerSigningKeyId: 'issuer-key',
+      policyId: 'policy-cid',
+      pressCard: PRESS_CARD,
+      issuerCard: issuerAddress,
+      issuerPubkey: issuer.publicKey,
+      maxAcceptances: 100,
+      proposedFields: {},
+    });
+    const rpc = makeHappyPathRpc(issuerAddress);
+    const chainVerification = {
+      cardVerifier: createCardVerifier({ rpc, ipfs: fakeIpfs, appCertificationRoot: issuerAddress, loginServiceCertificationRoot: '5e'.repeat(32), trustedRoots: [issuerAddress] }),
+      rpc,
+      policyAddress: POLICY_ADDRESS,
+      pressAddress: PRESS_CARD,
+    };
+    const { transport, state } = makeCombinedTransport();
+    // The press is down for the first claim.
+    const attempted: string[] = [];
+    let pressDown = true;
+    const flaky: ObliviousProtocolTransport = {
+      request: async (d, o) => {
+        if (d.kind === 'press' && o.path === '/api/open-offer/claim') {
+          attempted.push(new TextDecoder().decode(o.body));
+          if (pressDown) return jsonResponse(502, { error: 'bad gateway' });
+        }
+        return transport.request(d, o);
+      },
+    };
+    const attestationObject = new TextEncoder().encode('device-attestation-press-down');
+    const storageProvider = makeFakeStorageProvider();
+    const err = await acceptOpenOfferForNewWallet({
+      offer,
+      chainVerification,
+      pressBaseUrl: PRESS_BASE_URL,
+      passkeyProvider: makeFakePasskeyProvider(attestationObject, new TextEncoder().encode('device-credential-press-down')),
+      storageProvider,
+      transport: flaky,
+      secureKeyProvider: makeFakeSecureKeyProvider(),
+      walletAppCard: makeFakeWalletAppCard(),
+      registerSubCard: makeFakeRegisterSubCard(),
+      cardVerifier: makeAlwaysTrustingCardVerifier(),
+      capabilities: CAPABILITIES,
+      notificationChannels: NOTIFICATION_CHANNELS,
+    }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(WalletCreatedClaimFailedError);
+    const failed = err as WalletCreatedClaimFailedError;
+    expect(state.openOfferClaims).toHaveLength(0);
+    expect(failed.pressBaseUrl).toBe(PRESS_BASE_URL);
+    expect(failed.claimSubmission).toBeDefined();
+    expect(failed.newCardPublicKey).toBeDefined();
+    const claim = failed.claimSubmission!;
+    expect(claim.claim_payload.recipient_pubkey).toBe(bytesToBase64Url(failed.newCardPublicKey!));
+    expect(mlDsa44Verify(failed.newCardPublicKey!, canonicalize(claim.claim_payload), base64UrlToBytes(claim.recipient_signature))).toBe(true);
+    // The key is already stored by the wallet service.
+    const cardHash = failed.cardHash;
+    const account = state.accounts.get(cardHash)!;
+    const decryptionKey = unwrapDeviceWrapper(passkeyOutputFromPrf(attestationObject), account.serviceSecret, base64UrlToBytes(account.deviceWrapper!), {
+      cardHash,
+      credentialId: base64UrlToBytes(account.deviceCredentialId!),
+    });
+    const serviceEntries = decryptKeyring(base64UrlToBytes(state.keyringBlobsById.get(account.keyringId)!), decryptionKey);
+    expect(serviceEntries.map((e) => e.cardAddress)).toEqual([cardHash, keccak256(failed.newCardPublicKey!)]);
+
+    // Resubmitting sends exactly the claim that was signed.
+    pressDown = false;
+    const resubmitted = await failed.resubmitClaim(flaky);
+    expect(resubmitted.cardCid).toBeTruthy();
+    expect(attempted).toHaveLength(2);
+    expect(attempted[1]).toBe(attempted[0]);
+    expect(state.openOfferClaims).toHaveLength(1);
+    expect(state.openOfferClaims[0]!.body).toEqual(JSON.parse(JSON.stringify(claim)));
+
+    // An existing-wallet acceptance of the same offer on this device signs with the same key, never a new one.
+    const again = await acceptOpenOfferForExistingWallet({
+      offer,
+      chainVerification,
+      pressBaseUrl: PRESS_BASE_URL,
+      transport: flaky,
+      storageProvider,
+      decryptionKey,
+      cardHash,
+      sessionToken: 'session-token-1',
+    });
+    if (!again.approved) throw new Error('rejected');
+    expect(again.newCardPublicKey).toEqual(failed.newCardPublicKey);
+  });
+
+  it('WalletCreatedClaimFailedError.resubmitClaim refuses when no claim was signed', async () => {
+    const e = new WalletCreatedClaimFailedError('ab'.repeat(32), new Error('keyring refused'), PRESS_BASE_URL);
+    expect(e.claimSubmission).toBeUndefined();
+    await expect(e.resubmitClaim(makeCombinedTransport().transport)).rejects.toThrow(/no claim was signed/);
   });
 
   it('rejects the offer before any wallet setup or network side effect when verification fails', async () => {

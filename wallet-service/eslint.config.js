@@ -4,7 +4,7 @@ import tsparser from '@typescript-eslint/parser';
 
 export default [
   {
-    ignores: ['.output/**', '.nitro/**', 'node_modules/**', 'dist/**'],
+    ignores: ['.output/**', '.output-*/**', '.nitro/**', 'node_modules/**', 'dist/**'],
   },
   {
     files: ['**/*.ts'],

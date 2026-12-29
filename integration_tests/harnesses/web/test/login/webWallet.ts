@@ -46,7 +46,7 @@ export function createWalletBackend(config: {
   return async function handle(body: { url: string }): Promise<{ action: string; fields: Record<string, string> } | { error: string }> {
     const handoff = parseLoginHandoff({ url: body.url });
     if ('error' in handoff) return { error: handoff.error };
-    const validated = await fetchAndValidateLoginRequest({ handoff, verifier: config.verifier, fetch: config.fetch });
+    const validated = await fetchAndValidateLoginRequest({ handoff, verifier: config.verifier, bypass: true, fetch: config.fetch }); // test harness: direct, not oblivious
     if (!validated.valid) return { error: `${validated.code}: ${validated.reason}` };
     const matches = await matchLoginCredentials({ request: validated.request, heldCards: config.heldCards, chain: config.chain });
     if (matches.length === 0) return { error: 'LOGIN_NO_MATCHING_CARD' };

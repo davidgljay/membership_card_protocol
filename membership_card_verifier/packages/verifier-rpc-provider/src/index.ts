@@ -8,6 +8,7 @@ import type {
   DomainRegistration,
   GovernanceKeysetRead,
 } from "@membership-card-protocol/verifier";
+import { getBytes } from "ethers";
 import { collectNotaryLogAnchors } from "./notaryAnchors.js";
 import type { EasReader, NotaryAnchorOptions } from "./notaryAnchors.js";
 
@@ -113,7 +114,7 @@ export class EthersRpcProvider implements RpcProvider {
     const r = await this.#contract.getGovernanceKeyset(GOVERNANCE_BODY_ID[bodyId]);
     const scheme = Number(r.key_scheme);
     if (scheme !== 0 && scheme !== 1) throw new Error(`unknown governance key_scheme ${scheme}`);
-    const flat = typeof r.keys === "string" ? Uint8Array.from(Buffer.from(r.keys.replace(/^0x/, ""), "hex")) : Uint8Array.from(Array.from(r.keys as ArrayLike<number | bigint>, Number));
+    const flat = typeof r.keys === "string" ? getBytes(r.keys.startsWith("0x") ? r.keys : `0x${r.keys}`) : Uint8Array.from(Array.from(r.keys as ArrayLike<number | bigint>, Number));
     const keyLen = scheme === 0 ? 64 : 1312;
     const count = Number(r.key_count);
     if (flat.length !== count * keyLen) throw new Error(`governance keyset: ${flat.length} key bytes for ${count} keys of ${keyLen}`);

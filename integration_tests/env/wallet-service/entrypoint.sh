@@ -17,4 +17,5 @@ echo "Using local devnode contract: logic=$LOGIC_ADDRESS"
 
 exec npx wrangler dev .output-cloudflare-module/server/index.mjs --assets .output-cloudflare-module/public --ip 0.0.0.0 --port 3000 \
   --var ARBITRUM_RPC_URL:http://nitro-devnode:8547 \
-  --var REGISTRY_CONTRACT_ADDRESS:"$LOGIC_ADDRESS"
+  --var REGISTRY_CONTRACT_ADDRESS:"$LOGIC_ADDRESS" \
+  --var ACCOUNT_CREATION_RATE_LIMIT:"${ACCOUNT_CREATION_RATE_LIMIT:-1000}"

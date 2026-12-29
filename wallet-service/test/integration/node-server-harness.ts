@@ -56,8 +56,9 @@ async function waitForServerUp(
  * Spawns the real built node-server output as a child process using the
  * *current* process's env (so it picks up DATABASE_URL, ARBITRUM_RPC_URL,
  * etc. the same way the documented manual repro does), overriding only
- * PORT so parallel test runs don't collide, plus any additional env the
- * caller wants to inject/override.
+ * PORT so parallel test runs don't collide and ACCOUNT_CREATION_RATE_LIMIT
+ * (raised, see below), plus any additional env the caller wants to
+ * inject/override.
  */
 export async function startNodeServerHarness(opts?: {
   env?: Record<string, string | undefined>;
@@ -77,6 +78,14 @@ export async function startNodeServerHarness(opts?: {
     {
       env: {
         ...process.env,
+        // Like the integration test stack (docker-compose), the spawned server
+        // gets a raised account-creation limit. Every request it serves comes
+        // from 127.0.0.1, and the per-IP-per-hour count lives in the shared,
+        // persistent kv_store: with the production default (5), the sixth run
+        // of the smoke test within an hour got 429 with no `challenge`. The
+        // limit itself is covered by test/account-creation-rate-limit.test.ts.
+        // A caller can still override it through `opts.env`.
+        ACCOUNT_CREATION_RATE_LIMIT: '1000',
         ...opts?.env,
         PORT: String(port),
         HOST: '127.0.0.1',

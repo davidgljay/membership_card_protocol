@@ -449,6 +449,7 @@ impl Broker {
         let payload = json!({
             "chain_id": chain_id, "op": "batch_update_card_heads", "policy_address": b64u::encode(&policy_bytes), "press_address": b64u::encode(&press_bytes),
             "registry": registry, "sequence": sequence, "timestamp": formats::format_timestamp(now), "updates": sub.updates,
+            "valid_until": crate::derive::valid_until(now),
         });
         let Ok(bytes) = jcs::canonical(&payload) else { return };
         let Ok(sig) = ident.chain.sign_digest(&notary_crypto::keccak256(&bytes)) else { return };

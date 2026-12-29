@@ -1,14 +1,14 @@
 /**
  * GET /accounts/{card_hash}/backups/{backup_id} — implementation-plan.md §Step 3.1.
- * Returns all fields except wrapped_blob — that value is only ever
- * returned to the holder's own client at registration time and to the
- * recovering device at key release (Step 3.5), never on lookup.
+ * Returns all fields except wrapped_blob (src/routes/backup-view.ts), and
+ * `needs_reregistration` (review 4, L3).
  */
 
 import { requireSessionTokenRaw, AuthError } from '../../../../utils/auth.js';
 import { getPool } from '../../../../db/client.js';
 import { findAccountByCardHash } from '../../../../db/accounts.js';
 import { findBackupRegistrationById } from '../../../../db/backups.js';
+import { backupView } from '../../../../../src/routes/backup-view.js';
 
 export default defineEventHandler(async (event) => {
   const cardHash = getRouterParam(event, 'card_hash');
@@ -39,12 +39,5 @@ export default defineEventHandler(async (event) => {
     throw createError({ statusCode: 404, statusMessage: 'No backup registration found.' });
   }
 
-  return {
-    backup_id: backup.id,
-    type: backup.type,
-    keyring_id: backup.keyring_id,
-    notification_channels: backup.notification_channels,
-    cancellation_pubkey: backup.cancellation_pubkey,
-    created_at: backup.created_at.toISOString(),
-  };
+  return backupView(backup);
 });

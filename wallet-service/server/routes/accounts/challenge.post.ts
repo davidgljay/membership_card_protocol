@@ -13,9 +13,10 @@
 
 import { getPool } from '../../db/client.js';
 import { handleAccountsChallenge } from '../../../src/routes/accounts-challenge.js';
+import { clientIp } from '../../utils/client-ip.js';
 
 export default defineEventHandler(async (event) => {
-  const ip = getRequestIP(event, { xForwardedFor: true }) ?? 'unknown';
+  const ip = clientIp(event);
   const outcome = await handleAccountsChallenge({ pool: getPool(), ip });
 
   if (!outcome.ok) {
