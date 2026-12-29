@@ -159,7 +159,7 @@ Independent of when or whether the gossip network gets built, the per-card log f
 - **Gossip interval and fan-out limits at scale.** Full mesh (§3.2) is fine now; the threshold at which it needs revisiting, and what replaces it, isn't specified here.
 - **Freshness-attestation alternative (§7).** Worth a dedicated spec once real usage patterns exist.
 - **Provisional-period length and advancement criteria (§4).** 90 days is a placeholder; should probably be a governance-tunable parameter rather than fixed in this spec.
-- **Card body redaction and gated reads (§11).** Proposed, not decided; see §11.6 for its own open questions.
+- **Card body redaction and gated reads (§11).** Proposed, not decided; see §11.8 for its own open questions.
 - **Does DNS/domain-admin card logic (`registry_contract.md` §3.8–3.11) ever need to move off-chain**, or does it stay on-chain permanently alongside press authorization? This spec assumes the latter but doesn't argue for it strongly.
 
 ---
@@ -232,9 +232,9 @@ A press refusing to ever *issue* a revocation in the first place — as opposed 
 - **Deletion.** IPFS gives no deletion guarantee. Unpinning stops only the original publisher from serving a CID, and any node that cached it can keep it (`ARCHITECTURE.md`, ADR-009-AMEND). The registry also leaves a permanent record on chain: every `CardHeadUpdated` event and transaction carries the CID it wrote.
 - **Gating.** Today a card's content key is `HKDF-SHA3-256(recipient_pubkey, "card-content-v1")` (`object_specs/ipfs_card.md §3`). The public key is the input, so anyone who has seen it can decrypt the card. That scheme obscures content; it does not control access. IPFS also serves any CID to anyone.
 
-Moving card content from IPFS into press-operated storage gives the protocol a place to enforce both. That is separable from the head-pointer question: a press could host content while the registry stays on chain. It fits naturally with the quorum design (Option F in `plans/chain-risk-decision.md`), where presses already replicate card state and co-sign changes.
+Presses can store ciphertext, but they are the wrong place to hold the keys: every replica would have to be trusted to enforce a gate or to forget. This section instead puts body keys in the **notary** (`notary_replication_and_recovery.md`), whose design goal is credible deletion of keys held by attested enclaves. Presses keep the public headers and the encrypted bodies. This is separable from the head-pointer question: it works whether the registry stays on chain or moves to the press quorum (Option F in `plans/chain-risk-decision.md`).
 
-### 11.2 Layout: public header, controlled body
+### 11.2 Layout: public header, encrypted body
 
 Split each card object (the genesis `CardDocument` and each `LogEntry`) into two parts.
 
@@ -242,13 +242,25 @@ Split each card object (the genesis `CardDocument` and each `LogEntry`) into two
 
 - Genesis: `policy_id`, `issuer_card`, `press_card`, `protocol_version`, `recipient_pubkey`, `issued_at`, `ancestry_pubkeys`, `past_keys`, and all signatures.
 - Log entry: `version`, `code`, `entry_type`, `prev_log_root`, `history`, `revocation.effective_date`, and the press and intent signatures.
-- New in both: `body_commitment = SHA3-256(canonical RFC 8785 JSON of the body)`, plus `body_status` (`present`, `redacted`, or `gated`).
+- New in both: `body_commitment = SHA3-256(canonical RFC 8785 JSON of the body)`, `body_status` (`present`, `gated`, or `redacted`), and, for `gated` bodies, `body_key_id` naming the notary-held key (§11.3).
 
-**Body: controlled.** `card_state`, `field_updates`, `updater_message`, `revocation.note`, and policy-defined fields.
+**Body: encrypted.** `card_state`, `field_updates`, `updater_message`, `revocation.note`, and policy-defined fields.
+
+For bodies that are `gated` or may later be redacted, encryption uses a **random per-entry body key**, not the `card-content-v1` derivation from `recipient_pubkey` (`object_specs/ipfs_card.md §3`), which anyone who has seen the public key can reproduce. Ungated bodies may keep the existing derivation.
 
 Signatures cover the header, and therefore the commitment. A body can then be removed or withheld without invalidating any signature, and a reader who obtains a body can check it against the commitment. This changes what `LogEntry` and `CardDocument` signatures cover (`protocol-objects.md §1, §3`), so it needs a spec amendment before it is buildable. Mainnet has no recorded activity, so the change costs less now than it will after real use.
 
-### 11.3 Redaction (deleting old versions)
+### 11.3 Notary key custody
+
+A notary job type, **card-body custody**, holds the per-entry body keys.
+
+- **Key per entry.** Each log entry gets its own random body key, wrapped to the notary job key. Per-entry keys let one old version be destroyed without touching the current one. A one-way ratchet cannot delete a middle element, so it is not used.
+- **Holder copy.** Every body key is also wrapped to the holder's key-encapsulation key (X-Wing, as elsewhere in the notary specs) and stored with the ciphertext. The holder can always read their own card, whatever happens to the notary key. This is what bounds the key-loss risk (§11.6).
+- **Release.** The enclave runs an admitted program (program hash attested, as in `notary_replication_and_recovery.md` §2) that releases a body key only when the requester satisfies the card's `read_gate` (§11.4). The release is logged in the job log.
+- **Replication.** Replicas follow the existing parameters (default N = 3, majority quorum q). A key survives the loss of any minority of replicas and is lost only if all replicas lose it.
+- **Different job shape.** Existing notary jobs are time-bounded (`closes_at`, key periods). Card-body custody is long-lived and keyed per card. It needs its own spec and enclave program. This section does not define it.
+
+### 11.4 Redaction (deleting old versions)
 
 **What can be redacted.** The body of any log entry older than the current head. Every entry already carries the full `card_state` (`protocol-objects.md §3`), so current state never depends on older bodies. The header, hash chain and `history` stay, so the chain still walks and every CID remains verifiable.
 
@@ -257,40 +269,62 @@ Signatures cover the header, and therefore the commitment. A body can then be re
 - Any header, including revocation code and effective date. A revocation must stay readable by everyone for as long as the card exists.
 - The genesis header.
 
-**Who can request it.** Proposed default: the holder, by a signature from the card's key, and the issuing press when the policy's `redaction_policy` allows it. A policy may also set a retention rule (for example, bodies older than N days are redacted automatically). Whether the issuer or policy can force a redaction without the holder is an open question.
+**Mechanism: crypto-shredding.**
+1. The requester signs a `RedactionNotice` naming the card, the entry versions and their body commitments.
+2. The notary erases those entries' body keys on every replica and writes a signed `key_destroyed` record to the job log. The holder's wrapped copy is deleted by the holder's wallet, and the notice instructs presses to drop it.
+3. Presses delete the ciphertext and mark the entries `redacted`. Under Option F, a quorum certificate over the notice makes it binding on every press.
 
-**Mechanism.** A `RedactionNotice` names the card, the entry versions, and the body commitments to be removed, signed by the requester and the press. Under Option F, a quorum certificate over the notice makes it binding on every press. Each press deletes the body bytes, keeps the header, and marks the entry `redacted`. A press that later serves a redacted body is provably in breach, because the certified notice and the body commitment are both public.
+Once the keys are gone, any cached ciphertext is unreadable even if some press or verifier ignores the notice. This is the improvement over a press-only design, where a copy that escaped deletion stayed readable by anyone who knew the public key.
+
+**Who can request it.** Proposed default: the holder, by a signature from the card's key, and the issuing press when the policy's `redaction_policy` allows it. A policy may also set a retention rule (for example, bodies older than N days are redacted automatically). Whether an issuer can force a redaction without the holder is an open question.
 
 **Limits, stated plainly.**
-- This stops honest presses from serving old bodies. It cannot recall copies a verifier, wallet or press already made.
-- Because the old content key derives from a public key (§11.1), a copy cached before redaction stays readable by anyone who saw that key.
-- Redaction covers press-hosted content only. Anything already on IPFS before the move stays there.
+- Plaintext already read by a verifier, wallet or person cannot be recalled.
+- Redaction covers notary-keyed content only. Anything already on IPFS under the public-derived key stays readable.
+- "Destroyed on request" and "lost by accident" look the same to a reader of the ciphertext. The signed `key_destroyed` record is what distinguishes them, so it must be written before any erasure.
+- Ciphertext persists. Its protection is the strength of the body key's wrapping. X-Wing is hybrid post-quantum, which matches the rest of the notary design.
 
-### 11.4 Gated reads
+### 11.5 Gated reads
 
 **Gate definition.** A policy may declare a `read_gate`: a predicate over a card the requester presents, such as "holds a card issued under policy P" or "has an issuer chain that includes card X". It should reuse the predicate machinery already used by `update_policy` and by `audience` rules in `holder_details.md`, so there is one predicate language. Granularity is the whole body in v1. A policy may list `public_fields`, which stay readable by anyone, for fields verifiers need.
 
-**Enforcement, two levels.**
+**Flow.**
+1. The requester sends the notary, over the oblivious fetch path (`GET /fetch` over OHTTP), a proof of the presented card: a signature over a fresh challenge, and the card's lineage.
+2. The enclave chain-walks the presented card, evaluates the predicate, and checks that the target card is not revoked in a way the gate excludes.
+3. If satisfied, it returns the body key wrapped to the requester's ephemeral key. The requester fetches the ciphertext from any press and decrypts it.
 
-1. **Press-checked.** The requester signs a challenge with the presented card's key. The press runs the chain walk, evaluates the predicate, and serves the body. This is simple, but a dishonest replica can serve the body to anyone, so it only protects against honest presses and outside observers.
-2. **Cryptographic.** The body is encrypted under a random per-card body key, not under a key derived from `recipient_pubkey`. The key is wrapped to the holder and released to qualifying requesters by a threshold of presses (t of n), each checking the predicate before contributing a share. Replicas hold only ciphertext, so a single dishonest press cannot leak it. This needs a key-release protocol that is not designed here.
+Presses never hold a usable key, so a dishonest press can withhold ciphertext but cannot leak a gated body.
 
-Gated bodies must never use the `card-content-v1` derivation, since that key is public-derivable.
+**Privacy.** The enclave learns which presented card is reading which body. The host relaying traffic should learn only that a request occurred, which oblivious transport helps with. The proof should come from a derived or sub-card instead of the primary card where the predicate allows. Proving a predicate without revealing which card satisfied it is a harder problem and is left open.
 
-**Privacy.** Presenting a card to a press tells that press which card the requester holds, which cuts against the protocol's unlinkability goal. Requests should travel through the existing oblivious fetch path (`GET /fetch` over OHTTP), and the proof should come from a derived or sub-card instead of the primary card where the predicate allows. Proving a predicate without revealing which card satisfied it is a harder problem and is left open.
+### 11.6 The key-loss risk
 
-### 11.5 Interactions with the rest of this spec
+A lost notary key means the body cannot be released to third parties. It must be separated from deletion:
+
+| Event | Who loses access | Recovery |
+|---|---|---|
+| Notary replicas lose a key by accident | Third parties. Not the holder (holder copy, §11.3) | The holder's wallet re-wraps the body key to a new notary epoch (`notary_replication_and_recovery.md` §7) and the new epoch restarts custody |
+| Requested redaction | Everyone, including the holder, once the holder copy is dropped | None, by design |
+| Holder loses their own key | The holder. Third parties are unaffected | Existing card recovery flows; if all holder copies and the notary key are gone, the body is unrecoverable |
+| A host kills its own replicas | Nothing, if replicas span operators | Replicas hand off and re-replicate; total loss is visible in the job log |
+
+Replicas should span several independent operators, as the notary specs already recommend, so no single host holds a quorum.
+
+### 11.7 Interactions with the rest of this spec
 
 - **Provenance verification.** Today an auditor replays `CardRegistered` and `CardHeadUpdated` events (`protocol-objects.md §3`). Under the press-hosted design the replay runs over certified headers instead. Redacted entries still verify, since the header and commitment remain.
 - **Notary acceptance at a past time.** `notary_lifecycle.md` assumes entries are never deleted. That holds for headers. If any check reads an old *body*, redaction breaks it, so each such check must be listed and moved to the header or to `public_fields`.
 - **Chain walks.** A verifier reads headers only, so gated and redacted bodies do not block lineage checks.
-- **Replication and fork handling (§5).** The body commitment lets two presses prove they hold the same content without exchanging it.
+- **Replication and fork handling (§5).** The body commitment lets two presses prove they hold the same ciphertext without exchanging it.
+- **Trust assumptions.** This adds reliance on enclave attestation (AWS Nitro) for body confidentiality and deletion. That is a different assumption from the rest of the registry design and should be stated wherever gating or deletion is promised.
 
-### 11.6 Open questions
+### 11.8 Open questions
 
 - Who may redact: holder only, or also issuer and policy? What does the holder see when an issuer redacts?
 - Is whole-body gating enough, or do policies need per-field gates in v1?
-- The key-release protocol for cryptographic gating: threshold scheme, share distribution, and what happens when presses are offline (the liveness problem from §10 applies).
+- The card-body custody job: its lifetime, program, key-wrapping format, and how it differs from the existing time-bounded jobs.
+- Availability: gated reads fail when too few replicas are up. Is that acceptable, or does the holder copy need to cover it?
 - How to prove a gate predicate without revealing which card satisfied it.
-- Whether the header/body split should be adopted before real use even if the press-hosted registry is never built, since it also helps today's IPFS design (a commitment-based body can later be moved without re-signing).
+- Fallback if the enclave trust assumption is rejected: a threshold of presses releasing key shares (not designed here, and weaker because every replica operator is a trust point).
+- Whether the header/body split should be adopted before real use even if the press-hosted registry is never built, since it also helps today's IPFS design.
 - Retention minimums: whether a policy may require bodies to be kept for a period, for example for notary acceptance windows.
