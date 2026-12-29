@@ -1,6 +1,6 @@
 # The step 5.5 end-to-end tooling (test use only): the simulated chain service and the driver.
 # Build context: repository root.
-FROM node:24-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8
+FROM node:26-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e
 RUN corepack enable && corepack prepare pnpm@9.6.0 --activate
 WORKDIR /repo
 # Each pnpm workspace's root files and the packages the e2e tooling needs from it; installs are `--frozen-lockfile` (build-ts-deps.sh)
