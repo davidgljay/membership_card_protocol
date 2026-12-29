@@ -256,7 +256,7 @@ A notary job type, **card-body custody**, holds the per-entry body keys.
 
 - **Key per entry.** Each log entry gets its own random body key, wrapped to the notary job key. Per-entry keys let one old version be destroyed without touching the current one. A one-way ratchet cannot delete a middle element, so it is not used.
 - **Holder copy.** Every body key is also wrapped to the holder's key-encapsulation key (X-Wing, as elsewhere in the notary specs) and stored with the ciphertext. The holder can always read their own card, whatever happens to the notary key. This is what bounds the key-loss risk (§11.6).
-- **Release.** The enclave runs an admitted program (program hash attested, as in `notary_replication_and_recovery.md` §2) that releases a body key only when the requester satisfies the card's `read_gate` (§11.4). The release is logged in the job log.
+- **Release.** The enclave runs an admitted program (program hash attested, as in `notary_replication_and_recovery.md` §2) that releases a body key only when the requester satisfies the card's `read_gate` (§11.5). The release is logged in the job log.
 - **Replication.** Replicas follow the existing parameters (default N = 3, majority quorum q). A key survives the loss of any minority of replicas and is lost only if all replicas lose it.
 - **Different job shape.** Existing notary jobs are time-bounded (`closes_at`, key periods). Card-body custody is long-lived and keyed per card. It needs its own spec and enclave program. This section does not define it.
 
