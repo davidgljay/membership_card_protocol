@@ -2,7 +2,7 @@
 
 **Version:** 0.1 (draft)
 **Date:** 2026-09-07
-**Status:** Draft — pre-implementation, exploratory (§11 added 2026-12-28 as a proposal)
+**Status:** Draft — pre-implementation, exploratory (§11 added 2026-12-28 as a possible future addition, not to implement now)
 
 **Relationship to existing specs:** This spec assumes the current Arbitrum One registry contract (`object_specs/registry_contract.md`) as the system of record for the foreseeable future. It defines (a) the target-state design for a press-operated gossip network that could eventually replace the registry's authoritative role, and (b) the migration path from one to the other, so that today's registry contract can be built without foreclosing this option. Nothing in this spec requires code changes now. It is a design reference for a future ADR, not itself an ADR.
 
@@ -159,7 +159,7 @@ Independent of when or whether the gossip network gets built, the per-card log f
 - **Gossip interval and fan-out limits at scale.** Full mesh (§3.2) is fine now; the threshold at which it needs revisiting, and what replaces it, isn't specified here.
 - **Freshness-attestation alternative (§7).** Worth a dedicated spec once real usage patterns exist.
 - **Provisional-period length and advancement criteria (§4).** 90 days is a placeholder; should probably be a governance-tunable parameter rather than fixed in this spec.
-- **Card body redaction and gated reads (§11).** Proposed, not decided; see §11.8 for its own open questions.
+- **Card body redaction and gated reads (§11).** A possible future addition, not to implement now; see §11.8 for its own open questions.
 - **Does DNS/domain-admin card logic (`registry_contract.md` §3.8–3.11) ever need to move off-chain**, or does it stay on-chain permanently alongside press authorization? This spec assumes the latter but doesn't argue for it strongly.
 
 ---
@@ -225,7 +225,7 @@ A press refusing to ever *issue* a revocation in the first place — as opposed 
 
 ## 11. Card body control: redaction and gated reads (proposed)
 
-**Status:** Proposed 2026-12-28, not decided. Added after the owner asked whether a press-hosted store could support two things the registry contract cannot: (1) deleting old versions of a card, and (2) gating a card so it is readable only by someone who holds another kind of card. Both are about who can read or keep card *content*, which lives on IPFS today, not about the head pointer the registry stores. They share one structural change, so they are specified together.
+**Status:** Possible future addition, recorded 2026-12-28. **Not to be implemented now** (owner's decision); this section keeps the design thinking so it isn't lost. Added after the owner asked whether a press-hosted store could support two things the registry contract cannot: (1) deleting old versions of a card, and (2) gating a card so it is readable only by someone who holds another kind of card. Both are about who can read or keep card *content*, which lives on IPFS today, not about the head pointer the registry stores. They share one structural change, so they are specified together.
 
 ### 11.1 Why the registry alone cannot do this
 
