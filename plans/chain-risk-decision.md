@@ -15,6 +15,8 @@ How should the registry reduce its dependence on Arbitrum's ability to change wh
 
 **Preferred direction (owner, 2026-11-30; not yet a decision):** option C, designed so that logic updates are not gated, verification has a backup that keeps governance working, and a post-quantum signature scheme can still be added. See [Preferred design](#preferred-design).
 
+**Update (owner, 2026-12-30):** the Solidity work (items 2 and 3, option C) is **paused** while the owner reviews option H. Item 1, renewing the deployed contracts, is not affected: they still expire in 2027.
+
 Mainnet has no recorded activity, and the owner confirmed (2026-11-30) that no one else currently relies on it. Moving to a new storage address is about as cheap now as it will ever be.
 
 ## What happened
@@ -432,7 +434,7 @@ The daily scheduled check `stylus-activation-pause-check` watches the activation
 3. Is cost or independence from administrators more important if the chain is reconsidered?
 4. Should governance be able to pause press writes at once if a verifier fails?
 5. For option F: how many independent press operators are realistic in the first year, and is a stuck revocation (too many presses offline) acceptable?
-6. For option H: should the Solidity prototype (option C) go ahead in parallel, wait for a test of H, or be dropped?
+6. For option H: should the Solidity prototype (option C) go ahead in parallel, wait for a test of H, or be dropped? *Paused 2026-12-30 while the owner reviews H.*
 
 ## Sources
 
