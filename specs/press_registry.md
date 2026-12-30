@@ -6,7 +6,7 @@
 
 **Relationship to other documents**
 
-- Works out option G ("no chain") from `plans/chain-risk-decision.md`. As of this date option G is only on branch `claude/project-thread-6n80e2`.
+- The full design for option H in `plans/chain-risk-decision.md`, which builds on option G ("no chain").
 - An alternative to the gossip design in `off_chain_registry_migration.md`. That design catches conflicting updates afterwards. This one prevents them, within the limits in §4.
 - Would replace `object_specs/registry_contract.md` if adopted. That contract stays the system of record until then.
 
@@ -38,7 +38,9 @@ A small network of presses keeps the registry together, with no chain and no gas
 
 ### 1.2 Out of scope for the test version
 
-Domains (§9), open offers (§9), batch updates, notary integration, redaction and gated reads, post-quantum vote signatures, migration of existing data.
+Domains, batch updates, notary integration, redaction and gated reads, post-quantum vote signatures, migration of existing data.
+
+**Domains (DNS) must be added back** before this could replace the registry contract. They are left out only to keep the test version small (David, 2026-12-30). See §9 and `plans/TODO.md`.
 
 ---
 
@@ -46,7 +48,7 @@ Domains (§9), open offers (§9), batch updates, notary integration, redaction a
 
 | Term | Meaning |
 |---|---|
-| **Object** | Anything with its own version history: a card, a sub-card registration, the network snapshot |
+| **Object** | Anything with its own version history: a card, a sub-card registration, an open offer, the network snapshot |
 | **Version** | An object's position in its history. Genesis is version 0 |
 | **Entry digest** | SHA3-256 of the canonical RFC 8785 JSON of a `CardDocument` or `LogEntry`, excluding `press_signature` |
 | **Submitting press** | The press the wallet contacted |
@@ -347,7 +349,7 @@ The storage contract enforces these today even against a faulty logic contract. 
 | `RegisterAddressForward` | Next version of the old card. New card must exist under the same policy |
 | `RegisterSubCard`, `DeregisterSubCard` | Versions of a sub-card object. Approval names the primary card's current digest, and verifiers check it |
 | `BatchUpdateCardHeads` | Not needed: it exists to save gas. Send updates separately |
-| `ClaimOpenOffer` | Later. Treat the offer as an object whose versions count claims, so two claims cannot take the last place. It must also create the card, so it touches two objects and needs its own design |
+| `ClaimOpenOffer` | Next version of an offer object, then version 0 of the new card. See §9.1 |
 | `AuthorizePress`, `RevokePress` | Governance record. No longer per policy |
 | `RegisterPolicy`, `DeregisterPolicy`, `DisablePolicyDeletePermanently` | `root_policies` in the governance record |
 | `RotateAuthorizerKey` | Dropped. No write check was found that uses this key; confirm before removing |
@@ -355,13 +357,27 @@ The storage contract enforces these today even against a faulty logic contract. 
 | `ProposeLogicUpgrade`, `ConfirmLogicUpgrade`, `CancelLogicUpgrade` | A new `rules` value with a delay |
 | `ProposeVerifierUpgrade`, `ConfirmVerifierUpgrade`, `CancelVerifierUpgrade` | Part of `rules` |
 | `RotateOnChainKeyScheme` | Dropped. It always reverts today |
-| Eight domain operations | Later. A domain is another object type |
+| Eight domain operations | **Add back later.** A domain is another object type; its committee and fraud suspensions need designing |
 | Press sequence numbers, chain and registry binding | Replaced by object versions and `network_id` |
 | Gas payment and app gas balances | Dropped |
 
 **Policy change.** `approved_presses` is no longer needed in policies. It appears throughout the specs and in press and verifier checks, so removal is a cleanup task of its own.
 
 **Notaries.** A notary that issues derived cards is approved today like a press, per policy. That limits what it can issue and has nothing to do with gas, so it should remain as a separate permission in the community's policy. Notaries do not vote.
+
+### 9.1 Open offers
+
+An open offer is an object whose versions count claims.
+
+1. The first claim creates version 0 of the offer object from the issuer-signed offer. It records the offer ID, `max_acceptances`, `expires_at` and the policy.
+2. Each claim is the next version. It names the new card's address and the digest of its genesis entry. The readers check the offer, the policy and the recipient's signature. All presses check the count, the expiry and that the card address is unused.
+3. The claim's certificate then authorizes version 0 of exactly that card. Presses vote on the card with the claim certificate in place of reader approvals.
+
+Two people cannot take the last place, because only one entry can be certified for each version of the offer.
+
+- **Interrupted claims.** If the process stops after step 2, anyone holding the claim certificate can finish step 3. The place stays reserved for that card.
+- **Busy offers.** Claims on one offer are certified one at a time, and losers retry on the next version. That suits small groups. Many people claiming at once, as at an event, could be slow and must be measured.
+- **Unlimited offers** need no counter. Each claim can go straight to creating the card, with the readers checking the offer.
 
 ---
 
@@ -377,7 +393,7 @@ This is weaker than public anchoring if several presses collude. Publishing snap
 
 **Goal:** show that presses can agree on card updates without a chain, and see how it behaves when presses fail or misbehave.
 
-**In scope:** six local presses with separate stores, one committee, card creation, updates, revocation, sub-cards, adding and removing a press, and a verifier that reads from four presses.
+**In scope:** six local presses with separate stores, one committee, card creation, updates, revocation, sub-cards, open offers, adding and removing a press, and a verifier that reads from four presses.
 
 **Must pass:**
 
@@ -391,6 +407,9 @@ This is weaker than public anchoring if several presses collude. Publishing snap
 8. A removed press's votes stop counting, and changing the list during a vote is safe.
 9. A press restarted mid-vote does not vote twice.
 10. An unknown policy condition is rejected.
+11. An offer with one place left, claimed by two people at once, creates exactly one card.
+12. A claim interrupted before its card is created can be finished by another press.
+13. Twenty people claiming one offer at once all finish; record how long it takes.
 
 **Suggested order:** the voting rules as a pure library with a formal or exhaustive model, then one press with durable storage, then six, then the verifier, then governance changes.
 
