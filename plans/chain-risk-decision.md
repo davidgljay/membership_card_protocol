@@ -255,12 +255,22 @@ Full design, in two parts:
 | Card identifier | Hash of its public key | A DID, proposed as `did:webvh` |
 | Revocation | In the encrypted log, readable with the public key | In the encrypted card. Anyone who cannot open the latest version is told not to rely on it |
 | Root anchors for timing | Optional | Optional, undecided |
+| First deployment | Not settled | One trusted press for alpha, growing to the network for beta |
 
 **What it covers**
 
 - **In the first version:** cards, sub-cards, open offers and governance, plus the permanent rules the storage contract enforces today (registry history cannot be deleted or shortened, sub-card deregistration cannot be erased).
 - **To add back later: domains (DNS).** The eight domain operations are left out for now and must return before H could replace the contract. Tracked in `plans/TODO.md`.
 - **Dropped:** gas, address forwards, press sequence numbers, per-policy press authorization and separate verifier upgrades.
+
+**Alpha with one press, then beta (owner, 2026-12-30)**
+
+The alpha test has a few initial communities, and they can trust one press run by the owner. So H starts as **one press** and grows into the network above. It is the same protocol set to one press and no dishonest ones tolerated (`n = 1`, `f = 0`): certificates carry one signature, there is no voting, and the one press is both readers. Cards, DIDs, content keys, the governance record format and verifiers do not change between alpha and beta.
+
+- **Alpha gives up** protection from the operator. The press can read every card, refuse or censor, go offline (stopping revocations too), or certify a card that breaks policy. Communities must be told this. It also needs an off-site backup of the press store, since there are no other copies.
+- **To reach beta,** governance records add one press at a time, each copying all certificates first. While there are few presses the record uses `f = 0` (availability only), and once there are six independent operators it sets `f = 1` and turns on the second reader and two-pass vote. Details in `specs/press_registry.md` §1.3.
+- **Effect on the C-versus-H question.** A working registry no longer needs five or six operators, which was C's main advantage over H. A single press needs no Solidity port, no gas and no Stylus activation, so it avoids the chain problem during alpha.
+- **Cost of this path:** the single press and its governance record must still be built, and the alpha communities depend on one operator until the network exists. Cards issued then keep single-signature certificates unless re-certified.
 
 **Main risks**
 

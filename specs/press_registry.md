@@ -37,6 +37,7 @@ A small network of presses keeps the registry together, with no chain and no gas
 | Presses stay serverless | Requirement |
 | One governance committee instead of three | Assumed for the test version; not confirmed |
 | Two-pass voting (§5) | **Proposed. New since the discussion**, which assumed one round of signatures |
+| Alpha runs on a single press (`n = 1`, `f = 0`), then grows into the network by governance records (§1.3) | Decided (David, 2026-12-30) |
 | Everything else | Proposed |
 
 ### 1.2 Out of scope for the test version
@@ -44,6 +45,42 @@ A small network of presses keeps the registry together, with no chain and no gas
 Domains, batch updates, notary integration, gated reads, post-quantum vote signatures, migration of existing data.
 
 **Domains (DNS) must be added back** before this could replace the registry contract. They are left out only to keep the test version small (David, 2026-12-30). See §9 and `plans/TODO.md`.
+
+### 1.3 Alpha: one trusted press, then the network
+
+Added 2026-12-30 (David): the alpha test runs a few initial communities on **a single press run by David**. Those communities trust the operator; this is the early days of the protocol. Beta moves to the network described in the rest of this spec.
+
+**Alpha is the same protocol with `n = 1`, `f = 0`, so `q = 1`.** It is not a separate design, so nothing written for alpha is thrown away.
+
+| | Alpha | Beta |
+|---|---|---|
+| Presses (`n`) | 1 | 6 or more, independent operators |
+| Dishonest presses tolerated (`f`) | 0 | 1 |
+| Signatures per certificate (`q`) | 1 | 4 of 6 |
+| Voting | None: the press checks the update and signs | Two passes (§5) |
+| Readers | The one press is both the submitting and the assigned reader | Two different presses (§6) |
+| Governance record | Same format; one press in the list; committee is David | Same format; full list; committee separate from the presses |
+| Card format, DIDs, content keys, certificates, logs | Unchanged | Unchanged |
+| Time | The press's clock | Median of press clocks (§10) |
+
+**What stays the same.** Wallets, verifiers and the card format. A certificate is already "a list of signatures from presses in the governance record, at least `q`", so an alpha certificate is a valid certificate with one signature. Verifiers compute `q` from the record and need no change. The press still keeps a public append-only log, so a rewrite of history after the fact can be detected by anyone who has seen an earlier log head.
+
+**What alpha gives up, and the communities must be told:**
+
+- The press can read every card (it holds every content key), can refuse to certify or serve a card, and can go offline, which stops all updates including revocations.
+- Nothing stops the press from certifying a card that breaks policy. The check in §6.4 needs a second reader.
+- A lost or damaged press store loses cards unless backed up. Alpha therefore needs a regular off-site backup of the press store, and the issuer and holder content-key backups already decided in `private_card_format.md` still apply.
+- Time is whatever the press's clock says.
+
+**Moving from alpha to beta** uses the ordinary governance process (§8.2), one step at a time, with no change to cards already issued:
+
+1. Publish a new governance record that adds a second press. The new press copies every certificate and card before it votes (§8.2).
+2. While `n` is small the record uses `f = 0`. With `f = 0`, `q = floor(n/2) + 1`: two presses need both, three need two. This tolerates a press being offline but not a dishonest one, so it protects availability, not trust.
+3. Add presses one per record until there are six or more, from independent operators. Then publish a record that sets `f = 1`.
+4. Turn on the second reader and the two-pass vote when `f` becomes 1. Before that, the voting code can run with `f = 0` to be exercised.
+5. Hand the committee seats to the beta committee in a governance record signed by the alpha committee (§8.1).
+
+Cards certified during alpha keep their single-signature certificates. They remain valid because they were valid under the record in force when issued. A verifier who wants beta-level assurance for an old card can ask for it to be re-certified by the network; the holder or issuer can trigger that with a no-change update. This is optional and undecided (§12).
 
 ---
 
@@ -444,6 +481,7 @@ This is weaker than public anchoring if several presses collude. Publishing snap
 9. **Governance expiry:** how long, and who makes sure it is renewed?
 10. **Can a revoked card become active again?** The current specs were not found to say. This draft does not decide it.
 11. **Privacy of the logs:** entries show when each hashed DID changes, much as the chain shows it for addresses today. Is that acceptable?
+12. **Alpha to beta:** should old single-signature certificates be re-certified by the network at the switch, or only when a card next changes? Who holds the alpha committee key, and does a second person back it up?
 
 ---
 
