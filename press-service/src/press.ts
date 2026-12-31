@@ -377,7 +377,7 @@ export class PressService {
         const fz0 = st.freeze;
         const isDateSetter = dateSetter !== 'committee' && dateSetter.card === updaterCard;
         checkRevocationDate({ certTime: time, effective: Date.parse(proof.revoked_at!), signer: isHolder ? (selfRecov ? 'self_recovery' : 'self') : isDateSetter ? 'date_setting_daily' : 'named_party',
-          cardIssuedOthers: st.issuing, isRoot: false, endedFreezeByNamedParty: !!fz0 && fz0.signer_card !== updaterCard && !isDateSetter });
+          cardIssuedOthers: st.issuing, isRoot: false, endedFreezeByNamedParty: !!fz0 && fz0.signer_card !== updaterCard });
       }
       // a date before version 0 of the card has no meaning (C3), for a new revocation and for a correction
       if (proof.revoked && head && (newRevocation || (prev?.revoked && prev.revoked_at !== proof.revoked_at))) {

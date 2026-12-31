@@ -7,6 +7,7 @@ import { DEFAULT_LIMITS } from '../src/types.js';
 
 const DAY = 86_400_000, MIN = 60_000;
 const code = (r: { ok: boolean }) => (r.ok ? 'OK' : (r as unknown as { code: string }).code);
+const real = (r: { ok: boolean }) => (r.ok ? 'OK' : String((r as unknown as { debug_real?: string }).debug_real ?? '').split(':')[0]);
 export function defineLimitsSuite(name: string, make: () => Promise<Press>) {
   describe(name, () => {
     let press: Press, w: World;
@@ -24,6 +25,24 @@ export function defineLimitsSuite(name: string, make: () => Promise<Press>) {
       const v: any = { policy: { key_recipients: revokers, parties: { issuers: [ref(w.issuer)], revokers, updaters: null, link_signers: [ref(w.issuer)], new_cards_per_day: 200 } }, deletion: { holder_may: true } };
       over(v); await press.setPolicy(POLICY.scid, POLICY.version, v);
     };
+
+    describe('review: who may revoke, and who may end a freeze with a backdated date', () => {
+      it('a named updater who is not a revoker cannot revoke; the revoker can', async () => {
+        await policyWith((v) => { v.policy.parties.updaters = [{ card: w.moderator.p.card, scid: w.moderator.p.scid }]; v.policy.parties.revokers = [{ card: w.issuer.p.card, scid: w.issuer.p.scid }]; });
+        const m = await member('R', 50);
+        m.K = await keyFromHeader(m, w.moderator);
+        expect(real(await w.submit(m, { updater: w.moderator.p, revoke: {} }))).toBe('REVOCATION_NOT_ALLOWED');
+        expect(code(await revokeBy(m, w.issuer))).toBe('OK');
+      });
+      it('the date-setting party cannot backdate with its daily key when a named party froze the card; the freezer itself or no freeze can', async () => {
+        const a = await member('A', 51), b = await member('B', 52);
+        await w.advance(3 * 3_600_000);
+        expect(code(await press.revocationOrder(w.freezeOrder(a, w.moderator)))).toBe('OK');
+        await w.advance(1000);
+        expect(real(await revokeBy(a, w.issuer, { revoke: { at: w.now - 2 * 3_600_000 } }))).toBe('BACKDATE_NOT_ALLOWED');
+        expect(code(await revokeBy(b, w.issuer, { revoke: { at: w.now - 2 * 3_600_000 } }))).toBe('OK');   // no freeze: the date-setting party may backdate
+      });
+    });
 
     describe('158: the limit table has every value, enforced at the limit and refused above it', () => {
       it('the defaults are the spec table', () => {
