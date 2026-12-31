@@ -163,7 +163,7 @@ A small network of presses keeps the registry together, with no chain and no gas
 
 Domains (DNS), batch updates, notary integration, gated reads, post-quantum vote signatures beyond ML-DSA-44, migration of existing data.
 
-**Domains (DNS) must be added back** before this could replace the registry contract. They are left out only to keep the test version small (David, 2026-12-30). See §9 and `plans/TODO.md`. Alpha login uses a stop-gap list of domains, signed by the login-site key and listed in the governance record (Phase 0 Q1, §8.1).
+**Domains (DNS) are paused (owner, 2026-12-31) and would have to be added back** before this could replace the registry contract. They are left out only to keep the test version small (David, 2026-12-30). See §9 and `plans/TODO.md`. Alpha login uses a stop-gap list of domains, signed by the login-site key and listed in the governance record (Phase 0 Q1, §8.1).
 
 ### 1.3 Alpha: one trusted press, then the network
 

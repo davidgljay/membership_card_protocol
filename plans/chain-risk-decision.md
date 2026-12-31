@@ -254,13 +254,13 @@ Full design, in two parts:
 | What opens a card | Its public key | A separate content key |
 | Card identifier | Hash of its public key | A DID, proposed as `did:webvh` |
 | Revocation | In the encrypted log, readable with the public key | In the encrypted card. Anyone who cannot open the latest version is told not to rely on it |
-| Root anchors for timing | Optional | Optional, undecided |
+| Root anchors for timing | Optional | Optional. A chain-based anchor is acceptable if it is only a fetch call (no gas, funds or contract held) (owner, 2026-12-31). The protocol must keep working when the anchor service is unreachable, and verifiers treat a missing anchor as "no timing evidence", not as a failure |
 | First deployment | Not settled | One trusted press for alpha, growing to the network for beta |
 
 **What it covers**
 
 - **In the first version:** cards, sub-cards, open offers and governance, plus the permanent rules the storage contract enforces today (registry history cannot be deleted or shortened, sub-card deregistration cannot be erased).
-- **To add back later: domains (DNS).** The eight domain operations are left out for now and must return before H could replace the contract. Tracked in `plans/TODO.md`.
+- **Domains (DNS): paused (owner, 2026-12-31).** The eight domain operations are left out for now and would have to return before H could replace the contract. Not being worked on. Tracked in `plans/TODO.md`.
 - **Dropped:** gas, address forwards, press sequence numbers, per-policy press authorization and separate verifier upgrades.
 
 **Alpha with one press, then beta (owner, 2026-12-30)**
