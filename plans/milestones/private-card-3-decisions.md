@@ -1,0 +1,15 @@
+# Phase 3 decisions (David, 2026-12-30), from plans/private-card-format/security-review.md
+
+Final:
+- **Q1** Recovery may keep the same DID when an offline recovery key was committed in advance. Required for issuer, policy and root cards; optional for members. Recovery key off the wallet (YubiKey or paper).
+- **Q3** The app list and login-site list are signed by separate limited keys (not the press key, not the committee root). They cannot change presses, roots or the committee. Lists carry a version and an expiry.
+- **Q4** Only an **issuer-signed** link moves an identity to a new card; the 72-hour wait is NOT required. A holder-only link is "claimed by the holder" and moves nothing. The new card must verify fully by itself, same issuer and policy, naming the old card. Sub-cards, issuer rights and offers never follow a link.
+- **Q5** Accept that a community key change does not reliably cut people off from community cards; say so clearly and avoid such changes in alpha.
+- **Q7** NO redacted-latest-version power on a revoked card (it could be abused). Consequence recorded as an accepted risk: harmful content in the latest version of a revoked card, or of a card whose hostile holder won't update, cannot be removed.
+- **Q8** Alpha uses ML-DSA only for DIDs, with the Ed25519 update-key fallback available if the draft breaks.
+- **Q9** An independent holder of the hourly press log checkpoints and governance records is required (a second trusted person or a community) and acts as press auditor.
+- **Q10** Governance records last 90 days; trust-reducing actions remain allowed after expiry.
+
+Pending owner answer (apply as "[pending owner]" and do not finalize): **Q2** committee 2-of-3 keys; **Q6** length of the revocation freeze (reviewer proposed 7 days, renewable).
+
+Also: David asked for a SECOND full security review after these changes are applied (Phase 3.5), and a final one after the build.
