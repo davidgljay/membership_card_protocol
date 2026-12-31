@@ -16,7 +16,12 @@ export const govState = (c: VerifierConfig): GovernanceState => (typeof c.govern
 
 /** Certificate checks of Stage 5: digest, `q` valid commits from listed presses, governance window of `gov_version`, re-certification list. Returns a code or null. */
 export function checkCertificate(cert: Certificate, cfg: VerifierConfig, expectEntry?: unknown): string | null {
-  const listed = new Map<string, PressTrust>(cfg.presses.map((p) => [p.id, p]));
+  const g = govState(cfg);
+  const rule = g.rules?.[cert.gov_version];
+  if (g.rules && !rule) return 'CERT_GOV_VERSION';
+  // the record a certificate names says which presses count and how many commits it needs (a record added later changes neither)
+  const listed = new Map<string, PressTrust>(cfg.presses.filter((p) => !rule || rule.presses.includes(p.id)).map((p) => [p.id, p]));
+  const known = new Map<string, PressTrust>(cfg.presses.map((p) => [p.id, p]));
   if (cert.net !== cfg.net) return 'CERT_NET';
   if (cert.entry_digest !== hex(entryDigest(cert.entry))) return 'CERT_DIGEST';
   if (expectEntry !== undefined && hex(entryDigest(expectEntry)) !== cert.entry_digest) return 'CERT_ENTRY_MISMATCH';
@@ -29,18 +34,17 @@ export function checkCertificate(cert: Certificate, cfg: VerifierConfig, expectE
     let ok = false; try { ok = verifyObject(CTX_COMMIT, m, unb64u(c.sig), p.cert); } catch { ok = false; }
     if (ok) { good++; seen.add(c.press); }
   }
-  if (good < (cfg.q ?? 1)) return 'CERT_TOO_FEW_COMMITS';
+  if (good < (rule?.q ?? cfg.q ?? 1)) return 'CERT_TOO_FEW_COMMITS';
   for (const a of cert.approvals) {
     const p = listed.get(a.press); if (!p) continue;
     let ok = false; try { ok = verifyObject(CTX_APPROVAL, { net: cert.net, gov_version: cert.gov_version, entry_digest: cert.entry_digest }, unb64u(a.sig), p.cert); } catch { ok = false; }
     if (!ok) return 'CERT_APPROVAL_SIGNATURE';
   }
   for (const r of cert.log) {
-    const p = listed.get(r.press); if (!p) return 'CERT_RECEIPT_PRESS';
+    const p = known.get(r.press); if (!p) return 'CERT_RECEIPT_PRESS';
     let ok = false; try { ok = verifyObject(CTX.receipt, { net: cert.net, press: r.press, tree_size: r.tree_size, leaf_index: r.leaf_index, root: r.root }, unb64u(r.sig), p.cert); } catch { ok = false; }
     if (!ok) return 'CERT_RECEIPT_SIGNATURE';
   }
-  const g = govState(cfg);
   const w = g.windows?.[cert.gov_version];
   if (g.windows) {
     if (!w) return 'CERT_GOV_VERSION';

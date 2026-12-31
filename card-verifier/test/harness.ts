@@ -27,22 +27,17 @@ export class PressRegistry implements RegistryReader {
     return { ok: true as const, results: this.mutateStatus ? this.mutateStatus(results) : results };
   }
   async entry(card: string, version: number): Promise<EntryRecord | null> { return (await this.press.getEntry(card, version)) as EntryRecord | null; }
-  async entries(obj: string): Promise<EntryRecord[]> {
-    const out: EntryRecord[] = [];
-    for (let v = 0; ; v++) { const e = await this.entry(obj, v); if (!e) break; out.push(e); }
+  async entries(obj: string, from = 0): Promise<EntryRecord[]> {
+    const out = (await this.press.getObjEntries(obj, from)) as unknown as EntryRecord[];
     return this.mutateEntries ? this.mutateEntries(obj, out) : out;
   }
   async subHead(obj: string): Promise<SubHeadRecord | null> {
-    const h = await this.press.getObjHead(obj);
-    if (!h) return null;
-    // The press-service offers no sub-card head attestation read: the harness signs one with the press attestation key (SPEC-QUESTIONS Q-subhead).
-    const cfg = (this.press as unknown as { cfg: { net: string; pressId: string; attestKey: { secretKey: Uint8Array } } }).cfg;
-    const e = h.entry as { kind: string; obj: string; version: number };
-    const body = { v: 1 as const, net: cfg.net, kind: e.kind, obj: e.obj, version: e.version, entry_digest: hex(entryDigest(h.entry)), as_of: iso(this.now()), gov_version: h.certificate.gov_version, press: cfg.pressId, tree_size: h.certificate.log[0]!.tree_size, root: h.certificate.log[0]!.root };
-    const rec = { entry: h.entry, certificate: h.certificate, attestation: { ...body, signature: b64u(signObject(CTX.head, body, cfg.attestKey.secretKey)) } } as unknown as SubHeadRecord;
+    const r = await this.press.getSubHead(obj);       // the press signs the head attestation (step 6.3; before it the harness signed it)
+    if (!r.ok) return null;
+    const rec = { entry: r.entry, certificate: r.certificate, attestation: r.attestation } as unknown as SubHeadRecord;
     return this.mutateSubHead ? this.mutateSubHead(rec) : rec;
   }
-  async appList() { return (this.appListOverride !== undefined ? this.appListOverride : await this.press.rawGet('gov/applist')) as never; }
+  async appList() { return (this.appListOverride !== undefined ? this.appListOverride : ((await this.press.getAppList()) as { list: unknown }).list) as never; }
 }
 export class PressBlobs implements BlobReader {
   calls = 0;

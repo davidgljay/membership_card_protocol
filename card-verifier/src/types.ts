@@ -27,6 +27,8 @@ export interface GovernanceState {
   expired?: boolean;
   /** a record that changes who is trusted is not yet witnessed and the delay has not passed (`press_registry.md` 8.2) */
   unwitnessed?: boolean;
+  /** per governance record: the presses whose commits count under it and the commits it needs (`q` from that record's `n` and `f`, PR 4). Absent: `presses` and `q` of the config apply to every version */
+  rules?: Record<number, { presses: string[]; q: number }>;
   /** digests of entries re-certified after a swap and listed on a committee-signed recertified list */
   recertified?: Set<string>;
 }
