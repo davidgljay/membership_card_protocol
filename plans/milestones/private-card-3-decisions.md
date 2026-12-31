@@ -43,3 +43,9 @@ Not answered; applying my suggestion unless David objects: header-only fetch sta
 3. If the press key is lost while the independent holder is unreachable, all three committee keys may activate the standby press without the 21-day wait. YES.
 4. Press key stolen: committee may choose an earlier checkpoint as last trusted; the standby re-certifies honest entries after it. YES.
 5. While an issuer's card is frozen, existing members still show valid; only cards issued after the freeze began show 'revocation pending'. YES.
+
+## Fifth targeted check answers (David, 2026-12-30 late), source plans/private-card-format/security-review-5.md §5
+1. If the card above is revoked, the next card up may correct the dates it set. YES. Also: a policy may define a RANGE of cards that can update it, so it is not limited to one admin by default.
+2. NO limit imposed by the protocol on "all cards under this policy can revoke": issuers, revokers and updaters can all be defined arbitrarily by the policy author. In future these may be expressed as notary actions (e.g. at least x of a type of cardholder must revoke). Spec guidance: warn policy authors of the risk; being allowed to revoke does not by itself grant issuing or successor-link signing (those are separate policy-defined powers).
+3. Shutting out a revoked issuer's key access is an OPTIONAL step (new content key, re-showing cards) used when necessary; revoking an issuer does not require rotating keys.
+4. After a stolen press key, recent cards may show "cannot be confirmed" until their owners' wallets reconnect. YES (prepare for it).
