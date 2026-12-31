@@ -114,6 +114,15 @@ export function defineReviewSuite(name: string, make: () => Promise<Press>) {
         expect(real(await w.submit(mk(1, [{ name: 'role', type: 'text', regex: '^(a+)+$' }])))).toBe('POLICY_PATTERN_UNSAFE');
         expect(real(await w.submit(mk(2, [{ name: 'role', type: 'text', regex: '^(student|audit)$' }])))).toBe('OK');
       });
+      it('R1 (code review 3): an update whose pattern repeats an empty group nested deep is refused fast', async () => {
+        const ref = (c: CardCtx) => ({ card: c.p.card, scid: c.p.scid }), revokers = [ref(w.issuer), ref(w.moderator)];
+        const doc = (defs: unknown[]) => ({ v: 1, key_recipients: revokers, parties: { issuers: [ref(w.issuer)], revokers, updaters: null, link_signers: [ref(w.issuer)], new_cards_per_day: 200 }, field_definitions: defs });
+        const pp = Person.create('example.com', 90), pc = w.newCard(pp, pp, ROOT_POLICY, [], {}); pc.authors = {};
+        pc.fields = { [POLICY_FIELD]: doc([{ name: 'role', type: 'text', regex: '^a$' }]) } as never; await ok(w.submit(pc));
+        const t = Date.now();
+        expect(real(await w.submit(pc, { updater: pp, fields: { [POLICY_FIELD]: doc([{ name: 'role', type: 'text', regex: '((((){9999}){9999}){9999}){9999}' }]) } as never, authors: {} }))).toBe('POLICY_PATTERN_UNSAFE');
+        expect(Date.now() - t).toBeLessThan(1000);
+      });
     });
 
     describe('C9: a restore cannot silently lose a freeze', () => {

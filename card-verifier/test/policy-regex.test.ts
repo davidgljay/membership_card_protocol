@@ -50,3 +50,19 @@ describe('C6 (code review 2): several repetitions in a row cannot slow the check
     expect(checkFieldDefinitions([{ name: 'role', type: 'text', regex: '^.*.*.*!$' }], { role: 'ab!' })).toEqual([]);
   });
 });
+
+describe('C6 (code review 3): the work for a whole card is budgeted', () => {
+  it('40 fields with a large-class pattern finish well under a second and are refused with FIELD_BUDGET_EXCEEDED', () => {
+    const cls = '[' + Array.from({ length: 80 }, (_, i) => String.fromCharCode(0x4e00 + i * 3) + String.fromCharCode(0x4e00 + i * 3 + 1)).join('') + ']{999}b';
+    const defs = Array.from({ length: 40 }, (_, i) => ({ name: 'f' + i, type: 'text', regex: cls }));
+    const fields = Object.fromEntries(defs.map((d) => [d.name, String.fromCharCode(0x4e00).repeat(4096)]));
+    const t = Date.now(); const f = checkFieldDefinitions(defs, fields);
+    expect(Date.now() - t).toBeLessThan(900);
+    expect(f).toContain('FIELD_BUDGET_EXCEEDED');
+  });
+  it('an ordinary card is still judged field by field', () => {
+    const defs = Array.from({ length: 40 }, (_, i) => ({ name: 'f' + i, type: 'text', regex: '^[a-z]+$' }));
+    const fields = Object.fromEntries(defs.map((d) => [d.name, 'abc']));
+    expect(checkFieldDefinitions(defs, fields)).toEqual([]);
+  });
+});

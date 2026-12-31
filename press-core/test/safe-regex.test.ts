@@ -30,3 +30,42 @@ describe('safeRegexTest', () => {
     expect(isLinearTimeRegex('^(a+)+$')).toBe(false);
   });
 });
+
+// security-review-code-3 R1 and C6: compiling is bounded too, and a class costs the same as a literal.
+describe('compile bounds (R1)', () => {
+  it('nested repeats of an empty group are refused fast', () => {
+    for (const src of ['(((){999}){999}){99}', '(((){999}){999}){999}', '((((){9999}){9999}){9999}){9999}', '((((((){9999}){9999}){9999}){9999}){9999}){9999}']) {
+      const t = Date.now();
+      expect(() => compileRegex(src), src).toThrow(/UNSUPPORTED_REGEX/);
+      expect(isLinearTimeRegex(src)).toBe(false);
+      expect(Date.now() - t, src).toBeLessThan(100);
+    }
+  });
+  it('deep nesting and a node count above the limit are refused', () => {
+    expect(() => compileRegex('('.repeat(40) + 'a' + ')'.repeat(40))).toThrow(/nesting/);
+    expect(() => compileRegex('a'.repeat(250))).toThrow();
+    expect(compileRegex('^(a|b)+$')).toBeTruthy();
+  });
+  it('the work done compiling is counted, not only the states kept', () => {
+    const t = Date.now();
+    expect(() => compileRegex('((){2000}){2000}')).toThrow(/UNSUPPORTED_REGEX/);
+    expect(Date.now() - t).toBeLessThan(100);
+  });
+});
+describe('classes and the card budget (C6)', () => {
+  const big = '[' + Array.from({ length: 80 }, (_, i) => String.fromCharCode(0x4e00 + i * 3) + String.fromCharCode(0x4e00 + i * 3 + 1)).join('') + ']{999}b';
+  it('a large class matches like RegExp', () => {
+    const cls = '[a-ce-gi-k\\d_x-z]'; const re = new RegExp('^' + cls + '+$');
+    for (const v of ['abc', 'dfg', 'k9_z', 'h', '']) expect(safeRegexTest('^' + cls + '+$', v)).toBe(re.test(v));
+    expect(safeRegexTest('^[^a-c\\s]+$', 'xyz')).toBe(true); expect(safeRegexTest('^[^a-c\\s]+$', 'x z')).toBe(false);
+  });
+  it('a shared budget refuses with BUDGET and stays fast', () => {
+    const budget = { left: 300_000 }; const t = Date.now(); let thrown = '';
+    for (let i = 0; i < 40; i++) { try { safeRegexTest(big, 'a'.repeat(4096), undefined, budget); } catch (e) { thrown = (e as Error).message; break; } }
+    expect(thrown).toMatch(/budget/); expect(Date.now() - t).toBeLessThan(1000);
+  });
+  it('the cost of one test of the large-class pattern on 4096 characters is small', () => {
+    const t = Date.now(); try { safeRegexTest(big, 'a'.repeat(4096)); } catch { /* budget is fine */ }
+    expect(Date.now() - t).toBeLessThan(400);
+  });
+});
