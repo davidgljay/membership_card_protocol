@@ -2,7 +2,8 @@
 // Code review findings (security-review-code.md): one failing test per finding, written before the fix. Runs on the Node and the Durable Object adapter.
 import { describe, it, expect, beforeEach } from 'vitest';
 import { POLICY, World, type CardCtx, type Press } from './world.js';
-import { Person } from './world.js';
+import { Person, ROOT_POLICY } from './world.js';
+import { POLICY_FIELD } from '../../press-core/src/index.js';
 
 const real = (r: { ok: boolean }) => (r.ok ? 'OK' : ((r as unknown as { debug_real?: string }).debug_real ?? (r as unknown as { code: string }).code).split(':')[0]!);
 const HOUR = 3_600_000, DAY = 24 * HOUR;
@@ -45,6 +46,16 @@ export function defineReviewSuite(name: string, make: () => Promise<Press>) {
         await w.advance(1000);
         const rr = w.issuer.p.recovery.signing;
         expect(real(await w.submit(a, { updater: w.issuer.p, keepRevoked: true, revokedAt: Date.parse('1999-01-01T00:00:00Z'), recoverySigner: rr.publicKey, signSecret: rr.secretKey, updaterKeyRef: w.issuer.p.log[w.issuer.p.log.length - 1]!.versionId }))).toBe('BACKDATE_NOT_ALLOWED');
+      });
+    });
+
+    describe('C6: a policy with a pattern a backtracking engine could not finish is refused at the press', () => {
+      it('a policy card whose field_definitions carry (a+)+ is refused; a plain pattern is accepted', async () => {
+        const ref = (c: CardCtx) => ({ card: c.p.card, scid: c.p.scid }), revokers = [ref(w.issuer), ref(w.moderator)];
+        const doc = (defs: unknown[]) => ({ v: 1, key_recipients: revokers, parties: { issuers: [ref(w.issuer)], revokers, updaters: null, link_signers: [ref(w.issuer)], new_cards_per_day: 200 }, field_definitions: defs });
+        const mk = (n: number, defs: unknown[]) => { const pp = Person.create('example.com', 70 + n), pc = w.newCard(pp, pp, ROOT_POLICY, [], {}); pc.fields = { [POLICY_FIELD]: doc(defs) } as never; pc.authors = {}; return pc; };
+        expect(real(await w.submit(mk(1, [{ name: 'role', type: 'text', regex: '^(a+)+$' }])))).toBe('POLICY_PATTERN_UNSAFE');
+        expect(real(await w.submit(mk(2, [{ name: 'role', type: 'text', regex: '^(student|audit)$' }])))).toBe('OK');
       });
     });
   });

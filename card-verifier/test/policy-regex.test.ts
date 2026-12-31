@@ -1,0 +1,40 @@
+// SPDX-License-Identifier: Apache-2.0
+// C6 (code review): a field pattern in a policy must not be able to hang the verifier. The press now refuses such a policy, so the scene is built with
+// the press check switched off (a press that does not check, or a policy that came from elsewhere).
+import { describe, it, expect, vi } from 'vitest';
+import { scene, policyDoc } from './harness.js';
+
+const flag = globalThis as unknown as { __anyRegex?: boolean };
+vi.mock('../../press-core/src/subcard.js', async (orig) => {
+  const m = await orig<typeof import('../../press-core/src/subcard.js')>();
+  return { ...m, isLinearTimeRegex: (s: string) => (flag.__anyRegex ? true : m.isLinearTimeRegex(s)) };
+});
+
+import { checkFieldDefinitions } from '../src/policy.js';
+describe('C6: policy patterns', () => {
+  it('the field check itself finishes within 50 ms on the review pattern and a 40-character value', () => {
+    const t = Date.now();
+    const f = checkFieldDefinitions([{ name: 'role', type: 'text', regex: '^(a+)+$' }], { role: 'a'.repeat(40) + '!' });
+    expect(Date.now() - t).toBeLessThan(50);
+    expect(f).toEqual(['FIELD_REGEX_UNSAFE:role']);
+    expect(checkFieldDefinitions([{ name: 'r', type: 'text', regex: '^a*$' }], { r: 'a'.repeat(5000) })).toEqual(['FIELD_INVALID:r']);   // over the length cap
+  });
+  it('a catastrophic pattern does not hang a whole card check, with a trusted chain or an untrusted one; an invalid pattern is a policy failure, not `unavailable`', async () => {
+    flag.__anyRegex = true;
+    let s, broken;
+    try {
+      s = await scene({ doc: (w) => policyDoc(w, { field_definitions: [{ name: 'role', type: 'text', regex: '^(a+)+$', required: true }] }) });
+      broken = await scene({ doc: (w) => policyDoc(w, { field_definitions: [{ name: 'role', type: 'text', regex: '(', required: true }] }) });
+    } finally { flag.__anyRegex = false; }
+    const bad = await s.member('Bad', 61, { role: 'a'.repeat(40) + '!' }); s.keys.set(bad, bad.K);
+    let t = Date.now(); const r = await s.verifier.verifyCard(bad.p.card);
+    expect(Date.now() - t).toBeLessThan(2000);
+    expect([r.result, r.reason]).toEqual(['invalid', 'POLICY_VIOLATION']);
+    t = Date.now(); const u = await s.verifierWith({ trustedRoots: [] }).verifyCard(bad.p.card);
+    expect(Date.now() - t).toBeLessThan(2000);
+    expect([u.result, u.reason]).toEqual(['invalid', 'CHAIN_NOT_TRUSTED']);
+    const m = await broken.member('M', 61, { role: 'x' }); broken.keys.set(m, m.K);
+    const rb = await broken.verifier.verifyCard(m.p.card);
+    expect([rb.result, rb.reason]).toEqual(['invalid', 'POLICY_VIOLATION']);
+  }, 200_000);
+});

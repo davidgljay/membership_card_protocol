@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Policy fields of this format (PCF 4.3, 4.8): key_recipients and parties; who may revoke, freeze, issue, update, sign links.
+import { isLinearTimeRegex } from './subcard.js';
 import { FormatError, hex } from './bytes.js';
 import { cardIdHex } from './hash.js';
 import { policyPartiesSchema } from './objects.js';
@@ -150,3 +151,17 @@ export function requiredRecipientCards(p: PolicyParties, issuerCard: string, aud
   return [...out].sort();
 }
 export { hex };
+
+/**
+ * C6: the field patterns of a policy document must be ones a linear-time engine could run (`isLinearTimeRegex`). Returns the first field name whose pattern
+ * is not, or null. A press refuses a policy card that carries one; the verifier never runs one.
+ */
+export function unsafePolicyPattern(doc: unknown): string | null {
+  const defs = (doc as { field_definitions?: unknown } | null)?.field_definitions;
+  if (!Array.isArray(defs)) return null;
+  for (const d of defs) {
+    const x = d as { name?: unknown; type?: unknown; regex?: unknown } | null;
+    if (x && typeof x === 'object' && typeof x.regex === 'string' && !isLinearTimeRegex(x.regex)) return typeof x.name === 'string' ? x.name : '?';
+  }
+  return null;
+}

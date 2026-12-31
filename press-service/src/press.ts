@@ -5,7 +5,7 @@
 import {
   CTX, FormatError, H, L, NONE_RECOVERY_KEM_HASH, authoriseKeyChange, b64u, blobHash, canonBytes, cardIdHex, checkAllowListComplete, checkBlockEqualsV0,
   checkContent, checkDeletionOrder, checkEnvelopeDeletion, checkEpochStep, checkProofRecoveryFields, checkRequiredEnvelopes, checkRevocationDate, checkRevoker,
-  checkRotationFields, checkUpdateOfRevoked, checkDateCorrection, dateSettingParty, checkFetchProof, contentAuthors, didLogHash, entryDigest, fetchKeyDerivesFrom, hex, isNoneRecovery, logExtends,
+  checkRotationFields, checkUpdateOfRevoked, unsafePolicyPattern, POLICY_FIELD, checkDateCorrection, dateSettingParty, checkFetchProof, contentAuthors, didLogHash, entryDigest, fetchKeyDerivesFrom, hex, isNoneRecovery, logExtends,
   mayIssue, openBlob, openEnvelope, parseHeaderCore, permissionsOf, pressCheckUpdate, proofPartSchema, recoveryKemHash, requiredRecipientCards,
   schema, successorSchema, signedBody, unb64u, unhex, updateHeaderSchema, registryEntrySchema, urlCarriesFetchProof, verifyAncestors, verifyDidLog, verifyObject, verifyProofPart,
   headerChallengeSchema, recoveryHoldSchema, issuedAckSchema, allowEntry, signObject, ZERO_PREV, recoveryKeyMatches,
@@ -287,6 +287,7 @@ export class PressService {
       // 7. reader checks
       const cres = checkContent(K!, proof, ids, contentW, { isLatest: true, deletionCertified: false });
       if (cres.kind !== 'ok') c.fail('CONTENT_MISSING');
+      if (unsafePolicyPattern((cres.content.fields as Record<string, unknown>)[POLICY_FIELD]) !== null) c.fail('POLICY_PATTERN_UNSAFE');   // C6
       if (!fetchKeyDerivesFrom(K!, fetchPk)) c.fail('FETCH_KEY_MISMATCH');
       if (!head && !mayIssue(pol.policy, issuerCard) && !(issuerCard === card)) c.fail('NOT_AN_ISSUER');
       const issuerLog = logs.get(issuerCard) ?? sub;

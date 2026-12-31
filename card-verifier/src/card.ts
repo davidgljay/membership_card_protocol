@@ -255,7 +255,8 @@ export class CardVerifier {
         const nx = byScid(n.relied.proof.issuer.scid);
         return !!nx && nx !== n && reaches(nx, depth + 1, seen);
       };
-      if (!unreadAncestor && !all.every((n) => reaches(n))) add('invalid', 'CHAIN_NOT_TRUSTED');
+      const chainUntrusted = !unreadAncestor && !all.every((n) => reaches(n));
+      if (chainUntrusted) add('invalid', 'CHAIN_NOT_TRUSTED');
 
       // revocation table (PCF 7.1, 10.2): each card's governing date or freeze against version 0 of the card below it
       const v0Of = async (n: Node) => { const e = (await this.entriesCached(run, n.card))[0]; return e ? Date.parse(e.certificate.time) : NaN; };
@@ -288,7 +289,7 @@ export class CardVerifier {
         else {
           const failed: string[] = [];
           if (!mayIssue({ key_recipients: pol.doc.key_recipients, parties: pol.doc.parties }, cardIdHex(main.issuer.scid))) failed.push('NOT_AN_ISSUER');
-          if (lv.content) failed.push(...checkFieldDefinitions(pol.doc.field_definitions, lv.content.fields as Record<string, unknown>));
+          if (lv.content && !chainUntrusted) failed.push(...checkFieldDefinitions(pol.doc.field_definitions, lv.content.fields as Record<string, unknown>));
           // cards issued under a policy that broke the creation rules above it inherit the flag (Stage 5a)
           failed.push(...(await this.policyCreationFailures(run, pol.node, all)));
           out.policy_compliant = failed.length === 0;

@@ -2,6 +2,9 @@
 // Field-definition evaluation (card_validation Stage 5 step 24). Presses carry `field_definitions` and do not evaluate them (PCF 4.8), so the verifier does.
 // Only the types whose validation options card_protocol_spec.md names are evaluated: text (regex), integer and number (min, max), boolean, base64url, date and timestamp (min, max).
 // A card may carry fields the policy does not declare (the schema is a floor), and those are not judged.
+import { isLinearTimeRegex } from '../../press-core/src/index.js';
+/** C6: a longer value is not matched at all (a backtracking engine runs on it) */
+const MAX_VALUE_LENGTH = 4096;
 const B64U = /^[A-Za-z0-9_-]*$/;
 type Def = { name?: unknown; type?: unknown; required?: unknown; regex?: unknown; min?: unknown; max?: unknown };
 
@@ -15,7 +18,14 @@ export function checkFieldDefinitions(defs: unknown[] | undefined, fields: Recor
     const v = fields[name];
     const bad = () => failed.push('FIELD_INVALID:' + name);
     switch (d.type) {
-      case 'text': if (typeof v !== 'string') bad(); else if (typeof d.regex === 'string' && !new RegExp(d.regex).test(v)) bad(); break;
+      case 'text':
+        if (typeof v !== 'string' || v.length > MAX_VALUE_LENGTH) bad();
+        else if (typeof d.regex === 'string') {
+          // C6: only a pattern a linear-time engine could run; anything else, or one that does not compile, is a policy failure and is never run
+          if (!isLinearTimeRegex(d.regex)) failed.push('FIELD_REGEX_UNSAFE:' + name);
+          else if (!new RegExp(d.regex).test(v)) bad();
+        }
+        break;
       case 'integer': if (typeof v !== 'number' || !Number.isInteger(v) || range(v, d)) bad(); break;
       case 'number': if (typeof v !== 'number' || range(v, d)) bad(); break;
       case 'boolean': if (typeof v !== 'boolean') bad(); break;
