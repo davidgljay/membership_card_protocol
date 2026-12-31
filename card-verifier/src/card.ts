@@ -237,17 +237,20 @@ export class CardVerifier {
       let validUntil = main.valid_until ? Date.parse(main.valid_until) : null;
       // security-review-code-5 (R3): a revocation that leaves out `valid_until` must not erase the expiry: the earlier of the dates in the revoked
       // version and the latest unrevoked version before it counts (W82)
+      // round 6 (G7): when the earlier version cannot be read (the content key changed with the revocation) and the revoked version names no date, the expiry is unknown:
+      // the answer to "was it valid at that time" is no, never a guess of yes
+      let expiryUnknown = false;
       if (main.revoked && head.entry.version >= 1) {
         for (let v = head.entry.version - 1; v >= 0; v--) {
           const pv = await this.loadVersion(run, card, v, K, K);
-          if (isFail(pv)) break;
+          if (isFail(pv)) { expiryUnknown = validUntil === null; break; }
           if (pv.proof.revoked) continue;
           if (pv.proof.valid_until) { const d = Date.parse(pv.proof.valid_until); if (validUntil === null || d < validUntil) validUntil = d; }
           break;
         }
       }
       if (validUntil !== null && validUntil <= now) add('expired', 'CARD_EXPIRED');
-      if (opts.statementTime !== undefined) out.was_valid_at = (revokedAt === null || revokedAt > opts.statementTime) && (validUntil === null || validUntil > opts.statementTime);
+      if (opts.statementTime !== undefined) out.was_valid_at = !expiryUnknown && (revokedAt === null || revokedAt > opts.statementTime) && (validUntil === null || validUntil > opts.statementTime);
       if (st.pending.pending) { add('revocation_pending', 'REVOCATION_PENDING'); }
 
       // ---- the chain: the ancestor list names every card needed to reach the root (PCF 10.1)

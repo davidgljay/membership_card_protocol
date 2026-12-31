@@ -133,3 +133,8 @@ defineStateSuite('press state redesign on the Durable Object adapter (workerd)',
   const ns = (env as unknown as { PRESS: DurableObjectNamespace }).PRESS;
   return ns.get(ns.idFromName('st-' + ++n + '-' + Math.random())) as never;
 });
+import { defineRound6Suite } from './round6-suite.js';
+defineRound6Suite('round 6 findings on the Durable Object adapter (workerd)', async () => {
+  const ns = (env as unknown as { PRESS: DurableObjectNamespace }).PRESS;
+  return ns.get(ns.idFromName('r6-' + ++n + '-' + Math.random())) as never;
+});

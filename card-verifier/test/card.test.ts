@@ -35,6 +35,22 @@ describe('R3 (code review 5): a holder\'s revocation does not erase her card\'s 
   });
 });
 
+describe('G7 (code review 6): a revocation with a NEW content key does not erase the expiry in the verifier either', () => {
+  it('a press that let a holder\'s revocation with a new key through (its stored date forgotten): the verifier cannot read the earlier version and does not answer "was valid" for a statement after the expiry or one it cannot place', async () => {
+    const s = await scene(); const m = await s.member('Alice', 61, { name: 'Alice' }, { validUntil: s.w.now + 3_600_000 }); s.keys.set(m, m.K);
+    const before = s.w.now + 1000;
+    await s.w.advance(2 * 3_600_000);
+    const after = s.w.now - 1_800_000;
+    // the press normally refuses this (VALID_UNTIL_REQUIRED); make it forget the date to see what a verifier does with such a version
+    const st = (await s.w.press.rawGet(`c/${m.p.card}/st`)) as Record<string, unknown>; await s.w.press.rawPut(`c/${m.p.card}/st`, { ...st, valid_until: null });
+    const rv = await s.w.submit(m, { updater: m.p, revoke: {}, newK: randomBytes(32) }); expect(rv.ok).toBe(true);
+    s.keys.set(m, m.K);
+    const r = await s.verifier.verifyCard(m.p.card, { statementTime: after });
+    expect([r.result, r.was_valid_at]).toEqual(['revoked', false]);
+    expect((await s.verifier.verifyCard(m.p.card, { statementTime: before })).was_valid_at).toBe(false);   // fails closed: the earlier version cannot be read
+  });
+});
+
 describe('M2 ancestors: 0.11 checks only the card shown (PCF intro, W68; SPEC-QUESTIONS Q-expired-ancestor)', () => {
   it('a card whose issuer is past its valid_until stays `valid`; the issuer itself, shown, is `expired`', async () => {
     const s = await scene(); const m = await s.member('Alice', 61); s.keys.set(m, m.K);

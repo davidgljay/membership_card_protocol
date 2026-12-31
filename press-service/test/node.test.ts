@@ -42,5 +42,7 @@ defineHttpSuite('HTTP layer on the node adapter (real HTTP server)', async () =>
 });
 import { defineReviewSuite } from './review-suite.js';
 defineReviewSuite('code review findings on the node adapter', async () => new TestNodePress(SEEDS) as never);
+import { defineRound6Suite } from './round6-suite.js';
 import { defineStateSuite } from './state-suite.js';
 defineStateSuite('press state redesign on the node adapter', async () => new TestNodePress(SEEDS) as never);
+defineRound6Suite('round 6 findings on the node adapter', async () => new TestNodePress(SEEDS) as never);

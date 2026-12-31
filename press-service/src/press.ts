@@ -503,6 +503,10 @@ export class PressService {
         if (now_ > was) c.fail('VALID_UNTIL_EXTENDED');
       }
 
+      // round 6 (G7, same rule as R3): a revocation that changes the content key cannot be read back by a verifier holding only the new key, so it must itself carry the earlier
+      // `valid_until` (or an earlier date); the refusal names the date to use. With the same key the verifier reads the earlier version (R3), and no revocation is refused.
+      if (head && proof.revoked && st.valid_until && !prevKeySame && (!proof.valid_until || Date.parse(proof.valid_until) > Date.parse(st.valid_until))) c.fail('VALID_UNTIL_REQUIRED', st.valid_until);
+
       // envelopes and allowed-recipient list: recomputed by the reader (R3-H1, R3-H4)
       const revokedOf = async (x: string) => (x === card ? st.revoked : ((await c.tx.get<CardState>(`c/${x}/st`))?.revoked ?? false));
       const recipients = new Map<string, Uint8Array>();
