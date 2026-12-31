@@ -390,6 +390,7 @@ The wallet service must never receive UUID registrations for multiple cards in a
 - Each card's UUID registration is performed in a **separate session** with the wallet service.
 - Sessions are **staggered in time** — randomized delays of minutes to hours between registrations for different cards on the same device.
 - Replenishment sessions for a given card are **unlinkable** to prior sessions for that card (different network path, timing jitter).
+- **Slot traffic is kept apart from card traffic (2026-12-31, `wallet.md §4.1`).** A keyring or details update, an unlock, a device change or a recovery step (all made with the wallet slot's session) is never followed within the same hour by a per-card registration, manifest publication or other per-card call from the same device, and the delay is random. After a device add, removal, epoch bump or recovery, the per-card registrations and manifests are spread over hours, one card at a time, never in a burst. The relay registration for each card is also its own session where the platform allows; a push token still lets the relay group a device's cards, which is why the relay and the wallet service should be run by different parties.
 
 Similarly, relay registrations for different cards should use separate sessions with the relay service, so the relay cannot correlate multiple UUID pools to the same device via IP.
 

@@ -9,6 +9,7 @@ import {
   type StorageProvider,
 } from '@membership-card-protocol/app-sdk';
 import { requestJson } from '../wallet/httpJson.js';
+import { padToBucket } from '../wallet/padBlob.js';
 import type { DetailsProfileSet } from './profile.js';
 
 /**
@@ -35,7 +36,7 @@ const NONCE_LENGTH = 12;
 
 export function encryptDetailsProfiles(set: DetailsProfileSet, decryptionKey: Uint8Array): Uint8Array {
   const nonce = randomBytes(NONCE_LENGTH);
-  const ciphertext = gcm(decryptionKey, nonce).encrypt(canonicalize(set));
+  const ciphertext = gcm(decryptionKey, nonce).encrypt(padToBucket(canonicalize(set)));
   const blob = new Uint8Array(nonce.length + ciphertext.length);
   blob.set(nonce, 0);
   blob.set(ciphertext, nonce.length);

@@ -49,7 +49,14 @@ function extractConsoleCallArgs(source: string): string[] {
   return calls;
 }
 
-const deviceIoFiles = DEVICE_IO_ROOTS.flatMap((root) => listTsFiles(root));
+// The logging code for these three lives in src/routes, outside the roots above (wallet.md §4: the gap is closed 2026-12-31).
+const DEVICE_IO_SRC_FILES = [
+  'src/routes/messages-create.ts',
+  'src/routes/subcard-uuid-registration.ts',
+  'src/routes/subcard-deregistration.ts',
+];
+
+const deviceIoFiles = [...DEVICE_IO_ROOTS.flatMap((root) => listTsFiles(root)), ...DEVICE_IO_SRC_FILES];
 
 describe('audit log schema — device IO endpoints', () => {
   it('found at least one device IO route file to check (sanity check that the test isn\'t accidentally vacuous)', () => {

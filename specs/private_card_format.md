@@ -1115,7 +1115,7 @@ A revoked card never reactivates. It may carry a **link** to a new active card. 
 | The press, for header fetches | Which issuer or named party fetches which card's header, and which verifier checks which card. In alpha it knows this anyway; in beta non-reader presses would learn it too (R3 metadata note) |
 | A press, for mailbox lists | The device keys of each card that registered a mailbox recipient list (M7): it knows each card's devices, not their documents |
 | The hosting provider and its account holder | Everything the press can see: it runs the code and holds the press keys |
-| The wallet service | Which cards share one wallet account, device and card links. It cannot read the keyring or forge a manifest |
+| The wallet service | A random `wallet_id` slot with its devices and recovery backups, and, separately, per-card manifests. It holds **no account that links cards**: no table, token or call joins a card to a slot (`wallet.md §4.1`). What it can still infer is by timing, padded blob size and, with the relay, push tokens (`wallet.md §4.1` item 7). It cannot read the keyring or forge a manifest |
 | A scanner who knows card ids | Cannot fetch headers or envelopes: header fetch needs an allowed recipient (§4.3, M13) |
 | Former viewer | Versions they had keys for; when the card changes; the device list until the key changes |
 

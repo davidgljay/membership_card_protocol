@@ -24,6 +24,8 @@ interface SerializedKeyring {
   entries: Array<{ cardAddress: string; privateKey: string }>;
 }
 
+import { padToBucket } from './padBlob.js';
+
 const GCM_NONCE_LENGTH = 12;
 
 /**
@@ -40,7 +42,7 @@ export function encryptKeyring(entries: KeyringEntry[], decryptionKey: Uint8Arra
       privateKey: bytesToBase64(entry.privateKey),
     })),
   };
-  const plaintext = new TextEncoder().encode(JSON.stringify(serialized));
+  const plaintext = padToBucket(new TextEncoder().encode(JSON.stringify(serialized)));
   const nonce = randomBytes(GCM_NONCE_LENGTH);
   const ciphertext = gcm(decryptionKey, nonce).encrypt(plaintext);
 
