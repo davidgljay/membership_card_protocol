@@ -44,3 +44,8 @@ Opus findings to fix before Phase 5.1:
 ## Next
 
 Pause here as David asked. New question raised: how close is the design to existing identity standards (see `private-card-format/standards-alignment.md`).
+
+## Decisions after Phase 1 (David, 2026-12-30)
+
+- **Key envelopes live in the blob header, not in the public registry entry.** The entry stays hash-only; the blob hash covers the envelopes, so they are still certified. Readers verify that the issuer's envelope opens to the new key and matches the key commitment. Presses still never keep content keys. (This refines decision Q3.)
+- Still open: whether to run the standards research step (Phase 1.5) before Phase 2.
