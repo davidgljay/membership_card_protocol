@@ -10,7 +10,7 @@ export interface PolicyParties {
   key_recipients: PartyRef[];
   parties: { issuers: PartyRef[]; revokers: 'all_under_policy' | PartyRef[]; updaters: PartyRef[] | null; link_signers: PartyRef[]; new_cards_per_day: number };
 }
-export const MAX_KEY_RECIPIENTS = 6, MAX_AUDITORS = 3, MAX_ENVELOPES = 12, FIXED_ENVELOPES = 3;
+export const MAX_KEY_RECIPIENTS = 6, MAX_AUDITORS = 3, MAX_HEADER_ENVELOPES = 12, FIXED_ENVELOPES = 3;
 
 /** Strict parse of the members this format adds to a policy (unknown members refused), and the card id = H(scid) check of 4.3 (test 236). */
 export function parsePolicyParties(o: unknown): PolicyParties {
@@ -31,7 +31,7 @@ export function checkPolicyPublishable(p: PolicyParties, c: PublishCheck = {}): 
   const isRevoked = c.isRevoked ?? (() => false);
   if (p.key_recipients.length > MAX_KEY_RECIPIENTS) throw new FormatError('TOO_MANY_KEY_RECIPIENTS');
   if ((c.auditors?.length ?? 0) > MAX_AUDITORS) throw new FormatError('TOO_MANY_AUDITORS');
-  if (FIXED_ENVELOPES + p.key_recipients.length + (c.auditors?.length ?? 0) > MAX_ENVELOPES) throw new FormatError('TOO_MANY_ENVELOPES');
+  if (FIXED_ENVELOPES + p.key_recipients.length + (c.auditors?.length ?? 0) > MAX_HEADER_ENVELOPES) throw new FormatError('TOO_MANY_ENVELOPES');
   const warnings: string[] = [];
   const rv = p.parties.revokers;
   if (rv === 'all_under_policy') warnings.push('ALL_UNDER_POLICY_REVOKERS'); // wallet warns on publish (test 242)

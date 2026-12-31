@@ -117,3 +117,17 @@ export function checkRequiredEnvelopes(
     if (!envs.some((e) => ctEq(e.tag, want.tag) && ctEq(e.sealed, want.sealed))) throw new FormatError('ENVELOPE_MISSING');
   }
 }
+
+/**
+ * PCF 13 item 1 and test 96: the content key is 32 random bytes. Only gross failures are checkable: wrong length, all one
+ * byte, a short repeating pattern, or a counting sequence. A key that passes may still be weak; this is a guard, not a proof.
+ */
+export function checkContentKey(K: Uint8Array): void {
+  if (K.length !== 32) throw new FormatError('WEAK_CONTENT_KEY', 'length');
+  for (const period of [1, 2, 4, 8, 16]) {
+    let rep = true; for (let i = period; i < 32; i++) if (K[i] !== K[i % period]) { rep = false; break; }
+    if (rep) throw new FormatError('WEAK_CONTENT_KEY', `repeats every ${period} bytes`);
+  }
+  let seq = true; for (let i = 1; i < 32; i++) if (((K[i]! - K[i - 1]!) & 255) !== 1 && ((K[i - 1]! - K[i]!) & 255) !== 1) { seq = false; break; }
+  if (seq) throw new FormatError('WEAK_CONTENT_KEY', 'counting sequence');
+}

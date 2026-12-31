@@ -79,12 +79,13 @@ describe('tests 172 and 173: refused log shapes', () => {
     expect(hasErr(add({ ...base(), method: 'did:webvh:1.0' }), 'only updateKeys')).toBe(true);
     expect(hasErr(add({ ...base(), portable: false }), 'only updateKeys')).toBe(true);
   });
-  it('172: the first entry refuses deactivated, witness, portable false, other method', () => {
-    const mk = (mut: (p: Record<string, unknown>) => void) => { const l = structuredClone(f.log); mut(l[0]!.parameters as never); return verifyDidLog(l).errors.join('|'); };
-    expect(mk((p) => { p.deactivated = true; })).toContain('deactivated');
-    expect(mk((p) => { p.witness = { witnesses: [{ id: 'w' }], threshold: 1 }; })).toContain('witness');
-    expect(mk((p) => { p.portable = false; })).toContain('portable');
-    expect(mk((p) => { p.method = 'did:webvh:1.0'; })).toContain('method');
+  it('172: the first entry refuses deactivated, witness, portable false, other method (with a correct SCID)', () => {
+    const mk = (paramsOverride: Record<string, never>) => verifyDidLog(createDidLog({ host: 'did.membershipcard.io', path: ['c9'], keys: newDidKeys(), nextDaily: newDidKeys().updateKey, recovery: mkRecovery(), paramsOverride: paramsOverride as never }).log).errors.join('|');
+    expect(mk({})).toBe('');
+    expect(mk({ deactivated: true } as never)).toContain('deactivated');
+    expect(mk({ witness: { witnesses: [{ id: 'w' }], threshold: 1 } } as never)).toContain('witness');
+    expect(mk({ portable: false } as never)).toContain('portable');
+    expect(mk({ method: 'did:webvh:1.0' } as never)).toContain('method');
   });
   it('173: updateKeys must be present, exactly one, and committed by the previous entry', () => {
     const b = base() as Record<string, unknown>;

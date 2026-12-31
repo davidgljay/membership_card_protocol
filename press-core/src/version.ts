@@ -4,7 +4,7 @@ import { FormatError, b64u, concat, ctEq, hex, unb64u, unhex, utf8, u64be, rando
 import { type BuiltBlob, buildBlob, blobHash, openBlob, paddedLength, parseHeaderCore } from './blob.js';
 import { canonBytes, canonicalize, type Json } from './jcs.js';
 import { CTX, H, L, cardId, cardIdHex, contentCommit, entryDigest, didLogHash } from './hash.js';
-import { type Envelope, sealEnvelope } from './envelope.js';
+import { type Envelope, checkContentKey, sealEnvelope } from './envelope.js';
 import { contentPartSchema, proofPartSchema } from './objects.js';
 import { parseObject } from './schema.js';
 import { sign, verify, signObject } from './sig.js';
@@ -103,6 +103,8 @@ export interface BuildInput {
   issuerSig?: { sk: Uint8Array; keyRef: string };
   nonces?: { proof?: Uint8Array; content?: Uint8Array };
   deterministicSignatures?: boolean;
+  /** test vectors only: fixed keys fail the weak-key guard */
+  allowWeakKey?: boolean;
 }
 export interface BuiltVersion {
   proof: ProofPart; content: ContentPart; proofBlob: BuiltBlob; contentBlob: BuiltBlob;
@@ -112,6 +114,7 @@ export interface BuiltVersion {
 
 export function buildVersion(inp: BuildInput, didLogVersionId: string): BuiltVersion {
   const { body } = inp;
+  if (!inp.allowWeakKey) checkContentKey(inp.K);
   const card = cardId(body.scid);
   const ids = { net: body.net, card, version: body.version };
   const content = padContent({ v: 1, net: body.net, scid: body.scid, version: body.version, ...inp.content } as Omit<ContentPart, 'padding'>);

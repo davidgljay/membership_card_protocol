@@ -2,7 +2,7 @@
 // PCF 4.0: the one labelled, length-prefixed hash and every named hash input.
 import { sha3_256 } from '@noble/hashes/sha3.js';
 import { hkdf } from '@noble/hashes/hkdf.js';
-import { concat, hex, lp, u32be, u64be, utf8 } from './bytes.js';
+import { FormatError, concat, hex, lp, u32be, u64be, utf8 } from './bytes.js';
 import { canonBytes } from './jcs.js';
 
 /** H(label, p1, ...) = SHA3-256( u32be(len(label)) || label || for each part: u32be(len(p)) || p ). */
@@ -38,7 +38,14 @@ export const CTX = {
   receipt: 'mcp/log/v1/receipt', pres: 'mcp/pres/v1', deletionEnvelope: 'mcp/deletion/v1/envelope',
 } as const;
 
-export const cardId = (scid: string): Uint8Array => H(L.id, utf8(scid));
+/** A DID identifier (the SCID text), never a full DID (PCF 13 item 5, L5). */
+export const SCID_RE = /^[A-Za-z0-9]{1,128}$/;
+export function cardId(scid: string): Uint8Array {
+  if (!SCID_RE.test(scid)) throw new FormatError('BAD_IDENTIFIER', 'a card id is made from the DID identifier only, not from a DID');
+  return H(L.id, utf8(scid));
+}
+/** True only for the labelled hash of the identifier: a bare SHA3-256 id, or an id of the full DID text, is rejected (test 85). */
+export const verifyCardId = (scid: string, idHex: string): boolean => SCID_RE.test(scid) && hex(cardId(scid)) === idHex;
 export const cardIdHex = (scid: string): string => hex(cardId(scid));
 
 export const contentCommit = (salt: Uint8Array, canonicalContentWithoutPadding: Uint8Array) =>

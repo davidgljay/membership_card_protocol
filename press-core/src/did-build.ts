@@ -48,6 +48,8 @@ const hostOf = (did: string) => did.split(':')[3]!;
 export interface CreateOpts {
   host: string; path: string[]; keys: DidKeys; nextDaily: SigKey; recovery?: RecoveryKeys; versionTime?: number; deterministic?: boolean;
   portable?: boolean;
+  /** test and tooling only: extra or replacement first-entry parameters (to build refusal cases with a correct SCID) */
+  paramsOverride?: Record<string, Json>;
 }
 export function createDidLog(o: CreateOpts): { log: DidLog; did: string; scid: string } {
   const P = '{SCID}', addr = [o.host, ...o.path].join(':');
@@ -57,6 +59,7 @@ export function createDidLog(o: CreateOpts): { log: DidLog; did: string; scid: s
   const params: Record<string, Json> = {
     method: METHOD_1_1, scid: P, updateKeys: [toMultikey(o.keys.updateKey.publicKey)], portable: o.portable ?? true,
     nextKeyHashes: [rec0, nextKeyHash(toMultikey(o.nextDaily.publicKey))], watchers: [], witness: {}, deactivated: false,
+    ...(o.paramsOverride ?? {}),
   };
   const state = (did: string) => stateFor(did, o.host, o.keys, 1, kemHash);
   const tmpl = { versionId: P, versionTime: t, parameters: params, state: state(`did:webvh:${P}:${addr}`) };

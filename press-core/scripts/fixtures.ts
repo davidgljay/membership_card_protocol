@@ -96,9 +96,9 @@ export async function generateFixtures(): Promise<Fixtures> {
   };
   const nonces = { proof: fill(24, 21), content: fill(24, 22) };
   const recipients = [issuer.kem.publicKey, holder.kem.publicKey];
-  const pass1 = buildVersion({ K, body: body(0, ZERO_PREV, '00'.repeat(32)), content, recipients: [], updaterSk: holder.sig.secretKey, nonces, deterministicSignatures: true }, '1-QmLog');
-  const v0 = buildVersion({ K, body: body(0, ZERO_PREV, pass1.proof.content_commit), content, recipients, updaterSk: holder.sig.secretKey, nonces, deterministicSignatures: true }, '1-QmLog');
-  const v1 = buildVersion({ K, body: body(1, hex(v0.entryDigestBytes), v0.proof.content_commit, v0.proof.issuance_block), content, recipients, updaterSk: holder.sig.secretKey, nonces, deterministicSignatures: true }, '2-QmLog');
+  const pass1 = buildVersion({ K, body: body(0, ZERO_PREV, '00'.repeat(32)), content, recipients: [], updaterSk: holder.sig.secretKey, nonces, deterministicSignatures: true, allowWeakKey: true }, '1-QmLog');
+  const v0 = buildVersion({ K, body: body(0, ZERO_PREV, pass1.proof.content_commit), content, recipients, updaterSk: holder.sig.secretKey, nonces, deterministicSignatures: true, allowWeakKey: true }, '1-QmLog');
+  const v1 = buildVersion({ K, body: body(1, hex(v0.entryDigestBytes), v0.proof.content_commit, v0.proof.issuance_block), content, recipients, updaterSk: holder.sig.secretKey, nonces, deterministicSignatures: true, allowWeakKey: true }, '2-QmLog');
   const fk = fetchKeyFor(K), allowNonce = fill(16, 9);
   const allowEntries = [allowEntry(allowNonce, issuerCardBytes(issuerCard)), allowEntry(allowNonce, issuerCardBytes(holderCard))];
   const uh = signUpdateHeader({
