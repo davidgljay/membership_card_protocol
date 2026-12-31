@@ -13,6 +13,8 @@ export type BindingType = 'card_registration' | 'card_migration';
 
 export interface RoutingTableRow {
   card_hash: string;
+  /** signed with a card_migration announcement (M1, N2); null for a registration */
+  scid?: string | null;
   wallet_service_id: string;
   endpoint: string;
   type: BindingType;
@@ -35,10 +37,10 @@ export async function listRoutingTable(pool: Pool): Promise<RoutingTableRow[]> {
 
 export async function upsertRoutingEntry(pool: Pool, entry: RoutingTableRow): Promise<void> {
   await pool.query(
-    `INSERT INTO routing_table (card_hash, wallet_service_id, endpoint, type, announced_at, nonce, signatures)
-     VALUES ($1, $2, $3, $4, $5, $6, $7)
+    `INSERT INTO routing_table (card_hash, wallet_service_id, endpoint, type, announced_at, nonce, signatures, scid)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
      ON CONFLICT (card_hash) DO UPDATE
-       SET wallet_service_id = $2, endpoint = $3, type = $4, announced_at = $5, nonce = $6, signatures = $7`,
+       SET wallet_service_id = $2, endpoint = $3, type = $4, announced_at = $5, nonce = $6, signatures = $7, scid = $8`,
     [
       entry.card_hash,
       entry.wallet_service_id,
@@ -47,6 +49,7 @@ export async function upsertRoutingEntry(pool: Pool, entry: RoutingTableRow): Pr
       entry.announced_at,
       entry.nonce,
       JSON.stringify(entry.signatures),
+      entry.scid ?? null,
     ]
   );
 }

@@ -153,3 +153,21 @@ export function shouldAcceptAnnouncement(
   // same type on both sides — prefer the later timestamp
   return new Date(incoming.timestamp).getTime() > existing.announced_at.getTime();
 }
+
+/** The routing-table row of an accepted announcement (what `POST /bindings/announce` stores). */
+export function envelopeToRow(e: AnnouncementEnvelope): RoutingTableRow {
+  return {
+    card_hash: e.payload.card_hash, ...(e.payload.scid !== undefined ? { scid: e.payload.scid } : {}), wallet_service_id: e.payload.wallet_service_id, endpoint: e.payload.endpoint,
+    type: e.payload.type, announced_at: new Date(e.payload.timestamp), nonce: e.payload.nonce, signatures: e.signatures,
+  };
+}
+/** The signed envelope a row stands for (what `GET /bindings` serves). Every signed member must come back, or the peer's check of the signatures fails (N2). */
+export function rowToEnvelope(row: RoutingTableRow): AnnouncementEnvelope {
+  return {
+    payload: {
+      type: row.type, card_hash: row.card_hash, ...(row.scid ? { scid: row.scid } : {}), wallet_service_id: row.wallet_service_id, endpoint: row.endpoint,
+      timestamp: row.announced_at.toISOString(), nonce: row.nonce,
+    },
+    signatures: row.signatures,
+  };
+}

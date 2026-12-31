@@ -12,6 +12,7 @@ import { findRoutingEntry, upsertRoutingEntry, recordNonceIfNew } from '../../db
 import {
   verifyAnnouncementEnvelope,
   shouldAcceptAnnouncement,
+  envelopeToRow,
   type AnnouncementEnvelope,
 } from '../../../src/federation/binding.js';
 import { enforceRateLimit } from '../../utils/enforce-rate-limit.js';
@@ -66,15 +67,7 @@ export default defineEventHandler(async (event) => {
   const accepted = shouldAcceptAnnouncement(existing, envelope.payload);
 
   if (accepted) {
-    await upsertRoutingEntry(pool, {
-      card_hash: envelope.payload.card_hash,
-      wallet_service_id: envelope.payload.wallet_service_id,
-      endpoint: envelope.payload.endpoint,
-      type: envelope.payload.type,
-      announced_at: new Date(envelope.payload.timestamp),
-      nonce: envelope.payload.nonce,
-      signatures: envelope.signatures,
-    });
+    await upsertRoutingEntry(pool, envelopeToRow(envelope));
   }
 
   auditLog('info', 'binding_announcement_processed', {

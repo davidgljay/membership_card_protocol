@@ -7,6 +7,8 @@ import {
   shouldAcceptAnnouncement,
   type CardBindingAnnouncementPayload,
   type AnnouncementEnvelope,
+  envelopeToRow,
+  rowToEnvelope,
 } from '../src/federation/binding.js';
 import { canonicalize } from '../src/canonicalize.js';
 import { cardIdFromScid } from '../src/press/ids.js';
@@ -238,5 +240,30 @@ describe('shouldAcceptAnnouncement (message_routing.md §Binding Conflict Resolu
     // a stale announcement arriving late should not displace the newer one
     const stale = payload({ type: 'card_registration', timestamp: '2026-01-01T00:00:00Z' });
     expect(shouldAcceptAnnouncement(existing, stale)).toBe(false);
+  });
+
+  it('N2: a migration stored in the routing table and served by GET /bindings still verifies at the peer (scid kept)', async () => {
+    const ws = walletServiceKeys();
+    const cardholder = cardholderKeys();
+    const payload: CardBindingAnnouncementPayload = {
+      type: 'card_migration', card_hash: cardholder.cardHash, scid: cardholder.scid, wallet_service_id: ws.id, endpoint: 'https://ws.example.com',
+      timestamp: new Date().toISOString(), nonce: Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url'),
+    };
+    const message = canonicalize(payload);
+    const env: AnnouncementEnvelope = {
+      payload,
+      signatures: [
+        { public_key: Buffer.from(ws.publicKey).toString('base64url'), role: 'wallet_service', signature: Buffer.from(ml_dsa44.sign(message, ws.secretKey)).toString('base64url') },
+        { public_key: Buffer.from(cardholder.publicKey).toString('base64url'), role: 'cardholder', signature: Buffer.from(ml_dsa44.sign(message, cardholder.secretKey)).toString('base64url') },
+      ],
+    };
+    expect((await verifyAnnouncementEnvelope(env, resolverFor(cardholder))).ok).toBe(true);
+    // the row as the announce route stores it, through a JSON round trip of the database, then served again
+    const stored = JSON.parse(JSON.stringify(envelopeToRow(env))) as RoutingTableRow; stored.announced_at = new Date(stored.announced_at);
+    const served = rowToEnvelope(stored);
+    expect(served.payload.scid).toBe(cardholder.scid);
+    expect((await verifyAnnouncementEnvelope(served, resolverFor(cardholder))).ok).toBe(true);
+    // a registration has no scid and stays without one
+    expect('scid' in rowToEnvelope(envelopeToRow({ ...env, payload: { type: 'card_registration', card_hash: payload.card_hash, wallet_service_id: payload.wallet_service_id, endpoint: payload.endpoint, timestamp: payload.timestamp, nonce: payload.nonce } })).payload).toBe(false);
   });
 });
