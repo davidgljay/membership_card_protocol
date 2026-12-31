@@ -345,7 +345,7 @@ This makes changing a community's key a real event for everyone below it. It sho
 ### 10.3 What this means for communities
 
 - **Community cards are private from the public, not from people its members meet.** Everyone shown a member's card can read the community's policy and every card above it. Changing the key hides only later versions.
-- **An issuer's own card is exposed the same way.** A person who issues cards should do it from a role card with little personal information, not their own membership card.
+- **An issuer's own card is exposed the same way.** Like every card it holds no personal details (it verifies one thing: that the holder has this standing in the community), so exposure reveals that, and the issuer's DID. A new person taking over the work gets a new card; cards are never transferred, and the old one is revoked.
 - **A policy version cannot be deleted without cost.** Cards issued under it could no longer be fully checked. Such a deletion should warn how many cards depend on it, where the community knows, and those cards would need reissuing.
 - **Cards get slightly larger,** by roughly 200 bytes for each ancestor.
 

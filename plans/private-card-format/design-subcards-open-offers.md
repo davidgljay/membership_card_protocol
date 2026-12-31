@@ -32,7 +32,7 @@
 | Q5 | Policy `max_active_subcards`, `subcard_max_validity_days`, `open_offer_limits`, kill switch `allow_open_offers`, with fixed defaults | §1.13, §2.10 |
 | Q7 | First device sub-card deferred until the wallet holds a first card. Separate wallet account id. One binding per (device, card), signed by that card's key | §1.8 |
 | Q8 | A revoked offer's package may be deleted | §2.6 |
-| Q9 | Cards never contain PII. Leaked-link readers keep read access to later policy and issuer versions until keys change. Issue offers from a role card. Rotation stops new claims only. Claim code dropped from v1 | §2.3, §2.6, §2.10 |
+| Q9 | Cards never contain PII. Leaked-link readers keep read access to later policy and issuer versions until keys change. Cards never contain personal details, so an exposed issuer card reveals only its standing and DID. Rotation stops new claims only. Claim code dropped from v1 | §2.3, §2.6, §2.10 |
 | Q11 | Beta claim voting decided after modelling | §2.14 |
 
 ### 0.2 Conventions
@@ -509,7 +509,7 @@ All parameters are in the fragment, so the router host and proxies do not receiv
 | A press | See `o` in lookups. Reads the package only at publish and rotate, from a sealed copy of `k`, and discards it |
 | Someone who saw the link in a log | Same as a link holder |
 
-**Lasting read access (Q9, stated plainly).** `k` gives the holder the content keys of the issuer card, the policy card and every ancestor **at the versions in the bundle**, and those keys also open **later versions of the same cards until each card changes its content key**. A reader of a leaked link therefore keeps read access to later policy and issuer versions. **Rotation (§2.6) stops new claims only; it does not cut off anyone who already opened the link.** Ending read access takes a content-key change on each card concerned. **Recommendation:** issue open offers from a **role card** with little personal data (PCF §10.3), not from a personal card. Cards must never contain PII; the issuer card an offer discloses must be one whose full contents the community is willing to show to every link holder.
+**Lasting read access (Q9, stated plainly).** `k` gives the holder the content keys of the issuer card, the policy card and every ancestor **at the versions in the bundle**, and those keys also open **later versions of the same cards until each card changes its content key**. A reader of a leaked link therefore keeps read access to later policy and issuer versions. **Rotation (§2.6) stops new claims only; it does not cut off anyone who already opened the link.** Ending read access takes a content-key change on each card concerned. **Note:** there is no separate "role card" type (the phrase appeared once in PCF §10.3 and has been removed). Cards are never transferable and never contain PII; the issuer card an offer discloses must be one whose full contents the community is willing to show to every link holder.
 
 ## 2.4 Public part and private part
 
@@ -689,7 +689,7 @@ PR §9.1 made each claim name the new card and bump a public counter. That is go
 - The press operator sees everything it reads (claims, cards, `k` at publish) and can correlate. Alpha has one press.
 - Anyone shown a card learns its offer core (`max_acceptances`, expiry), because the proof part contains it.
 
-PCF test 1 (no DID and no link to a stored card) holds for offers and sub-cards apart from the timing candidates above. Communities with a strong need for unlinkability should use short-lived offers during busy periods and role cards.
+PCF test 1 (no DID and no link to a stored card) holds for offers and sub-cards apart from the timing candidates above. Communities with a strong need for unlinkability should use short-lived offers during busy periods.
 
 ## 2.9 Use counts and expiry
 
@@ -959,7 +959,7 @@ Press-to-press (beta), additions to PR §5.2: `reader_approval` with `kind: "sub
 | # | Question | Options | Recommendation |
 |---|---|---|---|
 | Q1 | **How fast must a newly certified app become usable, and who signs the app keyring list?** The governance record now publishes the app branch's DIDs and content keys as a committee-signed list. Each new app certification needs a committee signature on a new list version | (a) committee threshold-signs each new list version on demand (minutes to hours); (b) batch daily; (c) a delegated signing key held by the app certifier with committee countersign weekly | (a) for alpha with a small committee; revisit before beta. It keeps the branch trust anchored in the committee with no registry exception |
-| Q2 | **Should communities be forced to issue open offers from a role card?** The offer discloses the issuer card, and link readers keep access to later versions until keys change (§2.3) | (a) recommendation only (the wallet warns when the issuer card is a personal card); (b) policy field `open_offer_issuer_role_required` that readers enforce | (a) in alpha; (b) can follow if communities leak personal data through issuer cards |
+| Q2 | *(Resolved by David, 2026-12-30: there is no role-card type and no special rule. Cards are non-transferable, hold no personal details and verify one thing; a new person in a job gets a new card and the old one is revoked.)* | — | — |
 
 All earlier questions are answered by the owner decisions in §0.1b. Remaining design decisions are Phase 4 notes in §2.14.
 

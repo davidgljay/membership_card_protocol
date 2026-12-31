@@ -19,7 +19,7 @@ Design: `plans/private-card-format/design-subcards-open-offers.md` (revision 2).
 - Fetch token bound to offer and press; junk requests are dropped before any rate counter.
 - Atomic claim in one Durable Object transaction with re-read; idempotent retries; every entry and counter goes to the off-site journal; restore freezes counted offers until replay.
 - Policy limits with fixed defaults; kill switch `allow_open_offers`.
-- Rotation stops new claims only. Leaked-link readers keep read access to later issuer and policy versions until keys change. Issue offers from a role card. Cards never contain PII.
+- Rotation stops new claims only. Leaked-link readers keep read access to later issuer and policy versions until keys change. Cards never hold personal details (no role-card concept). Cards never contain PII.
 
 ## What changed from the draft
 
@@ -31,7 +31,7 @@ Design: `plans/private-card-format/design-subcards-open-offers.md` (revision 2).
 ## Remaining open questions for the owner
 
 1. How fast a newly certified app must be usable, which sets the committee signing cadence for the app keyring list (recommended: threshold-sign on demand in alpha).
-2. Whether open offers must be issued from a role card (policy-enforced) or only recommended (recommended: recommend, with a wallet warning).
+2. *(Resolved: no role-card concept; cards are non-transferable and hold no personal details.)*
 
 ## Phase 4 notes (decide later)
 

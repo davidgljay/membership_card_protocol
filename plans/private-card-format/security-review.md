@@ -36,7 +36,7 @@ The high findings are about **authority and recovery**: who can replace a key, r
 | **Hosting provider or its account holder** (Cloudflare) | Same as the press: it runs the code and holds the keys | Contract and account security only. Missing from both specs |
 | **Reader presses, beta** | Read the card and its ancestors. Keep the content key, unprovably. One bad reader can leak; two can break policy | Second reader, `f = 1`, key change for the card itself. Ancestor keys are not reset (M1) |
 | **Holder** | Withhold the latest version, change keys, compete with a revocation (H4), delete own versions that also hold others' notes (review-2 item 35, still open) | Reader checks, "cannot open means do not rely", certified issuer envelope |
-| **Issuer** | Read every version of every card it issued. Revoke. Backdate the revocation date inside the card. Use one theft to expose all its members | Role cards, no PII, policy rules, certificate time |
+| **Issuer** | Read every version of every card it issued. Revoke. Backdate the revocation date inside the card. Use one theft to expose all its members | No PII in cards, policy rules, certificate time |
 | **Verifier or login site** | Keep the content key: read later versions and all ancestors until keys change. Link the person across sites by DID. Replay a presentation (H5) | Key change for that card. H5 fix. No protection from linking |
 | **Relay** | See sizes, timing, route ids | Sealed payloads. Hidden IP addresses help only if the relay has a different operator |
 | **Wallet service** | Know which cards share one wallet account. Withhold manifests, messages or an updated keyring. See card and device links | Cannot read the keyring or forge a manifest. `expected_keyring_id`, signed `seq` |
