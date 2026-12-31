@@ -1,16 +1,20 @@
 # Private card format: alpha readiness note
 
-**Date:** 2026-12-31. **Branch:** `claude/fixes-6-5` (stack of 5.1 to 6.5, no PR, nothing deployed). **Specs:** `private_card_format.md` and `press_registry.md` 0.13.
+**Date:** 2026-12-31. **Branch:** `claude/fixes-6-5` (stack of 5.1 to 6.5, no PR, nothing deployed). **Specs:** `private_card_format.md` and `press_registry.md` 0.14.
 
 ## What exists
 - `press-core/` (library), `press-service/` (Durable Object and Node adapters, HTTP routes, governance, backup and restore, sub-cards, open offers), `card-verifier/`, SDK and wallet-service adapters, `integration_tests/private-card/` (19 end-to-end tests on Node and in workerd, plus the beta-path test).
 - Last runs: press-core 271, card-verifier 90, press-service 334 (node and workerd), integration 19, tsc clean in six packages, app-sdk 269 (earlier run).
 
 ## Reviews
-Five text reviews of the specs, then three code reviews (Opus, with attack tests). Each code review found new things: round 1 found 9 high, round 2 found a regression and four partial fixes, round 3 found a regex-compile hang and a per-card work cap. All are fixed with a failing test first. **The fixes of round 3 have not had an independent re-check.** Reviews keep finding issues, so expect a fourth targeted check before real communities rely on it.
+Five text reviews of the specs, then three code reviews (Opus, with attack tests). Each code review found new things: round 1 found 9 high, round 2 found a regression and four partial fixes, round 3 found a regex-compile hang and a per-card work cap. All are fixed with a failing test first. Round 4 (`security-review-code-4.md`) re-checked the round-3 fixes: regex compile bound, policy-field budget, restore closed and startup check were closed; it found S1 and S2 (high), S3, S4, S5 and R3. All are fixed with a failing test first (specs 0.14, W89-W94). **Those last fixes have not had an independent re-check.** Each round has found new things, so expect another targeted check before real communities rely on it.
+
+## Unconfirmed changes that narrow or add to David's decisions (David to decide)
+- `all_under_policy` ("all cards under this policy can revoke") is refused in alpha (POLICY_ALL_UNDER_POLICY_UNSUPPORTED_ALPHA). Not confirmed by David; the coordinator had not heard of it before this note.
+- With a silent outside clock, revocation dates are checked against the press clock (S1); a restart with the backup down holds only ordinary writes if the startup check passed once before (S4). Both provisional.
 
 ## Not alpha-ready until
-1. A fourth independent check of the round-3 fixes passes.
+1. An independent check of the round-4 fixes (S1-S5, R3) passes.
 2. The wallet-service full suite and Docker integration run in an environment with a database (not run here).
 3. Owner decisions below are made (all unanswered; David was away).
 4. Deployment: storage-key custody, backup bucket, holder endpoint, outside clock, governance record v1 with named committee and independent holder (Q8), `PRESS_URL` through OHTTP or Tor.
