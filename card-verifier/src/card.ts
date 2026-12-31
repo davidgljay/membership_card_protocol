@@ -11,6 +11,7 @@ import { keyHashOf, openSealedKey, statementHashOf, verifyPresentationSignature 
 import { checkAttestation, checkCertificate, checkDidLog, checkPending, committers, currentKey, govState, keyAt, keyValidAt, type CardLog } from './trust.js';
 import { checkFieldDefinitions } from './policy.js';
 import { verifySubcard, type SubcardInput } from './subcard.js';
+import { verifyLink, type LinkOptions, type LinkResult } from './link.js';
 import type { Check, CardResult, ChainNode, NonceStore, PresentationResult, SeenStore, StatementInput, SubcardResult, VerifierConfig } from './types.js';
 
 export interface Deps { registry: RegistryReader; blobs: BlobReader; keys: ContentKeySource; press?: PressClient }
@@ -67,7 +68,7 @@ export class CardVerifier {
     if (!run.heads.has(card)) await this.lookup(run, [{ card, K: null }]);
     return run.heads.get(card) ?? null;
   }
-  private async entriesOf(run: Run, card: string): Promise<EntryRecord[]> {
+  private async entriesCached(run: Run, card: string): Promise<EntryRecord[]> {
     let e = run.entries.get(card);
     if (!e) { e = await this.deps.registry.entries(card, 0); run.entries.set(card, e); }
     return e;
@@ -116,9 +117,9 @@ export class CardVerifier {
     const logs = (c: string) => (c === card ? dl.value.log : (run.logs.get(c) as CardLog | undefined)?.log);
     // the issuer key must have been valid when version 0 was certified (R4-M13)
     const iKeyRef = pre.issuance_block.form === 'direct' ? pre.issuance_block.issuer_signature.key_ref : (pre.issuance_block.offer_core as { issuer?: { key_ref?: string } }).issuer?.key_ref ?? '';
-    const issuerEntries = await this.entriesOf(run, issuerCard);
+    const issuerEntries = await this.entriesCached(run, issuerCard);
     let t0: number | null = null;
-    if (pre.issuance_block.form === 'direct') t0 = Date.parse((await this.entriesOf(run, card))[0]?.certificate.time ?? '');
+    if (pre.issuance_block.form === 'direct') t0 = Date.parse((await this.entriesCached(run, card))[0]?.certificate.time ?? '');
     else { const oe = await this.deps.registry.entries(pre.issuance_block.terms.offer_id ?? '', 0); t0 = oe[0] ? Date.parse(oe[0].certificate.time) : null; }
     const issuerLog = logs(issuerCard);
     const issuerValid = !!issuerLog && t0 !== null && !Number.isNaN(t0) && keyValidAt(issuerLog, iKeyRef, issuerEntries, t0);
@@ -186,7 +187,7 @@ export class CardVerifier {
       if (opts.sink) { opts.sink.main = lv; opts.sink.head = head; }
       if (this.seen.seenRevoked(card) && !main.revoked) return stop('invalid', 'REVOCATION_CLEARED');
       if (lv.contentKind !== 'ok') add('content_missing', 'CONTENT_MISSING');
-      const v0 = (await this.entriesOf(run, card))[0];
+      const v0 = (await this.entriesCached(run, card))[0];
       const mainV0 = v0 ? Date.parse(v0.certificate.time) : NaN;
       // own revocation and freeze
       let revokedAt: number | null = null;
@@ -248,7 +249,7 @@ export class CardVerifier {
       if (!unreadAncestor && !all.every((n) => reaches(n))) add('invalid', 'CHAIN_NOT_TRUSTED');
 
       // revocation table (PCF 7.1, 10.2): each card's governing date or freeze against version 0 of the card below it
-      const v0Of = async (n: Node) => { const e = (await this.entriesOf(run, n.card))[0]; return e ? Date.parse(e.certificate.time) : NaN; };
+      const v0Of = async (n: Node) => { const e = (await this.entriesCached(run, n.card))[0]; return e ? Date.parse(e.certificate.time) : NaN; };
       const govDate = new Map<string, number>();   // card -> governing effective date
       for (const n of all) {
         const rd = rootDate(n.card);
@@ -320,7 +321,7 @@ export class CardVerifier {
 
   /** Scan the versions of `y` for edits by a card whose governing date was on or before the version's certificate time and that no permitted party re-signed. */
   private async hasUnconfirmedEdit(run: Run, y: Node, gov: Map<string, number>, all: Node[], pol: { doc: PolicyDocument } | null): Promise<boolean> {
-    const certs = await this.entriesOf(run, y.card);
+    const certs = await this.entriesCached(run, y.card);
     const permitted = new Set<string>([cardIdHex(y.relied.proof.issuer.scid)]);
     if (pol) { const p = pol.doc.parties; if (Array.isArray(p.revokers)) for (const r of p.revokers) permitted.add(r.card); for (const r of p.updaters ?? []) permitted.add(r.card); }
     const ups: { version: number; time: number; updater: string }[] = [];
@@ -342,6 +343,10 @@ export class CardVerifier {
 
   /** A sub-card statement (V0 to V10, V3b). */
   verifySubcardStatement(inp: SubcardInput): Promise<SubcardResult> { return verifySubcard(this, inp); }
+  /** The successor link between two cards (PCF 7.3). */
+  verifyLink(oldCard: string, newCard: string, o?: LinkOptions): Promise<LinkResult> { return verifyLink(this, oldCard, newCard, o); }
+  /** All registry entries of a card, in order. */
+  async entriesOf(card: string) { return this.entriesCached(new Run(), card); }
   /** A DID log checked against the card's registry head. */
   async didLogOf(card: string) { return this.logOf(new Run(), card); }
 

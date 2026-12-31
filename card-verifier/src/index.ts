@@ -7,3 +7,4 @@ export type { Deps, VerifyOptions } from './card.js';
 export * from './presentation.js';
 export { checkFieldDefinitions } from './policy.js';
 export type { SubcardInput } from './subcard.js';
+export type { LinkResult, LinkOptions } from './link.js';
