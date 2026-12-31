@@ -252,6 +252,8 @@ Full design, in two parts:
 | What the registry reveals | Card addresses and links to IPFS | Hashes only |
 | Where cards are kept | IPFS, cannot be deleted | Presses, and old versions can be deleted when the policy allows |
 | What opens a card | Its public key | A separate content key |
+| Card identifier | Hash of its public key | A DID, proposed as `did:webvh` |
+| Revocation | In the encrypted log, readable with the public key | In the encrypted card. Anyone who cannot open the latest version is told not to rely on it |
 | Root anchors for timing | Optional | Optional, undecided |
 
 **What it covers**
@@ -269,7 +271,8 @@ Full design, in two parts:
 5. **Presses build up access.** One key opens every version of a card, and after about ten updates nearly every press will have held it. Presses cannot prove they discarded it.
 6. **Policies are not hidden from verifiers.** Anyone shown a member's card can read the community's policy and issuer cards.
 7. **Much of the existing design changes.** Encryption, key rotation, messaging and login all assume the public key opens the card. Sub-cards and open offers still need designs for the new format.
-8. G's risks about stale governance records and committee capture still apply.
+8. **The DID method depends on a draft.** `did:webvh` fits, but its post-quantum version is not final, and it has not been shown working here yet.
+9. G's risks about stale governance records and committee capture still apply.
 
 **Effect on the recommendation, for the owner to decide.** C and H are alternatives for the same job. With no mainnet activity to migrate, porting to Solidity first may be work that H replaces. C still makes sense if a working registry is needed before five or six operators are ready, or as a fallback if H does not hold up in testing.
 

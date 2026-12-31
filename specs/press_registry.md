@@ -1,6 +1,6 @@
 # Press-Hosted Registry — Exploratory Spec
 
-**Version:** 0.2 (draft) — now uses the private card format
+**Version:** 0.3 (draft) — uses the private card format
 **Date:** 2026-12-30
 **Status:** Exploratory. For review. Nothing here is built, and no code should be written from it until David approves it.
 
@@ -53,7 +53,7 @@ Domains, batch updates, notary integration, gated reads, post-quantum vote signa
 |---|---|
 | **Object** | Anything with its own version history: a card, a sub-card registration, an open offer, the network snapshot |
 | **Version** | An object's position in its history. Genesis is version 0 |
-| **Entry** | One line in the registry: hashed DID, version, hash of the encrypted card, hash of the DID document, previous entry and status (`private_card_format.md §4.1`) |
+| **Entry** | One line in the registry: hashed DID, version, hash of the encrypted card, latest DID log version and previous entry (`private_card_format.md §4.1`). It does not show whether a card is revoked |
 | **Entry digest** | SHA3-256 of the entry's canonical RFC 8785 JSON. This is what presses vote on |
 | **Content key** | The one key that opens every version of a card |
 | **Submitting press** | The press the wallet contacted |
@@ -140,7 +140,7 @@ Every message is signed by a press and names the network ID, governance version,
 
 | Message | Meaning |
 |---|---|
-| `reader_approval` | "I read this entry and it passes the rules." Carries the entry digest and a class: `revocation` or `normal` |
+| `reader_approval` | "I read this entry and it passes the rules." Carries the entry digest and a class: `priority` (a revocation) or `normal`. The class goes only to presses. It must not appear in certificates or public logs |
 | `prepare` | "I vote for this digest in this round" |
 | `commit` | "I have seen `q` prepares for this digest in this round" |
 | `status` | "I have moved to this round. Here is the highest prepared proof I hold, if any" |
@@ -165,7 +165,7 @@ If no certificate forms within a timeout, anyone holding the messages may start 
 
 What happens to the losing update depends on its kind:
 
-- **A revocation** names the card, not a prior version, and leaves the encrypted card unchanged. Presses check it again and apply it to the new current version.
+- **A revocation** starts from a signed order that names the card, not a version. The submitting press, which has the content key, rebuilds the revoked version on the new current one and tries again (`private_card_format.md §7.2`).
 - **Any other update** was built and encrypted against a specific version, so the updater's device must rebuild it and send it again. The wallet should do this automatically unless both updates changed the same field.
 
 ### 5.5 Press rules
@@ -209,7 +209,7 @@ The submitting press and the second reader each, independently:
 7. apply the permanent rules (§8.4)
 8. discard the content key and the decrypted card
 
-The updater's device builds and encrypts the card once, so every press sees the same bytes and gets the same entry digest. A retry through another press therefore joins the same vote and does not compete with the first attempt. Presses add nothing inside the card: their approval is the certificate.
+The updater's device builds and encrypts the card once, so every press sees the same bytes and gets the same entry digest. A retry through another press therefore joins the same vote and does not compete with the first attempt. Revocations are the exception: the press builds them, so two presses may produce two versions. Either one winning is fine. Presses add nothing inside the card: their approval is the certificate.
 
 **Policy conditions must fail closed.** The press today passes any predicate type it does not recognize, and `field_match` is not implemented (`press/src/functions/predicates.ts`). Here a reader must reject what it cannot evaluate.
 
@@ -238,7 +238,7 @@ They check:
 2. the second reader is the one the rule picks
 3. both approvals are over the same digest
 4. the version follows the latest certified one
-5. the updater's signature on the header, using the public key in the updater's DID document
+5. the updater's signature on the header, using the public key in the updater's DID log. For a revocation, the header names the card but no version
 6. the encrypted card matches the hash in the entry
 7. their own voting rules (§5.5)
 
@@ -273,12 +273,12 @@ To verify a card, a verifier:
 2. checks the governance chain and press list (§8)
 3. gets the DID document and encrypted card from any press, or from the holder directly
 4. asks several presses for the latest entry under the hash of the DID, and takes the highest version
-5. checks that its certificate has `q` valid commits from listed presses, that the hashes match, and that it is not marked revoked
-6. decrypts the card, then checks signatures, policy and issuer chain up to a root
+5. checks that its certificate has `q` valid commits from listed presses, and that the hashes match
+6. decrypts the latest version. If it does not open, the card cannot be relied on. Otherwise checks that it is not revoked, and checks signatures, policy and issuer chain up to a root
 
 **How many presses to ask.** With six presses and one dishonest, asking **four** guarantees that at least one honest press involved in the latest completed update answers. Asking fewer is faster and usually right, but can miss a recent revocation. The caller should be told which was done.
 
-If a press reports a prepared but uncertified entry, the verifier can help finish the vote. A pending **revocation** should be treated as a warning.
+If a press reports a prepared but uncertified entry, the verifier can help finish the vote. A press that holds a valid revocation order should tell anyone who proves they can open the card, using the fetch token.
 
 Offline verification needs a stated time limit on how old the certificates and governance record may be.
 
@@ -358,7 +358,7 @@ The storage contract enforces these today even against a faulty logic contract. 
 |---|---|
 | `RegisterCard` | Version 0 of a card object |
 | `UpdateCardHead` | Next version |
-| `RegisterAddressForward` | Not needed. The DID stays the same when a card's key changes; the new key is a new DID document version |
+| `RegisterAddressForward` | Not needed. The DID stays the same when a card's key changes; the new key is a new entry in its DID log |
 | `RegisterSubCard`, `DeregisterSubCard` | Versions of a sub-card object. Approval names the primary card's current digest, and verifiers check it. **How sub-cards get DIDs and content keys is not designed yet** |
 | `BatchUpdateCardHeads` | Not needed: it exists to save gas. Send updates separately |
 | `ClaimOpenOffer` | Next version of an offer object, then version 0 of the new card. See §9.1 |
