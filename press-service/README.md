@@ -11,6 +11,24 @@ npm run typecheck
 ```
 Node 22.24 was used here (press-core targets Node 24; nothing in this package needs it). No network, no deploy.
 
+## HTTP layer (step 6.3)
+
+`src/routes.ts` is the one route table; `src/http.ts` (`handleHttp(press, request, options)`) maps a standard `Request` to a `PressService` method and the result to a `Response`, so the Worker (`adapters/do.ts`, through the Durable Object RPC stub) and the Node server (`adapters/node-http.ts`, `servePress(press)`) share every line. The handler holds no state and makes no check of its own; the press checks every request. Errors have one shape, `{ ok: false, code }`: a refusal is 422 (429 `RATE_LIMITED`, 404 for a missing object), a malformed message 400 `BAD_REQUEST`, a body over 8 MiB 413, an unknown route 404 `NO_ROUTE`, a thrown error 500 `INTERNAL` with no detail. Operator actions (tick, takeover, backup, gap record, journal export, alarms) and every test hook have no route.
+
+| Route | Method on the press |
+|---|---|
+| `GET /v1/press`, `GET /v1/press/sealing-keys` | `publicKeys`, `getSealingKeys` |
+| `GET /v1/card/{card id}/status` (the proofs of the card and every card above it in the header `x-fetch-proofs`, a base64url JSON list; never in the URL) | `getStatus` |
+| `GET /v1/card/{id}/entry/{version}`, `GET /v1/card/{id}/did`, `GET /v1/card/{id}/notices` | `getEntry`, `getDidLog`, `getNotices` |
+| `GET /v1/obj/{id}/entries?from=n` (cards, sub-cards and offers), `GET /v1/obj/{id}/head` (sub-card or offer head with a signed attestation) | `getObjEntries`, `getSubHead` |
+| `GET /v1/app-list`, `/v1/log`, `/v1/governance`, `/v1/checkpoints`, `/v1/recertified-lists`, `/v1/issuer/{card}/offers` | `getAppList`, `getPublicLog`, `getGovernance`, `getCheckpoints`, `getRecertifiedLists`, `listOffers` |
+| `POST /v1/card/{id}/blob`, `/deletion-order`, `/header`, `/key-notices`, `/issued-index`, `POST /v1/offer/{obj}/fetch`, `/header` (a proof or a signed challenge in the body) | `getBlob`, `getDeletionOrder`, `getHeader`, `getKeyNotices`, `getIssuedIndex`, `getOffer`, `getOfferHeader` |
+| `POST /v1/update`, `/revocation`, `/freeze/cancel`, `/recovery/hold`, `/deletion`, `/envelope-deletion`, `/issued-ack`, `/subcard/register`, `/subcard/deregister`, `/offer/publish`, `/offer/update`, `/offer/claim`, `/offer/delete-packages`, `/recertify` | the write methods of the same names |
+| `POST /v1/governance/record`, `/governance/witness`, `/app-list`, `/recertified-lists` | `adoptRecord`, `acceptWitness`, `adoptAppList`, `acceptRecertifiedList` (committee- or holder-signed, checked by the press) |
+| `POST /v1/reports/non-compliance` | `receiveReport` (shape checked, kept in a ring of 1,000 for the Press Registry Body, counted per address) |
+
+The address a request is counted against is the transport's (`cf-connecting-ip` on the Worker, the socket on Node); a caller's `client` field is dropped. `getBlob` is given the request URL so a proof in the URL is refused (`PROOF_IN_URL`). New reads for the 6.1 verifier: `getSubHead` (sub-card or offer head with a signed head attestation), `getObjEntries(obj, from)` for cards as well as sub-cards and offers, `getAppList`. `test/http-suite.ts` runs on the node handler, on a real `node:http` server and on the Durable Object through the Worker in workerd; `test/http-press.ts` turns method calls into requests by the route table, so any suite can run over HTTP.
+
 ## Layout
 
 | Path | Content |
@@ -47,7 +65,7 @@ Node 22.24 was used here (press-core targets Node 24; nothing in this package ne
 
 ## Matrix rows
 
-Package `DO` or `node`, phase 5. Both adapters pass the whole suite (212 tests across the two projects and the node-only certificate unit file; run `npm test`).
+Package `DO` or `node`, phase 5. Both adapters pass the whole suite (256 tests across the two projects and the node-only certificate unit file; run `npm test`).
 
 **Done in 5.2:** 4, 6, 8, 16, 17, 18, 94, 101, 102, 151, 152, 154, 160, 161, 165, 196, 198, 203, 219; row 13 at the service level.
 
@@ -74,6 +92,6 @@ Package `DO` or `node`, phase 5. Both adapters pass the whole suite (212 tests a
 
 - The policy source is real since round 0.10 (`src/policy.ts`, PCF §10.1): a press reads the policy from the ancestor list of the proof part that names it and fails closed (`POLICY_UNKNOWN`) when it cannot; tests may still inject policies, which override the reader.
 - The off-site bucket wiring: `PressDO` calls `backup.ship` from `alarm()` only when a deployment sets `backup`; there is no credential, bucket or schedule in this repository (nothing is deployed). The backup key must be kept apart from the storage key.
-- The head cache, HTTP routing (only `/v1/press` returns the public keys).
+- The head cache. HTTP routing exists since 6.3 (above); there is no TLS, OHTTP gateway or Tor wiring in this repository, and the Worker front door is not deployed.
 - Recertification re-runs the stored-version checks (blob hash, DID keys, signatures, issuance); the policy checks of PR 6.1 are not re-run (Q-recertify).
 - Everything in 5.4: sub-cards and open offers.

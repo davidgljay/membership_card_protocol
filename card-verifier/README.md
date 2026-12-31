@@ -16,10 +16,17 @@ Stage 6 is not in alpha: `annotations` is always `[]`.
 
 ## Matrix rows
 Done: 3, 7, 10, 11, 16 (verifier side), 20 to 23, 25, 26, 28, 37, 77, 82, 105 to 108, 114, 136, 137, 146, 192, 204 to 206, 213 to 215, 233, 250 to 252, plus the Stage 5 certificate and report checks and Stage 5a.
-Deferred: 43, 139, 184 (link suspension, one-step following), 142, 188, 230 (independent witness timing), 147 (only min version and expiry), 216 (press refuses; `verifyProofPart` covers it), 271 (6.2 SDK adapter), `policy_party` link signers. Press-side rows belong to press-service.
+Done in 6.3: 43 (`verifyOfferPackage`), 142, 188, 230 (`governanceView`, `configFromGovernance`, `usableLoginSites`; the rules are press-core's), 184 (verifier half: one step at a time, a changed successor is the new target; the limit and notices are press-service 133), and the verifier half of the beta path (per-record `q` and press list in `GovernanceState.rules`).
+Deferred: 139 (a compromised issuer rotation suspends links: needs a scan of the issuer's proof parts for `rotation_kind: compromised`, and the form of "confirmed by the new key" is not defined in PCF 7.3), 147 (only min version and expiry), 216 (the press refuses `compromised_since` on a revocation, so no served version can carry it; `verifyProofPart` covers it), 271 (static check of every SDK call site: the adapter tests of 6.2 hold the scans; the e2e suite proves `readCard` and the wallet-service readers over HTTP), `policy_party` link signers. Press-side rows belong to press-service.
+
+## 6.3 additions
+- `src/http-client.ts`: `HttpPress` implements `RegistryReader`, `BlobReader` and `PressClient` over the press HTTP routes (`press-service/src/routes.ts`). `fetch` is supplied by the caller (OHTTP gateway or Tor); a press that cannot be reached is the code `PRESS_UNREACHABLE`. Copies of it are in `app-sdk/.../press/http.ts` and `wallet-service/src/press/http-client.ts` (structural types, no package dependency, as in 6.2).
+- `src/ports.ts`: `CardKeyResolver` (a signing key from the DID log, checked against the head's certificate and attestation; with a `keyRef`, the key of that log version) and `CardOpener` (the face of a card from its content key, through the verifier's own loading; not a verification). Both fit the 6.2 interfaces structurally; the SDK types are looser, so a caller casts.
+- `src/governance.ts`, `src/offer.ts`: above. Found while testing offers over HTTP: the issuance block of an offer card dated the issuer's key from the entries of `offer_id` instead of the offer's registry object `offerObj(offer_id)`; fixed.
+- The harness reads sub-card heads, entries and the app list from the press now (the harness no longer signs heads).
 
 ## Spec questions
-- The press-service has no sub-card head-attestation read and no card `entries` list; the harness signs sub-card heads itself.
+- (Resolved in 6.3) The press now serves a sub-card head attestation (`GET /v1/obj/{id}/head`) and an entries list for cards, sub-cards and offers (`GET /v1/obj/{id}/entries?from=n`).
 - Where the verifier gets the proof-blob nonce to open a sealed key (put in `SealedKey.nonce`).
 - Default `didPathSegment` rule for "no name in the path" is a heuristic.
 - `subcard_capabilities` absent: press-core means none allowed, card_validation V9 says no limit.
