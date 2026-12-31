@@ -142,3 +142,44 @@ export async function subIssuer(s: Scene, over: Record<string, unknown> = {}) {
   };
   return { S, pcB, member: mk, ancS, ancB, policyB, pp };
 }
+
+// ---- open offers (design 2): build, publish and claim, for the verifier and the end-to-end tests ----------------------------------------------------------
+import {
+  randomBytes, buildOfferEntry, buildOfferPackage, detailsHash, fetchToken, offerId, offerObj, parseOfferHeader, sealEnvelope, signClaim, signOfferCore, unhex, OFFER_ZERO_PREV,
+  type OfferCore, type OfferDetails,
+} from '../../press-core/src/index.js';
+import { signOfferPublish } from '../../press-service/src/offers.js';
+import { encEnv } from '../../press-service/src/util.js';
+import { NET } from '../../press-service/test/world.js';
+
+export interface OpenOffer { core: OfferCore; obj: string; id: string; k: Uint8Array; policy: { scid: string; version: number }; anc: unknown[]; wire: { header: string; ciphertext: string; envelopes: { tag: string; sealed: string }[] } }
+/** Build and publish an open offer by the root issuer under the scene's policy card (the policy must allow open offers). Throws when the press refuses. */
+export async function publishOpenOffer(s: Scene, o: { max?: number | null; expiresInMs?: number | null; signWith?: Uint8Array } = {}): Promise<OpenOffer> {
+  const w = s.w, iss = w.issuer, details: OfferDetails = { details_salt: b64u(randomBytes(16)), proposed_fields: { name: 'Member' } };
+  const policy = { scid: s.policyCard.p.scid, version: 0 };
+  const core = signOfferCore({
+    v: 2, net: NET, offer_type: 'open', issuer: { scid: iss.p.scid, key_ref: iss.p.keyRef }, policy, max_acceptances: o.max === undefined ? 5 : o.max,
+    expires_at: o.expiresInMs === null ? null : iso(w.now + (o.expiresInMs ?? 30 * 86_400_000)), details_hash: detailsHash(details), offer_nonce: b64u(randomBytes(16)),
+  }, o.signWith ?? iss.p.sig.secretKey, true);
+  const id = offerId(core), obj = offerObj(id), k = randomBytes(32);
+  const pa = s.policyAnc as { scid: string; blob: string; key: string };
+  const bundle = { issuer_chain: [{ scid: iss.p.scid, version: 0, blob: hex(iss.head!.proofBlob.hash), key: b64u(iss.K) }], policy_chain: [{ scid: pa.scid, version: 0, blob: pa.blob, key: pa.key }] };
+  const pkg = buildOfferPackage({ k, net: NET, offerObj: obj, version: 0, core, details, bundle, issuerKemPublicKey: iss.p.kem.publicKey });
+  const nonce = parseOfferHeader(pkg.headerBytes).nonce;
+  const sealed = sealEnvelope(k, w.sealingPk, { net: NET, card: unhex(obj, 32), version: 0, nonce }, 'random');
+  const wire = { header: b64u(pkg.headerBytes), ciphertext: b64u(pkg.ciphertext), envelopes: pkg.envelopes.map(encEnv) };
+  const req = signOfferPublish({ v: 1, kind: 'offer-publish', net: NET, entry: buildOfferEntry(NET, obj, 0, 0, hex(pkg.hash), OFFER_ZERO_PREV), package: wire, sealed_key: { tag: b64u(sealed.tag), sealed: b64u(sealed.sealed) }, issuer: { scid: iss.p.scid, key_ref: iss.p.keyRef }, expires_at: iso(w.now + 300_000) }, iss.p.sig.secretKey);
+  const r = await s.press.publishOffer(req);
+  if (!r.ok) throw new Error('offer refused: ' + JSON.stringify(r));
+  const anc = [...bundle.issuer_chain.map((a) => ({ ...a, card: iss.p.card })), { card: s.policyCard.p.card, scid: pa.scid, version: 0, blob: pa.blob, key: pa.key }];
+  return { core, obj, id, k, policy, anc, wire };
+}
+/** Claim an open offer with a new member card (not registered before). Returns the press answer; on success the card is ready and its key is in `s.keys`. */
+export async function claimOpenOffer(s: Scene, off: OpenOffer, name: string, seq: number): Promise<{ card: CardCtx; result: { ok: boolean; code?: string } }> {
+  const w = s.w, m = w.member(name, seq); m.policy = off.policy; m.offerCore = off.core; m.ancestors = off.anc as never;
+  const { req, built, K } = w.build(m);
+  const body = { v: 1 as const, kind: 'offer-claim' as const, net: NET, expires_at: iso(w.now + 300_000), offer: { obj: off.obj, epoch: 0, fetch_token: fetchToken(off.k, off.obj, PRESS_ID) }, card: req };
+  const result = await s.press.claimOffer(signClaim(body, m.p.sig.secretKey, true));
+  if (result.ok) { m.version = 0; m.digest = hex(built.entryDigestBytes); m.head = built; m.K = K; s.keys.set(m, K); }
+  return { card: m, result: result as { ok: boolean; code?: string } };
+}

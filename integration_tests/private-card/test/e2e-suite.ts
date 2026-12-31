@@ -11,8 +11,8 @@ import { signOfferPublish } from '../../../press-service/src/offers.js';
 import { issuedNonce } from '../../../press-service/src/press.js';
 import { encEnv, iso } from '../../../press-service/src/util.js';
 import { NET, PRESS_ID, POLICY, type CardCtx } from '../../../press-service/test/world.js';
-import { policyDoc } from '../../../card-verifier/test/harness.js';
-import { CardKeyResolver, CardOpener, buildPresentation, sealKeyFor, type SealedKey } from '../../../card-verifier/src/index.js';
+import { policyDoc, publishOpenOffer, claimOpenOffer } from '../../../card-verifier/test/harness.js';
+import { CardKeyResolver, CardOpener, buildPresentation, sealKeyFor, verifyOfferPackage, type SealedKey } from '../../../card-verifier/src/index.js';
 import { genesis, nextRecord, pressEntry } from '../../../press-service/test/govworld.js';
 import { CardVerifier, configFromGovernance, governanceView } from '../../../card-verifier/src/index.js';
 import { checkCertificate } from '../../../card-verifier/src/trust.js';
@@ -118,37 +118,22 @@ export function defineE2E(name: string, makeRig: () => Promise<Rig>) {
       expect(code(await press.deletionOrder(s.w.deletionReq(m, m, [2])))).toBe('DELETION_LATEST_VERSION');
     });
 
-    it('open offer: published and claimed over HTTP; the claimed card checks valid through the offer entries route; a second claim past the limit is refused', async () => {
-      const st = await makeStack(rig, { doc: (w) => policyDoc(w, { allow_open_offers: true }) }); const { s, press } = st; const w = s.w;
-      const iss = w.issuer, details: OfferDetails = { details_salt: b64u(randomBytes(16)), proposed_fields: { name: 'Member' } };
-      const policy = { scid: s.policyCard.p.scid, version: 0 };
-      const core: OfferCore = signOfferCore({ v: 2, net: NET, offer_type: 'open', issuer: { scid: iss.p.scid, key_ref: iss.p.keyRef }, policy, max_acceptances: 1, expires_at: iso(w.now + 30 * DAY), details_hash: detailsHash(details), offer_nonce: b64u(randomBytes(16)) }, iss.p.sig.secretKey, true);
-      const id = offerId(core), obj = offerObj(id), k = randomBytes(32);
-      const pa = s.policyAnc as { scid: string; blob: string; key: string };
-      const bundle = { issuer_chain: [{ scid: iss.p.scid, version: 0, blob: hex(iss.head!.proofBlob.hash), key: b64u(iss.K) }], policy_chain: [{ scid: pa.scid, version: 0, blob: pa.blob, key: pa.key }] };
-      const pkg = buildOfferPackage({ k, net: NET, offerObj: obj, version: 0, core, details, bundle, issuerKemPublicKey: iss.p.kem.publicKey });
-      const nonce = parseOfferHeader(pkg.headerBytes).nonce;
-      const sealed = sealEnvelope(k, w.sealingPk, { net: NET, card: unhex(obj, 32), version: 0, nonce }, 'random');
-      const entry = buildOfferEntry(NET, obj, 0, 0, hex(pkg.hash), OFFER_ZERO_PREV);
-      const wire = { header: b64u(pkg.headerBytes), ciphertext: b64u(pkg.ciphertext), envelopes: pkg.envelopes.map(encEnv) };
-      const pub = signOfferPublish({ v: 1, kind: 'offer-publish', net: NET, entry, package: wire, sealed_key: { tag: b64u(sealed.tag), sealed: b64u(sealed.sealed) }, issuer: { scid: iss.p.scid, key_ref: iss.p.keyRef }, expires_at: iso(w.now + 300_000) }, iss.p.sig.secretKey);
-      expect(code(await press.publishOffer(pub))).toBe('OK');
-      expect(await press.listOffers(iss.p.card)).toContain(obj);
-      const head = await st.http.subHead(obj);
-      expect(head?.entry).toMatchObject({ kind: 'offer' });
-      const anc = [...bundle.issuer_chain.map((a) => ({ ...a, card: iss.p.card })), { card: s.policyCard.p.card, scid: pa.scid, version: 0, blob: pa.blob, key: pa.key }];
-      const claimer = (nm: string, seq: number) => { const m = w.member(nm, seq); m.policy = policy; m.offerCore = core; m.ancestors = anc as never; return m; };
-      const c1 = claimer('Claimer', 71);
-      const { req, built, K } = w.build(c1);
-      const body = { v: 1 as const, kind: 'offer-claim' as const, net: NET, expires_at: iso(w.now + 300_000), offer: { obj, epoch: 0, fetch_token: fetchToken(k, obj, PRESS_ID) }, card: req };
-      const cr = await press.claimOffer(signClaim(body, c1.p.sig.secretKey, true));
-      expect(code(cr)).toBe('OK');
-      c1.version = 0; c1.digest = hex(built.entryDigestBytes); c1.head = built; c1.K = K; s.keys.set(c1, K);
-      const r = await s.verifier.verifyCard(c1.p.card);
+    it('open offer: published and claimed over HTTP; the link holder verifies it from the package and the link secret (matrix 43); the claimed card checks valid; a claim past the limit is refused', async () => {
+      const st = await makeStack(rig, { doc: (w) => policyDoc(w, { allow_open_offers: true }) }); const { s, press } = st;
+      const off = await publishOpenOffer(s, { max: 1 });
+      expect(await press.listOffers(s.w.issuer.p.card)).toContain(off.obj);
+      expect((await st.http.subHead(off.obj))?.entry).toMatchObject({ kind: 'offer' });
+      // the link holder: the press gives the package against the link's fetch token; everything else is k from the link and public reads
+      const got = await ok(press.getOffer({ obj: off.obj, token: fetchToken(off.k, off.obj, PRESS_ID) }));
+      const verdict = await verifyOfferPackage(s.verifier, { k: off.k, pkg: got.package, obj: off.obj, offerId: off.id });
+      expect(verdict.ok).toBe(true);
+      expect((await verifyOfferPackage(s.verifier, { k: randomBytes(32), pkg: got.package, obj: off.obj })).ok).toBe(false);
+      const c1 = await claimOpenOffer(s, off, 'Claimer', 71);
+      expect(c1.result.ok).toBe(true);
+      const r = await s.verifier.verifyCard(c1.card.p.card);
       expect([r.result, r.reason]).toEqual(['valid', undefined]);
-      const c2 = claimer('Late', 72); const b2 = w.build(c2);
-      const late = await press.claimOffer(signClaim({ ...body, card: b2.req }, c2.p.sig.secretKey, true));
-      expect(late.ok).toBe(false);
+      const late = await claimOpenOffer(s, off, 'Late', 72);
+      expect(late.result.ok).toBe(false);
     });
 
     it('sub-card: registered over HTTP, the statement verifies from the registry head the press attests; deregistration is permanent and read back', async () => {
