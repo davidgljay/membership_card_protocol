@@ -12,7 +12,7 @@ const code = (r: { ok: boolean }) => (r.ok ? 'OK' : (r as unknown as { code: str
 const KEY = backupKeyFrom(randomBytes(32));
 const certSecret = sigKeygen(unhex(SEEDS.PRESS_CERT_SEED, 32)).secretKey;
 const canon = (v: unknown): string => JSON.stringify(v, (_k, x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1))) : x));
-const volatile = (k: string) => k.startsWith('j/') || k.startsWith('jb/') || k.startsWith('meta/backup') || k === 'meta/closed' || k.startsWith('ss/') || k.startsWith('alarm/') || k === 'meta/alarm_seq';
+const volatile = (k: string) => k.startsWith('j/') || k.startsWith('jb/') || k.startsWith('meta/backup') || k === 'meta/closed' || k === 'meta/state' || k === 'meta/restore' || k === 'meta/init' || k === 'meta/ship_ok_at' || k.startsWith('ss/') || k.startsWith('alarm/') || k === 'meta/alarm_seq';
 
 export function defineBackupSuite(name: string, make: () => Promise<Press>) {
   describe(name, () => {
@@ -26,8 +26,10 @@ export function defineBackupSuite(name: string, make: () => Promise<Press>) {
     const checkpoint = async (): Promise<Checkpoint> => { await w.advance(61_000); await press.tick(); return (await press.getCheckpoints()).at(-1) as Checkpoint; };
     const restoreInto = async (latest: Checkpoint | null, head?: number) => {
       const second = await make(); await second.setClock(w.now);
-      const w2 = new World(second, unb64u(sealingKeyOf(await second.getSealingKeys()))); w2.now = w.now; w2.issuer = w.issuer; w2.moderator = w.moderator; w2.pk = w.pk; await w2.setPolicies();
-      return { second, w2, res: await second.restoreFromFiles(files(), b64u(KEY).length ? hexOf(KEY) : '', latest, undefined, head ?? (await press.journalHeadNote()).head) };
+      const res = await second.restoreFromFiles(files(), b64u(KEY).length ? hexOf(KEY) : '', latest, undefined, head ?? (await press.journalHeadNote()).head);
+      // a restored press makes its own random sealing keys; one that stayed closed has none yet, so the original's stand in for it
+      const w2 = new World(second, unb64u(sealingKeyOf(await (res.closed ? press : second).getSealingKeys()))); w2.now = w.now; w2.issuer = w.issuer; w2.moderator = w.moderator; w2.pk = w.pk; await w2.setPolicies();
+      return { second, w2, res };
     };
     const hexOf = (b: Uint8Array) => [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
 
@@ -46,7 +48,7 @@ export function defineBackupSuite(name: string, make: () => Promise<Press>) {
     it('123: the shipped files are encrypted under a key the press store does not hold; a wrong key opens nothing', async () => {
       const { a } = await populate();
       expect(await backup.ship(w.now)).toBe(true);
-      expect([...off.files.keys()]).toContain('manifest');
+      expect([...off.files.keys()].some((k) => /^manifest-\d{10}$/.test(k))).toBe(true);
       const text = files().map(([, b]) => new TextDecoder().decode(b)).join('');
       expect(text).not.toContain(a.p.card); expect(text).not.toContain(w.issuer.p.card); expect(text).not.toContain('"revoked"');
       const cp = await checkpoint();
@@ -164,7 +166,8 @@ export function defineBackupSuite(name: string, make: () => Promise<Press>) {
       const st = await ok(second.getStatus({ cards: [{ card: b.p.card }] })); expect((st.results[0] as { chain_unconfirmed?: string }).chain_unconfirmed).toBe('GAP');
       expect((await second.getNotices(w.issuer.p.card)).some((n) => n.kind === 'gap_unconfirmed')).toBe(false);
       expect((await second.getAlarms()).some((x) => x.kind === 'gap_record_applied')).toBe(true);
-      expect(code(await w2.submit(w2.member('Z', 20)))).toBe('OK');
+      const w3 = new World(second, unb64u(sealingKeyOf(await second.getSealingKeys()))); w3.now = w.now; w3.issuer = w.issuer; w3.moderator = w.moderator; w3.pk = w.pk; await w3.setPolicies();   // the opened press has its own sealing keys
+      expect(code(await w3.submit(w3.member('Z', 20)))).toBe('OK');
       // the root it now holds is the checkpointed one
       expect(((await second.getCheckpoints()).at(-1) ?? cp).tree_size).toBeGreaterThanOrEqual(0);
     });

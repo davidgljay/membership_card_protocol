@@ -5,6 +5,7 @@ import { randomBytes, hex, sigKeygen, b64u } from '../../../press-core/src/index
 import { NodePress } from '../../adapters/node.js';
 import { SEEDS } from '../world.js';
 import { genesis } from '../govworld.js';
+import { TEST_OPERATOR, operatorCommand } from '../operator.js';
 import { readFileSync } from 'node:fs';
 
 const real = () => ({ ...SEEDS, PRESS_ID: 'press-real', NET: 'mcp-net', PRESS_CERT_SEED: hex(randomBytes(32)), PRESS_ATTEST_SEED: hex(randomBytes(32)), PRESS_SEAL_SEED: hex(randomBytes(32)), PRESS_STORAGE_KEY: hex(randomBytes(32)) });
@@ -24,27 +25,42 @@ describe('C7: no public test keys outside tests', () => {
   });
 });
 
-describe('C8: a production press serves only with its safety controls', () => {
-  const all = () => ({ genesis: G(), outside: () => [Date.now()], backup: shipper, holder, tickMs: 3_600_000 });
-  it('without genesis, an outside clock, a backup or a timer every call except the public keys answers PRESS_NOT_CONFIGURED', async () => {
-    for (const drop of ['genesis', 'outside', 'backup', 'holder', 'tickMs'] as const) {
+describe('C8, press state redesign: a production press does not start without its settings; the rest is the stored state', () => {
+  const all = () => ({ genesis: G(), outside: () => [Date.now(), Date.now()], backup: shipper, holder, holderKey: sigKeygen().publicKey, tickMs: 3_600_000 });
+  it('without genesis, the operator key, an outside clock, a backup, the holder link, the holder key or a timer the program stops at start, naming what is missing', () => {
+    for (const drop of ['genesis', 'outside', 'backup', 'holder', 'holderKey', 'tickMs'] as const) {
       const ctl = all(); delete (ctl as Record<string, unknown>)[drop]; if (drop === 'tickMs') (ctl as Record<string, unknown>).tickMs = 0;
-      const p = new NodePress(real(), ':memory:', undefined, undefined, undefined, false, ctl); await p.ready;
-      try {
-        expect(code(await p.getStatus({ cards: [] })), drop).toBe('PRESS_NOT_CONFIGURED');
-        expect(code(await p.submitUpdate({} as never)), drop).toBe('PRESS_NOT_CONFIGURED');
-        expect(p.publicKeys().press).toBe('press-real');
-        expect(p.configGaps().length).toBe(1);
-      } finally { p.stop(); }
+      const want = { genesis: 'genesis', outside: 'outside_clock', backup: 'backup', holder: 'holder_link', holderKey: 'holder_key', tickMs: 'timer' }[drop];
+      expect(() => new NodePress(real(), ':memory:', undefined, undefined, undefined, false, ctl), drop).toThrow(new RegExp('MISSING_SETTINGS:.*' + want));
     }
+    const { OPERATOR_PUBLIC_KEY: _o, ...noOperator } = real(); void _o;
+    expect(() => new NodePress(noOperator, ':memory:', undefined, undefined, undefined, false, all())).toThrow(/MISSING_SETTINGS:.*operator_key/);
   });
-  it('an outside clock that returns nothing does not close the press: reads work, ordinary writes are refused CLOCK_UNVERIFIED and freezes clamp (review suite)', async () => {
-    const p = new NodePress(real(), ':memory:', undefined, undefined, undefined, false, { ...all(), outside: () => [] }); await p.ready;
-    try { expect(p.configGaps()).toEqual([]); expect(code(await p.getStatus({ cards: [] }))).toBe('OK'); } finally { p.stop(); }
+  it('with everything it starts on an empty store, which is CLOSED: nothing is served and nothing is written, until the operator signs init; then the health test opens it', async () => {
+    const p = new NodePress(real(), ':memory:', undefined, undefined, undefined, false, all());
+    try {
+      expect(await p.ready).toBe(false);                                   // CLOSED is not OPEN
+      expect(await p.pressState()).toBe('CLOSED');
+      expect(code(await p.getStatus({ cards: [] }))).toBe('PRESS_CLOSED'); expect(code(await p.submitUpdate({} as never))).toBe('PRESS_CLOSED');
+      expect(p.publicKeys().press).toBe('press-real');
+      expect((await p['sqlite'].list('')).length).toBe(0);                  // nothing was written to the empty store
+      const k = TEST_OPERATOR;
+      const r = await p.init(operatorCommand('init', 'mcp-net', 'press-real', Date.now(), k.secretKey)); expect(r.ok).toBe(true);
+      expect(await p.pressState()).toBe('DEGRADED');
+      expect(await p.cycle()).toBe('OPEN');                                  // the sources agree and a shipment with the holder's acknowledgement worked
+    } finally { p.stop(); }
   });
-  it('with all four it serves, and the timer is running', async () => {
-    const p = new NodePress(real(), ':memory:', undefined, undefined, undefined, false, all()); await p.ready;
-    try { expect(code(await p.getStatus({ cards: [] }))).toBe('OK'); expect(p.configGaps()).toEqual([]); } finally { p.stop(); }
+  it('the sources agree and a shipment with the holder worked: OPEN; the sources go silent: DEGRADED (stored, reads and protective operations still served); they answer again: OPEN', async () => {
+    let t = [Date.now(), Date.now()];
+    const noting = { ...all(), outside: () => t };
+    const p = new NodePress(real(), ':memory:', undefined, undefined, undefined, false, noting);
+    try {
+      await p.init(operatorCommand('init', 'mcp-net', 'press-real', Date.now())); await p.noteShipment(Date.now());
+      expect(await p.assess()).toBe('OPEN'); expect(code(await p.getStatus({ cards: [] }))).toBe('OK');
+      t = []; expect(await p.assess()).toBe('DEGRADED'); expect(code(await p.getStatus({ cards: [] }))).toBe('OK');
+      t = [Date.now() + 3_600_000, Date.now()]; expect(await p.assess()).toBe('DEGRADED');   // two sources that disagree: no median inside 5 minutes
+      t = [Date.now(), Date.now()]; expect(await p.assess()).toBe('OPEN');
+    } finally { p.stop(); }
   });
 });
 
@@ -52,8 +68,9 @@ import { wireProduction, type Fetch } from '../../src/production.js';
 describe('C8, C9 (code review 2): the environment wires the clock, the backup and the holder link, and only a complete set starts the press', () => {
   const svc = { journalHeadNote: async () => ({}) as never, raiseAlarm: async () => undefined };
   const id = { net: 'mcp-net', press: 'press-real', certSecret: randomBytes(32) };
-  const fetchFn: Fetch = async () => ({ ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(0), json: async () => ({ now: 1_000 }) });
-  const full = { OUTSIDE_TIME_URLS: 'https://t1.example/now, https://t2.example/now', BACKUP_URL: 'https://bk.example/press/', BACKUP_TOKEN: 'tok', BACKUP_KEY_SEED: hex(randomBytes(32)), HOLDER_URL: 'https://holder.example/head', HOLDER_PUBLIC_KEY: b64u(sigKeygen().publicKey) };
+  const dateOf = (ms: number) => ({ get: (n: string) => (n.toLowerCase() === 'date' ? new Date(ms).toUTCString() : null) });
+  const fetchFn: Fetch = async () => ({ ok: true, status: 200, headers: dateOf(1_000_000), arrayBuffer: async () => new ArrayBuffer(0), json: async () => ({}) });
+  const full = { OUTSIDE_TIME_URLS: 'https://t1.example/now, https://t2.example/now, https://t3.example/now', BACKUP_URL: 'https://bk.example/press/', BACKUP_TOKEN: 'tok', BACKUP_KEY_SEED: hex(randomBytes(32)), HOLDER_URL: 'https://holder.example/head', HOLDER_PUBLIC_KEY: b64u(sigKeygen().publicKey) };
   it('a complete environment wires all three; each missing or malformed part is named and nothing is wired for it', () => {
     expect(wireProduction(full, svc, id, fetchFn, () => 0).missing).toEqual([]);
     const w = wireProduction(full, svc, id, fetchFn, () => 0); expect(w.clock && w.shipper).toBeTruthy();
@@ -65,7 +82,7 @@ describe('C8, C9 (code review 2): the environment wires the clock, the backup an
   it('the clock gives nothing until a source has answered, then the fresh answers, and nothing again when they are old', async () => {
     let t = 5_000; const w = wireProduction(full, svc, id, fetchFn, () => t);
     expect(w.clock!.times()).toEqual([]);
-    await w.clock!.refresh(); expect(w.clock!.times()).toEqual([1_000, 1_000]);
+    await w.clock!.refresh(); expect(w.clock!.times()).toEqual([1_000_000, 1_000_000, 1_000_000]);
     t += 10 * 60_000; expect(w.clock!.times()).toEqual([]);
   });
 });
@@ -73,21 +90,23 @@ describe('C8, C9 (code review 2): the environment wires the clock, the backup an
 import { OutsideClock, HolderLink, Shipper, HttpOffsite } from '../../src/production.js';
 describe('R2 (code review 3): every outside call has a time limit, and one silent source blocks nothing', () => {
   const never: Fetch = () => new Promise(() => undefined);
+  const dated = (ms: number) => ({ get: (n: string) => (n.toLowerCase() === 'date' ? new Date(ms).toUTCString() : null) });
+  const answer = (ms: number) => ({ ok: true, status: 200, headers: dated(ms), arrayBuffer: async () => new ArrayBuffer(0), json: async () => ({}) });
   const svc = { journalHeadNote: async () => ({ v: 1, kind: 'journal-head', net: 'n', press: 'p', head: 1, at: '', signature: '' }) as never, raiseAlarm: async () => undefined };
   const id = { net: 'mcp-net', press: 'press-real', certSecret: randomBytes(32) };
-  const full = { OUTSIDE_TIME_URLS: 'https://t1.example/now, https://t2.example/now', BACKUP_URL: 'https://bk.example/press/', BACKUP_TOKEN: 'tok', BACKUP_KEY_SEED: hex(randomBytes(32)), HOLDER_URL: 'https://holder.example/head', HOLDER_PUBLIC_KEY: b64u(sigKeygen().publicKey) };
+  const full = { OUTSIDE_TIME_URLS: 'https://t1.example/now, https://t2.example/now, https://t3.example/now', BACKUP_URL: 'https://bk.example/press/', BACKUP_TOKEN: 'tok', BACKUP_KEY_SEED: hex(randomBytes(32)), HOLDER_URL: 'https://holder.example/head', HOLDER_PUBLIC_KEY: b64u(sigKeygen().publicKey) };
   it('a clock source that never answers delays a refresh by the limit only, and the other source still counts', async () => {
-    const f: Fetch = (u) => (u.includes('t1') ? never(u) : Promise.resolve({ ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(0), json: async () => ({ now: 7 }) }));
+    const f: Fetch = (u) => (u.includes('t1') ? never(u) : Promise.resolve(answer(7_000)));
     const w = wireProduction(full, svc, id, f, () => 0, { timeoutMs: 50 });
     const t = Date.now(); await w.clock!.refresh();
-    expect(Date.now() - t).toBeLessThan(500); expect(w.clock!.times()).toEqual([7]);
+    expect(Date.now() - t).toBeLessThan(500); expect(w.clock!.times()).toEqual([7_000, 7_000]);
   });
   it('S2 (code review 4): a source that sends headers and then stalls the body is cut at the limit, in refresh and in the holder link and backup reads', async () => {
     const stall = () => new Promise<never>(() => undefined);
-    const f: Fetch = async (u) => (u.includes('t1') ? { ok: true, status: 200, arrayBuffer: stall, json: stall } : { ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(0), json: async () => ({ now: 9 }) });
+    const f: Fetch = async (u) => (u.includes('t1') ? { ok: true, status: 200, arrayBuffer: stall, json: stall } : answer(9_000));
     const w = wireProduction(full, svc, id, f, () => 0, { timeoutMs: 50 });
     const t = Date.now(); await w.clock!.refresh();
-    expect(Date.now() - t).toBeLessThan(500); expect(w.clock!.times()).toEqual([9]);
+    expect(Date.now() - t).toBeLessThan(500); expect(w.clock!.times()).toEqual([9_000, 9_000]);
     const slowAll: Fetch = async () => ({ ok: true, status: 200, arrayBuffer: stall, json: stall });
     const w2 = wireProduction(full, svc, id, slowAll, () => 0, { timeoutMs: 50 });
     const t2 = Date.now(); expect(await w2.shipper!.ship(0)).toBe(false); expect(Date.now() - t2).toBeLessThan(1000);
@@ -98,10 +117,10 @@ describe('R2 (code review 3): every outside call has a time limit, and one silen
   });
   it('a failed refresh keeps the earlier answer of that source until it is five minutes old', async () => {
     let t = 0, up = true;
-    const f: Fetch = async () => { if (!up) throw new Error('down'); return { ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(0), json: async () => ({ now: 1_000 }) }; };
+    const f: Fetch = async () => { if (!up) throw new Error('down'); return answer(1_000_000); };
     const c = new OutsideClock(['https://a.example/'], f, () => t);
     await c.refresh(); up = false; t = 60_000; await c.refresh();
-    expect(c.times()).toEqual([61_000]);
+    expect(c.times()).toEqual([1_060_000]);
     t = 6 * 60_000; await c.refresh(); expect(c.times()).toEqual([]);
   });
   it('the holder link and the backup answer false or throw within the limit; the shipper tries both at once, so a hung holder cannot keep the backup from running', async () => {
@@ -115,16 +134,24 @@ describe('R2 (code review 3): every outside call has a time limit, and one silen
   });
 });
 
-describe('C8 (code review 3): the press confirms its backup and holder before serving', () => {
-  const all = (ship: () => Promise<boolean>) => ({ genesis: G(), outside: () => [Date.now()], backup: { ship }, holder, tickMs: 3_600_000 });
-  it('serves only after one shipment and one acknowledgement have worked; a failing one keeps the press closed, and a later success opens it', async () => {
-    let works = false;
-    const p = new NodePress(real(), ':memory:', undefined, undefined, undefined, false, all(async () => works));
-    try {
-      expect(await p.ready).toBe(false);
-      expect(p.configGaps()).toEqual(['startup_check']); expect(code(await p.getStatus({ cards: [] }))).toBe('PRESS_NOT_CONFIGURED');
-      works = true; expect(await p.confirmStartup()).toBe(true);
-      expect(p.configGaps()).toEqual([]); expect(code(await p.getStatus({ cards: [] }))).toBe('OK');
-    } finally { p.stop(); }
+describe('press state redesign: the press time sources are the Date headers of three unrelated providers', () => {
+  const svc = { journalHeadNote: async () => ({}) as never, raiseAlarm: async () => undefined };
+  const id = { net: 'mcp-net', press: 'press-real', certSecret: randomBytes(32) };
+  const base = { BACKUP_URL: 'https://bk.example/press/', BACKUP_TOKEN: 'tok', BACKUP_KEY_SEED: hex(randomBytes(32)), HOLDER_URL: 'https://holder.example/head', HOLDER_PUBLIC_KEY: b64u(sigKeygen().publicKey) };
+  const f: Fetch = async () => ({ ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(0), json: async () => ({}) });
+  it('fewer than three providers, or three names of one host, is not a clock; the list is configurable', () => {
+    const w = (urls: string) => wireProduction({ ...base, OUTSIDE_TIME_URLS: urls }, svc, id, f, () => 0).missing;
+    expect(w('https://a.example, https://b.example')).toEqual(['outside_clock']);
+    expect(w('https://a.example/1, https://a.example/2, https://a.example/3')).toEqual(['outside_clock']);
+    expect(w('https://a.example, https://b.example, https://c.example')).toEqual([]);
+    expect(w('https://a.example, https://b.example, https://c.example, https://d.example')).toEqual([]);
+  });
+  it('the request is a HEAD with no-store; an answer without a usable Date header adds nothing; the median of the answers decides', async () => {
+    const seen: { method?: string; headers?: Record<string, string> }[] = [];
+    const g: Fetch = async (u, init) => { seen.push({ method: init?.method, headers: init?.headers }); return { ok: true, status: 200, headers: { get: () => (u.includes('c.example') ? 'not a date' : new Date(2_000_000).toUTCString()) }, arrayBuffer: async () => new ArrayBuffer(0), json: async () => ({}) }; };
+    const w = wireProduction({ ...base, OUTSIDE_TIME_URLS: 'https://a.example, https://b.example, https://c.example' }, svc, id, g, () => 0);
+    await w.clock!.refresh();
+    expect(w.clock!.times()).toEqual([2_000_000, 2_000_000]);
+    expect(seen.every((x) => x.method === 'HEAD' && x.headers?.['cache-control'] === 'no-store')).toBe(true);
   });
 });

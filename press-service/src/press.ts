@@ -12,6 +12,7 @@ import {
   verifyGapRecord, verifyRecertifiedList, type AncestorKey, type Checkpoint, type DidLog, type EntryInfo, type Envelope, type ProofPart, type UpdateHeader,
 } from '../../press-core/src/index.js';
 import type { BackupMeta } from './types.js';
+import { OP_CLASS, SHIP_FRESH_MS, DEGRADED_DATE_WINDOW_MS, allowed, checkOperatorCommand, commandHash, refusalCode, sourcesAgree, type OpName, type OperatorCommand, type PressState, type StoredState } from './state.js';
 import { claimOffer, deleteOfferPackages, freezeCountedOffers, freezeOffersOf, getOffer, getOfferHeader, listOffers, publishOffer, updateOffer, type OfferHook } from './offers.js';
 import { aeadSeal, randomBytes, sealEnvelope } from '../../press-core/src/index.js';
 import { leafHashOf } from './verify.js';
@@ -33,7 +34,7 @@ import type {
 import { DAY, HEX32, HEX64, HOUR, MIN, decEnv, encEnv, iso, pad10, secs } from './util.js';
 
 const fromWire = (w: WireBlob) => ({ headerBytes: unb64u(w.header), ciphertext: unb64u(w.ciphertext), envelopes: (w.envelopes ?? []).map(decEnv) });
-/** Writes that reduce trust: a revocation, a freeze, a deletion, a key-change notice (a key change). Their loss is the costly one. */
+/** Writes whose loss is the costly one (a revocation, a freeze, a deletion, a key-change notice): they start a shipment at once. This only schedules the shipment; it decides no permission (the class table does). */
 const isTrustReducing = (k: string, v: unknown) => /^fz\//.test(k) || /\/delord\//.test(k) || /^kn\//.test(k) || (/^c\/[0-9a-f]{64}\/st$/.test(k) && (v as { revoked?: boolean } | undefined)?.revoked === true);
 const isTrustReducingOp = (o: { k: string; v?: unknown; del?: true }) => !o.del && isTrustReducing(o.k, o.v);
 /** keys kept outside the journal and the backup (C5) */
@@ -50,30 +51,29 @@ export interface JournalHeadNote { v: 1; kind: 'journal-head'; net: string; pres
 export class PressService {
   constructor(readonly cfg: PressConfig, readonly store: Storage) {}
 
-  /** S4: the startup check has passed once on this store; kept so that a restart with the backup down still lets trust-reducing writes through */
-  async markStartupOk(): Promise<void> { if (!(await this.store.get('meta/startup_ok'))) await this.store.put('meta/startup_ok', true); }
-  /** C8: what a production deployment has not wired yet; empty in tests and when everything is in place */
-  configGaps(): string[] { return this.cfg.requireControls?.() ?? []; }
   publicKeys() {
     return { press: this.cfg.pressId, net: this.cfg.net, cert: b64u(this.cfg.certKey.publicKey), attest: b64u(this.cfg.attestKey.publicKey) };
   }
 
-  // ---- transaction wrapper: buffer, journal, refusal mapping ------------------------------------------------------------
-  async exec<T extends object>(fn: (c: Ctx) => Promise<T>, o: { closedOk?: boolean; unconfiguredOk?: boolean } = {}): Promise<Res<T>> {
+  // ---- the state, the gate and the transaction wrapper ---------------------------------------------------------------------
+  /** The stored state. A store with no state is empty, and empty is CLOSED. */
+  async pressState(): Promise<PressState> { return ((await this.store.get<StoredState>('meta/state'))?.state) ?? 'CLOSED'; }
+  /** What the operator and the adapters may read: the state, since when, and why it is not OPEN. */
+  async getState(): Promise<StoredState & { time: string }> { return { ...(((await this.store.get<StoredState>('meta/state'))) ?? { state: 'CLOSED' as const, since: iso(0) }), time: iso(this.cfg.hooks.now()) }; }
+
+  /** Every operation runs in ONE storage transaction, behind ONE gate: the operation's class (state.ts, OP_CLASS) against the stored state. */
+  async exec<T extends object>(op: OpName, fn: (c: Ctx) => Promise<T>, o: { closedOk?: boolean } = {}): Promise<Res<T>> {
     const now = this.cfg.hooks.now();
-    // C8: a production press that lacks governance, an outside clock, a backup or its timer serves nothing (fail closed)
-    const gaps = o.unconfiguredOk ? [] : this.configGaps();
-    // S4 (code review 4, W91): a press that has passed the startup check before keeps serving after a restart while the backup or holder is down, but only
-    // for reads and trust-reducing writes; an ordinary write is refused (the closed state is never lifted by a restart, only by a passed check)
-    const held = gaps.length === 1 && gaps[0] === 'startup_check' && !!(await this.store.get('meta/startup_ok'));
-    if (gaps.length && !held) return { ok: false, code: 'PRESS_NOT_CONFIGURED', press_time: iso(now) } as Res<T>;
     let trustCommitted = false;
     const result = await this.store.transaction(async (tx) => {
+      const state = ((await tx.get<StoredState>('meta/state'))?.state) ?? 'CLOSED';
+      // `update` is classified by its content inside the body (c.gate); at the door it needs only a press that is not CLOSED
+      const door = op === 'update' || op === 'claim_offer' ? 'protective' : OP_CLASS[op];
+      if (!o.closedOk && !allowed(state, door)) return { ok: false, code: refusalCode(state), press_time: iso(now) } as Res<T>;
       const ov = new Overlay(tx), c = new Ctx(ov, now, this.cfg, await activeVersion(tx, this.cfg, now));
-      c.sealKeys = await ensureSealing(tx, this.cfg, now);
+      c.state = state;
+      c.sealKeys = state === 'CLOSED' ? [] : await ensureSealing(tx, this.cfg, now);   // a CLOSED press (an empty store) writes nothing
       let out: Res<T>, ops: ReturnType<Overlay['successOps']>;
-      // a restored press whose journal is shorter than the latest published checkpoint serves nothing until the gap record (PR 10.1)
-      if (!o.closedOk && (await tx.get('meta/closed'))) return { ok: false, code: 'PRESS_CLOSED', press_time: iso(now) } as Res<T>;
       try { out = { ok: true, ...(await fn(c)) }; ops = ov.successOps(); }
       catch (e) {
         let f: Fail;
@@ -82,7 +82,6 @@ export class PressService {
         else throw e;
         out = f; ops = ov.stickyOps();
       }
-      if (held && out.ok && ops.some((x) => !VOLATILE_KEY.test(x.k)) && !ops.some(isTrustReducingOp)) { out = { ok: false, code: 'PRESS_NOT_CONFIGURED', press_time: iso(now) } as Res<T>; ops = ov.stickyOps(); }
       const trust = await this.commit(tx, ops, now);
       if (trust) trustCommitted = true;
       // the store never blocks a trust-reducing action: it commits, says so, and raises the alarm (PR 10.1, M11)
@@ -100,6 +99,65 @@ export class PressService {
     return result;
   }
 
+  /**
+   * `init` (press_registry 10.1): the first signed operator command. Only on an empty store, once per press. The press leaves CLOSED as DEGRADED; the health
+   * test (`assess`) opens it. The key is the operator's, set at start; a press without one does not start.
+   */
+  async init(cmd: OperatorCommand): Promise<Res<{ state: PressState }>> {
+    const now = this.cfg.hooks.now();
+    return this.store.transaction(async (tx) => {
+      const bad = checkOperatorCommand(cmd, 'init', { net: this.cfg.net, press: this.cfg.pressId }, this.cfg.operatorKey, now);
+      if (bad) return { ok: false, code: bad, press_time: iso(now) } as Res<{ state: PressState }>;
+      // an empty store, or this same command's own unfinished attempt (its marker is there and no state was written); nothing else
+      const mark = await tx.get<{ command: string }>('meta/init');
+      if ((await tx.list('', 1)).length && !(mark?.command === commandHash(cmd) && !(await tx.get('meta/state')))) return { ok: false, code: 'NOT_EMPTY', press_time: iso(now) } as Res<{ state: PressState }>;
+      await tx.put('meta/init', { at: iso(now), command: commandHash(cmd) });
+      await tx.put('meta/state', { state: 'DEGRADED', since: iso(now), reason: 'init' } satisfies StoredState);
+      return { ok: true, state: 'DEGRADED' as PressState };
+    });
+  }
+
+  /**
+   * The restore ceremony, on this press (the second operator command). The press is stopped in the sense that matters: it is CLOSED, so it serves nothing, and
+   * `restoreFromOffsite` refuses any store that is not empty. The command, the holder's signed head and the checkpoint come as files.
+   */
+  async restoreFrom(offsite: import('./backup.js').OffsiteStore, backupKey: Uint8Array, files: { command: OperatorCommand | null; head: import('./backup.js').HolderHead | null; checkpoint: Checkpoint | null }) {
+    const { restoreFromOffsite } = await import('./backup.js');
+    if (!this.cfg.operatorKey || !this.cfg.holderKey) return { rows: 0, head: 0, treeSize: 0, closed: true, reason: 'OPERATOR_KEY_MISSING' };
+    return restoreFromOffsite(this.store, offsite, backupKey, { net: this.cfg.net, press: this.cfg.pressId, certPublicKey: this.cfg.certKey.publicKey },
+      { checkpoint: files.checkpoint, head: files.head, command: files.command, operatorKey: this.cfg.operatorKey, holderKey: this.cfg.holderKey, now: this.cfg.hooks.now() });
+  }
+
+  /** What the cadence reports after a shipment with the holder's acknowledgement worked. Not journaled. A CLOSED press records nothing. */
+  async noteShipment(now: number): Promise<void> {
+    await this.store.transaction(async (tx) => { if (await tx.get('meta/state')) await tx.put('meta/ship_ok_at', now); });
+  }
+  /** Test and operator hook: forget the last good shipment. */
+  async clearShipment(): Promise<void> { await this.store.transaction(async (tx) => { await tx.delete('meta/ship_ok_at'); }); }
+
+  /**
+   * THE health test (the only thing that moves the press between OPEN and DEGRADED): the outside sources agree with the press clock AND a shipment with the
+   * holder's acknowledgement succeeded within SHIP_FRESH_MS. CLOSED never changes here. The result is stored, so a restart changes nothing.
+   */
+  async assess(): Promise<PressState> {
+    const now = this.cfg.hooks.now();
+    const clockOk = this.cfg.outsideRequired ? sourcesAgree(now, this.cfg.hooks.outside(), this.cfg.minSources ?? 1) : (this.cfg.hooks.outside().length === 0 || sourcesAgree(now, this.cfg.hooks.outside(), 1));
+    return this.store.transaction(async (tx) => {
+      const cur = await tx.get<StoredState>('meta/state');
+      if (!cur || cur.state === 'CLOSED') return 'CLOSED' as PressState;
+      const at = await tx.get<number>('meta/ship_ok_at');
+      const shipOk = !this.cfg.shipRequired || (typeof at === 'number' && now - at <= SHIP_FRESH_MS && at <= now + SHIP_FRESH_MS);
+      const next: PressState = clockOk && shipOk ? 'OPEN' : 'DEGRADED';
+      if (next !== cur.state) {
+        const reason = next === 'OPEN' ? undefined : !clockOk ? 'outside_time' : 'no_shipment';
+        await tx.put('meta/state', { state: next, since: iso(now), ...(reason ? { reason } : {}) } satisfies StoredState);
+        const n = ((await tx.get<number>('meta/alarm_seq')) ?? 0) + 1;
+        await tx.put('meta/alarm_seq', n); await tx.put(`alarm/${pad10(n)}`, { kind: `press_${next.toLowerCase()}`, time: iso(now), ...(reason ? { reason } : {}) });
+      }
+      return next;
+    });
+  }
+
   /** C9: the journal head, signed by the certificate key, for the independent holder to keep. A restore whose journal ends before it opens closed. */
   async journalHeadNote(): Promise<JournalHeadNote> {
     const body = { v: 1 as const, kind: 'journal-head' as const, net: this.cfg.net, press: this.cfg.pressId, head: (await this.store.get<number>('meta/jseq')) ?? 0, at: iso(this.cfg.hooks.now()) };
@@ -109,6 +167,7 @@ export class PressService {
   /** Record an operator alarm (backup or holder link failed). Not journaled. */
   async raiseAlarm(kind: string, now: number): Promise<void> {
     await this.store.transaction(async (tx) => {
+      if (!(await tx.get('meta/state'))) return;   // an empty store (CLOSED) is never written to
       const n = ((await tx.get<number>('meta/alarm_seq')) ?? 0) + 1;
       await tx.put('meta/alarm_seq', n); await tx.put(`alarm/${pad10(n)}`, { kind, time: iso(now) });
     });
@@ -161,22 +220,29 @@ export class PressService {
     return { rows, head };
   }
 
-  // ---- clock -------------------------------------------------------------------------------------------------------------
-  /** PR 10: ordinary writes are refused when the press clock differs from the outside time sources by more than 5 minutes. */
-  /** @internal */ skewed(c: Ctx): boolean {
-    const outs = this.cfg.hooks.outside();
-    return outs.length > 0 && outs.some((o) => Math.abs(c.now - o) > 5 * MIN);
-  }
-  /** Trust-reducing writes clamp to the last certified time and raise an alarm instead of refusing. */
+  // ---- time: ONE rule ---------------------------------------------------------------------------------------------------------
+  // Dates are always checked against the press's own clock (`c.now`). The outside sources only decide OPEN or DEGRADED (`assess`). While the press is not OPEN the
+  // certificate time stays at the last certified time, so a wrong press clock cannot push later certificates forward.
   /** @internal */ async timeFor(c: Ctx, trustReducing: boolean): Promise<number> {
-    if (this.cfg.outsideRequired && this.cfg.hooks.outside().length === 0) {
-      if (!trustReducing) c.failPublic('CLOCK_UNVERIFIED');
-      await c.alarm('clock_unverified_clamped'); c.dateRef = c.now; return (await c.tx.get<number>('meta/last_time')) ?? c.now;
-    }
-    const skew = this.skewed(c);
-    if (skew && !trustReducing) c.failPublic('CLOCK_SKEW');
-    if (skew) { await c.alarm('clock_skew_clamped'); const last = (await c.tx.get<number>('meta/last_time')) ?? c.now; return last; }
+    if (c.state !== 'OPEN') return (await c.tx.get<number>('meta/last_time')) ?? secs(c.now);
     return certTime(c, trustReducing);
+  }
+
+  /**
+   * The revocation date rule, against the press's own clock whatever the outside sources say. Not OPEN: the date must be now, within 30 seconds, whoever signs it
+   * (nobody backdates). A refusal for the date returns the press time, so a wallet whose clock is the wrong one retries with the press's.
+   */
+  /** @internal */ checkRevocationDateNow(c: Ctx, i: Omit<Parameters<typeof checkRevocationDate>[0], 'certTime'>): void {
+    try {
+      if (c.state !== 'OPEN') {
+        if (i.effective > c.now + DEGRADED_DATE_WINDOW_MS) throw new FormatError('REVOCATION_DATE_IN_FUTURE');
+        if (i.effective < c.now - DEGRADED_DATE_WINDOW_MS) throw new FormatError('BACKDATE_NOT_ALLOWED');
+      }
+      checkRevocationDate({ ...i, certTime: c.now });
+    } catch (e) {
+      if (e instanceof FormatError && (e.code === 'REVOCATION_DATE_IN_FUTURE' || e.code === 'BACKDATE_NOT_ALLOWED')) throw new Refuse(e.code, undefined, iso(c.now), e.code);
+      throw e;
+    }
   }
 
   // ---- helpers ------------------------------------------------------------------------------------------------------------
@@ -226,7 +292,7 @@ export class PressService {
   // Update (also a revocation: a revoked version is an ordinary update by a permitted party)
   // =====================================================================================================================
   async submitUpdate(req: UpdateRequest): Promise<Res<{ certificate: Certificate; attestation: HeadAttestation }>> {
-    return this.exec((c) => this.updateBody(c, req));
+    return this.exec('update', (c) => this.updateBody(c, req));
   }
   /** @internal The body of an update, run inside the caller's transaction (a claim of an open offer runs it with its counter, 2.7). */
   async updateBody(c: Ctx, req: UpdateRequest, offer?: OfferHook): Promise<{ certificate: Certificate; attestation: HeadAttestation }> {
@@ -318,6 +384,8 @@ export class PressService {
       }
       if (proof.prev !== e.prev) c.fail('INNER_PREV_MISMATCH');
       const trustReducing = proof.revoked || recov;
+      // the operation class of an update follows what it carries (state.ts): a revocation or a recovery is protective, the rest is ordinary
+      c.gate(proof.revoked ? 'update.revocation' : recov ? 'update.recovery' : 'update');
       const time = await this.timeFor(c, trustReducing);
 
       // 5. DID log: valid, extends the certified one by at most one entry, matches the registry entry
@@ -395,13 +463,15 @@ export class PressService {
       const issuerRevoked = issuerCard === card ? st.revoked : ((await c.tx.get<CardState>(`c/${issuerCard}/st`))?.revoked ?? false);
       const linkChanged = !!proof.successor && JSON.stringify(proof.successor) !== JSON.stringify(prev?.successor ?? null);
       const successorBy = linkChanged ? await this.checkLink(c, { proof, version: e.version, card, updaterCard, issuerCard, pol, logs, issuerRevoked }) : 'other' as const;
+      // nobody backdates while the press is not OPEN: a change of a revocation's date waits for OPEN (the existing correction rule then applies)
+      if (prev?.revoked && proof.revoked_at !== prev.revoked_at) c.gate('update.date_correction');
       if (prev?.revoked) checkUpdateOfRevoked(prev, proof, { updaterIsHolder: isHolder, updaterAllowedByPolicy: isIssuer || named || otherRecov || successorBy === 'policy_party', successorSetBy: successorBy, dateCorrection: { authorised: otherRecov } });
       if (newRevocation) {
         if (!(isIssuer || perms.revoke || isHolder)) c.fail('REVOCATION_NOT_ALLOWED');
         if (isHolder) checkRevoker(selfRecov ? 'self_recovery' : 'self_daily', { usedAsPolicyRootOrIssuer: st.issuing || issuerCard === card, hasRecoveryKey: !isNoneRecovery(info) });
         const fz0 = st.freeze;
         const isDateSetter = dateSetter !== 'committee' && dateSetter.card === updaterCard;
-        checkRevocationDate({ certTime: c.dateRef ?? time, effective: Date.parse(proof.revoked_at!), signer: isHolder ? (selfRecov ? 'self_recovery' : 'self') : isDateSetter ? 'date_setting_daily' : 'named_party',
+        this.checkRevocationDateNow(c, { effective: Date.parse(proof.revoked_at!), signer: isHolder ? (selfRecov ? 'self_recovery' : 'self') : isDateSetter ? 'date_setting_daily' : 'named_party',
           cardIssuedOthers: st.issuing, isRoot: false, endedFreezeByNamedParty: !!fz0 && fz0.signer_card !== updaterCard });
       }
       // a date before version 0 of the card has no meaning (C3), for a new revocation and for a correction
@@ -590,7 +660,7 @@ export class PressService {
   // Freeze (PCF 7.2): a revocation order freezes the card; the press keeps no content key
   // =====================================================================================================================
   async revocationOrder(o: RevocationOrder): Promise<Res<{ frozen_since: string; frozen_until: string; renewed: boolean }>> {
-    return this.exec(async (c) => {
+    return this.exec('revocation_order', async (c) => {
       const cfg = this.cfg, lim = c.limits();
       if (!o || o.kind !== 'revocation-order' || o.net !== cfg.net || !HEX64.test(o.card) || !HEX64.test(o.signer_card) || !HEX32.test(o.order_id) || !Number.isInteger(o.version)) c.fail('BAD_REQUEST');
       const head = await c.tx.get<Head>(`c/${o.card}/head`);
@@ -644,7 +714,7 @@ export class PressService {
   }
   /** Collect key-change notices with a challenge signed by a PREVIOUS signing key of the card, within 30 days. */
   async getKeyNotices(req: { card: string; challenge: HeaderChallengeWire }) {
-    return this.exec(async (c) => {
+    return this.exec('get_key_notices', async (c) => {
       const ch = req.challenge.challenge as { card: string; requester: string; press: string; net: string; time: string; signer: string };
       try { schema.validate(headerChallengeSchema, ch); } catch { c.fail('BAD_REQUEST'); }
       if (ch.card !== req.card || ch.requester !== req.card || ch.press !== this.cfg.pressId || ch.net !== this.cfg.net || ch.signer !== 'current' || Math.abs(c.now - Date.parse(ch.time)) > 60_000) c.fail('BAD_REQUEST');
@@ -658,7 +728,7 @@ export class PressService {
 
   /** The issuer collects its issued-card index with a challenge signed by its CURRENT key (after a recovery, the new key). */
   async getIssuedIndex(req: { card: string; challenge: HeaderChallengeWire; from_seq?: number }) {
-    return this.exec(async (c) => {
+    return this.exec('get_issued_index', async (c) => {
       const ch = req.challenge.challenge as { card: string; requester: string; press: string; net: string; time: string; signer: string };
       try { schema.validate(headerChallengeSchema, ch); } catch { c.fail('BAD_REQUEST'); }
       const key = currentKeyOfLog(await this.logOf(c, req.card));
@@ -671,7 +741,7 @@ export class PressService {
   }
   /** Items are compacted only when the issuer signs `issued-ack` with its RECOVERY key; a daily-key ack is refused (PCF 3.5, R4-M5). */
   async ackIssued(a: import('../../press-core/src/index.js').IssuedAck) {
-    return this.exec(async (c) => {
+    return this.exec('ack_issued', async (c) => {
       try { schema.validate(issuedAckSchema, a); } catch { c.fail('BAD_REQUEST'); }
       const lg = await this.logOf(c, a.issuer), li = lg ? verifyDidLog(lg).entries.at(-1) : undefined, pk = unb64u(a.recovery_public_key);
       const { signature, ...body } = a;
@@ -732,7 +802,7 @@ export class PressService {
 
   /** A recovery hold (PCF 3.2): for 10 minutes every other key change and ordinary update is refused so the recovery entry lands on the head that will stand. */
   async recoveryHold(h: RecoveryHold): Promise<Res<{ hold_until: string }>> {
-    return this.exec(async (c) => {
+    return this.exec('recovery_hold', async (c) => {
       try { schema.validate(recoveryHoldSchema, h); } catch { c.fail('BAD_REQUEST'); }
       if (h.net !== this.cfg.net) c.fail('BAD_REQUEST');
       const head = await c.tx.get<Head>(`c/${h.card}/head`), lg = await this.logOf(c, h.card);
@@ -754,7 +824,7 @@ export class PressService {
   }
 
   async freezeCancel(o: FreezeCancel): Promise<Res<{ cooldown_until: string }>> {
-    return this.exec(async (c) => {
+    return this.exec('freeze_cancel', async (c) => {
       if (!o || o.kind !== 'freeze-cancel' || o.net !== this.cfg.net || !HEX64.test(o.card) || !HEX32.test(o.order_id)) c.fail('BAD_REQUEST');
       const st = await loadState(c, o.card);
       const f = st.freeze;
@@ -776,7 +846,7 @@ export class PressService {
   private async isRevoked(c: Ctx, card: string): Promise<boolean> { return (await c.tx.get<CardState>(`c/${card}/st`))?.revoked ?? false; }
 
   async deletionOrder(req: { order: DeletionOrder; sealed_key?: Env; version_keys?: Record<string, Env> }): Promise<Res<{ certificate: Certificate; receipt: { order_digest: string; versions: number[]; deleted_at: string; press: string; signature: string } }>> {
-    return this.exec(async (c) => {
+    return this.exec('deletion_order', async (c) => {
       const cfg = this.cfg, o = req.order;
       if (!o || o.kind !== 'deletion' || o.net !== cfg.net || !HEX64.test(o.card) || !HEX64.test(o.requester) || !HEX32.test(o.order_id) || !Array.isArray(o.versions)
         || o.versions.length === 0 || o.versions.length > 64 || !o.versions.every((v) => Number.isInteger(v) && v >= 0) || !/^[a-z0-9_]{1,64}$/.test(o.reason)) c.fail('BAD_REQUEST');
@@ -827,7 +897,7 @@ export class PressService {
   }
 
   async envelopeDeletionOrder(req: { order: EnvelopeDeletionOrder }): Promise<Res<{ certificate: Certificate }>> {
-    return this.exec(async (c) => {
+    return this.exec('envelope_deletion_order', async (c) => {
       const o = req.order;
       if (!o || o.kind !== 'envelope-deletion' || o.net !== this.cfg.net || !HEX64.test(o.card) || !HEX64.test(o.requester) || !HEX32.test(o.order_id) || !Array.isArray(o.versions) || o.versions.length === 0) c.fail('BAD_REQUEST');
       const head = await c.tx.get<Head>(`c/${o.card}/head`);
@@ -878,7 +948,7 @@ export class PressService {
 
   /** Combined status lookup (PR 7): one request, many cards, counted once. Heads are public; the pending answer needs a fetch proof. */
   async getStatus(req: { cards: { card: string; proof?: FetchProofWire }[]; client?: string }) {
-    return this.exec(async (c) => {
+    return this.exec('get_status', async (c) => {
       const lim = c.limits();
       const n = await c.bump(`lim/addr/${this.addrKey(c, req.client)}/status/${Math.floor(c.now / HOUR)}`, HOUR);
       if (n > this.addrLimit(c, req.client, lim.status_per_addr_per_hour)) throw new Refuse('RATE_LIMITED');
@@ -905,7 +975,7 @@ export class PressService {
 
   /** Serve the encrypted card only against a fetch proof, by card id, never by blob hash; never in a URL. */
   async getBlob(req: { card: string; version?: number; proof: FetchProofWire; client?: string; url?: string }) {
-    return this.exec(async (c) => {
+    return this.exec('get_blob', async (c) => {
       if (req.url && urlCarriesFetchProof(req.url)) throw new Refuse('PROOF_IN_URL');
       if (!HEX64.test(req.card)) throw new Refuse('REFUSED');
       const n = await c.bump(`lim/addr/${this.addrKey(c, req.client)}/blob/${Math.floor(c.now / HOUR)}`, HOUR);
@@ -930,7 +1000,7 @@ export class PressService {
    */
   async getDidLog(req: { card: string; scid?: string; proof?: FetchProofWire }): Promise<DidLog | null> {
     if (!req || !HEX64.test(String(req.card))) return null;
-    const r = await this.exec(async (c) => {
+    const r = await this.exec('get_did_log', async (c) => {
       let allowed = false;
       if (typeof req.scid === 'string') { try { allowed = cardIdHex(req.scid) === req.card; } catch { allowed = false; } }
       else if (req.proof) { try { await this.checkProofNoNonce(c, req.card, req.proof); allowed = true; } catch { allowed = false; } }
@@ -947,7 +1017,7 @@ export class PressService {
     return out;
   }
   async getDeletionOrder(req: { card: string; order_id: string; proof: FetchProofWire }) {
-    return this.exec(async (c) => {
+    return this.exec('get_deletion_order', async (c) => {
       await this.checkProof(c, req.card, req.proof, 'blob');
       const d = await c.tx.get<{ order: DeletionOrder; obj: string; time: string }>(`c/${req.card}/delord/${req.order_id}`);
       if (!d) throw new Refuse('NO_SUCH_ORDER');
@@ -959,7 +1029,7 @@ export class PressService {
 
   /** Header-only fetch (PCF 4.3, M13): only an allowed recipient, or the signer of a valid freeze, gets the header and envelopes. */
   async getHeader(req: { card: string; challenge: HeaderChallengeWire; client?: string }) {
-    return this.exec(async (c) => {
+    return this.exec('get_header', async (c) => {
       const lim = c.limits(), hour = Math.floor(c.now / HOUR);
       const ch = req.challenge.challenge as { card: string; requester: string; press: string; nonce: string; time: string; net: string; signer: string };
       const generic = (): never => { throw new Refuse('REFUSED'); };
@@ -1000,7 +1070,7 @@ export class PressService {
   // Checkpoints on a fixed cadence (PR 3.2): never because of what was logged
   // =====================================================================================================================
   async tick() {
-    return this.exec(async (c) => {
+    return this.exec('tick', async (c) => {
       const t = await currentTree(c.tx);
       const last = (await c.tx.get<{ tree_size: number; at: number }>('meta/cp_last')) ?? { tree_size: 0, at: 0 };
       const due = (t.tree_size > last.tree_size && c.now - last.at >= 60_000) || c.now - last.at >= HOUR;
@@ -1015,7 +1085,7 @@ export class PressService {
       const sealing = await rotateSealing(c.tx.inner, this.cfg, c.now);
       for (const prefix of ['ord/', 'nonce/', 'lim/', 'claim/']) for (const [k, v] of await c.tx.list<{ until?: number; exp?: number }>(prefix)) if ((v.until ?? v.exp ?? Infinity) < c.now) await c.tx.delete(k);
       return { checkpoint, sealing };
-    }, { unconfiguredOk: true });
+    });
   }
   // ---- step 5.4: sub-card registry entries, app keyring ------------------------------------------------------------------
   registerSubcard(req: import('../../press-core/src/index.js').SubCardRegisterRequest) { return registerSubcard(this, req); }
@@ -1031,7 +1101,7 @@ export class PressService {
   getObjHead(obj: string) { return subcardReads(this).getObjHead(obj); }
   /** The latest entry of a sub-card or an open offer with its certificate and a signed head attestation (the 6.1 verifier read). */
   getSubHead(obj: string) {
-    return this.exec(async (c) => {
+    return this.exec('get_sub_head', async (c) => {
       if (!HEX64.test(obj)) throw new Refuse('NOT_FOUND');
       const pre = (await c.tx.get<Head>(`sc/${obj}/head`)) ? 'sc' : 'of';
       const h = await c.tx.get<Head>(`${pre}/${obj}/head`);
@@ -1053,7 +1123,7 @@ export class PressService {
   }
   /** A verifier's non-compliance report (PCF 10.1), kept in a ring of 1,000 for the Press Registry Body. The press reads nothing in it. */
   async receiveReport(req: { report: unknown; client?: string }) {
-    return this.exec(async (c) => {
+    return this.exec('receive_report', async (c) => {
       const r = req.report as { v?: unknown; net?: unknown; entry?: unknown; certificate?: unknown; failed?: unknown } | null;
       if (!r || typeof r !== 'object' || r.v !== 1 || r.net !== this.cfg.net || !r.entry || !r.certificate || !Array.isArray(r.failed)) throw new Refuse('REFUSED');
       if (JSON.stringify(r).length > 64 * 1024) throw new Refuse('REFUSED');
@@ -1064,13 +1134,13 @@ export class PressService {
     });
   }
   /** The adopted app list (`press_registry.md` 8.1), or null. */
-  async getAppList() { return this.exec(async (c) => ({ list: (await c.tx.get<import('../../press-core/src/index.js').AppList>('gov/applist')) ?? null })); }
+  async getAppList() { return this.exec('get_app_list', async (c) => ({ list: (await c.tx.get<import('../../press-core/src/index.js').AppList>('gov/applist')) ?? null })); }
   /** GET /v1/press/sealing-keys: the press's published sealing keys, signed by its certificate key (PR 8.1, R4-H4). */
-  async getSealingKeys() { return this.exec(async (c) => ({ set: (await latestSet(c.tx.inner))! })); }
+  async getSealingKeys() { return this.exec('get_sealing_keys', async (c) => ({ set: (await latestSet(c.tx.inner))! })); }
   /** What the off-site shipper needs: the journal head, what is shipped, rows whose shipped copy is stale. Read outside any transaction. */
   async backupState() {
     const bk = (await this.store.get<BackupMeta>('meta/backup')) ?? { shipped: 0, manifest: null, failing: null };
-    return { ...bk, head: (await this.store.get<number>('meta/jseq')) ?? 0, dirty: (await this.store.get<number[]>('meta/backup_dirty')) ?? [], trust: (await this.store.get<{ seq: number; at: number }>('meta/backup_trust')) ?? null };
+    return { ...bk, state: await this.pressState(), head: (await this.store.get<number>('meta/jseq')) ?? 0, dirty: (await this.store.get<number[]>('meta/backup_dirty')) ?? [], trust: (await this.store.get<{ seq: number; at: number }>('meta/backup_trust')) ?? null };
   }
   /** Not journaled: bookkeeping about the journal itself. `shipped_trust` clears the trust marker when its row has gone off-site. */
   async backupRecord(m: { shipped: number; manifest: unknown; failing: { since: number } | null; cleanedDirty?: number[] }) {
@@ -1082,7 +1152,8 @@ export class PressService {
         let expect = 1; for (const s of segs) { if (s.from !== expect) throw new Error(`BACKUP_MANIFEST_GAP:${expect}:${s.from}`); expect = s.to + 1; }
         if (expect - 1 !== m.shipped || m.shipped < cur.shipped) throw new Error(`BACKUP_MANIFEST_GAP:${expect - 1}:${m.shipped}`);
       }
-      await tx.put('meta/backup', { shipped: Math.max(cur.shipped, m.shipped), manifest: m.manifest ?? cur.manifest, failing: m.failing, ...(m.failing ? {} : {}) });
+      const mseq = m.failing ? cur.mseq : Math.max(cur.mseq ?? 0, (m.manifest as { seq?: number } | null)?.seq ?? 0);
+      await tx.put('meta/backup', { shipped: Math.max(cur.shipped, m.shipped), manifest: m.manifest ?? cur.manifest, failing: m.failing, ...(mseq !== undefined ? { mseq } : {}) });
       if (m.cleanedDirty?.length) await tx.put('meta/backup_dirty', ((await tx.get<number[]>('meta/backup_dirty')) ?? []).filter((x) => !m.cleanedDirty!.includes(x)));
       const t = await tx.get<{ seq: number; at: number }>('meta/backup_trust');
       if (t && !m.failing && m.shipped >= t.seq) await tx.delete('meta/backup_trust');
@@ -1094,7 +1165,7 @@ export class PressService {
    * must rebuild the checkpointed root. Those cards are `chain_unconfirmed` until their issuer confirms them, and each issuer is told.
    */
   async applyGap(g: import('../../press-core/src/index.js').GapRecord, rec: import('../../press-core/src/index.js').GovRecord, lostLeaves: string[]) {
-    return this.exec(async (c) => {
+    return this.exec('apply_gap', async (c) => {
       c.authed = true;
       const closed = await c.tx.get<{ restored_size: number; need: number; checkpoint: Checkpoint | null }>('meta/closed');
       if (!closed) c.fail('NOT_CLOSED');
@@ -1112,6 +1183,7 @@ export class PressService {
       }
       await freezeCountedOffers(c);   // the true counts of counted offers are unknown after a restore (2.9)
       await c.tx.delete('meta/closed');
+      await c.tx.inner.put('meta/state', { state: 'DEGRADED', since: iso(c.now), reason: 'gap_record' } satisfies StoredState);   // not journaled; the health test opens it
       await c.alarm('gap_record_applied', { from: g.from_position, to: g.to_position, cards: g.cards.length });
       return { cards: g.cards.length };
     }, { closedOk: true });
@@ -1124,7 +1196,7 @@ export class PressService {
    * becomes `chain_unconfirmed` / `RECERTIFICATION_PENDING`; revocations, freezes and deletions found in the journal stay in force.
    */
   async beginTakeover(pkg: import('../../press-core/src/index.js').RecordPackage) {
-    return this.exec(async (c) => {
+    return this.exec('begin_takeover', async (c) => {
       c.authed = true;
       const sw = pkg.record.swap;
       if (!sw || sw.add !== this.cfg.pressId) c.fail('NOT_THE_STANDBY');
@@ -1152,7 +1224,7 @@ export class PressService {
    * keys, signatures, issuance) and, if it passes, signs a new certificate: `recertified: true`, original time kept, `original_leaf` (PR 5.7).
    */
   async recertify(req: { card: string; version: number; sealed_key: Env }) {
-    return this.exec(async (c) => {
+    return this.exec('recertify', async (c) => {
       if (!HEX64.test(req.card) || !Number.isInteger(req.version)) c.fail('BAD_REQUEST');
       const pend = await c.tx.get<{ index: number; leaf: string; digest: string }>(`pend/${req.card}/${pad10(req.version)}`);
       if (!pend) c.fail('NOT_PENDING');
@@ -1174,7 +1246,7 @@ export class PressService {
   }
   /** The committee's batch list of re-certified entries; the press keeps it for verifiers and refuses a list that names no pending entry. */
   async acceptRecertifiedList(list: import('../../press-core/src/index.js').RecertifiedList) {
-    return this.exec(async (c) => {
+    return this.exec('accept_recertified_list', async (c) => {
       c.authed = true;
       const rec = await currentRecord(c); const tk = await c.tx.get<{ swap_version: number }>('meta/takeover');
       if (!rec || !tk || list.swap_version !== tk.swap_version || !verifyRecertifiedList(list, rec)) c.fail('RECERTIFIED_LIST_INVALID');
@@ -1190,11 +1262,11 @@ export class PressService {
   // =====================================================================================================================
   /** A record package signed by the committee. Verified against the adopted chain; the first record seen for a version is kept. */
   async adoptRecord(pkg: import('../../press-core/src/index.js').RecordPackage) {
-    return this.exec(async (c) => { c.authed = true; return adopt(c, pkg); });
+    return this.exec('adopt_record', async (c) => { c.authed = true; return adopt(c, pkg); });
   }
-  async getGovernance() { return this.exec(async (c) => ({ chain: (await loadChain(c)).map((x) => ({ ...x.pkg })), adopted: c.govVersion })); }
+  async getGovernance() { return this.exec('get_governance', async (c) => ({ chain: (await loadChain(c)).map((x) => ({ ...x.pkg })), adopted: c.govVersion })); }
   /** The independent holder's counter-signature of one of our checkpoints (PR 3.2). */
-  async acceptWitness(w: CheckpointWitness) { return this.exec(async (c) => { c.authed = true; await acceptWitness(c, w); return {}; }); }
+  async acceptWitness(w: CheckpointWitness) { return this.exec('accept_witness', async (c) => { c.authed = true; await acceptWitness(c, w); return {}; }); }
 }
 
 function currentKeyOfLog(log: DidLog | undefined): Uint8Array | null { return log ? currentKeyOfEntry(lastState(log)) : null; }

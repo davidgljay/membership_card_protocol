@@ -44,7 +44,7 @@ export function defineTakeoverSuite(name: string, make: () => Promise<Press>) {
       const S = await make(); await S.reseed(SEEDS2); await S.setGenesis(G1); await S.setClock(w.now);
       const k = await press.publicKeys();
       const res = await S.restoreFromFiles([...off.files.entries()] as never, hexOf(KEY), final, { press: PRESS_ID, certPublicKey: unb64u(k.cert) }, (await press.journalHeadNote()).head);
-      const wS = new World(S, unb64u(sealingKeyOf(await S.getSealingKeys()))); wS.now = w.now; wS.issuer = w.issuer; wS.moderator = w.moderator; wS.pk = w.pk; await wS.setPolicies();
+      const wS = new World(S, unb64u(sealingKeyOf(await (res.closed ? press : S).getSealingKeys()))); wS.now = w.now; wS.issuer = w.issuer; wS.moderator = w.moderator; wS.pk = w.pk; await wS.setPolicies();
       return { S, wS, res };
     }
     const keyFor = (wS: World, c: CardCtx, v: number) => wS.sealFor(c.ks!.get(v)!, c.p.card, v, c.history!.get(v)!.proofBlob.header.nonce);
@@ -97,7 +97,7 @@ export function defineTakeoverSuite(name: string, make: () => Promise<Press>) {
       const two = swapRecord(F, { route: 'committee-3', signers: 2 });
       expect(code(await S.beginTakeover({ record: two, witness: [] }))).toBe('GOV_COMMITTEE3_NEEDS_ALL');
       // a swap that names another standby is not for this press
-      const other = await make(); await other.reseed({ ...SEEDS2, PRESS_ID: 'someone-else' }); await other.setGenesis(G1);
+      const other = await make(); await other.reseed({ ...SEEDS2, PRESS_ID: 'someone-else' }); await other.setGenesis(G1); await other.setClock(w.now); await other.testInit();
       expect(code(await other.beginTakeover({ record: swapRecord(F, { route: 'committee-3' }), witness: [] }))).toBe('NOT_THE_STANDBY');
       expect((await ok(S.beginTakeover({ record: swapRecord(F, { route: 'committee-3' }), witness: [] }))).pending).toBe(0);
       expect(code(await S.beginTakeover({ record: swapRecord(F, { route: 'committee-3' }), witness: [] }))).toBe('TAKEOVER_DONE');

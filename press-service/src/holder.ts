@@ -7,6 +7,8 @@ import { consistencyProof, mth, verifyConsistency } from './merkle.js';
 import { iso } from './util.js';
 
 export const CTX_WITNESS = 'mcp/log/v1/witness', CTX_MISCONDUCT = 'mcp/log/v1/misconduct';
+/** what the holder signs over `{net, press, head}` when it acknowledges a journal head; the restore reads the newest one from a file */
+export const CTX_HEAD_ACK = 'mcp/backup/v1/journal-head-ack';
 export interface CheckpointWitness { v: 1; kind: 'witness'; net: string; checkpoint_hash: string; press: string; seen_at: string; consistent_from: number; signature: string }
 export interface Misconduct { v: 1; kind: 'misconduct'; net: string; press: string; reason: 'inconsistent' | 'equivocation'; old_checkpoint: Checkpoint; new_checkpoint: Checkpoint; signature: string }
 export const checkpointHash = (c: Checkpoint): string => hex(H('mcp/log/v1/checkpoint-hash', canonBytes(c)));
@@ -62,6 +64,11 @@ export class IndependentHolder {
     return true;
   }
   journalHead(press: string): number | null { return this.journalHeads.get(press) ?? null; }
+  /** The head as a signed file for the restore ceremony (`HolderHead`): nobody types a number. */
+  signedHead(press: string): { net: string; press: string; head: number; signature: string } | null {
+    const head = this.journalHeads.get(press); if (head === undefined) return null;
+    return { net: this.net, press, head, signature: b64u(signObject(CTX_HEAD_ACK, { net: this.net, press, head }, this.key.secretKey)) };
+  }
   /** Time-stamp a governance record at first publication (PR 8.1). A second look returns the first receipt. */
   witnessRecord(r: GovRecord): RecordWitness {
     const h = recordHash(r), seen = this.records.find((x) => recordHash(x.record) === h);

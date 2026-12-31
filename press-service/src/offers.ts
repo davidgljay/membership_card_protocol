@@ -47,7 +47,7 @@ async function chainOk(svc: PressService, c: Ctx, cards: string[]) {
 }
 
 export async function publishOffer(svc: PressService, req: OfferPublishRequest): Promise<Res<{ certificate: Certificate; attestation: HeadAttestation }>> {
-  return svc.exec(async (c) => {
+  return svc.exec('publish_offer', async (c) => {
     const cfg = svc.cfg;
     if (req.kind !== 'offer-publish' || req.net !== cfg.net) c.fail('BAD_REQUEST');
     const issuerCard = cardIdHex(req.issuer.scid);
@@ -115,7 +115,7 @@ export async function publishOffer(svc: PressService, req: OfferPublishRequest):
 
 /** rotate, revoke or confirm (2.6). Rotate replaces the package and k and raises the epoch; the counter carries over. */
 export async function updateOffer(svc: PressService, req: OfferUpdateRequest): Promise<Res<{ certificate: Certificate; attestation: HeadAttestation }>> {
-  return svc.exec(async (c) => {
+  return svc.exec('update_offer', async (c) => {
     const cfg = svc.cfg, o = req.order;
     if (!o || typeof o !== 'object' || !req.signer || o.kind !== 'offer-update' || o.net !== cfg.net) c.fail('BAD_REQUEST');
     const priv = await c.tx.get<OfferPriv>(`of/${o.obj}/priv`);
@@ -169,7 +169,7 @@ export async function updateOffer(svc: PressService, req: OfferUpdateRequest): P
 
 /** The link holder's fetch: the token proves possession of k for this press and offer (2.3). Wrong or unknown: OFFER_LINK_STALE, no counter touched. */
 export async function getOffer(svc: PressService, req: { obj: string; token: string }): Promise<Res<{ entry: OfferEntry; certificate: Certificate; package: OfferPackageWire; frozen: boolean }>> {
-  return svc.exec(async (c) => {
+  return svc.exec('get_offer', async (c) => {
     const priv = /^[0-9a-f]{64}$/.test(req.obj) ? await c.tx.get<OfferPriv>(`of/${req.obj}/priv`) : undefined;
     if (!priv || !/^[0-9a-f]{64}$/.test(req.token) || fetchCheck(req.token) !== priv.fetch_check) c.failPublic('OFFER_LINK_STALE');
     c.authed = true;
@@ -183,7 +183,7 @@ export async function getOffer(svc: PressService, req: { obj: string; token: str
 }
 /** The issuer collects the header of its own offer (holds the DID, not k): row 56. Challenge is the same form as a card header request. */
 export async function getOfferHeader(svc: PressService, req: { obj: string; challenge: { challenge: unknown; signature: string } }) {
-  return svc.exec(async (c) => {
+  return svc.exec('get_offer_header', async (c) => {
     const ch = req.challenge.challenge as { card: string; requester: string; press: string; time: string; net: string };
     const priv = await c.tx.get<OfferPriv>(`of/${req.obj}/priv`);
     const log = priv ? await svc.logOf(c, ch.requester) : undefined;
@@ -198,7 +198,7 @@ export async function listOffers(svc: PressService, issuerCard: string): Promise
 
 /** Package deletion: only a revoked offer's packages, or a non-latest version of an offer (test 66). */
 export async function deleteOfferPackages(svc: PressService, req: OfferDeleteRequest): Promise<Res<{ deleted: number[] }>> {
-  return svc.exec(async (c) => {
+  return svc.exec('delete_offer_packages', async (c) => {
     const priv = await c.tx.get<OfferPriv>(`of/${req.obj}/priv`);
     const key = priv ? currentKeyFor(await svc.logOf(c, priv.issuer), req.key_ref) : null;
     const { signature, ...body } = req;
@@ -227,7 +227,7 @@ export async function claimOffer(svc: PressService, req: ClaimRequest): Promise<
   } catch { newKey = null; }
   const issuerBefore = req.offer && /^[0-9a-f]{64}$/.test(req.offer.obj) ? await svc.store.get<OfferPriv>(`of/${req.offer.obj}/priv`).then(async (p) => (p ? (await svc.store.get<Head>(`c/${p.issuer}/head`))?.entry_digest ?? null : null)) : null;
   await svc.cfg.afterPrecheck?.();
-  return svc.exec(async (c) => {
+  return svc.exec('claim_offer', async (c) => {
     const cfg = svc.cfg, obj = req.offer?.obj;
     const priv = obj && /^[0-9a-f]{64}$/.test(obj) ? await c.tx.get<OfferPriv>(`of/${obj}/priv`) : undefined;
     if (!priv || !req.offer || fetchCheck(req.offer.fetch_token) !== priv.fetch_check) c.failPublic('OFFER_LINK_STALE');

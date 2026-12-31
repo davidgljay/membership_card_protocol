@@ -9,6 +9,7 @@ import { appendLeaf, currentTree } from './merkle.js';
 import { CTX_APPROVAL, CTX_COMMIT, leafHashOf } from './verify.js';
 import { DEFAULT_LIMITS, type OfferEntryT, type SubcardEntryT, type CardState, type Certificate, type DeletionEntry, type Freeze, type HeadAttestation, type Limits, type PendingAnswer, type PressConfig, type RegistryEntry } from './types.js';
 import { DAY, HOUR, MIN, iso, pad10, secs } from './util.js';
+import { OP_CLASS, allowed, refusalCode, type OpName, type PressState } from './state.js';
 
 export interface SealKey { seq: number; pub: string; sec: string; valid_from: number; valid_until: number }
 export class Refuse extends Error {
@@ -21,11 +22,13 @@ export class Ctx {
   sealKeys: SealKey[] = [];
   /** which key opened the last sealed key: used to refuse an expired key for an ordinary request */
   sealUsed: { seq: number; expired: boolean } | null = null;
-  /** S1 (code review 4, W89): set when the outside clock is silent and a trust-reducing write is clamped; revocation dates are then checked against the press's own clock */
-  dateRef: number | null = null;
+  /** the stored press state, read at the start of the request (state.ts) */
+  state: PressState = 'OPEN';
   /** the adopted governance version (PR 8.2): certificates and attestations name it */
   govVersion: number;
   constructor(readonly tx: Overlay, readonly now: number, readonly cfg: PressConfig, govVersion?: number) { this.govVersion = govVersion ?? cfg.govVersion; }
+  /** The one gate: this operation's class against the state (OP_CLASS). Public codes; they carry the press time. */
+  gate(op: OpName): void { if (!allowed(this.state, OP_CLASS[op])) throw new Refuse(refusalCode(this.state), undefined, iso(this.now), refusalCode(this.state)); }
   /** The specific code only after the permission check; the generic REFUSED before it. */
   fail(code: string, detail?: string): never { throw new Refuse(this.authed ? code : 'REFUSED', this.authed ? detail : undefined, undefined, code + (detail ? ':' + detail : '')); }
   /** Failures that carry no secret about the card whatever the requester (wrong clock). */

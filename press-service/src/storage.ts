@@ -7,7 +7,7 @@ export interface Tx {
   put(key: string, value: unknown): Promise<void>;
   delete(key: string): Promise<void>;
   /** entries whose key starts with the prefix, ascending by key */
-  list<T = unknown>(prefix: string): Promise<Array<[string, T]>>;
+  list<T = unknown>(prefix: string, limit?: number): Promise<Array<[string, T]>>;
 }
 export interface Storage extends Tx {
   transaction<T>(fn: (tx: Tx) => Promise<T>): Promise<T>;

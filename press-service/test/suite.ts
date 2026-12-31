@@ -469,15 +469,17 @@ export function defineSuite(name: string, make: () => Promise<Press>) {
       });
     });
 
-    describe('test 196: clock rules', () => {
-      it('ordinary writes are refused with CLOCK_SKEW and the press time; a revocation clamps and raises an alarm', async () => {
+    describe('test 196: clock rules (press state redesign: the outside sources only decide OPEN or DEGRADED)', () => {
+      it('a source more than 5 minutes off makes the press DEGRADED: ordinary writes are refused with the press time, a revocation dated now still commits, and 4 minutes is inside the rule', async () => {
         const m = w.member('Alice'); await ok(w.submit(m));
         await press.setOutside([w.now + 10 * MIN]);
+        expect((await press.getState()).state).toBe('DEGRADED');
         const r = await press.submitUpdate(w.build(m, { fields: { name: 'x' }, authors: { name: m.p.card } }).req) as { ok: boolean; code: string; press_time?: string };
-        expect(r.code).toBe('CLOCK_SKEW'); expect(r.press_time).toBe(iso(w.now));
+        expect(r.code).toBe('PRESS_DEGRADED'); expect(r.press_time).toBe(iso(w.now));
         const rev = await revokeAs(m, w.issuer); expect(rev.ok).toBe(true);
-        expect((await press.getAlarms()).some((a) => a.kind === 'clock_skew_clamped')).toBe(true);
+        expect((await press.getAlarms()).some((a) => a.kind === 'press_degraded')).toBe(true);
         await press.setOutside([w.now + 4 * MIN]);
+        expect((await press.getState()).state).toBe('OPEN');
         const n = w.member('Bob', 11); await ok(w.submit(n));                                              // 4 minutes is inside the 5-minute rule
       });
     });
@@ -561,7 +563,7 @@ export function defineSuite(name: string, make: () => Promise<Press>) {
         const j = await press.exportJournal();
         const second = await make();
         await second.rawJournalReplay(j.rows as never);
-        const strip = (l: Array<[string, unknown]>) => l.filter(([k]) => !k.startsWith('j/') && !k.startsWith('jb/') && !k.startsWith('ss/') && !k.startsWith('meta/backup')).map(([k, v]) => [k, JSON.stringify(v)]);
+        const strip = (l: Array<[string, unknown]>) => l.filter(([k]) => !k.startsWith('j/') && !k.startsWith('jb/') && !k.startsWith('ss/') && !k.startsWith('meta/backup') && !k.startsWith('alarm/') && !['meta/alarm_seq', 'meta/state', 'meta/init', 'meta/ship_ok_at'].includes(k)).map(([k, v]) => [k, JSON.stringify(v)]);
         expect(strip(await second.rawList(''))).toEqual(strip(await press.rawList('')));
         expect(JSON.stringify(j)).toContain('"tombstone":true');
       });

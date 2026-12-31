@@ -8,6 +8,8 @@ import type { GovRecord } from '../../press-core/src/index.js';
 import type { Storage, Tx } from '../src/storage.js';
 import { Shipper, type HolderEndpoint } from '../src/production.js';
 import type { Hooks, PolicyProvider, PolicyView } from '../src/types.js';
+import type { PressState } from '../src/state.js';
+import { TEST_HOLDER, TEST_OPERATOR, holderHead, operatorCommand } from '../test/operator.js';
 
 /** better-sqlite3 is synchronous, so a promise-chain mutex serialises whole transactions (the core's closures are async). Values are JSON text. */
 export class SqliteStorage implements Storage {
@@ -21,13 +23,13 @@ export class SqliteStorage implements Storage {
     get: async <T>(k: string) => { const r = this.db.prepare('SELECT v FROM kv WHERE k=?').get(k) as { v: string } | undefined; return r ? (JSON.parse(r.v) as T) : undefined; },
     put: async (k, v) => { this.db.prepare('INSERT OR REPLACE INTO kv(k,v) VALUES(?,?)').run(k, JSON.stringify(v)); },
     delete: async (k) => { this.db.prepare('DELETE FROM kv WHERE k=?').run(k); },
-    list: async <T>(p: string) => (this.db.prepare('SELECT k,v FROM kv WHERE substr(k,1,?)=? ORDER BY k').all(p.length, p) as Array<{ k: string; v: string }>).map(({ k, v }) => [k, JSON.parse(v) as T] as [string, T]),
+    list: async <T>(p: string, limit?: number) => (this.db.prepare('SELECT k,v FROM kv WHERE substr(k,1,?)=? ORDER BY k LIMIT ?').all(p.length, p, limit ?? -1) as Array<{ k: string; v: string }>).map(({ k, v }) => [k, JSON.parse(v) as T] as [string, T]),
   };
   private locked<T>(fn: () => Promise<T>): Promise<T> { const run = this.chain.then(fn, fn); this.chain = run.catch(() => undefined); return run; }
   get = <T>(k: string) => this.locked(() => this.raw.get<T>(k));
   put = (k: string, v: unknown) => this.locked(() => this.raw.put(k, v));
   delete = (k: string) => this.locked(() => this.raw.delete(k));
-  list = <T>(p: string) => this.locked(() => this.raw.list<T>(p));
+  list = <T>(p: string, limit?: number) => this.locked(() => this.raw.list<T>(p, limit));
   transaction<T>(fn: (tx: Tx) => Promise<T>): Promise<T> {
     return this.locked(async () => {
       this.db.exec('BEGIN IMMEDIATE');
@@ -41,36 +43,50 @@ export class SqliteStorage implements Storage {
 /** No injected policies: the press reads each policy from the ancestor list of the proof part that names it (PCF 10.1). */
 export const noInjectedPolicies: PolicyProvider = () => null;
 
-/** What a production Node press needs besides its keys (C8). Without all four it answers PRESS_NOT_CONFIGURED to every call but `publicKeys`. */
+/** What a production Node press needs besides its keys (C8). Without all of it the program does not start (there is no half-configured state). */
 export interface ProductionControls {
   /** the built-in governance record (or `GENESIS` in the seeds) */
   genesis?: GovRecord;
-  /** times from sources outside this machine, for the clock-skew rule */
+  /** times from sources outside this machine (the `Date` headers of three providers): only the health test reads them */
   outside?: () => number[];
+  /** refreshes `outside` (called by the cadence, before the health test) */
+  refreshOutside?: () => Promise<void>;
   /** the off-site shipper; also run after every trust-reducing action (C9) */
   backup?: { ship(now: number): Promise<boolean> };
   /** the link that hands the independent holder the journal head after every shipment and every trust-reducing action (C9) */
   holder?: HolderEndpoint;
-  /** the cadence in milliseconds (checkpoints, sealing-key rotation, shipping); started in the constructor. 0 = no timer, and the press does not serve */
+  /** the independent holder's public key: its signed head is an input of the restore */
+  holderKey?: Uint8Array;
+  /** the cadence in milliseconds (checkpoints, sealing-key rotation, shipping, the health test); started in the constructor. 0 = no timer, and the press does not start */
   tickMs?: number;
 }
-/** The production Node press: no test hooks. With `debug` false it refuses the public test keys (C7) and serves only when `ctl` is complete (C8). */
+/** What a production press lacks; any of it stops the program at start. */
+export const missingSettings = (cfgHas: { genesis: boolean; operator: boolean; outside: boolean; backup: boolean; holder: boolean; holderKey: boolean; timer: boolean }): string[] =>
+  Object.entries({ genesis: cfgHas.genesis, operator_key: cfgHas.operator, outside_clock: cfgHas.outside, backup: cfgHas.backup, holder_link: cfgHas.holder, holder_key: cfgHas.holderKey, timer: cfgHas.timer }).filter(([, ok]) => !ok).map(([k]) => k);
+
+/**
+ * The production Node press: no test hooks. With `debug` false it refuses the public test keys (C7) and does not start without its settings. Its state is the
+ * stored one (state.ts): an empty store is CLOSED until the operator's `init` or `restore`; the cadence runs the health test and moves it between OPEN and DEGRADED.
+ */
 export class NodePress extends PressService {
   private timer: ReturnType<typeof setInterval> | null = null;
-  /** C8 (code review 3): resolves once the startup check (one shipment, one holder acknowledgement) has been tried; `true` when it worked */
+  /** resolves when the first cadence cycle (shipment, health test) has run; `true` when the press is OPEN after it */
   ready: Promise<boolean> = Promise.resolve(true);
-  private startupOk = true;
-  private shipNow: (now: number) => Promise<boolean> = async () => true;
-  /** run the startup check again (the timer does this until it works) */
-  async confirmStartup(): Promise<boolean> { try { this.startupOk = this.startupOk || (await this.shipNow(this.cfg.hooks.now())); if (this.startupOk) await this.markStartupOk(); } catch { /* stays closed */ } return this.startupOk; }
+  private cycleNow: () => Promise<void> = async () => undefined;
+  /** one turn of the cadence: refresh the outside times, ship, run the health test. The state it leaves is stored. */
+  async cycle(): Promise<PressState> { await this.cycleNow(); return this.assess(); }
   constructor(seeds: Seeds, path = ':memory:', hooks: Hooks = { now: () => Date.now(), outside: () => [] }, policies: PolicyProvider = noInjectedPolicies, protected sqlite = new SqliteStorage(path), debug = false, ctl: ProductionControls = {}) {
     if (!debug) assertNoPublicSeeds(seeds);
+    if (!debug) {
+      const missing = missingSettings({ genesis: !!(ctl.genesis ?? genesisFromSeeds(seeds)), operator: !!seeds.OPERATOR_PUBLIC_KEY, outside: !!ctl.outside, backup: !!ctl.backup, holder: !!ctl.holder, holderKey: !!ctl.holderKey, timer: (ctl.tickMs ?? 60_000) > 0 });
+      if (missing.length) throw new Error('MISSING_SETTINGS:' + missing.join(','));
+    }
     if (!debug && ctl.outside) hooks = { ...hooks, outside: ctl.outside };
-    let shipper: { ship(now: number): Promise<boolean> } | undefined; let self: NodePress | undefined;
+    let shipper: Shipper | undefined; let self: NodePress | undefined;
     if (!debug && ctl.backup && ctl.holder) {
       const inner = ctl.backup, holder = ctl.holder;
       const run = (now: number) => (shipper ??= new Shipper(self!, inner, holder)).ship(now);
-      hooks = { ...hooks, onTrustReducing: () => { void run(hooks.now()); } };
+      hooks = { ...hooks, onTrustReducing: () => { void run(hooks.now()).then(() => self!.assess()).catch(() => undefined); } };
       ctl = { ...ctl, backup: { ship: run } };
     }
     super(configFromSeeds(seeds, hooks, policies, debug), sqlite);
@@ -78,21 +94,12 @@ export class NodePress extends PressService {
     if (debug) return;
     const genesis = ctl.genesis ?? genesisFromSeeds(seeds);
     if (genesis) this.cfg.genesis = genesis;
+    this.cfg.outsideRequired = true; this.cfg.minSources = 2; this.cfg.shipRequired = true; this.cfg.holderKey = ctl.holderKey;
+    this.cycleNow = async () => { await Promise.allSettled([ctl.refreshOutside?.(), this.tick()]); await ctl.backup!.ship(hooks.now()); };
     const tickMs = ctl.tickMs ?? 60_000;
-    if (tickMs > 0) {
-      this.timer = setInterval(() => { void this.tick().then(() => (this.startupOk ? ctl.backup?.ship(hooks.now()) : this.confirmStartup())).catch(() => undefined); }, tickMs);
-      (this.timer as { unref?: () => void }).unref?.();
-    }
-    // R2: a silent outside clock does not close the press; it refuses ordinary writes and lets trust-reducing ones clamp (`outsideRequired`)
-    this.cfg.outsideRequired = !!ctl.outside;
-    if (ctl.backup && ctl.holder) {
-      this.shipNow = (now) => ctl.backup!.ship(now); this.startupOk = false;
-      this.ready = this.confirmStartup();
-    }
-    this.cfg.requireControls = () => [
-      ...(this.cfg.genesis ? [] : ['genesis']), ...(ctl.outside ? [] : ['outside_clock']), ...(ctl.backup ? [] : ['backup']), ...(ctl.holder ? [] : ['holder_link']), ...(this.timer ? [] : ['timer']),
-      ...(this.startupOk ? [] : ['startup_check']),
-    ];
+    this.timer = setInterval(() => { void this.cycle().catch(() => undefined); }, tickMs);
+    (this.timer as { unref?: () => void }).unref?.();
+    this.ready = this.cycle().then((s) => s === 'OPEN', () => false);
   }
   /** stop the timer (tests, shutdown) */
   stop() { if (this.timer) { clearInterval(this.timer); this.timer = null; } }
@@ -105,12 +112,17 @@ export class TestNodePress extends NodePress {
     let self: TestNodePress;
     super(seeds, path, { now: () => self.offset ?? Date.now(), outside: () => self.outsideList }, (p) => self.policies.get(`${p.scid}/${p.version}`) ?? null, new SqliteStorage(path), true);
     self = this;
+    this.cfg.holderKey = TEST_HOLDER.publicKey;
   }
-  async setClock(ms: number | null) { this.offset = ms; }
-  async setOutside(list: number[]) { this.outsideList = list; }
-  async setOutsideRequired(on: boolean) { this.cfg.outsideRequired = on; }
-  /** S4: simulate a restarted press whose startup check has not passed again; `passedBefore` says whether it had passed on this store */
-  async setStartupHold(on: boolean, passedBefore: boolean) { this.cfg.requireControls = on ? () => ['startup_check'] : undefined; if (passedBefore) await this.markStartupOk(); else await this.sqlite.delete('meta/startup_ok'); }
+  /** the tests stand in for the cadence: whatever changes the inputs of the health test runs it */
+  async setClock(ms: number | null) { this.offset = ms; await this.assess(); }
+  async setOutside(list: number[]) { this.outsideList = list; await this.assess(); }
+  async setOutsideRequired(on: boolean) { this.cfg.outsideRequired = on; await this.assess(); }
+  /** the shipment half of the health test: on = a shipment with the holder's acknowledgement worked just now; off = none has */
+  async setShipOk(on: boolean) { this.cfg.shipRequired = true; if (on) await this.noteShipment(this.cfg.hooks.now()); else await this.clearShipment(); await this.assess(); }
+  async applyGap(...a: Parameters<PressService['applyGap']>) { const r = await super.applyGap(...a); await this.assess(); return r; }
+  /** `init` with the test operator's key, then the health test */
+  async testInit() { const r = await this.init(operatorCommand('init', this.cfg.net, this.cfg.pressId, this.cfg.hooks.now())); await this.assess(); return r; }
   async setGenesis(r: import('../../press-core/src/index.js').GovRecord | null) { this.cfg.genesis = r ?? undefined; }
   async setLimits(l: Partial<import('../src/types.js').Limits>) { this.cfg.limits = l; }
   async setGateways(list: string[]) { this.cfg.gatewayAddrs = list; }
@@ -122,10 +134,16 @@ export class TestNodePress extends NodePress {
   rawList(p: string) { return this.sqlite.list(p); }
   async rawJournalReplay(rows: never[]) { const { applyJournal } = await import('../src/press.js'); await this.sqlite.transaction((tx) => applyJournal(tx, rows)); }
   async reseed(seeds: import('../src/config.js').Seeds) { const { applySeeds } = await import('../src/config.js'); applySeeds(this.cfg, seeds); }
+  /** the restore ceremony with the test operator's command and the test holder's signed head (`witnessedHead` stands for the file the holder would hand over) */
   async restoreFromFiles(files: [string, Uint8Array][], keyHex: string, latest: import('../../press-core/src/index.js').Checkpoint | null, from?: { press: string; certPublicKey: Uint8Array }, witnessedHead?: number | null) {
     const { MemoryOffsite, restoreFromOffsite } = await import('../src/backup.js');
     const off = new MemoryOffsite(); for (const [n, b] of files) off.files.set(n, b);
-    try { return await restoreFromOffsite(this.sqlite, off, unhex(keyHex, 32), { net: this.cfg.net, press: from?.press ?? this.cfg.pressId, certPublicKey: from?.certPublicKey ?? this.cfg.certKey.publicKey }, latest, witnessedHead); } catch (e) { return { rows: 0, head: 0, treeSize: 0, closed: true, reason: String((e as Error).message), error: String((e as Error).message) }; }
+    const press = from?.press ?? this.cfg.pressId;
+    try {
+      const r = await restoreFromOffsite(this.sqlite, off, unhex(keyHex, 32), { net: this.cfg.net, press, certPublicKey: from?.certPublicKey ?? this.cfg.certKey.publicKey },
+        { checkpoint: latest, head: typeof witnessedHead === 'number' ? holderHead(this.cfg.net, press, witnessedHead) : null, command: operatorCommand('restore', this.cfg.net, press, this.cfg.hooks.now()), operatorKey: TEST_OPERATOR.publicKey, holderKey: TEST_HOLDER.publicKey, now: this.cfg.hooks.now() });
+      await this.assess(); return r;
+    } catch (e) { return { rows: 0, head: 0, treeSize: 0, closed: true, reason: String((e as Error).message), error: String((e as Error).message) }; }
   }
   async wipe() { this.sqlite.wipe(); }
   async hasHook(name: string) { return name in this; }

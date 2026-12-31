@@ -4,6 +4,7 @@ import { it, expect } from 'vitest';
 import { sigKeygen, b64u } from '../../press-core/src/index.js';
 import { defineSuite } from './suite.js';
 import { PressDO } from '../adapters/do.js';
+import { genesis } from './govworld.js';
 import { defineGovSuite } from './gov-suite.js';
 import { defineTakeoverSuite } from './takeover-suite.js';
 import { defineBackupSuite } from './backup-suite.js';
@@ -80,29 +81,29 @@ it('C7 (DO): constructing the production class from the repeated-byte test seeds
   });
 });
 
-it('C8 (DO): a production press built with real keys but no governance, outside clock or backup answers PRESS_NOT_CONFIGURED, and has started its timer', async () => {
+it('C8 (DO), press state redesign: a production press built with real keys but without governance, the operator key, the outside clock, a backup or the holder does not start', async () => {
   const ns = (env as unknown as { PRESS: DurableObjectNamespace }).PRESS;
   const stub = ns.get(ns.idFromName('c8-' + Math.random()));
   const hex32 = (n: number) => Array.from({ length: 32 }, (_, i) => ((i * 7 + n) & 255).toString(16).padStart(2, '0')).join('');
-  const real = { ...(env as object), PRESS_CERT_SEED: hex32(1), PRESS_ATTEST_SEED: hex32(2), PRESS_SEAL_SEED: hex32(3), PRESS_STORAGE_KEY: hex32(4) } as never;
+  const real = { ...(env as object), OPERATOR_PUBLIC_KEY: undefined, PRESS_CERT_SEED: hex32(1), PRESS_ATTEST_SEED: hex32(2), PRESS_SEAL_SEED: hex32(3), PRESS_STORAGE_KEY: hex32(4) } as never;
   await runInDurableObject(stub, async (_inst, state) => {
-    const p = new PressDO(state, real) as unknown as { getStatus(r: unknown): Promise<{ ok: boolean; code?: string }>; svc: { configGaps(): string[] } };
-    expect(await p.getStatus({ cards: [] })).toMatchObject({ ok: false, code: 'PRESS_NOT_CONFIGURED' });
-    expect(p.svc.configGaps().sort()).toEqual(['backup', 'genesis', 'holder_link', 'outside_clock']);   // the timer is running
-    await new Promise((r) => setTimeout(r, 20));
-    expect(await state.storage.getAlarm()).not.toBeNull();
+    expect(() => new PressDO(state, real)).toThrow(/MISSING_SETTINGS:.*genesis.*operator_key.*outside_clock.*backup.*holder_link/);
   });
 });
 
-it('C8, C9 (DO): configured endpoints are wired from the environment, but the press stays closed until the backup and the holder have really answered', async () => {
+it('C8, C9 (DO), press state redesign: with every setting wired the press starts CLOSED on its empty store, serves nothing and writes nothing, and has started its timer', async () => {
   const ns = (env as unknown as { PRESS: DurableObjectNamespace }).PRESS;
   const stub = ns.get(ns.idFromName('c8b-' + Math.random()));
   const hex32 = (n: number) => Array.from({ length: 32 }, (_, i) => ((i * 7 + n) & 255).toString(16).padStart(2, '0')).join('');
-  const wired = { ...(env as object), PRESS_CERT_SEED: hex32(1), PRESS_ATTEST_SEED: hex32(2), PRESS_SEAL_SEED: hex32(3), PRESS_STORAGE_KEY: hex32(4),
-    OUTSIDE_TIME_URLS: 'https://invalid.example/now', BACKUP_URL: 'https://invalid.example/bk', BACKUP_TOKEN: 't', BACKUP_KEY_SEED: hex32(5), HOLDER_URL: 'https://invalid.example/h', HOLDER_PUBLIC_KEY: b64u(sigKeygen().publicKey) } as never;
+  const wired = { ...(env as object), PRESS_CERT_SEED: hex32(1), PRESS_ATTEST_SEED: hex32(2), PRESS_SEAL_SEED: hex32(3), PRESS_STORAGE_KEY: hex32(4), GENESIS: JSON.stringify(genesis({ presses: [], holderPk: sigKeygen().publicKey })), OPERATOR_PUBLIC_KEY: b64u(sigKeygen().publicKey),
+    OUTSIDE_TIME_URLS: 'https://invalid.example/a, https://invalid2.example/b, https://invalid3.example/c', BACKUP_URL: 'https://invalid.example/bk', BACKUP_TOKEN: 't', BACKUP_KEY_SEED: hex32(5), HOLDER_URL: 'https://invalid.example/h', HOLDER_PUBLIC_KEY: b64u(sigKeygen().publicKey) } as never;
   await runInDurableObject(stub, async (_inst, state) => {
-    const p = new PressDO(state, wired) as unknown as { svc: { configGaps(): string[] } };
-    expect(p.svc.configGaps().sort()).toEqual(['genesis', 'startup_check']);   // backup and holder link wired but they do not answer: closed until one shipment and one acknowledgement worked
+    const p = new PressDO(state, wired) as unknown as { getStatus(r: unknown): Promise<{ ok: boolean; code?: string }>; pressState(): Promise<string> };
+    expect(await p.pressState()).toBe('CLOSED');
+    expect(await p.getStatus({ cards: [] })).toMatchObject({ ok: false, code: 'PRESS_CLOSED' });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(await state.storage.getAlarm()).not.toBeNull();          // the timer is running
+    expect([...(await state.storage.list()).keys()].filter((k) => !k.startsWith('__'))).toEqual([]);   // an empty store stays empty
   });
 });
 
@@ -125,4 +126,10 @@ import { defineReviewSuite } from './review-suite.js';
 defineReviewSuite('code review findings on the Durable Object adapter (workerd)', async () => {
   const ns = (env as unknown as { PRESS: DurableObjectNamespace }).PRESS;
   return ns.get(ns.idFromName('v-' + ++n + '-' + Math.random())) as never;
+});
+
+import { defineStateSuite } from './state-suite.js';
+defineStateSuite('press state redesign on the Durable Object adapter (workerd)', async () => {
+  const ns = (env as unknown as { PRESS: DurableObjectNamespace }).PRESS;
+  return ns.get(ns.idFromName('st-' + ++n + '-' + Math.random())) as never;
 });

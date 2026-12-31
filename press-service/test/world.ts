@@ -8,6 +8,7 @@ import {
 import type { PolicyView, RegistryEntry, UpdateRequest, WireBlob, Res, Certificate, HeadAttestation, FetchProofWire } from '../src/types.js';
 import { signDeletionOrder, signEnvelopeDeletion, signFreezeCancel, signRevocationOrder, signAgreement } from '../src/orders.js';
 import { iso } from '../src/util.js';
+import { OPERATOR_PUBLIC_KEY } from './operator.js';
 
 /** the newest sealing key the press publishes (M9: it is random, so it is read from the signed set, not from the seeds) */
 export const sealingKeyOf = (r: any): string => { if (!r.ok) throw new Error('no sealing keys: ' + JSON.stringify(r)); return r.set.keys[r.set.keys.length - 1].key; };
@@ -19,6 +20,7 @@ export const ROOT_POLICY = { scid: 'QmPolicyRoot0001', version: 1 };
 export const SEEDS = {
   PRESS_ID, NET,
   PRESS_CERT_SEED: '0a'.repeat(32), PRESS_ATTEST_SEED: '0b'.repeat(32), PRESS_SEAL_SEED: '0c'.repeat(32), PRESS_STORAGE_KEY: '0d'.repeat(32),
+  OPERATOR_PUBLIC_KEY,
 };
 
 /** What every adapter offers (the DO through RPC, Node directly) plus the test hooks. */
@@ -68,7 +70,12 @@ export interface Press {
   setClock(ms: number | null): Promise<void>;
   setOutside(list: number[]): Promise<void>;
   setOutsideRequired(on: boolean): Promise<void>;
-  setStartupHold(on: boolean, passedBefore: boolean): Promise<void>;
+  setShipOk(on: boolean): Promise<void>;
+  testInit(): Promise<Res<{ state: string }>>;
+  assess(): Promise<'CLOSED' | 'DEGRADED' | 'OPEN'>;
+  pressState(): Promise<'CLOSED' | 'DEGRADED' | 'OPEN'>;
+  getState(): Promise<{ state: 'CLOSED' | 'DEGRADED' | 'OPEN'; since: string; reason?: string }>;
+  init(cmd: any): Promise<Res<{ state: string }>>;
   setLimits(l: Record<string, number>): Promise<void>;
   setGateways(list: string[]): Promise<void>;
   setRace(req: UpdateRequest | null): Promise<void>;
@@ -141,6 +148,7 @@ export class World {
   constructor(public press: Press, public sealingPk: Uint8Array) {}
   static async create(press: Press) {
     await press.setClock(T0);
+    const started = await press.testInit(); if (!started.ok) throw new Error('init failed ' + JSON.stringify(started));
     const w = new World(press, unb(sealingKeyOf(await press.getSealingKeys())));
     return w;
   }

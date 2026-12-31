@@ -170,7 +170,7 @@ export function defineReviewSuite(name: string, make: () => Promise<Press>) {
         const off = new MemoryOffsite(); let release: () => void = () => {}, started: () => void = () => {};
         const gate = new Promise<void>((r) => { release = r; }), entered = new Promise<void>((r) => { started = r; });
         let first = true; const realPut = off.put.bind(off);
-        off.put = async (n, bytes) => { if (n === 'manifest' && first) { first = false; started(); await gate; } return realPut(n, bytes); };
+        off.put = async (n, bytes) => { if (n.startsWith('manifest-') && first) { first = false; started(); await gate; } return realPut(n, bytes); };
         const backup = new Backup(press as never, off, KEY, NET, PRESS_ID, certSecret);
         await w.advance(61_000); await press.tick();
         const cp = (await press.getCheckpoints()).at(-1) as Checkpoint;
@@ -212,53 +212,8 @@ export function defineReviewSuite(name: string, make: () => Promise<Press>) {
       });
     });
 
-    describe('R2 (code review 3): a silent outside clock blocks ordinary writes, never a freeze', () => {
-      it('with the outside clock required and silent, a new card is refused with CLOCK_UNVERIFIED and a freeze still commits (clamped, with an alarm)', async () => {
-        const a = w.member('A', 10); await ok(w.submit(a)); await w.advance(1000);
-        await press.setOutsideRequired(true); await press.setOutside([]);
-        expect(real(await w.submit(w.member('B', 11)))).toBe('CLOCK_UNVERIFIED');
-        await ok(press.revocationOrder(w.freezeOrder(a, w.issuer)));
-        const b = w.member('B2', 13); await press.setOutsideRequired(false); await ok(w.submit(b)); await press.setOutsideRequired(true); await w.advance(1000);
-        await ok(w.submit(b, { updater: w.issuer.p, revoke: {} } as never));              // a revocation is trust-reducing: it clamps
-        const alarms = (await press.getAlarms()) as unknown as { kind?: string }[];
-        expect(alarms.some((x) => x.kind === 'clock_unverified_clamped')).toBe(true);
-        await press.setOutside([w.now]);                                              // the clock answers again: ordinary writes work
-        await ok(w.submit(w.member('C', 12)));
-      });
-    });
-
-    describe('S1 (code review 4): a silent clock never blocks a revocation dated now, and never allows backdating beyond the rule', () => {
-      it('after 6 quiet hours the issuer, the moderator and the holder can revoke dated now; the moderator cannot backdate; ordinary writes stay refused', async () => {
-        const a = w.member('A', 10), b = w.member('B', 11), c3 = w.member('C', 12), d = w.member('D', 13);
-        for (const x of [a, b, c3, d]) await ok(w.submit(x));
-        await w.advance(1000);
-        await press.setOutsideRequired(true); await press.setOutside([]);
-        await w.advance(6 * HOUR);
-        await ok(w.submit(a, { updater: w.issuer.p, revoke: {} }));
-        await ok(w.submit(b, { updater: w.moderator.p, revoke: {} }));
-        await ok(w.submit(c3, { revoke: {} }));
-        expect(real(await w.submit(d, { updater: w.moderator.p, revoke: { at: w.now - 6 * HOUR } }))).toBe('BACKDATE_NOT_ALLOWED');
-        expect(real(await w.submit(d, { updater: w.moderator.p, revoke: { at: w.now + 10 * 60_000 } }))).toBe('REVOCATION_DATE_IN_FUTURE');
-        expect(real(await w.submit(w.member('E', 14)))).toBe('CLOCK_UNVERIFIED');
-        expect(JSON.stringify(await press.getAlarms())).toContain('clock_unverified_clamped');
-      });
-    });
-
-    describe('S4 (code review 4): a restart with the backup down holds ordinary writes and lets trust-reducing ones through', () => {
-      it('after the startup check has passed once, a held press still takes a freeze and a revocation, refuses an ordinary write and a new card, and serves reads; one that never passed stays closed', async () => {
-        const a = w.member('A', 10), b = w.member('B', 11), c3 = w.member('C', 12); for (const x of [a, b, c3]) await ok(w.submit(x));
-        await w.advance(1000);
-        await press.setStartupHold(true, true);
-        expect(real(await w.submit(w.member('N', 14)))).toBe('PRESS_NOT_CONFIGURED');
-        expect(real(await w.submit(a, { updater: w.issuer.p, fields: { name: 'edited' }, authors: { name: w.issuer.p.card } }))).toBe('PRESS_NOT_CONFIGURED');
-        await ok(press.revocationOrder(w.freezeOrder(b, w.issuer)));
-        await ok(w.submit(c3, { updater: w.issuer.p, revoke: {} }));
-        expect((await press.getStatus({ cards: [{ card: a.p.card }] })).ok).toBe(true);
-        await press.setStartupHold(true, false);
-        expect(real(await press.revocationOrder(w.freezeOrder(a, w.issuer)))).toBe('PRESS_NOT_CONFIGURED');
-        await press.setStartupHold(false, false);
-      });
-    });
+    // R2 (silent clock), S1 (false source) and S4 (restart with the backup down) pinned the old special cases (CLOCK_UNVERIFIED, CLOCK_SKEW, the startup hold).
+    // The press state redesign replaces them with one stored state, one class table and one time rule: see state-suite.ts.
 
     describe('C9 (code review 2): a restore does not open without the holder head, and the holder link sends it', () => {
       it('a freeze made while the off-site store is down reaches the holder through the shipper; a restore without the head is closed, with it the lost freeze is caught', async () => {
@@ -306,7 +261,11 @@ export function defineReviewSuite(name: string, make: () => Promise<Press>) {
         const fresh = async () => { const p = await make(); await p.setClock(w.now); return p; };
         const good = await (await fresh()).restoreFromFiles(files(), hexOf(KEY), cp, undefined, (await press.journalHeadNote()).head);
         expect(good.treeSize).toBeGreaterThan(cp.tree_size); expect(good.closed).toBe(false);
-        const bad = await (await fresh()).restoreFromFiles(files(), hexOf(KEY), { ...cp, root: cp.root.replace(/^./, (x) => (x === '0' ? '1' : '0')) }, undefined, (await press.journalHeadNote()).head);
+        const { signature: _sig, ...cpBody } = { ...cp, root: cp.root.replace(/^./, (x) => (x === '0' ? '1' : '0')) };
+        const differing = { ...cpBody, signature: b64u(signObject('mcp/log/v1/checkpoint', cpBody as never, certSecret)) } as Checkpoint;   // a validly signed checkpoint of another history
+        const forged = await (await fresh()).restoreFromFiles(files(), hexOf(KEY), { ...cp, root: cp.root.replace(/^./, (x) => (x === '0' ? '1' : '0')) }, undefined, (await press.journalHeadNote()).head);
+        expect([forged.closed, forged.reason]).toEqual([true, 'CHECKPOINT_SIGNATURE']);   // an unsigned change of the checkpoint is refused before anything is loaded
+        const bad = await (await fresh()).restoreFromFiles(files(), hexOf(KEY), differing, undefined, (await press.journalHeadNote()).head);
         expect([bad.closed, bad.reason]).toEqual([true, 'ROOT_DIFFERS_FROM_CHECKPOINT']);
       });
     });
@@ -423,7 +382,7 @@ export function defineReviewSuite(name: string, make: () => Promise<Press>) {
     describe('M9: sealing key 1 is random, not derived from a permanent seed', () => {
       it('two presses built from the same seeds publish different first sealing keys; the public keys no longer carry a seed-derived one', async () => {
         const a = (await ok(press.getSealingKeys())).set.keys[0]!.key;
-        const other = await make();
+        const other = await make(); await other.setClock(w.now); await other.testInit();
         const b = (await ok(other.getSealingKeys())).set.keys[0]!.key;
         expect(a).not.toBe(b);
         expect(Object.keys(await press.publicKeys()).sort()).toEqual(['attest', 'cert', 'net', 'press']);

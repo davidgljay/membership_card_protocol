@@ -116,7 +116,7 @@ export const DEFAULT_LIMITS: Limits = {
   auditors_per_policy: 3, near_limit_pct: 80,
 };
 
-/** Injected time: the press clock, and the outside time sources used for the 5-minute rule (PR 10). */
+/** Injected time: the press clock, and the outside time sources that only decide OPEN or DEGRADED (state.ts). */
 export interface Hooks {
   now(): number; outside(): number[];
   /** C9: called outside the transaction after a trust-reducing action committed, so the operator ships the journal and hands the journal head to the holder at once */
@@ -135,13 +135,19 @@ export interface PressConfig {
   afterPrecheck?: () => Promise<void>;
   /** M8: addresses of the OHTTP gateway (or any relay) in front of the press; each is allowed `gateway_multiplier` times the per-address limits */
   gatewayAddrs?: string[];
-  /** production only (C8): returns what is not wired (governance, outside clock, backup, timer); while it is not empty every call but the public keys and the timer is refused */
-  requireControls?: () => string[];
-  /** R2 (code review 3), production: the outside clock is wired. While it has no fresh answer ordinary writes are refused (CLOCK_UNVERIFIED) and trust-reducing ones clamp to the last certified time */
+  /** the operator's public key: the only key whose signed `init` and `restore` commands leave CLOSED (state.ts). Required in production. */
+  operatorKey?: Uint8Array;
+  /** the independent holder's public key (its signed head is a restore input) */
+  holderKey?: Uint8Array;
+  /** production: the outside sources must agree with the press clock for the press to be OPEN (no answer is no agreement). Tests leave it off: no sources, no objection. */
   outsideRequired?: boolean;
+  /** how many fresh outside answers the median needs (production: 2 of 3) */
+  minSources?: number;
+  /** production: a shipment with the holder's acknowledgement must have worked within SHIP_FRESH_MS for the press to be OPEN */
+  shipRequired?: boolean;
   /** tests only: refusals carry the real reason in `debug_real` (production: never) */
   debug?: boolean;
 }
 
 /** bookkeeping of the off-site shipper (not journaled) */
-export interface BackupMeta { shipped: number; manifest: unknown; failing: { since: number } | null }
+export interface BackupMeta { shipped: number; manifest: unknown; failing: { since: number } | null; /** sequence of the newest recorded manifest (manifests are only added) */ mseq?: number }

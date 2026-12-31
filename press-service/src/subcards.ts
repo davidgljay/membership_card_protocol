@@ -21,7 +21,7 @@ export async function subHead(c: Ctx, obj: string): Promise<Head | undefined> { 
 async function subEntry(c: Ctx, obj: string, v: number): Promise<StoredEntry | undefined> { return c.tx.get<StoredEntry>(`sc/${obj}/e/${pad10(v)}`); }
 
 export async function registerSubcard(svc: PressService, req: SubCardRegisterRequest): Promise<Res<{ certificate: Certificate; attestation: HeadAttestation }>> {
-  return svc.exec(async (c) => {
+  return svc.exec('register_subcard', async (c) => {
     const cfg = svc.cfg;
     schema.validate(registerRequestSchema, req);
     const d: SubCardDocument = req.document;
@@ -93,7 +93,7 @@ export async function registerSubcard(svc: PressService, req: SubCardRegisterReq
 }
 
 export async function deregisterSubcard(svc: PressService, order: DeregistrationOrder): Promise<Res<{ certificate: Certificate; attestation: HeadAttestation }>> {
-  return svc.exec(async (c) => {
+  return svc.exec('deregister_subcard', async (c) => {
     schema.validate(deregOrderSchema, order);
     if (order.net !== svc.cfg.net) c.fail('WRONG_NET');
     const priv = await c.tx.get<Priv>(`sc/${order.obj}/priv`);
@@ -136,7 +136,7 @@ export async function deregisterSubcard(svc: PressService, order: Deregistration
 
 /** Adopt an app list signed by the record's limited app-list key (design 1.13): chain, expiry and key rules. */
 export async function adoptAppList(svc: PressService, list: AppList): Promise<Res<{ list_version: number }>> {
-  return svc.exec(async (c) => {
+  return svc.exec('adopt_app_list', async (c) => {
     c.authed = true;
     const rec = await currentRecord(c);
     if (!rec) c.fail('NOT_GOVERNED');

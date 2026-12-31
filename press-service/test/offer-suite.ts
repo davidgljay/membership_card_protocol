@@ -362,7 +362,7 @@ export function defineOfferSuite(name: string, make: () => Promise<Press>) {
       const holder = new IndependentHolder(NET, undefined, () => w.now), log = await press.getPublicLog();
       expect(holder.submit(PID, pk, cp, log.map(leafHashOf), log.map((x) => x.entry.obj)).ok).toBe(true);
       const second = await make(); await second.setClock(w.now);
-      const w2 = new World(second, unb64u(sealingKeyOf(await second.getSealingKeys()))); w2.now = w.now; w2.issuer = w.issuer; w2.moderator = w.moderator; w2.pk = w.pk; w2.extra = w.extra; await w2.setPolicies();
+      const w2 = new World(second, unb64u(sealingKeyOf(await press.getSealingKeys()))); w2.now = w.now; w2.issuer = w.issuer; w2.moderator = w.moderator; w2.pk = w.pk; w2.extra = w.extra; await w2.setPolicies();
       const res = await second.restoreFromFiles([...offsite.files.entries()] as [string, Uint8Array][], hexOf(KEY), cp, undefined, (await press.journalHeadNote()).head);
       expect(res.closed).toBe(true);
       expect((await second.rawGet(`of/${off.obj}/priv`) as { claims: number }).claims).toBe(1);   // the counter is in the journal
@@ -370,7 +370,7 @@ export function defineOfferSuite(name: string, make: () => Promise<Press>) {
       const rec = genesis({ presses: [pressEntry(PID, { cert: pk, attest: pk })], holderPk: holder.publicKey });
       const body = { v: 1 as const, kind: 'gap-record' as const, net: NET, press: PID, from_position: res.treeSize, to_position: cp.tree_size, from_checkpoint: cp, to_checkpoint: cp, cards };
       await ok(second.applyGap(signGapRecord(body, committee.slice(0, 2)), rec, leaves));
-      w.sealingPk = w2.sealingPk;     // M9: the restored press has its own random sealing key; later claims are sealed to it
+      w.sealingPk = new World(second, unb64u(sealingKeyOf(await second.getSealingKeys()))).sealingPk;     // M9: the restored press has its own random sealing key; later claims are sealed to it
       const { claim: c1 } = claimReq(newMember(), off);
       expect(real(await second.claimOffer(c1))).toBe('OFFER_FROZEN');
       const iss = w.issuer, head = (await second.getObjHead(off.obj))!;

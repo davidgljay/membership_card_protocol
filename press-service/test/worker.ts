@@ -5,6 +5,7 @@ import { PressDO } from '../adapters/do.js';
 import { handleHttp } from '../src/http.js';
 import { unhex } from '../../press-core/src/index.js';
 import type { PolicyView } from '../src/types.js';
+import { TEST_HOLDER, TEST_OPERATOR, holderHead, operatorCommand } from './operator.js';
 
 export { PressDO };
 const registry = new Map<string, Map<string, PolicyView>>();
@@ -16,12 +17,16 @@ export class TestPressDO extends PressDO {
     super(ctx, env, (p) => registry.get(name)?.get(`${p.scid}/${p.version}`) ?? null, true);
     this.hooks.now = () => this.offset ?? Date.now();
     this.hooks.outside = () => this.outsideList;
+    this.svc.cfg.holderKey = TEST_HOLDER.publicKey; this.svc.cfg.operatorKey = TEST_OPERATOR.publicKey;
     registry.set(name, registry.get(name) ?? new Map());
   }
-  async setClock(ms: number | null) { this.offset = ms; }
-  async setOutside(list: number[]) { this.outsideList = list; }
-  async setOutsideRequired(on: boolean) { this.svc.cfg.outsideRequired = on; }
-  async setStartupHold(on: boolean, passedBefore: boolean) { this.svc.cfg.requireControls = on ? () => ['startup_check'] : undefined; if (passedBefore) await this.svc.markStartupOk(); else await this.store.delete('meta/startup_ok'); }
+  /** the tests stand in for the cadence: whatever changes the inputs of the health test runs it */
+  async setClock(ms: number | null) { this.offset = ms; await this.svc.assess(); }
+  async setOutside(list: number[]) { this.outsideList = list; await this.svc.assess(); }
+  async setOutsideRequired(on: boolean) { this.svc.cfg.outsideRequired = on; await this.svc.assess(); }
+  async setShipOk(on: boolean) { this.svc.cfg.shipRequired = true; if (on) await this.svc.noteShipment(this.hooks.now()); else await this.svc.clearShipment(); await this.svc.assess(); }
+  async applyGap(...a: Parameters<PressDO['applyGap']>) { const r = await this.svc.applyGap(...a); await this.svc.assess(); return r; }
+  async testInit() { const r = await this.svc.init(operatorCommand('init', this.svc.cfg.net, this.svc.cfg.pressId, this.hooks.now())); await this.svc.assess(); return r; }
   async setGenesis(r: import('../../press-core/src/index.js').GovRecord | null) { this.svc.cfg.genesis = r ?? undefined; }
   async setLimits(l: Partial<import('../src/types.js').Limits>) { this.svc.cfg.limits = l; }
   async setGateways(list: string[]) { this.svc.cfg.gatewayAddrs = list; }
@@ -35,7 +40,12 @@ export class TestPressDO extends PressDO {
   async restoreFromFiles(files: [string, Uint8Array][], keyHex: string, latest: import('../../press-core/src/index.js').Checkpoint | null, from?: { press: string; certPublicKey: Uint8Array }, witnessedHead?: number | null) {
     const { MemoryOffsite, restoreFromOffsite } = await import('../src/backup.js');
     const off = new MemoryOffsite(); for (const [n, b] of files) off.files.set(n, b);
-    try { return await restoreFromOffsite(this.store, off, unhex(keyHex, 32), { net: this.svc.cfg.net, press: from?.press ?? this.svc.cfg.pressId, certPublicKey: from?.certPublicKey ?? this.svc.cfg.certKey.publicKey }, latest, witnessedHead); } catch (e) { return { rows: 0, head: 0, treeSize: 0, closed: true, reason: String((e as Error).message), error: String((e as Error).message) }; }
+    const cfg = this.svc.cfg, press = from?.press ?? cfg.pressId;
+    try {
+      const r = await restoreFromOffsite(this.store, off, unhex(keyHex, 32), { net: cfg.net, press, certPublicKey: from?.certPublicKey ?? cfg.certKey.publicKey },
+        { checkpoint: latest, head: typeof witnessedHead === 'number' ? holderHead(cfg.net, press, witnessedHead) : null, command: operatorCommand('restore', cfg.net, press, this.hooks.now()), operatorKey: TEST_OPERATOR.publicKey, holderKey: TEST_HOLDER.publicKey, now: this.hooks.now() });
+      await this.svc.assess(); return r;
+    } catch (e) { return { rows: 0, head: 0, treeSize: 0, closed: true, reason: String((e as Error).message), error: String((e as Error).message) }; }
   }
   async wipe() { await this.ctx.storage.deleteAll(); }
   async hasHook(name: string) { return name in this; }

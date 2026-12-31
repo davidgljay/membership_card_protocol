@@ -7,15 +7,15 @@ import { PressService } from '../src/press.js';
 import { handleHttp, type PressApi } from '../src/http.js';
 import { assertNoPublicSeeds, configFromSeeds, genesisFromSeeds, type Seeds } from '../src/config.js';
 import type { Storage, Tx } from '../src/storage.js';
-import { wireProduction, type OutsideClock, type ProductionEnv, type Shipper } from '../src/production.js';
+import { wireProduction, type OutsideClock, type ProductionEnv, type RestoreKit, type Shipper } from '../src/production.js';
 import type { Hooks, PolicyProvider } from '../src/types.js';
 
-type DoTx = { get(k: string): Promise<unknown>; put(k: string, v: unknown): Promise<void>; delete(k: string): Promise<unknown>; list(o: { prefix: string }): Promise<Map<string, unknown>> };
+type DoTx = { get(k: string): Promise<unknown>; put(k: string, v: unknown): Promise<void>; delete(k: string): Promise<unknown>; list(o: { prefix: string; limit?: number }): Promise<Map<string, unknown>> };
 const wrap = (t: DoTx): Tx => ({
   get: (k) => t.get(k) as Promise<never>,
   put: (k, v) => t.put(k, v),
   delete: async (k) => { await t.delete(k); },
-  list: async (p) => [...(await t.list({ prefix: p })).entries()] as never,
+  list: async (p, limit) => [...(await t.list({ prefix: p, ...(limit ? { limit } : {}) })).entries()] as never,
 });
 export class DOStorage implements Storage {
   private base: Tx;
@@ -23,7 +23,7 @@ export class DOStorage implements Storage {
   get = <T>(k: string) => this.base.get<T>(k);
   put = (k: string, v: unknown) => this.base.put(k, v);
   delete = (k: string) => this.base.delete(k);
-  list = <T>(p: string) => this.base.list<T>(p);
+  list = <T>(p: string, limit?: number) => this.base.list<T>(p, limit);
   /** Atomic: the closure runs against the DO's own storage; throwing rolls back. */
   transaction<T>(fn: (tx: Tx) => Promise<T>): Promise<T> { return this.st.transaction((t) => fn(wrap(t as unknown as DoTx))); }
 }
@@ -38,32 +38,27 @@ export class PressDO extends DurableObject<Env> {
   protected hooks: Hooks = { now: () => Date.now(), outside: () => [] };
   protected store: DOStorage;
   protected svc: PressService;
-  /** C8, C9: built from the environment (`OUTSIDE_TIME_URLS`, `BACKUP_*`, `HOLDER_*`); a part that is not fully configured keeps the press closed */
+  /** built from the environment (`OUTSIDE_TIME_URLS`, `BACKUP_*`, `HOLDER_*`, `OPERATOR_PUBLIC_KEY`, genesis); a part that is missing stops the program at start */
   protected shipper?: Shipper;
   protected clock?: OutsideClock;
-  protected missing: string[] = [];
-  private timerStarted = false;
-  /** C8 (code review 3): true once one shipment and one holder acknowledgement have worked since this instance started */
-  private startupOk = false;
+  protected restoreKit?: RestoreKit;
   constructor(ctx: DurableObjectState, env: Env, policies: PolicyProvider = noInjectedPolicies, debug = false) {
     super(ctx, env);
     if (!debug) assertNoPublicSeeds(env);       // C7
     this.store = new DOStorage(ctx.storage);
     this.svc = new PressService(configFromSeeds(env, this.hooks, policies, debug), this.store);
     if (debug) return;
-    // C8: production wiring. The cadence starts here, the built-in governance record comes from the environment, and nothing is served until all four are in place.
+    // Production wiring. There is no half-configured state: a missing setting throws here, and the press does not start. The state itself is stored (state.ts).
     const genesis = genesisFromSeeds(env); if (genesis) this.svc.cfg.genesis = genesis;
     const w = wireProduction(env, this.svc, { net: env.NET, press: env.PRESS_ID, certSecret: this.svc.cfg.certKey.secretKey }, ((u: string, i?: RequestInit) => fetch(u, i)) as never, () => Date.now());
-    this.shipper = w.shipper; this.clock = w.clock; this.missing = w.missing;
+    const missing = [...(genesis ? [] : ['genesis']), ...(env.OPERATOR_PUBLIC_KEY ? [] : ['operator_key']), ...w.missing];
+    if (missing.length) throw new Error('MISSING_SETTINGS:' + missing.join(','));
+    this.shipper = w.shipper; this.clock = w.clock; this.restoreKit = w.restoreKit;
+    this.svc.cfg.outsideRequired = true; this.svc.cfg.minSources = 2; this.svc.cfg.shipRequired = true; this.svc.cfg.holderKey = w.restoreKit?.holderKey;
     this.hooks.outside = () => this.clock?.times() ?? [];
-    this.hooks.onTrustReducing = async () => { await this.shipper?.ship(Date.now()); };   // bounded: every outside call and the shipper have a time limit (R2)
-    this.svc.cfg.outsideRequired = !!this.clock;   // C9: ship and hand the holder the head at once after a trust-reducing action
+    // C9: ship and hand the holder the head at once after a trust-reducing action (bounded: every outside call and the shipper have a time limit, R2); then the health test
+    this.hooks.onTrustReducing = async () => { await this.shipper?.ship(Date.now()); await this.svc.assess(); };
     ctx.blockConcurrencyWhile(() => this.startCadence());
-    this.timerStarted = true;
-    this.svc.cfg.requireControls = () => [
-      ...(this.svc.cfg.genesis ? [] : ['genesis']), ...this.missing,
-      ...(this.timerStarted ? [] : ['timer']), ...(this.startupOk || !this.shipper ? [] : ['startup_check']),
-    ];
   }
   publicKeys() { return this.svc.publicKeys(); }
   submitUpdate(...a: Parameters<PressService['submitUpdate']>) { return this.svc.submitUpdate(...a); }
@@ -116,18 +111,32 @@ export class PressDO extends DurableObject<Env> {
   raiseAlarm(kind: string, now: number) { return this.svc.raiseAlarm(kind, now); }
   backupRecord(...a: Parameters<PressService['backupRecord']>) { return this.svc.backupRecord(...a); }
   applyGap(...a: Parameters<PressService['applyGap']>) { return this.svc.applyGap(...a); }
-  /** The cadence: every 60 seconds, whatever was logged (PR 3.2). */
+  /** The cadence: every 60 seconds, whatever was logged (PR 3.2): the outside times, the tick, a shipment, then the health test. */
   async alarm() {
-    // R2: the clock refresh, the tick and the shipment do not wait for one another and none can stop the next alarm
-    try { await Promise.allSettled([this.clock?.refresh(), this.svc.tick(), this.confirmOrShip()]); }
+    // R2: the clock refresh and the tick do not wait for one another and none can stop the next alarm
+    try { await this.cycle(); }
     finally { await this.ctx.storage.setAlarm(Date.now() + 60_000); }
   }
-  private async confirmOrShip() { const ok = (await this.shipper?.ship(Date.now())) ?? false; if (ok) { this.startupOk = true; await this.svc.markStartupOk(); } }
+  private async cycle() {
+    await Promise.allSettled([this.clock?.refresh(), this.svc.tick()]);
+    await Promise.allSettled([this.shipper?.ship(Date.now())]);
+    await this.svc.assess();
+  }
   async startCadence() {
-    // the first refresh and the startup check are bounded by the call limits; the timer is set whatever they do
-    await Promise.allSettled([this.clock?.refresh(), this.confirmOrShip()]);
+    // the first cycle is bounded by the call limits; the timer is set whatever it does
+    await Promise.allSettled([this.cycle()]);
     if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now() + 60_000);
   }
+  /** Operator RPC only (no route): the two signed commands that leave CLOSED, and the state. */
+  init(...a: Parameters<PressService['init']>) { return this.svc.init(...a); }
+  async restore(files: { command: import('../src/state.js').OperatorCommand | null; head: import('../src/backup.js').HolderHead | null; checkpoint: import('../../press-core/src/index.js').Checkpoint | null }) {
+    if (!this.restoreKit) throw new Error('RESTORE_NOT_WIRED');
+    const r = await this.svc.restoreFrom(this.restoreKit.offsite, this.restoreKit.key, files); await this.svc.assess(); return r;
+  }
+  assess() { return this.svc.assess(); }
+  noteShipment(now: number) { return this.svc.noteShipment(now); }
+  pressState() { return this.svc.pressState(); }
+  getState() { return this.svc.getState(); }
 }
 
 // Worker front door: all traffic for the alpha press goes to ONE named DO, and `handleHttp` maps the routes of `src/routes.ts` to its RPC methods.

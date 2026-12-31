@@ -168,7 +168,7 @@ export function defineSubcardSuite(name: string, make: () => Promise<Press>) {
       expect(real(await press.registerSubcard(request(doc().d, { version: holder.version })))).toBe('SUBCARD_PRIMARY_REVOKED');
       await press.setOutside([w.now + 3_600_000]);
       await ok(press.deregisterSubcard(dereg(a.d, a.sub)));
-      expect((await press.getAlarms()).some((x) => x.kind === 'clock_skew_clamped')).toBe(true);
+      expect((await press.getAlarms()).some((x) => x.kind === 'press_degraded')).toBe(true);
     });
 
     it('30: a content-deletion order naming a sub-card object is refused DELETION_TARGET_INVALID', async () => {

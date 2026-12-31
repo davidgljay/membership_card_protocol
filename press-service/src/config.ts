@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-import { genRecipient, sigKeygen, unhex, type GovRecord } from '../../press-core/src/index.js';
+import { genRecipient, sigKeygen, unb64u, unhex, type GovRecord } from '../../press-core/src/index.js';
 import type { Hooks, PolicyProvider, PressConfig } from './types.js';
 
-export interface Seeds { PRESS_ID: string; NET: string; PRESS_CERT_SEED: string; PRESS_ATTEST_SEED: string; PRESS_SEAL_SEED: string; PRESS_STORAGE_KEY: string; /** the built-in governance record, as JSON (production) */ GENESIS?: string; /** M8: comma-separated addresses of the OHTTP gateway in front of the press */ GATEWAY_ADDRS?: string }
+export interface Seeds { PRESS_ID: string; NET: string; PRESS_CERT_SEED: string; PRESS_ATTEST_SEED: string; PRESS_SEAL_SEED: string; PRESS_STORAGE_KEY: string; /** the built-in governance record, as JSON (production) */ GENESIS?: string; /** M8: comma-separated addresses of the OHTTP gateway in front of the press */ GATEWAY_ADDRS?: string; /** base64url public key of the operator: the only key whose `init` and `restore` commands leave CLOSED (required in production) */ OPERATOR_PUBLIC_KEY?: string }
 /** C7: a seed of one repeated byte (the values in the test configuration, `0a0a...`) is public. A production press refuses it. */
 export function assertNoPublicSeeds(s: Seeds) {
   for (const k of ['PRESS_CERT_SEED', 'PRESS_ATTEST_SEED', 'PRESS_SEAL_SEED', 'PRESS_STORAGE_KEY'] as const) {
@@ -18,6 +18,7 @@ export function configFromSeeds(s: Seeds, hooks: Hooks, policies: PolicyProvider
     net: s.NET, pressId: s.PRESS_ID, govVersion: 1,
     certKey: sigKeygen(unhex(s.PRESS_CERT_SEED, 32)), attestKey: sigKeygen(unhex(s.PRESS_ATTEST_SEED, 32)),
     sealing: genRecipient(unhex(s.PRESS_SEAL_SEED, 32)), storageKey: unhex(s.PRESS_STORAGE_KEY, 32), policies, hooks, debug,
+    ...(s.OPERATOR_PUBLIC_KEY ? { operatorKey: unb64u(s.OPERATOR_PUBLIC_KEY) } : {}),
     ...(s.GATEWAY_ADDRS ? { gatewayAddrs: s.GATEWAY_ADDRS.split(',').map((x) => x.trim()).filter(Boolean) } : {}),
   };
 }
