@@ -150,10 +150,18 @@ export function defineRound6Suite(name: string, make: () => Promise<Press>) {
           expect(code(await second.applyGap(record({ lost_private: { from_row: res.head + 1, to_row: holderHead, freezes: [{ card: 'zz' }] } }), [], cmd()))).toBe('GAP_RECORD_INVALID');
           expect((await second.getState()).state).toBe('CLOSED');
         });
-        it('when no card is known to have lost a freeze, the committee may say so: the rows are still named and every issuer is told', async () => {
+        it('when no card is known to have lost a freeze, the committee may say so (none_lost, inside what it signs): the rows are still named and every issuer is told (J4)', async () => {
           const { second, record, cmd, res, holderHead } = await lostFreeze();
-          await ok(second.applyGap(record({ lost_private: { from_row: res.head + 1, to_row: holderHead, freezes: [] } }), [], cmd()));
-          expect((await second.getNotices(w.issuer.p.card)).filter((n) => n.kind === 'journal_rows_lost').length).toBe(1);
+          await ok(second.applyGap(record({ lost_private: { from_row: res.head + 1, to_row: holderHead, freezes: [], none_lost: true } }), [], cmd()));
+          expect((await second.getNotices(w.issuer.p.card)).filter((n) => n.kind === 'journal_rows_lost')).toEqual([expect.objectContaining({ none_lost: true })]);
+          expect((await second.getAlarms()).some((x) => x.kind === 'freeze_lost_unknown')).toBe(true);
+        });
+        it('J4: an empty list of freezes without the explicit none_lost is refused (it must not reopen the press), and none_lost beside a named freeze is refused', async () => {
+          const { second, record, cmd, res, holderHead, a } = await lostFreeze();
+          expect(code(await second.applyGap(record({ lost_private: { from_row: res.head + 1, to_row: holderHead, freezes: [] } }), [], cmd()))).toBe('GAP_NONE_LOST_REQUIRED');
+          expect(code(await second.applyGap(record({ lost_private: { from_row: res.head + 1, to_row: holderHead, freezes: [], none_lost: false as never } }), [], cmd()))).toBe('GAP_NONE_LOST_REQUIRED');
+          expect(code(await second.applyGap(record({ lost_private: { from_row: res.head + 1, to_row: holderHead, freezes: [{ card: a.p.card }], none_lost: true } }), [], cmd()))).toBe('GAP_RECORD_INVALID');
+          expect((await second.getState()).state).toBe('CLOSED');
         });
         it('the committee\'s record plus the operator\'s command reopens it; the lost freeze is reported to the issuer\'s security queue and the card is unconfirmed', async () => {
           const { second, record, cmd, a } = await lostFreeze();

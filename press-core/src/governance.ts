@@ -364,7 +364,9 @@ export interface RecertifiedList { v: 1; kind: 'recertified-list'; net: string; 
 export interface GapRecord { v: 1; kind: 'gap-record'; net: string; press: string; from_position: number; to_position: number; from_checkpoint: Checkpoint; to_checkpoint: Checkpoint; cards: string[];
   /** round 6 (G1): a restore that ends before the journal head the holder signed (`JOURNAL_BEHIND_HOLDER`) has lost private rows, such as a freeze, that no public log shows. The record then names the lost journal rows
    *  (`from_row` is the first row after the restored journal, `to_row` the holder's signed head) and the cards whose freeze may be lost; each issuer is told to send her orders again. */
-  lost_private?: { from_row: number; to_row: number; freezes: { card: string }[] };
+  lost_private?: { from_row: number; to_row: number; freezes: { card: string }[];
+    /** round 7 (J4): with `freezes: []` the committee must SAY that it knows of none lost (`none_lost: true`, inside what it signs); an empty list alone is refused. Provisional, unconfirmed by the owner. */
+    none_lost?: true };
   signatures: { key_id: string; alg: 'ML-DSA-44'; sig: string }[] }
 function signMany<T extends { signatures: unknown }>(ctx: string, o: Omit<T, 'signatures'>, signers: { key_id: string; secretKey: Uint8Array }[]): T {
   return { ...o, signatures: signers.map((s) => ({ key_id: s.key_id, alg: 'ML-DSA-44' as const, sig: b64u(signObject(ctx, o, s.secretKey)) })) } as unknown as T;
