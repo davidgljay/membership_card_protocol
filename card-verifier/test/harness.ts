@@ -100,7 +100,7 @@ export async function scene(opts: SceneOptions = {}): Promise<Scene> {
   const pk = await press.publicKeys();
   const cfg: VerifierConfig = {
     net: 'mcp-test-net', pressId: PRESS_ID, presses: [{ id: PRESS_ID, cert: unb64u(pk.cert), attest: unb64u(pk.attest) }],
-    trustedRoots: [w.issuer.p.card], now: () => w.now, verifierId: 'verifier.example',
+    trustedRoots: [w.issuer.p.card], now: () => w.now, verifierId: 'verifier.example', appListVerifier: () => true,
   };
   const registry = (opts.clients?.registry ?? new PressRegistry(press, () => w.now)) as PressRegistry, blobs = (opts.clients?.blobs ?? new PressBlobs(press)) as PressBlobs;
   if (opts.clients?.press) { const orig = reports.reportNonCompliance.bind(reports); reports.reportNonCompliance = async (r) => { await orig(r); return opts.clients!.press!.reportNonCompliance(r); }; }

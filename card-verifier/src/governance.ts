@@ -4,7 +4,7 @@
 // presses and the `q` of each record, the trusted roots, the DID hosts, the expiry and the unwitnessed fallback. Adding a press is a new record in
 // the chain; no card, DID or verifier code changes. All rules (delays, receipts, swaps) are press-core's; nothing here re-implements them.
 import {
-  FormatError, activeGovernance, b64u, cardIdHex, inValidity, isExpired, quorum, recordHash, unb64u, usableSites, verifyListWitness, verifyLoginList,
+  FormatError, activeGovernance, b64u, cardIdHex, inValidity, isExpired, quorum, recordHash, unb64u, usableSites, verifyAppList, verifyListWitness, verifyLoginList,
   type ActiveView, type ChainEntry, type Evidence, type GovRecord, type ListWitness, type LoginList, type LoginSite, type RecordPackage,
 } from '../../press-core/src/index.js';
 import type { GovernanceState, PressTrust, VerifierConfig } from './types.js';
@@ -58,6 +58,8 @@ export function configFromGovernance(base: Omit<VerifierConfig, 'presses' | 'tru
   const cfg: VerifierConfig = {
     ...base, presses: [], trustedRoots: base.trustedRoots ?? [],
     governance: () => at().state,
+    // M7: the app list is checked against the key the active record names
+    appListVerifier: base.appListVerifier ?? ((l) => { try { verifyAppList(l, { now: base.now(), rec: at().active.record }); return true; } catch { return false; } }),
   };
   // presses, roots and hosts are read per use too: defined as getters so a new record applies to the next check
   Object.defineProperties(cfg, {

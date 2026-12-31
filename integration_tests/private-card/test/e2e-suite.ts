@@ -16,7 +16,9 @@ import { CardKeyResolver, CardOpener, buildPresentation, sealKeyFor, verifyOffer
 import { genesis, nextRecord, pressEntry } from '../../../press-service/test/govworld.js';
 import { CardVerifier, configFromGovernance, governanceView } from '../../../card-verifier/src/index.js';
 import { checkCertificate } from '../../../card-verifier/src/trust.js';
-import { recordHash, signRecordWitness } from '../../../press-core/src/index.js';
+import { recordHash } from '../../../press-core/src/index.js';
+import { IndependentHolder } from '../../../press-service/src/holder.js';
+import { leafHashOf } from '../../../press-service/src/verify.js';
 import { makeStack, type Rig, type Stack } from './stack.js';
 
 const DAY = 86_400_000, HOUR = 3_600_000;
@@ -190,7 +192,7 @@ export function defineE2E(name: string, makeRig: () => Promise<Rig>) {
     it('6.4 / matrix 267 (beta path): a governance record adds a second press; the card, its DID log, its certificate and the verifier are unchanged, and the same card checks before and after', async () => {
       const st = await makeStack(rig); const { s, press, http } = st; const w = s.w;
       const m = await s.member('Alice', 61); s.keys.set(m, m.K);
-      const pk = await press.publicKeys(); const holder = sigKeygen();
+      const pk = await press.publicKeys(); const holder = new IndependentHolder(NET, undefined, () => w.now);
       const p1 = pressEntry(PRESS_ID, { cert: unb64u(pk.cert), attest: unb64u(pk.attest) });
       const g = genesis({ presses: [p1], holderPk: holder.publicKey, days: 90, notBefore: w.now - DAY });
       await (press as unknown as { setGenesis(r: unknown): Promise<void> }).setGenesis(g);
@@ -208,13 +210,19 @@ export function defineE2E(name: string, makeRig: () => Promise<Rig>) {
       // the committee signs record 2: a second press, f = 0, so q = 2; the independent holder has seen it
       const k2 = { cert: sigKeygen(), attest: sigKeygen() };
       const r2 = nextRecord(g, { presses: [p1, pressEntry('press-two', { cert: k2.cert.publicKey, attest: k2.attest.publicKey })] });
-      expect(code(await press.adoptRecord({ record: r2, witness: [signRecordWitness(NET, recordHash(r2), w.now, holder.secretKey)] }))).toBe('OK');
-      chain = [...chain, { pkg: { record: r2, witness: [signRecordWitness(NET, recordHash(r2), w.now, holder.secretKey)] }, ev: { firstSeen: w.now } }];
-      // while the record waits (7 days from the holder's receipt) the old rules apply; the press already stamps new certificates with record 2
+      expect(code(await press.adoptRecord({ record: r2, witness: [holder.witnessRecord(r2)] }))).toBe('OK');
+      chain = [...chain, { pkg: { record: r2, witness: [holder.witnessRecord(r2)] }, ev: { firstSeen: w.now } }];
+      // while the record waits (7 days from the holder's receipt) the old rules apply, and so does the press (M4: it names a record only once it is active)
       expect((await verifier.verifyCard(m.p.card)).result).toBe('valid');
       const upd = await ok(w.submit(m, { fields: { name: 'Alice 2' }, authors: { name: m.p.card } }));
-      expect(upd.certificate.gov_version).toBe(2); expect(upd.certificate.commits.length).toBe(1);
+      expect(upd.certificate.gov_version).toBe(1); expect(upd.certificate.commits.length).toBe(1);
       await w.advance(8 * DAY);
+      // the independent holder keeps counter-signing; the press then names record 2
+      await (press as unknown as { setClock(ms: number): Promise<void> }).setClock(w.now);
+      const cp = ((await press.tick()) as { checkpoint: any }).checkpoint;
+      if (cp) { const hr = holder.submit(PRESS_ID, unb64u(pk.cert), cp, (await press.getPublicLog()).map(leafHashOf)); if (hr.ok) await ok(press.acceptWitness(hr.witness)); }
+      const upd2 = await ok(w.submit(m, { fields: { name: 'Alice 3' }, authors: { name: m.p.card } }));
+      expect(upd2.certificate.gov_version).toBe(2); expect(upd2.certificate.commits.length).toBe(1);
       const view = governanceView({ genesisHash: recordHash(g), records: chain as never }, w.now);
       expect(view.active.record.version).toBe(2);
       expect(view.state.rules).toEqual({ 1: { presses: [PRESS_ID], q: 1 }, 2: { presses: [PRESS_ID, 'press-two'], q: 2 } });
@@ -224,7 +232,7 @@ export function defineE2E(name: string, makeRig: () => Promise<Rig>) {
       expect(checkCertificate(v0!.certificate, cfg, v0!.entry)).toBeNull();
       expect(await snapshot()).toBe(before);
       // what the single-press code cannot do: its record-2 certificate has one commit where record 2 needs two (multi-press voting is not built)
-      const head = await http.entry(m.p.card, 1);
+      const head = await http.entry(m.p.card, 2);
       expect(checkCertificate(head!.certificate, cfg, head!.entry)).toBe('CERT_TOO_FEW_COMMITS');
     });
   });

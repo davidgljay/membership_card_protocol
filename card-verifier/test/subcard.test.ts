@@ -90,6 +90,7 @@ describe('sub-card statements (design 1.9): V0 to V10 and V3b', () => {
     const { d, sub } = mkDoc(); await register(d);
     expect(code(await vw({ minAppListVersion: 9 }).verifySubcardStatement(show(d, sub)))).toBe('APP_CARD_CHAIN_NOT_TRUSTED');
     expect(code(await vw({ appListVerifier: () => false }).verifySubcardStatement(show(d, sub)))).toBe('APP_CARD_CHAIN_NOT_TRUSTED');
+    expect(code(await vw({ appListVerifier: undefined }).verifySubcardStatement(show(d, sub)))).toBe('APP_CARD_CHAIN_NOT_TRUSTED');   // M7: no verifier, no trust
     s.registry.appListOverride = { ...appList([{ scid: app.p.scid, key: b64u(app.K), branch: 'app' }]), expires_at: '2020-01-01T00:00:00Z' };
     expect(code(await v.verifySubcardStatement(show(d, sub)))).toBe('APP_CARD_CHAIN_NOT_TRUSTED');
   });

@@ -137,7 +137,8 @@ function checkAppList(l: AppList, vf: CardVerifier): string | null {
   if (l.net !== cfg.net) return 'LIST_NET';
   if (Date.parse(l.expires_at) <= cfg.now()) return 'LIST_EXPIRED';
   if (cfg.minAppListVersion !== undefined && l.list_version < cfg.minAppListVersion) return 'LIST_BELOW_MIN_VERSION';
-  if (cfg.appListVerifier && !cfg.appListVerifier(l)) return 'LIST_SIGNATURE';
+  // M7: without a signature check the list is not trusted (fail closed); `configFromGovernance` supplies one from the active record
+  if (!cfg.appListVerifier || !cfg.appListVerifier(l)) return 'LIST_SIGNATURE';
   return null;
 }
 void hex;
