@@ -79,7 +79,7 @@ export async function handleHttp(press: PressApi, req: Request, opts: HttpOption
     } else if (route.args) {
       result = await press[route.name]!(...route.args.map((a) => merged[a]));
     } else {
-      if (client && (route.name === 'getBlob' || route.name === 'getHeader')) merged.client = client;
+      if (client && (route.name === 'getBlob' || route.name === 'getHeader' || route.name === 'receiveReport')) merged.client = client;
       if (route.name === 'getBlob') merged.url = req.url;   // a proof in the URL is refused (PCF 6.3)
       result = await press[route.name]!(merged);
     }

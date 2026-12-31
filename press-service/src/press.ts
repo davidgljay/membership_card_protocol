@@ -932,6 +932,18 @@ export class PressService {
     if (cards.length) return cards;
     return (await subcardReads(this).getObjEntries(obj)).filter((e) => (e.entry as { version: number }).version >= from);
   }
+  /** A verifier's non-compliance report (PCF 10.1), kept in a ring of 1,000 for the Press Registry Body. The press reads nothing in it. */
+  async receiveReport(req: { report: unknown; client?: string }) {
+    return this.exec(async (c) => {
+      const r = req.report as { v?: unknown; net?: unknown; entry?: unknown; certificate?: unknown; failed?: unknown } | null;
+      if (!r || typeof r !== 'object' || r.v !== 1 || r.net !== this.cfg.net || !r.entry || !r.certificate || !Array.isArray(r.failed)) throw new Refuse('REFUSED');
+      if (JSON.stringify(r).length > 64 * 1024) throw new Refuse('REFUSED');
+      if ((await c.bump(`lim/addr/${req.client ?? ''}/report/${Math.floor(c.now / HOUR)}`, HOUR)) > c.limits().status_per_addr_per_hour) throw new Refuse('RATE_LIMITED');
+      const seq = ((await c.tx.get<number>('meta/report_seq')) ?? 0) + 1;
+      await c.tx.put('meta/report_seq', seq); await c.tx.put(`report/${pad10(seq % 1000)}`, { seq, at: iso(c.now), report: r });
+      return { received: seq };
+    });
+  }
   /** The adopted app list (`press_registry.md` 8.1), or null. */
   async getAppList() { return this.exec(async (c) => ({ list: (await c.tx.get<import('../../press-core/src/index.js').AppList>('gov/applist')) ?? null })); }
   /** GET /v1/press/sealing-keys: the press's published sealing keys, signed by its certificate key (PR 8.1, R4-H4). */

@@ -8,3 +8,5 @@ export * from './presentation.js';
 export { checkFieldDefinitions } from './policy.js';
 export type { SubcardInput } from './subcard.js';
 export type { LinkResult, LinkOptions } from './link.js';
+export * from './http-client.js';
+export { CardKeyResolver, CardOpener } from './ports.js';

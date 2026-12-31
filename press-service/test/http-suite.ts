@@ -92,6 +92,17 @@ export function defineHttpSuite(name: string, make: () => Promise<HttpRig>) {
       expect(r.status).toBe(413);
     });
 
+    it('takes a non-compliance report: shape checked, nothing else read, counted per address', async () => {
+      const m = w.member('Alice', 24); await ok(w.submit(m));
+      const st = await ok(press.getStatus({ cards: [{ card: m.p.card }] }));
+      const head = st.results[0].head!;
+      const report = { v: 1, net: head.entry.net ?? 'mcp-test-net', verifier: null, entry: head.entry, certificate: head.certificate, attestation: head.attestation, policy: { scid: 'x', version: 0 }, failed: ['f1'], presses: [PRESS_ID] };
+      expect((await press.receiveReport({ report })).ok).toBe(true);
+      expect((await press.receiveReport({ report: { ...report, v: 2 } })).ok).toBe(false);
+      expect((await press.receiveReport({ report: { ...report, net: 'other' } })).ok).toBe(false);
+      expect((await press.receiveReport({ report: { ...report, failed: 'x' } })).ok).toBe(false);
+    });
+
     it('serves the sub-card head with a signed attestation, and the app list', async () => {
       const al = await press.getAppList();
       expect((al as any).ok).toBe(true);

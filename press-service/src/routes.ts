@@ -59,6 +59,8 @@ export const ROUTES: RouteSpec[] = [
   { name: 'claimOffer', verb: 'POST', path: '/v1/offer/claim' },
   { name: 'deleteOfferPackages', verb: 'POST', path: '/v1/offer/delete-packages' },
   { name: 'recertify', verb: 'POST', path: '/v1/recertify' },
+  // a verifier's non-compliance report (PCF 10.1): kept for the Press Registry Body; carries no content key and no decrypted card
+  { name: 'receiveReport', verb: 'POST', path: '/v1/reports/non-compliance' },
   // governance: records and lists are committee- or holder-signed and checked by the press
   { name: 'adoptRecord', verb: 'POST', path: '/v1/governance/record' },
   { name: 'acceptWitness', verb: 'POST', path: '/v1/governance/witness' },

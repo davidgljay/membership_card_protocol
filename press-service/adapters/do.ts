@@ -80,6 +80,7 @@ export class PressDO extends DurableObject<Env> {
   getCardEntries(card: string, from?: number) { return this.svc.getCardEntries(card, from); }
   getSubHead(obj: string) { return this.svc.getSubHead(obj); }
   getAppList() { return this.svc.getAppList(); }
+  receiveReport(...a: Parameters<PressService['receiveReport']>) { return this.svc.receiveReport(...a); }
   adoptRecord(...a: Parameters<PressService['adoptRecord']>) { return this.svc.adoptRecord(...a); }
   getGovernance() { return this.svc.getGovernance(); }
   acceptWitness(...a: Parameters<PressService['acceptWitness']>) { return this.svc.acceptWitness(...a); }
