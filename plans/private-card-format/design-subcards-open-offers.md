@@ -1,6 +1,6 @@
 # Design: Sub-Cards and Open Offers in the Private Card Format
 
-**Status:** Phase 2 design, revision 2 (spec writing only; no code). Revised after the Opus review `review-phase2-design.md` and the owner's decisions.
+**Status:** Phase 2 design, **revision 3** (spec writing only; no code). Revision 2 followed the Opus review `review-phase2-design.md` and the owner's decisions. Revision 3 applies the Phase 3 security review (`security-review.md`) and the owner's Phase 3 answers (`plans/milestones/private-card-3-decisions.md`); the changes are listed in §0.5. **This document is authoritative for sub-cards and open offers.** `specs/private_card_format.md` 0.4 and `specs/press_registry.md` 0.4 are authoritative for the hash inputs (PCF §4.0), the certificate (PR §5.7) and the governance record (PR §8.1).
 **Date:** 2026-12-31
 **Inputs:** `specs/private_card_format.md` (PCF), `specs/press_registry.md` (PR), Phase 0 and Phase 1 summaries, reviews 1, 2, 4 (findings 19, 24-27), `review-phase2-design.md`, `standards-matrix.md` (KERI/ACDC rows), `specs/subcards.md`, the open-offer and offering process specs, `protocol-objects.md` §6, §7, §15, §16, `messaging_protocol.md`, `message_routing.md`, the Matrix specs, and the ACDC spec (read only for ideas, §0.3).
 
@@ -12,7 +12,7 @@
 |---|---|---|
 | B1 | Sub-card documents travel with the signer. The registry holds a hash-only entry (active or deregistered). No `active_subcards` directory in the primary card | §1 |
 | B2 | Open-offer links carry ancestor keys, so the link discloses the community policy and issuer card | §2.3, §2.4 |
-| B3 | Card id is the hashed DID identifier everywhere | Registry keys (§1.3, §2.2) are separate namespaces; the *card* id is still `SHA3-256(SCID)` |
+| B3 | Card id is the hashed DID identifier everywhere | Registry keys (§1.3, §2.2) are separate namespaces; the *card* id is `H("mcp/card/v1/id", scid)` (PCF §4.0) |
 | B4 | Fetch token required | Offer blobs (§2.5), delivery manifests (§1.12) |
 | B5 | The latest version of any card is never deletable | Sub-card entries carry no deletable content. A revoked offer's package is the owner-approved exception (§2.6) |
 | B6 | Revoked cards never reactivate, but may point to a new active card | Recovery (§1.8): sub-cards are never carried to the successor |
@@ -27,7 +27,7 @@
 |---|---|---|
 | Q1 | Holder, sub-card key and app may deregister, with limits: the app role only for sub-cards whose document names that app card, needs the app card's **current** key, and the wallet notifies the holder. The wallet's own device sub-cards are holder-only (their own key may also remove them) | §1.6 D1-D6, §1.7 |
 | Q2/Q10 | `subcard_epoch` (u32, holder-only, never decreases). A bump invalidates sub-cards registered under older epochs and their past signatures; apps re-register | §1.8 |
-| Q3 | App-certification branch is public-read, **no registry exception**. Its DIDs and content keys are published through the governance record as a committee-signed keyring list. Key changes on that branch are forbidden | §1.13 |
+| Q3 | App-certification branch is public-read, **no registry exception**. Its DIDs and content keys are published through the governance record as a keyring list signed by a **separate limited app-list key** (not the press key, not the committee root; it cannot change presses, roots or the committee; the list has a version and an expiry; Phase 3 Q3). Key changes on that branch are forbidden | §1.13 |
 | Q4/Q6 | Offer counters (`max`, `claims`, `expires`) are **private to the single press**. A claim writes only the new card entry. Beta shared count is a Phase 4 decision. Counters are in the off-site backup; a restore must not allow extra claims. No jitter | §2.5, §2.8, §2.9, §2.14 |
 | Q5 | Policy `max_active_subcards`, `subcard_max_validity_days`, `open_offer_limits`, kill switch `allow_open_offers`, with fixed defaults | §1.13, §2.10 |
 | Q7 | First device sub-card deferred until the wallet holds a first card. Separate wallet account id. One binding per (device, card), signed by that card's key | §1.8 |
@@ -41,8 +41,8 @@
 - Signatures: ML-DSA-44 (FIPS 204) over `RFC8785(object without signature fields)`. The FIPS 204 **context string** is the domain label, so a signature made for one purpose cannot be replayed for another. **Every signed object carries `net`** (L1).
 - Labels start `mcp/<area>/v1/`. They are proposals; Phase 4 may rename them but must keep them distinct.
 - "Certified time" is the certificate time of PR §10 (alpha: the press clock with a monotonic check). Entries carry **no time field**; the certificate does (review-4 finding 22).
-- `scid` is the DID identifier (the webvh self-certifying id). `key_ref` is a did:webvh log `versionId`. Card id (B3) is `SHA3-256(scid)` hex as in PCF §4.1.
-- Entry digest is `SHA3-256(RFC8785(entry))`, as PR §2. Entries are append-only; `prev` is the previous entry digest, `00..00` at version 0.
+- `scid` is the DID identifier (the webvh self-certifying id). `key_ref` is a did:webvh log `versionId`. Card id (B3) is `H("mcp/card/v1/id", scid)` hex, the labelled form of PCF §4.0.
+- Entry digest is `H("mcp/registry/v1/entry", RFC8785(entry))`, as PR §2 and PCF §4.0. Entries are append-only; `prev` is the previous entry digest, `00..00` at version 0.
 - Every new entry kind carries `kind` and `net`. PCF §4.1's card entry becomes `kind:"card"`; Phase 4 must edit it.
 - **Current-key rule (M1).** At certification a signing `key_ref` must be the **current** key of that DID, checked inside the transaction. Exceptions are stated per check. Verifiers of earlier-certified objects accept historic keys, because the entry proves the check was made then.
 - **Inner version rule (M5).** Wherever a card is opened (readers, verifiers, wallets) the inner DID, inner version and inner `prev` must equal the registry entry's, and content missing on the latest version is a failure (crypto review H1, H2). This applies to every ancestor and app card too.
@@ -91,6 +91,25 @@ All 8 high findings are fixed. Mediums and lows are fixed unless listed under "D
 | L1-L4, L6-L10 | Fixed in place (see sections) | §0.2, §2.5, §2.3, §1.13, §1.6, §2.11 |
 | L5 | Deferred with domains; DNS-admin primaries refused until then | §1.4 |
 
+### 0.5 Phase 3 changes (revision 3)
+
+| Finding or decision | Change | Section |
+|---|---|---|
+| H5 | V0: presentation bound to the verifier | §1.9 |
+| H6 | Key-change notice sealed to the previous receiving key; wallet service alert | §1.11 |
+| H9 | Device sub-card collects notices; notices sealed to device keys; manifest signed only on change; 24-hour rule dropped | §1.11, §1.12 |
+| M6 | `wallet_id` random, account key replaceable; replaced on full recovery | §1.2, §1.8 |
+| M4 | Claim receipt | §2.7 step 14 |
+| M7 | Rotation marked compromised freezes open offers; list my offers | §2.6, §3.1 |
+| M10 | Journal encrypted before it leaves the press | §2.5 |
+| M14 | Attestation bound to nonce, holder and key at the signing server; app list expiry | §1.13 |
+| M16 | Recipient tag from the sealed secret | §2.5 |
+| L1 | No automatic bulk deregistration | §1.8 |
+| H1/Q1, H3/Q4 | Same-DID recovery; links never carry sub-cards or offers | §1.8 |
+| Q3 | App list signed by a separate limited key, not the committee | §1.13 |
+| Card id | Labelled hash `H("mcp/card/v1/id", scid)`; entry digest labelled | §0.2 |
+| Q7 | No redaction power; a revoked offer's package may still be deleted (Q8, unchanged) | §2.6 |
+
 **Deferred (with reason).** M16 beta claim vote and the beta shared offer count (needs the voting library and model check); cross-press approximate sub-card counts in beta (no enforceable design that keeps privacy); L5 domain-admin signature (domains are not in the private format yet).
 
 ---
@@ -121,7 +140,7 @@ The sub-card key is fresh for every registration (H1) and device-bound with no r
 | `route_id` | `H("mcp/subcard/v1/route", sub.pubkey)` | Message routing (replaces `keccak256(subcard_pubkey)`). Different label from `sub_obj`. Whoever holds the document or the manifest can compute both (M9); a relay with only `route_id` cannot |
 | `doc_hash` | `H("mcp/subcard/v1/doc", RFC8785(complete document))` | The `doc` field of the entry |
 | `dereg_hash` | `H("mcp/subcard/v1/dereg", RFC8785(DeregistrationOrder))` | The `dereg` field of the final entry |
-| `wallet_id` | `H("mcp/wallet/v1/account", account_pubkey)` | Wallet service account and backup namespace only. **Not a card id, never a holder, never registered** (§1.8) |
+| `wallet_id` | **A random 32-byte value** chosen at account creation (M6), bound to a replaceable `account_pubkey` at the wallet service | Wallet service account and backup namespace only. **Not a card id, never a holder, never registered** (§1.8) |
 
 ## 1.3 Registry entry
 
@@ -270,7 +289,7 @@ Rationale for Q1: the wallet's own app card is the `app` on every device sub-car
 - A sub-card object consists of its entry only. Entries are never deleted (PR §8.4). Content deletion orders name blobs of card versions only; an order naming a `kind:"subcard"` object returns `DELETION_TARGET_INVALID`.
 - Every press refuses any entry after `deregistered` (N4). A new registration needs a new key and so a new object.
 - PR §8.4 gains a line: "an entry with `state: deregistered` is final; a later entry for the same `obj` is a protocol violation and the verifier reports `PRESS_RULE_VIOLATION`."
-- **Rollback by restoring an old press store (M7).** Alpha rule: **every** entry, certificate and every private counter change (§2.9) is written to an **outbox row in the same transaction**. After commit, the press ships outbox rows to the off-site journal and **returns success to the client only after the off-site store confirms**. (Nothing is awaited inside the transaction, as Phase 1.3 requires; the wait happens after commit and before the response.) After a restore, the press **refuses all writes until the journal is replayed to its last known head**. If the journal is unavailable the press stays read-only, counted offers stay frozen (§2.9), and operators must act.
+- **Rollback by restoring an old press store (M7).** Alpha rule: **every** entry, certificate and every private counter change (§2.9) is written to an **outbox row in the same transaction**. After commit, the press ships outbox rows to the off-site journal and **returns success to the client only after the off-site store confirms**. (Nothing is awaited inside the transaction, as Phase 1.3 requires; the wait happens after commit and before the response.) After a restore, the press **refuses all writes until the journal is replayed to its last known head**. If the journal is unavailable the press stays read-only, counted offers stay frozen (§2.9), and operators must act. **The journal also holds blobs, DID logs, freezes, deletion orders, fetch public keys, mailbox items and the adopted governance version, replays in order, is compared with the published hourly checkpoint, and sits in a separate account (PR §10.1, H10).**
 - **Beta re-seed (M8).** A press may be re-seeded by a holder presenting a deregistration certificate only together with the version 0 entry it extends, and only if the pair is covered by the governance-signed alpha cut-over log head or carries the required beta signatures. A single stolen alpha press key cannot therefore forge a backdated deregistration for an arbitrary object.
 - A deregistration certificate is **conclusive proof** that the sub-card is dead (the state is terminal). An `active` certificate proves only that it was active at its time (§1.9).
 
@@ -280,10 +299,13 @@ Rationale for Q1: the wallet's own app card is the `app` on every device sub-car
 |---|---|---|
 | **Routine signing-key rotation** of the primary | Existing documents stay valid. New registrations and deregistrations use the new key (current-key rule) | `holder_signature` names `key_ref`; the old key stays in the DID log |
 | **Content key change** of the primary | None to documents. Verifiers without the new key see "does not open" | The signer presents the current sealed key |
-| **Primary revoked** | All its sub-cards stop being valid at once | V6 finds it revoked. Entries stay `active`; the wallet may deregister as hygiene |
+| **Primary revoked** | All its sub-cards stop being valid at once | V6 finds it revoked. Entries stay `active`. **Bulk deregistration is not done automatically** (L1): it would show a public burst of deregistrations that signals a revocation. The wallet may deregister one at a time later |
 | **Suspected compromise** | All sub-cards under an older epoch stop being valid | `subcard_epoch`, rules E1-E4 below |
-| **Recovery** (new DID, Phase 0 Q7) | Sub-cards of the old DID are not carried over. Old documents fail V6 | New primary starts at epoch 0; wallet creates bindings on first use. **A device key is never reused** (fresh key per registration, H1): reuse would undo an 810 deregistration and give old and new cards the same `route_id`. T2 attestations are bound to holder and nonce, so an old one is unusable |
-| **Old sub-cards after recovery** | Cannot be deregistered by the new primary | App role (if purpose `app`) and sub-card key can. Harmless otherwise |
+| **Recovery with the committed recovery key** (same DID, Phase 3 Q1; PCF §3.5) | The DID is unchanged, so the epoch must be bumped in the same step (E4). Every older sub-card is invalid; the wallet re-registers. The recovery key is offline and is not in the keyring |
+| **Recovery to a new DID** (last resort, Phase 0 Q7) | Sub-cards of the old DID are not carried over. Old documents fail V6 | New primary starts at epoch 0; wallet creates bindings on first use. **A device key is never reused** (fresh key per registration, H1): reuse would undo an 810 deregistration and give old and new cards the same `route_id`. T2 attestations are bound to holder and nonce, so an old one is unusable |
+| **Successor link** (PCF §7.3) | Sub-cards, issuer rights and offers **never follow** an issuer-signed link to a new card. They are registered fresh on the new card |
+| **DID key change** (PCF §3.2) | A notice sealed to the previous receiving key is posted (H6, §1.11) |
+| **Old sub-cards after recovery to a new DID** | Cannot be deregistered by the new primary | App role (if purpose `app`) and sub-card key can. Harmless otherwise |
 | **Primary lost, never recovered** | Sub-cards stay valid | As today |
 
 ### `subcard_epoch` (Q2/Q10)
@@ -300,6 +322,7 @@ Effects: documents carry `holder.epoch`; readers and verifiers require equality.
 ### Device bindings and the wallet account (Q7)
 
 - The wallet account (`wallet_id`, §1.2) exists before any card. It is **not a card, never a sub-card holder and is never registered**. This supersedes the Phase 0 statement that the account equals the card id; Phase 4 must edit it.
+- **The account key can be replaced (M6).** `wallet_id` is a random value, not a hash of the key, so a thief who saw the account key does not keep the account for good. Every full recovery replaces the account key. Each approval and cancellation rule in `wallet_backup_and_recovery.md` is restated for the account key and kept separate from card keys: the earlier text used the primary card key, and nothing else existed to replace it.
 - **A device sub-card (`purpose: device`) is a binding between one device and one card.** A device gets one binding per card, each with its own fresh key, each countersigned by **that card's own key**. There is no "main card" for the wallet. Revoking card A (even by its issuer) ends only A's bindings; the other cards are untouched.
 - Bindings are created on **first use** of that card on that device, not when the card is registered and not in bulk. A first card claimed by a new wallet gets its binding at the first login or message use. This also avoids registering 20 sub-cards at once for a holder with 20 cards (H6).
 - Until the first binding exists, the manifest for that card lists no device and senders get `NO_DEVICE` and retry.
@@ -321,8 +344,9 @@ Input: statement `S` signed by a sub-card key; presentation `P = { document, ent
 | V8 | Primary chain reaches a recognized root; policy compliance | `CHAIN_NOT_TRUSTED` |
 | V9 | `capabilities` within the policy `subcard_capabilities` | `SUBCARD_SCOPE_EXCEEDED` |
 | V10 | App: `app.scid` in the governance keyring; app card opens and is not revoked; login-service scope rule; attestation level accepted by the policy (readers verified the proof, L10) | `APP_CARD_CHAIN_NOT_TRUSTED`, `LOGIN_SERVICE_SCOPE`, `ATTESTATION_LEVEL_INSUFFICIENT` |
+| V0 | **Verifier binding (H5).** The statement travels in a presentation that names this verifier, a verifier nonce and the purpose, and hashes the sealed key (PCF §2.2). A wrong verifier, an unknown or reused nonce or a stale `issued_at` is refused. A one-way message with no nonce signs its recipients and is never accepted as live proof | `PRESENTATION_INVALID`, `NONCE_UNKNOWN` |
 
-**Result.** `{valid, holder: scid, sub_obj, deregistered_at?, as_of, primary_version, checks[]}`. It never falls back to an older primary version.
+**Result.** `{valid, holder: scid, sub_obj, deregistered_at?, as_of, primary_version, checks[]}`. It never falls back to an older primary version, and uses the result codes of PCF §7.1.
 
 **Head attestation (H4).** A certificate is made once when an entry is certified, so it cannot show that an entry is still the latest. Define:
 
@@ -389,11 +413,13 @@ The press cannot enumerate sub-cards, so the old sibling alert (`subcards.md` St
 - **Content.** On registration and deregistration, `offer_published`, `card_issued` and community key-change copies (PCF §10.2), the reader press appends a notice sealed to the primary's (or recipient's) receiving key. **For `card_issued` the notice carries the sealed envelope itself plus `card_obj`, the blob hash and the recipient tag (H7)**, so the issuer gets `K` without needing a fetch token.
 - **Queues (M4).** Three queues per card: `security` (sub-card registered, deregistered, deregistered by app, offer published), `issuance` (`card_issued`), and `keys` (community key changes). A queue never drops items to make room for another.
 - **Retention.** Notices cannot be deleted early: acknowledgement only moves a read cursor, and items stay at least 30 days. Each device keeps its own cursor. `security` and `keys` are bounded at 4096 items; `issuance` is unbounded for open-offer issuers (one item per claim, bounded by offer limits) and is compacted after 180 days.
-- **Collecting.** `GET /v1/mailbox/{card_id}/{queue}?after=` authenticated by a signature with the primary's current key over a fresh challenge.
+- **Collecting (H9).** `GET /v1/mailbox/{card_id}/{queue}?after=` is authenticated by a **device sub-card** with the narrow capability `mailbox_collect` (a statement signed by the sub-card key over a fresh challenge), so the primary key is not needed every day. Cursor moves use the same capability. Collection by the primary's current key remains allowed. A thief with a device sub-card still cannot delete notices early.
+- **Sealing (H9).** Each notice is sealed to the primary's receiving key **and** to each active device sub-card's `kem_pubkey`, so devices can read them without the primary's receiving secret. A new device sees only notices posted after it registered.
+- **Key-change notice (H6).** Any change to the card's DID keys posts a notice to the `security` queue **sealed to the previous receiving key and collectable with the previous signing key for 30 days** (PCF §3.2). The wallet service also alerts the holder's other channels when a card's DID log changes. A thief who rotates first cannot silence the owner's warning.
 - A notice about a sub-card the wallet did not create is the compromise signal. A compromised press can suppress it; there is no independent detector (Part 5).
 - `messaging_protocol.md` §9-§11 stay as advisory wallet-originated messages; code 512 and `subcard_sibling_rotated` are dropped.
 
-**Header-only fetch (H7).** `GET /v1/card/{card_id}/header` (and the offer equivalent in §2.5) returns only the blob header. Authentication is a challenge signature by a recipient's DID key naming the recipient tag; no content-key-derived token is needed. See §2.5 for the opaque tag.
+**Header-only fetch (H7).** `GET /v1/card/{card_id}/header` (and the offer equivalent in §2.5) returns only the blob header. The tags are opaque and the envelopes are sealed (§2.5), so the header reveals nothing useful; the endpoint asks for a challenge signature by any DID key only to rate limit and count requests (PCF §4.3). No content-key-derived token is needed. Beyond that, an issuer recovers the key from the `card_issued` notice.
 
 ## 1.12 Message delivery without a directory
 
@@ -410,7 +436,7 @@ The press cannot enumerate sub-cards, so the old sibling alert (`subcards.md` St
 2. **Access (H2).** `GET /v1/delivery/{card_id}` requires `Authorization: <delivery_token>` where `delivery_token = H("mcp/delivery/v1/token", K, service_id)`, `K` the primary's content key. The wallet registers `H("mcp/delivery/v1/check", token)` with its manifest; the service stores only that. Anyone shown the card has `K` and can derive the token; a registry scanner cannot. A missing or wrong token returns an identical `401` whether or not the card id exists (no oracle). The response is the manifest only: no documents, no DIDs beyond the `scid` the caller already has.
 3. **Sender checks (H3).** Verify the manifest signature under the primary's current DID key; require `epoch == primary.subcard_epoch` and no lower `seq` than previously seen; run V6 (primary opens and is not revoked, inner version rule) and V7; check V5 for each `sub_obj` (`active`, `doc == doc_hash`). Because the token needs `K`, every sender has the key and can run V6 and V7. Encrypt one copy per device to `kem_pubkey`, address by `route_id`.
 4. After a key rotation or epoch bump the wallet **must publish a new manifest before anything else**. A thief's old manifest fails the key and epoch checks; a rogue device registered under the old key does not appear in the new manifest and is below the new epoch.
-5. The service can withhold a manifest but cannot forge one. A stale manifest is bounded by `seq` and `issued_at`; senders refuse manifests older than 24 hours unless the primary asserts nothing changed in a signed refresh.
+5. The service can withhold a manifest but cannot forge one. **The primary signs a manifest only when devices, keys or the epoch change (H9).** Senders already check the epoch, `seq` and each device's registry state (V5), so **the 24-hour refresh rule is dropped**: a stale manifest cannot hide a deregistered or revoked device. A device sub-card with the capability `manifest_freshness` may sign a freshness stamp over `{seq, issued_at}` for the same `seq`; it can never add or remove a device.
 6. Honest statement: the service sees `sub_obj` and `route_id` together in the manifest and so can link them (M9); it still cannot link either to a registry scan without the token.
 
 Alternatives not chosen: one shared receiving key on the DID document (drops per-device encryption); a delivery list in the DID log (churn).
@@ -428,15 +454,18 @@ Alternatives not chosen: one shared receiving key on the DID document (drops per
 | Kill switch | `allow_open_offers` for offers (§2.10) | Policy-level |
 | Attestation tiers | R11 | Unchanged |
 
-**App certification branch (Q3, M6).** Cards under `appCertificationRoot` (wallet, app, login-service branches) are **public-read**. There is **no exception in the registry**: their entries remain hash-only like all others. Instead, the governance record references a **committee-signed keyring list** (`app_keyring`):
+**App certification branch (Q3, M6).** Cards under `appCertificationRoot` (wallet, app, login-service branches) are **public-read**. There is **no exception in the registry**: their entries remain hash-only like all others. Instead, the governance record references a keyring list (`app_list`) signed by the **separate limited app-list key** named in the record (PR §8.1; Phase 3 Q3). That key is not the press key and not the committee root, and it **cannot change presses, roots, the committee or any other part of the record**:
 
 ```json
 { "net": "...", "list_version": 41, "gov_version": 12,
   "apps": [ { "scid": "<text>", "branch": "wallet | app | login", "parent": "<scid>", "content_key": "<b64u 32 bytes>" } ],
-  "signature": "<committee threshold signature, ctx mcp/governance/v1/app-keyring>" }
+  "expires_at": "<ISO 8601, at most the record's max_age_days>",
+  "signature": "<ML-DSA-44 by the app-list key, ctx mcp/governance/v1/app-keyring>" }
 ```
 
-The governance record carries the list's hash and version (the list is a separate committee-signed object so a new app does not need a full governance version). Verifiers and readers resolve an app by `scid` in the list, open its card with the listed key, and follow `parent` to the root. **Content-key changes and recovery on this branch are forbidden by certifier policy**; a change is a new `scid` added by the committee. This replaces the `app.chain` keys in documents (M6). The certifier policy must say so, and Phase 4 must add the list to the governance schema.
+The governance record carries the list's latest hash and version (the list is a separate object signed by the app-list key so a new app does not need a full governance version or a committee signature). **Verifiers refuse an expired list** (M14: a press cannot serve an old one). Verifiers and readers resolve an app by `scid` in the list, open its card with the listed key, and follow `parent` to the root. **Content-key changes and recovery on this branch are forbidden by certifier policy**; a change is a new `scid` added to the list. This replaces the `app.chain` keys in documents (M6). The certifier policy must say so. The list is in the governance schema (PR §8.1).
+
+**Attestation and the vendor's server (M14).** An app cannot hold its card key safely on every phone, so in practice a server signs for any client that asks, and only platform attestation separates the real app from a copy. This includes the wallet vendor. **The server must check attestation bound to the same nonce, holder and key before it signs.** Sub-cards at T1 are shown as "app not verified" by wallets and verifiers.
 
 ## 1.14 Privacy: what each party sees
 
@@ -566,7 +595,7 @@ Both-null (`max_acceptances` and `expires_at`) is refused unless the policy's `o
 
 ```
 blob header:  ver | label | nonce | key_commitment(k)
-              envelopes: [ { tag: "<H("mcp/blob/v1/rcpt", nonce, issuer scid)>", sealed_k: "<hybrid HPKE of k to the issuer receiving key>" } ]
+              envelopes: [ { tag: "<H("mcp/blob/v1/rcpt", nonce, ss)>", sealed_k: "<hybrid HPKE of k to the issuer receiving key>" } ]
 body (AEAD under offer_enc_key, label = offer):
 { "core": { "<OfferCore>" }, "details": { "<details>" },
   "bundle": { "issuer_chain": [ AncestorRef ], "policy_chain": [ AncestorRef ] } }
@@ -574,8 +603,8 @@ AncestorRef = { "scid": "<text>", "version": 4, "blob": "<hex32>", "key": "<base
 ```
 
 - **Ancestor-key bundle:** the issuer card, the policy card and every card up to a root in `root_policies`, deduplicated, each with the version relied on, its blob hash and content key (PCF §10.1).
-- **Opaque recipient tags (M15).** Headers do not name the recipient. The tag is `H("mcp/blob/v1/rcpt", blob_nonce, recipient scid)`: the recipient computes it from the header nonce and its own scid; a party without the scid cannot group blobs by recipient, and the tag differs per blob. Card blobs use the same rule.
-- **Issuer recovery (H7).** An issuer who lost the link fetches the header with `GET /v1/offer/{obj}/header`, authenticated by a challenge signature with the issuer's DID key naming its tag, and unseals `k` with its receiving key. `k` is also kept in the issuer's keyring backup.
+- **Opaque recipient tags (M15).** Headers do not name the recipient. **The tag is derived from the sealed secret, not from the public DID (M16):** `H("mcp/blob/v1/rcpt", blob_nonce, ss)`, where `ss` is the KEM shared secret of that envelope. The recipient finds its envelope by trying each one (a header holds at most 8). A party with stored blobs and a known community DID can therefore not group its cards, and the tag differs per blob. Card blobs use the same rule (PCF §4.0).
+- **Issuer recovery (H7).** An issuer who lost the link fetches the header with `GET /v1/offer/{obj}/header`, rate limited by a challenge signature (§1.11), and unseals `k` with its receiving key by trying each envelope. `k` is also kept in the issuer's keyring backup.
 - The key commitment covers the body and every envelope.
 
 ### Registry entry (public)
@@ -597,13 +626,17 @@ AncestorRef = { "scid": "<text>", "version": 4, "blob": "<hex32>", "key": "<base
 
 ### Private offer record (alpha press store)
 
-`{offer_obj, offer_id, issuer_scid, policy_scid, max, claims, expires, claim_rate, token_check, claim_log}` where `claim_log` holds `{card_obj, request_digest, certificate}` per claim (for idempotency and audit). It is written at publish, updated in the claim transaction, and shipped to the off-site journal (§1.7, §2.9). The press can read it because it is the single reader (B8); it is not in any public log.
+`{offer_obj, offer_id, issuer_scid, policy_scid, max, claims, expires, claim_rate, token_check, claim_log}` where `claim_log` holds `{card_obj, request_digest, certificate}` per claim (for idempotency and audit). It is written at publish, updated in the claim transaction, and shipped to the off-site journal (§1.7, §2.9) **encrypted before it leaves the press, with a key kept elsewhere** (M10). One leaked file would otherwise map every open-offer member to a community. `claim_log` detail is dropped once it is no longer needed for retries. The press can read it because it is the single reader (B8); it is not in any public log.
 
 ## 2.6 Lifecycle operations
 
 **Publish.** `POST /v1/offer` with `{entry_draft, package_blob, k_sealed per reader, header_signature}`. Readers run P1-P11 (§2.11), record the private offer record, and certify entry version 0. Publication is explicit (no lazy creation). The press posts an `offer_published` notice to the issuer's `security` queue (M4), so a rogue offer signed with a stolen issuer key raises an alarm.
 
-**Rotate (stops new claims on the old link).** `OfferUpdateOrder` (§2.12) with `action: "rotate"`, signed by the issuer only, naming the current version, with a new `k2`, the new package and `k_sealed` for the readers. Readers verify the signature (current issuer key), that the new package **contains the same signed core** (the recomputed `offer_obj` must equal the old one), a freshly built bundle, and that `k2` opens the package. Result: `epoch + 1`, new `blob`, new fetch-token check. After rotation:
+**Rotate (stops new claims on the old link).** `OfferUpdateOrder` (§2.12) with `action: "rotate"`, signed by the issuer only, naming the current version, with a new `k2`, the new package and `k_sealed` for the readers. Readers verify the signature (current issuer key), that the new package **contains the same signed core** (the recomputed `offer_obj` must equal the old one), a freshly built bundle, and that `k2` opens the package. Result: `epoch + 1`, new `blob`, new fetch-token check.
+
+**A rotation marked "compromised" (M7).** When the issuer's key was stolen, a thief may have published offers that survive an ordinary rotation. A rotation of the issuer's key that the issuer marks `compromised` **freezes every open offer signed by an older key until the new key confirms each one** (`OFFER_FROZEN`). The same holds for pending targeted offers. The issuer can see what exists through an authenticated **list my offers** request (`GET /v1/offers`, signed by the issuer's current key).
+
+After rotation:
 
 - the old token no longer fetches (`OFFER_LINK_STALE`) and a claim naming the old epoch is refused (`OFFER_EPOCH_STALE`);
 - old packages are deleted as old versions;
@@ -659,7 +692,7 @@ Rotation is also the answer to a community **content-key change** (PCF §10.2): 
 | 11 | Wallet | Signs `ClaimRequest` (§2.12) with the **new card's** key |
 | 12 | Wallet | Sends to a random press: `net`, `expires_at`, offer `obj` and `epoch`, the `fetch_token`, and the card submission of PCF §2.1 step 3 with `K` sealed to the readers. There is no `k_sealed`, no claim code, no commitment and no salt: the press does not need `k` at claim |
 | 13 | Press | **Alpha, atomic.** In the Worker (outside the single object): signature, chain, envelope, field and attestation checks C1-C14. Then **inside one Durable Object transaction (M13):** re-read and compare every state relied on (offer head and private record, issuer card head, policy head and ancestor heads, the epoch, `scid` unused, counter, certified time); if anything changed, re-validate; write the **card entry only** (entry, certificate, blobs, DID log, log record), increment the private `claims`, append to `claim_log`, write the outbox rows. **No offer entry is written.** A failure writes nothing |
-| 14 | Press | After the off-site store confirms (§1.7), returns `{card_cert}`. Posts a `card_issued` notice to the issuer's `issuance` queue **carrying the sealed envelope** (H7), `card_obj`, blob hash and tag, and likewise to the policy holder and each auditor. **Idempotent (M14):** a retry with the same request digest returns the stored certificate instead of `SCID_IN_USE`, with one card and one place used |
+| 14 | Press | After the off-site store confirms (§1.7), returns `{card_cert}`. Posts a `card_issued` notice to the issuer's `issuance` queue **carrying the sealed envelope** (H7), `card_obj`, blob hash and tag, and likewise to the policy holder and each auditor. **Claim receipt (M4):** the press signs a private receipt `{net, offer_id, card_obj, claim_no}` (context `mcp/offer/v1/receipt`) for the holder and the issuer, and the issuer compares it with its `card_issued` notices. Two cards with one number, or a number above the limit, prove misconduct; nothing public is added. A hostile press can still issue past a limit undetected if it also withholds receipts (disclosed). **Idempotent (M14):** a retry with the same request digest returns the stored certificate and receipt instead of `SCID_IN_USE`, with one card and one place used |
 | 15 | Wallet | Verifies the certificate; recomputes `card_obj`, `d0`. Marks the card live. Creates sub-card bindings on first use |
 | 16 | Wallet | Optional `holder_details` message to the issuer. Shows `redirect_url`; router registration for a new wallet |
 
@@ -841,7 +874,8 @@ Targeted offers need the same `AncestorRef` bundle in place of `ancestry_pubkeys
 | `GET /v1/offer/{obj}/header` | Header only | Challenge signature by a recipient DID key |
 | `GET /v1/card/{card_id}/header` | Header only | Challenge signature by a recipient DID key |
 | `POST /v1/offer/{obj}/claim` | Claim (§2.12) | Fetch token, claim signature |
-| `GET /v1/mailbox/{card_id}/{queue}` | Collect notices | Challenge signed by the primary key |
+| `GET /v1/mailbox/{card_id}/{queue}` | Collect notices | Challenge signed by a device sub-card (`mailbox_collect`) or the primary key (H9) |
+| `GET /v1/offers` | List my offers (M7) | Challenge signed by the issuer's current key |
 | `POST /v1/mailbox/{card_id}/cursor` | Move a device read cursor (no deletion) | Same |
 | `GET /v1/delivery/{card_id}` | **Wallet service**: signed manifest (§1.12) | Delivery token derived from `K` |
 | `PUT /v1/delivery/{card_id}` | **Wallet service**: publish a manifest | Primary signature |
@@ -868,7 +902,7 @@ Press-to-press (beta), additions to PR §5.2: `reader_approval` with `kind: "sub
 | `card_protocol_spec.md` open-offer sections | Same; policy field list |
 | `press_registry.md` | §9 sub-card row and §9.1 rewritten (no public claim, no public counters); §6.3 non-reader note for `kind:"subcard"`; §7 head attestation for all kinds; §8.4 terminal rule; §5.2 message kinds; journal and restore gate for all entries; §11 tests 11-13 replaced; §12 Q6 closed |
 | `private_card_format.md` | §9 "not designed yet" replaced; §10.2 offer rotation (stops new claims only); recipient tags in headers; header-only fetch; proof-part rule (core only); `subcard_epoch`; §11 Q6 closed; §12 tests extended |
-| Governance record spec | `app_keyring` list (committee-signed), forbidden key changes on the app branch, defaults for `max_active_subcards` and `open_offer_limits` |
+| Governance record spec | Done in `press_registry.md` §8.1: `app_list` and `login_sites` limited keys, `did_hosts`, `auditors`, `limits`. Forbidden key changes on the app branch; defaults for `max_active_subcards` and `open_offer_limits` |
 | `press.md` §5.2, §5.4 | Rewritten (no gas, no CID, no chain) |
 | `wallet.md`, `wallet_sdk.md`, `app_sdk.md`, `client_sdk.md` | Manifest and token; sub-card list in keyring backup; per-card bindings; offer verification and claim; `offerVerification.ts`; `wallet_id` |
 | `matrix_join_attestation_and_revocation.md`, `matrix_synapse_module.md` | A6 |
@@ -876,6 +910,8 @@ Press-to-press (beta), additions to PR §5.2: `reader_approval` with `kind: "sub
 | `registry_contract.md` | Not carried forward |
 
 ## 3.3 Tests to add (continue the numbering of `private_card_format.md` §12)
+
+Tests 19 to 84 are below. **New tests for revision 3 are numbered from 85 and live in `private_card_format.md` §12** (tests 85 to 129), so the numbering is in one place: H5 is test 105, H6 is 99 and 100, H9 is 127, M4 and M7 are 126, M6 is 128, L1 is 129, M10 is 123, M14 is 122.
 
 **Sub-cards**
 
@@ -942,7 +978,7 @@ Press-to-press (beta), additions to PR §5.2: `reader_approval` with `kind: "sub
 73. (M4) Notices cannot be deleted early; a thief acknowledging items does not move another device's cursor; `offer_published` notices exist; filling the `security` queue does not drop `issuance` items.
 74. (M5) A card re-encrypted with an older signed proof as the newest version is rejected on opening (inner version rule).
 75. (Q1) An app-role deregistration notifies the holder; a `purpose: device` sub-card cannot be deregistered by its app.
-76. (Q3, M6) A content-key change on the app branch is refused; verifiers reject an app card not in the committee-signed keyring; a keyring signature below threshold is rejected.
+76. (Q3, M6) A content-key change on the app branch is refused; verifiers reject an app card not in the app list; a list signed by any key other than the app-list key, or an expired list, is rejected; the app-list key cannot sign a governance record.
 77. (M3) A backdated statement from a deregistered sub-card is rejected unless the relying party shows its own prior receipt record.
 78. (L3) A link whose `p` is not in the governance press list is refused before any connection.
 79. (L5) A DNS-admin primary is refused for sub-card registration.
@@ -958,7 +994,7 @@ Press-to-press (beta), additions to PR §5.2: `reader_approval` with `kind: "sub
 
 | # | Question | Options | Recommendation |
 |---|---|---|---|
-| Q1 | **How fast must a newly certified app become usable, and who signs the app keyring list?** The governance record now publishes the app branch's DIDs and content keys as a committee-signed list. Each new app certification needs a committee signature on a new list version | (a) committee threshold-signs each new list version on demand (minutes to hours); (b) batch daily; (c) a delegated signing key held by the app certifier with committee countersign weekly | (a) for alpha with a small committee; revisit before beta. It keeps the branch trust anchored in the committee with no registry exception |
+| Q1 | *(Resolved, Phase 3 Q3: the separate limited app-list key signs each new list version on demand; no committee signature is needed. Original question follows.)* **How fast must a newly certified app become usable, and who signs the app keyring list?** The governance record now publishes the app branch's DIDs and content keys as a committee-signed list. Each new app certification needs a committee signature on a new list version | (a) committee threshold-signs each new list version on demand (minutes to hours); (b) batch daily; (c) a delegated signing key held by the app certifier with committee countersign weekly | (a) for alpha with a small committee; revisit before beta. It keeps the branch trust anchored in the committee with no registry exception |
 | Q2 | *(Resolved by David, 2026-12-30: there is no role-card type and no special rule. Cards are non-transferable, hold no personal details and verify one thing; a new person in a job gets a new card and the old one is revoked.)* | — | — |
 
 All earlier questions are answered by the owner decisions in §0.1b. Remaining design decisions are Phase 4 notes in §2.14.
