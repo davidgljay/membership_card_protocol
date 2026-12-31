@@ -164,7 +164,7 @@ export class PressService {
   /** @internal */ async timeFor(c: Ctx, trustReducing: boolean): Promise<number> {
     if (this.cfg.outsideRequired && this.cfg.hooks.outside().length === 0) {
       if (!trustReducing) c.failPublic('CLOCK_UNVERIFIED');
-      await c.alarm('clock_unverified_clamped'); return (await c.tx.get<number>('meta/last_time')) ?? c.now;
+      await c.alarm('clock_unverified_clamped'); c.dateRef = c.now; return (await c.tx.get<number>('meta/last_time')) ?? c.now;
     }
     const skew = this.skewed(c);
     if (skew && !trustReducing) c.failPublic('CLOCK_SKEW');
@@ -394,7 +394,7 @@ export class PressService {
         if (isHolder) checkRevoker(selfRecov ? 'self_recovery' : 'self_daily', { usedAsPolicyRootOrIssuer: st.issuing || issuerCard === card, hasRecoveryKey: !isNoneRecovery(info) });
         const fz0 = st.freeze;
         const isDateSetter = dateSetter !== 'committee' && dateSetter.card === updaterCard;
-        checkRevocationDate({ certTime: time, effective: Date.parse(proof.revoked_at!), signer: isHolder ? (selfRecov ? 'self_recovery' : 'self') : isDateSetter ? 'date_setting_daily' : 'named_party',
+        checkRevocationDate({ certTime: c.dateRef ?? time, effective: Date.parse(proof.revoked_at!), signer: isHolder ? (selfRecov ? 'self_recovery' : 'self') : isDateSetter ? 'date_setting_daily' : 'named_party',
           cardIssuedOthers: st.issuing, isRoot: false, endedFreezeByNamedParty: !!fz0 && fz0.signer_card !== updaterCard });
       }
       // a date before version 0 of the card has no meaning (C3), for a new revocation and for a correction

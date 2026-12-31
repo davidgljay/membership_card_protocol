@@ -198,6 +198,23 @@ export function defineReviewSuite(name: string, make: () => Promise<Press>) {
       });
     });
 
+    describe('S1 (code review 4): a silent clock never blocks a revocation dated now, and never allows backdating beyond the rule', () => {
+      it('after 6 quiet hours the issuer, the moderator and the holder can revoke dated now; the moderator cannot backdate; ordinary writes stay refused', async () => {
+        const a = w.member('A', 10), b = w.member('B', 11), c3 = w.member('C', 12), d = w.member('D', 13);
+        for (const x of [a, b, c3, d]) await ok(w.submit(x));
+        await w.advance(1000);
+        await press.setOutsideRequired(true); await press.setOutside([]);
+        await w.advance(6 * HOUR);
+        await ok(w.submit(a, { updater: w.issuer.p, revoke: {} }));
+        await ok(w.submit(b, { updater: w.moderator.p, revoke: {} }));
+        await ok(w.submit(c3, { revoke: {} }));
+        expect(real(await w.submit(d, { updater: w.moderator.p, revoke: { at: w.now - 6 * HOUR } }))).toBe('BACKDATE_NOT_ALLOWED');
+        expect(real(await w.submit(d, { updater: w.moderator.p, revoke: { at: w.now + 10 * 60_000 } }))).toBe('REVOCATION_DATE_IN_FUTURE');
+        expect(real(await w.submit(w.member('E', 14)))).toBe('CLOCK_UNVERIFIED');
+        expect(JSON.stringify(await press.getAlarms())).toContain('clock_unverified_clamped');
+      });
+    });
+
     describe('C9 (code review 2): a restore does not open without the holder head, and the holder link sends it', () => {
       it('a freeze made while the off-site store is down reaches the holder through the shipper; a restore without the head is closed, with it the lost freeze is caught', async () => {
         const a = w.member('A', 10); await ok(w.submit(a)); await w.advance(1000);

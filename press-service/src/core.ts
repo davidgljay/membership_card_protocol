@@ -21,6 +21,8 @@ export class Ctx {
   sealKeys: SealKey[] = [];
   /** which key opened the last sealed key: used to refuse an expired key for an ordinary request */
   sealUsed: { seq: number; expired: boolean } | null = null;
+  /** S1 (code review 4, W89): set when the outside clock is silent and a trust-reducing write is clamped; revocation dates are then checked against the press's own clock */
+  dateRef: number | null = null;
   /** the adopted governance version (PR 8.2): certificates and attestations name it */
   govVersion: number;
   constructor(readonly tx: Overlay, readonly now: number, readonly cfg: PressConfig, govVersion?: number) { this.govVersion = govVersion ?? cfg.govVersion; }
