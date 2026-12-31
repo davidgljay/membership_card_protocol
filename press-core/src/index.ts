@@ -21,3 +21,4 @@ export * from './deletion.js';
 export * from './governance.js';
 export * from './subcard.js';
 export * from './offer.js';
+export * from './sealing.js';
