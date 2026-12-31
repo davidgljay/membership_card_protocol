@@ -53,6 +53,14 @@ Proposed boundary (Phase 6): new `RegistryReader`, `BlobReader`, `ContentKeySour
 | 14 | Is the card id used by wallet-service and wallets to equal the hashed DID identifier? | Yes (one id everywhere). |
 | 15 | Deletion cannot be blocked when other cards depend on a policy version (presses cannot see dependents). Accept "warn only"? | Yes. |
 
+## Decisions recorded 2026-12-30 (David)
+
+- Q1: alpha login uses a stop-gap whitelist of domains, signed by the committee and listed in the governance record. No DNS registry port in alpha.
+- Q2: revoked cards never reactivate, but a revoked card may point to a new active card.
+- Q3: accepted. Presses never keep content keys; the issuer-sealed copy of a new key sits in the same certified entry.
+- Q4: accepted. New keys are sealed to designated parties only; exclusion re-keys differ from routine ones.
+- Q5: DID host is `did.membershipcard.io` for now. DIDs are created portable so the host can be transferred later (domain transfer to a neutral holder before beta is the plan; `mcard.id` and a generic TLD were considered and not chosen). Verifiers must never depend on the host.
+
 ## Gaps to carry into later phases
 
 - Phase 1 must also test: ML-KEM sealing library choice, certificate and governance schemas, and the n=1 certificate matching the beta format.
