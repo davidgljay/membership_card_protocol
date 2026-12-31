@@ -122,7 +122,7 @@ export class PressDO extends DurableObject<Env> {
     try { await Promise.allSettled([this.clock?.refresh(), this.svc.tick(), this.confirmOrShip()]); }
     finally { await this.ctx.storage.setAlarm(Date.now() + 60_000); }
   }
-  private async confirmOrShip() { const ok = (await this.shipper?.ship(Date.now())) ?? false; if (ok) this.startupOk = true; }
+  private async confirmOrShip() { const ok = (await this.shipper?.ship(Date.now())) ?? false; if (ok) { this.startupOk = true; await this.svc.markStartupOk(); } }
   async startCadence() {
     // the first refresh and the startup check are bounded by the call limits; the timer is set whatever they do
     await Promise.allSettled([this.clock?.refresh(), this.confirmOrShip()]);

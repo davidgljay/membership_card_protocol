@@ -215,6 +215,22 @@ export function defineReviewSuite(name: string, make: () => Promise<Press>) {
       });
     });
 
+    describe('S4 (code review 4): a restart with the backup down holds ordinary writes and lets trust-reducing ones through', () => {
+      it('after the startup check has passed once, a held press still takes a freeze and a revocation, refuses an ordinary write and a new card, and serves reads; one that never passed stays closed', async () => {
+        const a = w.member('A', 10), b = w.member('B', 11), c3 = w.member('C', 12); for (const x of [a, b, c3]) await ok(w.submit(x));
+        await w.advance(1000);
+        await press.setStartupHold(true, true);
+        expect(real(await w.submit(w.member('N', 14)))).toBe('PRESS_NOT_CONFIGURED');
+        expect(real(await w.submit(a, { updater: w.issuer.p, fields: { name: 'edited' }, authors: { name: w.issuer.p.card } }))).toBe('PRESS_NOT_CONFIGURED');
+        await ok(press.revocationOrder(w.freezeOrder(b, w.issuer)));
+        await ok(w.submit(c3, { updater: w.issuer.p, revoke: {} }));
+        expect((await press.getStatus({ cards: [{ card: a.p.card }] })).ok).toBe(true);
+        await press.setStartupHold(true, false);
+        expect(real(await press.revocationOrder(w.freezeOrder(a, w.issuer)))).toBe('PRESS_NOT_CONFIGURED');
+        await press.setStartupHold(false, false);
+      });
+    });
+
     describe('C9 (code review 2): a restore does not open without the holder head, and the holder link sends it', () => {
       it('a freeze made while the off-site store is down reaches the holder through the shipper; a restore without the head is closed, with it the lost freeze is caught', async () => {
         const a = w.member('A', 10); await ok(w.submit(a)); await w.advance(1000);

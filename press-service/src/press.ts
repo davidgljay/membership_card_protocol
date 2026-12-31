@@ -50,6 +50,8 @@ export interface JournalHeadNote { v: 1; kind: 'journal-head'; net: string; pres
 export class PressService {
   constructor(readonly cfg: PressConfig, readonly store: Storage) {}
 
+  /** S4: the startup check has passed once on this store; kept so that a restart with the backup down still lets trust-reducing writes through */
+  async markStartupOk(): Promise<void> { if (!(await this.store.get('meta/startup_ok'))) await this.store.put('meta/startup_ok', true); }
   /** C8: what a production deployment has not wired yet; empty in tests and when everything is in place */
   configGaps(): string[] { return this.cfg.requireControls?.() ?? []; }
   publicKeys() {
@@ -60,7 +62,11 @@ export class PressService {
   async exec<T extends object>(fn: (c: Ctx) => Promise<T>, o: { closedOk?: boolean; unconfiguredOk?: boolean } = {}): Promise<Res<T>> {
     const now = this.cfg.hooks.now();
     // C8: a production press that lacks governance, an outside clock, a backup or its timer serves nothing (fail closed)
-    if (!o.unconfiguredOk && this.configGaps().length) return { ok: false, code: 'PRESS_NOT_CONFIGURED', press_time: iso(now) } as Res<T>;
+    const gaps = o.unconfiguredOk ? [] : this.configGaps();
+    // S4 (code review 4, W91): a press that has passed the startup check before keeps serving after a restart while the backup or holder is down, but only
+    // for reads and trust-reducing writes; an ordinary write is refused (the closed state is never lifted by a restart, only by a passed check)
+    const held = gaps.length === 1 && gaps[0] === 'startup_check' && !!(await this.store.get('meta/startup_ok'));
+    if (gaps.length && !held) return { ok: false, code: 'PRESS_NOT_CONFIGURED', press_time: iso(now) } as Res<T>;
     let trustCommitted = false;
     const result = await this.store.transaction(async (tx) => {
       const ov = new Overlay(tx), c = new Ctx(ov, now, this.cfg, await activeVersion(tx, this.cfg, now));
@@ -76,6 +82,7 @@ export class PressService {
         else throw e;
         out = f; ops = ov.stickyOps();
       }
+      if (held && out.ok && ops.some((x) => !VOLATILE_KEY.test(x.k)) && !ops.some(isTrustReducingOp)) { out = { ok: false, code: 'PRESS_NOT_CONFIGURED', press_time: iso(now) } as Res<T>; ops = ov.stickyOps(); }
       const trust = await this.commit(tx, ops, now);
       if (trust) trustCommitted = true;
       // the store never blocks a trust-reducing action: it commits, says so, and raises the alarm (PR 10.1, M11)

@@ -21,6 +21,7 @@ export class TestPressDO extends PressDO {
   async setClock(ms: number | null) { this.offset = ms; }
   async setOutside(list: number[]) { this.outsideList = list; }
   async setOutsideRequired(on: boolean) { this.svc.cfg.outsideRequired = on; }
+  async setStartupHold(on: boolean, passedBefore: boolean) { this.svc.cfg.requireControls = on ? () => ['startup_check'] : undefined; if (passedBefore) await this.svc.markStartupOk(); else await this.store.delete('meta/startup_ok'); }
   async setGenesis(r: import('../../press-core/src/index.js').GovRecord | null) { this.svc.cfg.genesis = r ?? undefined; }
   async setLimits(l: Partial<import('../src/types.js').Limits>) { this.svc.cfg.limits = l; }
   async setGateways(list: string[]) { this.svc.cfg.gatewayAddrs = list; }

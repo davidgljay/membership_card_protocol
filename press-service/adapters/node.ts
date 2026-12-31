@@ -62,7 +62,7 @@ export class NodePress extends PressService {
   private startupOk = true;
   private shipNow: (now: number) => Promise<boolean> = async () => true;
   /** run the startup check again (the timer does this until it works) */
-  async confirmStartup(): Promise<boolean> { try { this.startupOk = this.startupOk || (await this.shipNow(this.cfg.hooks.now())); } catch { /* stays closed */ } return this.startupOk; }
+  async confirmStartup(): Promise<boolean> { try { this.startupOk = this.startupOk || (await this.shipNow(this.cfg.hooks.now())); if (this.startupOk) await this.markStartupOk(); } catch { /* stays closed */ } return this.startupOk; }
   constructor(seeds: Seeds, path = ':memory:', hooks: Hooks = { now: () => Date.now(), outside: () => [] }, policies: PolicyProvider = noInjectedPolicies, protected sqlite = new SqliteStorage(path), debug = false, ctl: ProductionControls = {}) {
     if (!debug) assertNoPublicSeeds(seeds);
     if (!debug && ctl.outside) hooks = { ...hooks, outside: ctl.outside };
@@ -109,6 +109,8 @@ export class TestNodePress extends NodePress {
   async setClock(ms: number | null) { this.offset = ms; }
   async setOutside(list: number[]) { this.outsideList = list; }
   async setOutsideRequired(on: boolean) { this.cfg.outsideRequired = on; }
+  /** S4: simulate a restarted press whose startup check has not passed again; `passedBefore` says whether it had passed on this store */
+  async setStartupHold(on: boolean, passedBefore: boolean) { this.cfg.requireControls = on ? () => ['startup_check'] : undefined; if (passedBefore) await this.markStartupOk(); else await this.sqlite.delete('meta/startup_ok'); }
   async setGenesis(r: import('../../press-core/src/index.js').GovRecord | null) { this.cfg.genesis = r ?? undefined; }
   async setLimits(l: Partial<import('../src/types.js').Limits>) { this.cfg.limits = l; }
   async setGateways(list: string[]) { this.cfg.gatewayAddrs = list; }
