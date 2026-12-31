@@ -119,6 +119,18 @@ run_unit_tests() {
   step "membership_card_verifier: pnpm -r test" \
     bash -c "cd '$ROOT/membership_card_verifier' && pnpm install --frozen-lockfile && pnpm run build && pnpm run typecheck && pnpm run test"
 
+  # The private card format (plans/private-card-format): the new press (press-service, Node adapter and the Durable Object
+  # adapter in workerd), the card verifier, and the end-to-end suite over HTTP (integration_tests/private-card, which reads
+  # press-service's node_modules through a committed symlink, so press-service installs first). None of these ran in CI before.
+  # The legacy suites in suites/ still run against the old press (docker stack) until each is replaced; see
+  # plans/private-card-format/legacy-integration-migration.md.
+  step "press-service: npm test (node + workerd)" \
+    bash -c "cd '$ROOT/press-service' && npm ci && npm run typecheck && npm test"
+  step "card-verifier: npm test" \
+    bash -c "cd '$ROOT/card-verifier' && npm install --no-audit --no-fund && npm run typecheck && npm test"
+  step "private-card end-to-end: npm test (node + workerd)" \
+    bash -c "cd '$INTEGRATION_DIR/private-card' && npm run typecheck && npm test"
+
   # Notary (code-plan §3.5, §7.4, §7.5): the Rust workspace, the AWS-format isolation check (G5), and the card
   # conformance vectors (regenerated from the TypeScript verifier; notary-cards must agree with every case).
   step "notary: cargo test --workspace" \
