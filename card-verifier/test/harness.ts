@@ -80,7 +80,7 @@ export interface Scene {
   /** a verifier over the same press with other blob reads */
   verifierWithBlobs(blobs: BlobReader, over?: Partial<VerifierConfig>): CardVerifier;
 }
-export async function scene(opts: { doc?: Record<string, unknown> | ((w: World) => Record<string, unknown>); extra?: Record<string, unknown> } = {}): Promise<Scene> {
+export async function scene(opts: { policyCreation?: unknown; doc?: Record<string, unknown> | ((w: World) => Record<string, unknown>); extra?: Record<string, unknown> } = {}): Promise<Scene> {
   const press = new TestNodePress(SEEDS);
   const w = await World.create(press as unknown as Press);
   if (opts.extra) w.extra = opts.extra as never;
@@ -90,7 +90,7 @@ export async function scene(opts: { doc?: Record<string, unknown> | ((w: World) 
   const pc = w.newCard(pp, w.issuer.p, ROOT_POLICY, [w.issuer.p], {});
   const issuerAnc = { card: w.issuer.p.card, scid: w.issuer.p.scid, version: 0, blob: hex(w.issuer.head!.proofBlob.hash), key: b64u(w.issuer.K) };
   pc.ancestors = [issuerAnc];
-  pc.fields = { [POLICY_FIELD]: typeof opts.doc === 'function' ? opts.doc(w) : (opts.doc ?? policyDoc(w)) } as never; pc.authors = {};
+  pc.fields = { [POLICY_FIELD]: typeof opts.doc === 'function' ? opts.doc(w) : (opts.doc ?? policyDoc(w)), ...(opts.policyCreation ? { policy_creation: opts.policyCreation } : {}) } as never; pc.authors = {};
   const pr = await w.submit(pc);
   if (!pr.ok) throw new Error('policy card refused: ' + JSON.stringify(pr));
   const policyAnc = { card: pc.p.card, scid: pc.p.scid, version: 0, blob: hex(pc.head!.proofBlob.hash), key: b64u(pc.K) };
@@ -137,5 +137,5 @@ export async function subIssuer(s: Scene, over: Record<string, unknown> = {}) {
     const x = await w.submit(c); if (!x.ok) throw new Error('member of S refused ' + JSON.stringify(x));
     return c;
   };
-  return { S, pcB, member: mk };
+  return { S, pcB, member: mk, ancS, ancB, policyB, pp };
 }

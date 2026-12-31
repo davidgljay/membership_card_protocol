@@ -28,7 +28,7 @@ export interface VerifyOptions {
   /** keys sent with a presentation (the primary's and the current keys of cards above it, PCF 2.2, 10.2); they win over the key source */
   extraKeys?: Map<string, Uint8Array>;
   /** internal: receives what the check opened, for the sub-card and presentation checks */
-  sink?: { main?: Loaded; policy?: PolicyDocument | null; head?: HeadRecord };
+  sink?: { main?: Loaded; policy?: PolicyDocument | null; head?: HeadRecord; nodes?: Node[] };
 }
 
 export const iso = (ms: number): string => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z');
@@ -231,6 +231,7 @@ export class CardVerifier {
       }
       const mainNode: Node = { card, scid: main.scid, fetchKey: K, relied: lv, head: lv, status: st, role: 'card', listed: { version: lv.version, key: K } };
       const all = [mainNode, ...nodes];
+      if (opts.sink) opts.sink.nodes = all;
       out.chain = all.map((n) => ({ card: n.card, scid: n.scid, version: n.head.version, role: n.role, revoked: n.head.proof.revoked ? { at: n.head.proof.revoked_at!, code: n.head.proof.revocation_code! } : null, frozen_since: n.status.pending !== 'unavailable' && n.status.pending.pending ? n.status.pending.frozen_since : null }));
 
       // roots and the walk (every card on the list must reach a root through its issuer)
@@ -280,6 +281,8 @@ export class CardVerifier {
           const failed: string[] = [];
           if (!mayIssue({ key_recipients: pol.doc.key_recipients, parties: pol.doc.parties }, cardIdHex(main.issuer.scid))) failed.push('NOT_AN_ISSUER');
           if (lv.content) failed.push(...checkFieldDefinitions(pol.doc.field_definitions, lv.content.fields as Record<string, unknown>));
+          // cards issued under a policy that broke the creation rules above it inherit the flag (Stage 5a)
+          failed.push(...(await this.policyCreationFailures(run, pol.node, all)));
           out.policy_compliant = failed.length === 0;
           checks.push({ id: 'policy', ok: failed.length === 0, ...(failed.length ? { code: failed[0] } : {}) });
           if (failed.length) {
@@ -339,6 +342,56 @@ export class CardVerifier {
       if (!cleared) return true;
     }
     return false;
+  }
+
+  // ---- Stage 5a: policy creation compliance -------------------------------------------------------------------------------------------
+  /**
+   * The `policy_creation` restrictions that bind a policy card: those of the policy of its issuer, then of the policy of that issuer's issuer, up the chain
+   * (card_validation Stage 5a). Each policy is opened through the ancestor list of the card whose policy it is. Returns the failures against the card's `field_definitions`.
+   */
+  private async policyCreationFailures(run: Run, policyNode: Node, all: Node[]): Promise<string[]> {
+    if (!policyNode.relied.content) return [];
+    let defs: unknown[] = [];
+    try { defs = policyFromContent(policyNode.relied.content).field_definitions ?? []; } catch { return []; }   // not a policy document: nothing to check
+    const restr: { name: string; required?: boolean; prohibited?: boolean; type?: string; regex?: string }[] = [];
+    let cur: Node = policyNode; const seen = new Set<string>();
+    while (cur && !seen.has(cur.card) && seen.size < (this.cfg.maxChainDepth ?? 16)) {
+      seen.add(cur.card);
+      const issuer = all.find((n) => n.scid === cur.relied.proof.issuer.scid);
+      if (!issuer || issuer === cur) break;
+      const ref = findPolicyAncestor(issuer.relied.proof.ancestors, issuer.relied.proof.policy);
+      if (ref) {
+        const listed = unb64u(ref.key), fetchKey = (await this.deps.keys.keyFor(ref.card)) ?? listed;
+        const q = await this.loadVersion(run, ref.card, ref.version, fetchKey, listed, ref.blob);
+        if (!isFail(q) && q.content) {
+          const pc = (q.content.fields as Record<string, unknown>)['policy_creation'] as { field_restrictions?: typeof restr } | undefined;
+          if (pc?.field_restrictions) restr.push(...pc.field_restrictions);
+        }
+      }
+      cur = issuer;
+    }
+    const failed: string[] = [];
+    const byName = new Map((defs as { name?: string; type?: string; regex?: string }[]).filter((d) => d && typeof d.name === 'string').map((d) => [d.name!, d]));
+    for (const r of restr) {
+      const d = byName.get(r.name);
+      if (r.prohibited) { if (d) failed.push('POLICY_CREATION:PROHIBITED:' + r.name); continue; }
+      if (r.required && !d) { failed.push('POLICY_CREATION:MISSING:' + r.name); continue; }
+      if (!d) continue;
+      if (r.type !== undefined && d.type !== r.type) failed.push('POLICY_CREATION:TYPE:' + r.name);
+      // "at least as restrictive" cannot be decided for arbitrary patterns: the same pattern is required (SPEC-QUESTIONS Q-regex-restrictive)
+      else if (r.regex !== undefined && d.regex !== r.regex) failed.push('POLICY_CREATION:REGEX:' + r.name);
+    }
+    return failed;
+  }
+  /** Verify a policy card itself: the card check, then Stage 5a. */
+  async verifyPolicyCard(card: string, opts: VerifyOptions = {}): Promise<{ card: CardResult; compliant: boolean | null; failed: string[] }> {
+    const sink: NonNullable<VerifyOptions['sink']> = {};
+    const cr = await this.verifyCard(card, { ...opts, sink });
+    const main = sink.nodes?.[0];
+    if (!main || !main.relied.content) return { card: cr, compliant: null, failed: ['NOT_A_POLICY_CARD'] };
+    try { policyFromContent(main.relied.content); } catch { return { card: cr, compliant: null, failed: ['NOT_A_POLICY_CARD'] }; }
+    const failed = await this.policyCreationFailures(new Run(), main, sink.nodes!);
+    return { card: cr, compliant: failed.length === 0, failed };
   }
 
   /** A sub-card statement (V0 to V10, V3b). */
