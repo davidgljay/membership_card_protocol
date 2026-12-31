@@ -586,3 +586,18 @@ Source: `security-review-code-6.md`, findings G1 to G9 and the two test gaps of 
 **Tests changed because the rule changed:** `state-suite.ts` "certificate time stays at the last certified time" (two tests, now press time and the stored time unmoved), the generated CLOSED test (`apply_gap` now answers `OPERATOR_COMMAND_INVALID` first), "the off-site copy is only added to" (a partial segment of the first shipment is replaced under a new name and removed), `backup-suite.ts` forged-manifest case (the shipper no longer writes a manifest when nothing is new), `backup-suite.ts` 149 and `offer-suite.ts` 70 (new `applyGap` signature, genesis set on the restored press, `lost_private` for the restore that is behind the holder).
 
 **Not done:** G10 (class table gaps, `CLOSED` reads, press clock set back with silent sources, orphan segments of failed shipments, public test operator and holder keys in a production press, alarm clean-up). An orphan segment is still left by each failed shipment (G10), now also by a failed manifest write. The holder service, the HTTP backup store (with deletion of a needed segment delayed) and the production restore command are not in the repository. The wallet-side retry with the press time is still missing. Reading the holder's head at `init` is not possible until the holder service exists. The `all_under_policy` stopgap is unchanged.
+
+## Owner request: no private sub-card record (round 0.17)
+
+Source: the owner's answer to Q-subcard-private (2026-12-31: "Why would this be necessary? Ideally I'd like to avoid it."). Branch `claude/fixes-6-5`, tests first (10 failing before the change). Specs 0.16 to 0.17, rule changes W107 to W109.
+
+| Item | Status | Change | Spec | Tests |
+|---|---|---|---|---|
+| The press kept `sc/<obj>/priv` (sub-card key, holder card, app card, purpose) | Removed | `DeregistrationOrder.document` (signed); D0: `H(document) == order.doc == entry.doc` and `obj` follows from the document; parties are read from the document; the count and notices use the holder card from the document | W107 | `subcard-suite.ts` R7-1 to R7-8, R7-11; `press-core/test/subcard.test.ts` |
+| The head row named the holder card (`updater`) | Removed (`updater: 'register'`) | | W108 | R7-1, R7-2 |
+| App role for a device sub-card was refused only because registration could not happen | Enforced at deregistration from `document.purpose` | | W109 | R7-9 |
+| Epoch rules | Unchanged, re-tested together with deregistering an old-epoch document | | | R7-10 |
+
+**Call sites:** the order is built only in tests (`press-service`, `press-core`, `card-verifier/test/subcard.test.ts`, `integration_tests/private-card`); the wallet SDK, app SDK and verifier have no builder yet (the wallet SDK's `subCardDeregistration.ts` is the older wallet-service flow, not a press order). A future builder must put the document into the order before signing.
+
+**Security cost, stated.** (1) A deregistering party must keep the document; a holder who recovered to a new DID has none of the old ones (already unable to deregister them, design 1.8). (2) An order is about 10 KB larger; the entry's `dereg` hash now commits to the document too. (3) The press still sees holder and app card ids in the order, as it did in the registration, but stores them nowhere. (4) Not removed: the holder's notices name the object, and `scc/<card>` is a bare count per primary (needed for `max_active_subcards`). (5) The document's three signatures are not re-verified at deregistration; the hash binding to the registered document is sufficient because only a verified document was ever registered.

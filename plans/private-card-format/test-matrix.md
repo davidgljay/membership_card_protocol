@@ -444,3 +444,7 @@ All 58 map to at least one test.
 - **G8. Test 15 passed in Phase 1 as a spike script;** it needs porting into CI against the pinned library (125).
 - **G9. Risk 10, 16, 20 and 33 (partly) are accepted with no executable test** (finality and key loss are by design).
 - **G10. Owner dependency:** rehearsals 245, 224, 230 need the second committee member and the independent holder, not yet named (Q8).
+| 294 | W107: after create, deregister (holder, sub-card key, app), backup and restore the press store holds no `sc/<obj>/priv` row and no sub-card key, holder or app card, purpose or key reference under `sc/`; `scc/` holds only numbers | PCF W107, W108 | both | unit | 7 | none |
+| 295 | W107: a wrong document (another valid one, or a changed one), a wrong `doc` hash, another sub-card's document aimed at this object, an unknown object and a missing document are refused and nothing changes | PCF W107 | both | unit | 7 | none |
+| 296 | W107: wrong party (another card's key as holder, a foreign key as sub-card, a wrong key as app, an unknown `key_ref`) is refused; a replayed order returns the same certificate; a different later order is `SUBCARD_TERMINAL`; a stale `ordered_at` is refused | PCF W107 | both | unit | 7 | none |
+| 297 | W109: a device sub-card is deregistered by the holder or its own key, never by the app; the active count falls on deregistration; `subcard_epoch` still invalidates older documents for registration while an old document can still be deregistered | PCF W109, W107 | both | unit | 7 | none |

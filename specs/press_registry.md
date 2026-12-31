@@ -1,8 +1,12 @@
 # Press-Hosted Registry — Exploratory Spec
 
-**Version:** 0.16 (draft) — uses the private card format 0.16
+**Version:** 0.17 (draft) — uses the private card format 0.17
 **Date:** 2026-12-31
 **Status:** Exploratory. For review. Nothing here is built, and no code should be written from it until David approves it.
+
+**Changes in 0.17 (owner request, no private sub-card record; W107 to W109 in `private_card_format.md`, "Changes in 0.17")**
+
+- **Sub-cards (§5, W107 to W109).** The press holds nothing private per sub-card: only the hash-only entries, the request-digest row for idempotent registration, the deregistration digest and a bare per-primary count. A deregistration order carries the signed document; the press compares its hash with the entry and reads the parties from it. The app role is refused for a device sub-card.
 
 **Changes in 0.16 (sixth code review; rule changes W101 to W106 in `private_card_format.md`, "Changes in 0.16"; provisional where marked, owner unconfirmed)**
 
@@ -109,7 +113,7 @@
 
 - The full design for option H in `plans/chain-risk-decision.md`, which builds on option G ("no chain").
 - An alternative to the gossip design in `off_chain_registry_migration.md`. That design catches conflicting updates afterwards. This one prevents them, within the limits in §4.
-- `private_card_format.md` (0.16) is the companion document. It covers the DID, the content key, deletion and the chain of trust. This one covers the press network. Together they are option H. **Where the two disagree on a hash input, `private_card_format.md §4.0` wins.**
+- `private_card_format.md` (0.17) is the companion document. It covers the DID, the content key, deletion and the chain of trust. This one covers the press network. Together they are option H. **Where the two disagree on a hash input, `private_card_format.md §4.0` wins.**
 - `plans/private-card-format/design-subcards-open-offers.md` (revision 7) is authoritative for sub-cards and open offers.
 - Would replace `object_specs/registry_contract.md` if adopted. That contract stays the system of record until then.
 

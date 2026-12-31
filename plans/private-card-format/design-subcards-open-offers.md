@@ -293,6 +293,7 @@ Actors: **App** (holds an app card), **Wallet** on the holder's device (holds th
   "net":        "<network id>",
   "obj":        "<sub_obj>",
   "doc":        "<doc_hash>",
+  "document":   "<the signed SubCardDocument; covered by the signature (rev 7a, W107)>",
   "version":    0,
   "role":       "holder | app | subcard",
   "key_ref":    "<versionId; for holder and app; absent for subcard>",
@@ -302,7 +303,7 @@ Actors: **App** (holds an app card), **Wallet** on the holder's device (holds th
 }
 ```
 
-`version` names the head being replaced. `reason` uses the 8xx codes (800, 801, 810, 811); only `dereg_hash` is stored. A request is `{order, document}`.
+`version` names the head being replaced. `reason` uses the 8xx codes (800, 801, 810, 811); only `dereg_hash` is stored. **Rev 7a (owner request, W107):** the document travels inside the signed order, and the press keeps **no private record** of the sub-card (no key, holder card, app card or purpose). It compares `H(document)` with the entry and reads the parties from the document. Cost: whoever deregisters must hold the document; after a recovery the new primary has none of the old documents, so only the app (purpose `app`) and the sub-card key can deregister those (already so, §1.8).
 
 ## 1.6 What the presses check
 
@@ -343,7 +344,7 @@ Non-readers check no signature (they cannot know the primary); the readers' appr
 
 | # | Check | Error |
 |---|---|---|
-| D1 | Head exists, `state == active`, `order.version == head.version`, `H(document) == head.doc == order.doc` | `SUBCARD_NOT_REGISTERED`, `SUBCARD_DOC_MISMATCH`, `SUBCARD_TERMINAL` |
+| D1 | Head exists, `state == active`, `order.version == head.version`, `H(order.document) == head.doc == order.doc`, `obj == sub_obj(document.holder.scid, document.sub.pubkey)` (no private record is read; W107) | `SUBCARD_NOT_REGISTERED`, `SUBCARD_DOC_MISMATCH`, `SUBCARD_TERMINAL` |
 | D2 | `role == holder`: signature under the primary's **current** key (`key_ref` current). If the primary is revoked, its last key is accepted (the revoked-signer exception of PCF §4.0, R3-L4). The primary card need not open | `SUBCARD_DEREG_SIGNATURE_INVALID` |
 | D3 | `role == app`: allowed only if `document.purpose == app`, the order key is the **current** key of `document.app.scid`, and the app card is the one the document names. Refused for `purpose: device` (`SUBCARD_DEREG_ROLE_FORBIDDEN`). The press posts `subcard_deregistered_by_app` to the primary's security queue | same |
 | D4 | `role == subcard`: signature under `document.sub.pubkey`. Allowed for every purpose | same |

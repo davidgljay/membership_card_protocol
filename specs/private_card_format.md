@@ -1,8 +1,14 @@
 # Private Card Format — Exploratory Proposal
 
-**Version:** 0.16 (draft)
+**Version:** 0.17 (draft)
 **Date:** 2026-12-31
 **Status:** Exploratory. For review. Nothing here is built.
+
+**Changes in 0.17 (owner request, 2026-12-31: "ideally I'd like to avoid" a private sub-card record; rule changes W107 to W109; details in `plans/private-card-format/security-fix-log.md`, "Owner request: no private sub-card record")**
+
+- **The press keeps no private record per sub-card (W107; resolves Q-subcard-private).** The `sc/<obj>/priv` row (sub-card key, holder card, app card, purpose) no longer exists. A `DeregistrationOrder` carries the signed `document` (the signature covers it). The press checks `H(document) == order.doc == head.doc` and that `obj` follows from the document (`SUBCARD_DOC_MISMATCH` otherwise), then reads the parties from the document: the holder card and key from `document.holder`, the app card from `document.app`, the sub-card key from `document.sub.pubkey`. Whoever wants to deregister must still hold the document (the holder's wallet, the app and the sub-card keep it already).
+- **The head row names no holder (W108).** `sc/<obj>/head` no longer records the holder card as updater. The only per-primary sub-card row left is the bare count `scc/<card>` that `max_active_subcards` needs; it names no sub-card.
+- **A device sub-card has no app party at deregistration (W109).** The rule of D3 (design 1.6) is now enforced from the document: the app role is refused when `document.purpose == device`; the holder and the sub-card key may deregister it.
 
 **Changes in 0.16 (sixth code review, targeted check of the press state redesign; rule changes W101 to W106; details in `plans/private-card-format/security-fix-log.md`, table "Round 6 findings"). The rules marked provisional rest on conservative defaults the owner has not confirmed (`press-service/SPEC-QUESTIONS.md`).**
 
@@ -567,7 +573,7 @@ Blob size, version count, DID log length and update rates are capped (`press_reg
 
 ### 4.7 Wire format changes in 0.5, 0.6, 0.7, 0.8, 0.9 and 0.10
 
-Every change to bytes or schemas made in 0.5 (W1 to W19), 0.6 (W20 to W34), 0.7 (W35 to W48) 0.8 (W49 to W58), 0.9 (W59), 0.10 (W60 to W66), 0.11 (W67 to W78), 0.12 (W79 to W84), 0.13 (W85 to W88), 0.14 (W89 to W94), 0.15 (W95 to W100) and 0.16 (W101 to W106), in one list. **This is the one place where byte and schema changes are settled.** **They must be settled before any test vector is generated** (review-2 §8). Implementations built from 0.4 text must be revised.
+Every change to bytes or schemas made in 0.5 (W1 to W19), 0.6 (W20 to W34), 0.7 (W35 to W48) 0.8 (W49 to W58), 0.9 (W59), 0.10 (W60 to W66), 0.11 (W67 to W78), 0.12 (W79 to W84), 0.13 (W85 to W88), 0.14 (W89 to W94), 0.15 (W95 to W100), 0.16 (W101 to W106) and 0.17 (W107 to W109), in one list. **This is the one place where byte and schema changes are settled.** **They must be settled before any test vector is generated** (review-2 §8). Implementations built from 0.4 text must be revised.
 
 | # | Change | Where | Finding |
 |---|---|---|---|
@@ -677,6 +683,9 @@ Every change to bytes or schemas made in 0.5 (W1 to W19), 0.6 (W20 to W34), 0.7 
 | W104 | A revocation with a new content key carries the earlier `valid_until` (`VALID_UNTIL_REQUIRED`); `was_valid_at` is false when the earlier version cannot be read and the revoked one names no date | §7.1, `press_registry.md §5` | G7 |
 | W105 | Backup: call limits, manifest numbers above the store's, bounded manifest, newest valid manifest, rows reach the head, `init` refused over a copy (`BACKUP_NOT_EMPTY`) | `press_registry.md §10.1` | G2, G3, G8, G9 |
 | W106 | Gap record: operator `gap` command, the press's own committee, no empty range, `lost_private` when private rows are lost, notices `freeze_lost` and `journal_rows_lost` (provisional) | `press_registry.md §10.1` | G1 |
+| W107 | `DeregistrationOrder` carries the signed `document`; the press keeps no `sc/<obj>/priv` record and checks `H(document) == order.doc == head.doc` (`SUBCARD_DOC_MISMATCH`) | §1.5/§1.6 of the design, `press_registry.md §5` | owner request |
+| W108 | The sub-card head row names no holder card | `press_registry.md §5` | owner request |
+| W109 | App role refused for `purpose: device` at deregistration, from the document | design 1.6 D3 | owner request |
 
 ### 4.8 Schemas of the signed and encrypted objects (R4-M9)
 
