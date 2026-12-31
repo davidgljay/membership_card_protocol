@@ -68,6 +68,10 @@ export class PressDO extends DurableObject<Env> {
   acceptWitness(...a: Parameters<PressService['acceptWitness']>) { return this.svc.acceptWitness(...a); }
   getCheckpoints() { return this.svc.getCheckpoints(); }
   exportJournal(from?: number, limit?: number) { return this.svc.exportJournal(from, limit); }
+  beginTakeover(...a: Parameters<PressService['beginTakeover']>) { return this.svc.beginTakeover(...a); }
+  recertify(...a: Parameters<PressService['recertify']>) { return this.svc.recertify(...a); }
+  acceptRecertifiedList(...a: Parameters<PressService['acceptRecertifiedList']>) { return this.svc.acceptRecertifiedList(...a); }
+  getRecertifiedLists() { return this.svc.getRecertifiedLists(); }
   backupState() { return this.svc.backupState(); }
   backupRecord(...a: Parameters<PressService['backupRecord']>) { return this.svc.backupRecord(...a); }
   applyGap(...a: Parameters<PressService['applyGap']>) { return this.svc.applyGap(...a); }

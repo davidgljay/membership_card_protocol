@@ -62,10 +62,11 @@ export class TestNodePress extends NodePress {
   rawPut(k: string, v: unknown) { return this.sqlite.put(k, v); }
   rawList(p: string) { return this.sqlite.list(p); }
   async rawJournalReplay(rows: never[]) { const { applyJournal } = await import('../src/press.js'); await this.sqlite.transaction((tx) => applyJournal(tx, rows)); }
-  async restoreFromFiles(files: [string, Uint8Array][], keyHex: string, latest: import('../../press-core/src/index.js').Checkpoint | null) {
+  async reseed(seeds: import('../src/config.js').Seeds) { const { applySeeds } = await import('../src/config.js'); applySeeds(this.cfg, seeds); }
+  async restoreFromFiles(files: [string, Uint8Array][], keyHex: string, latest: import('../../press-core/src/index.js').Checkpoint | null, from?: { press: string; certPublicKey: Uint8Array }) {
     const { MemoryOffsite, restoreFromOffsite } = await import('../src/backup.js');
     const off = new MemoryOffsite(); for (const [n, b] of files) off.files.set(n, b);
-    try { return await restoreFromOffsite(this.sqlite, off, unhex(keyHex, 32), { net: this.cfg.net, press: this.cfg.pressId, certPublicKey: this.cfg.certKey.publicKey }, latest); } catch (e) { return { rows: 0, head: 0, treeSize: 0, closed: true, reason: String((e as Error).message), error: String((e as Error).message) }; }
+    try { return await restoreFromOffsite(this.sqlite, off, unhex(keyHex, 32), { net: this.cfg.net, press: from?.press ?? this.cfg.pressId, certPublicKey: from?.certPublicKey ?? this.cfg.certKey.publicKey }, latest); } catch (e) { return { rows: 0, head: 0, treeSize: 0, closed: true, reason: String((e as Error).message), error: String((e as Error).message) }; }
   }
   async wipe() { this.sqlite.wipe(); }
   async hasHook(name: string) { return name in this; }

@@ -3,6 +3,7 @@ import { it, expect } from 'vitest';
 import { defineSuite } from './suite.js';
 import { PressDO } from '../adapters/do.js';
 import { defineGovSuite } from './gov-suite.js';
+import { defineTakeoverSuite } from './takeover-suite.js';
 import { defineBackupSuite } from './backup-suite.js';
 import { defineIssuedSuite } from './issued-suite.js';
 import { defineRecoverySuite } from './recovery-suite.js';
@@ -32,6 +33,11 @@ defineIssuedSuite('issued-card index on the Durable Object adapter (workerd)', a
 defineBackupSuite('backup and restore on the Durable Object adapter (workerd)', async () => {
   const ns = (env as unknown as { PRESS: DurableObjectNamespace }).PRESS;
   return ns.get(ns.idFromName('b-' + ++n + '-' + Math.random())) as never;
+});
+
+defineTakeoverSuite('standby takeover on the Durable Object adapter (workerd)', async () => {
+  const ns = (env as unknown as { PRESS: DurableObjectNamespace }).PRESS;
+  return ns.get(ns.idFromName('t-' + ++n + '-' + Math.random())) as never;
 });
 
 defineLimitsSuite('limits and successor links on the Durable Object adapter (workerd)', async () => {

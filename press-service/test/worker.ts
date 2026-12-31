@@ -26,10 +26,11 @@ export class TestPressDO extends PressDO {
   async rawPut(k: string, v: unknown) { return this.store.put(k, v); }
   async rawList(p: string) { return this.store.list(p); }
   async rawJournalReplay(rows: never[]) { const { applyJournal } = await import('../src/press.js'); await this.store.transaction((tx) => applyJournal(tx, rows)); }
-  async restoreFromFiles(files: [string, Uint8Array][], keyHex: string, latest: import('../../press-core/src/index.js').Checkpoint | null) {
+  async reseed(seeds: import('../src/config.js').Seeds) { const { applySeeds } = await import('../src/config.js'); applySeeds(this.svc.cfg, seeds); }
+  async restoreFromFiles(files: [string, Uint8Array][], keyHex: string, latest: import('../../press-core/src/index.js').Checkpoint | null, from?: { press: string; certPublicKey: Uint8Array }) {
     const { MemoryOffsite, restoreFromOffsite } = await import('../src/backup.js');
     const off = new MemoryOffsite(); for (const [n, b] of files) off.files.set(n, b);
-    try { return await restoreFromOffsite(this.store, off, unhex(keyHex, 32), { net: this.svc.cfg.net, press: this.svc.cfg.pressId, certPublicKey: this.svc.cfg.certKey.publicKey }, latest); } catch (e) { return { rows: 0, head: 0, treeSize: 0, closed: true, reason: String((e as Error).message), error: String((e as Error).message) }; }
+    try { return await restoreFromOffsite(this.store, off, unhex(keyHex, 32), { net: this.svc.cfg.net, press: from?.press ?? this.svc.cfg.pressId, certPublicKey: from?.certPublicKey ?? this.svc.cfg.certKey.publicKey }, latest); } catch (e) { return { rows: 0, head: 0, treeSize: 0, closed: true, reason: String((e as Error).message), error: String((e as Error).message) }; }
   }
   async wipe() { await this.ctx.storage.deleteAll(); }
   async hasHook(name: string) { return name in this; }

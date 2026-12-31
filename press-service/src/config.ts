@@ -11,3 +11,9 @@ export function configFromSeeds(s: Seeds, hooks: Hooks, policies: PolicyProvider
     sealing: genRecipient(unhex(s.PRESS_SEAL_SEED, 32)), storageKey: unhex(s.PRESS_STORAGE_KEY, 32), policies, hooks, debug,
   };
 }
+
+/** Test hook helper: give a press the keys and id of another seed set (a standby is built from its own seeds in a real deployment). */
+export function applySeeds(cfg: PressConfig, s: Seeds) {
+  const k = configFromSeeds(s, cfg.hooks, cfg.policies, cfg.debug);
+  cfg.pressId = k.pressId; cfg.certKey = k.certKey; cfg.attestKey = k.attestKey; cfg.sealing = k.sealing; cfg.storageKey = k.storageKey;
+}

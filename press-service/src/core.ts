@@ -101,14 +101,14 @@ export async function certTime(c: Ctx, trustReducing: boolean): Promise<number> 
   if (trustReducing && last > c.now) { await c.alarm('clock_behind_last_certified', { last: iso(last) }); }
   return Math.max(secs(c.now), last);
 }
-export async function certify(c: Ctx, kind: Certificate['kind'], entry: RegistryEntry | DeletionEntry, version: number, time: number): Promise<Certificate> {
+export async function certify(c: Ctx, kind: Certificate['kind'], entry: RegistryEntry | DeletionEntry, version: number, time: number, re?: { original_leaf: string; time: string }): Promise<Certificate> {
   const cfg = c.cfg, clock = iso(time), digest = hex(entryDigest(entry));
   const sig = (ctx: string, o: unknown) => b64u(signObject(ctx, o, cfg.certKey.secretKey));
   const cert: Certificate = {
     v: 1, net: cfg.net, gov_version: c.govVersion, kind, obj: entry.obj, version, entry, entry_digest: digest, round: 0,
     commits: [{ press: cfg.pressId, alg: 'ML-DSA-44', clock, sig: sig(CTX_COMMIT, { net: cfg.net, gov_version: c.govVersion, obj: entry.obj, version, entry_digest: digest, round: 0, clock }) }],
     approvals: [{ press: cfg.pressId, alg: 'ML-DSA-44', sig: sig(CTX_APPROVAL, { net: cfg.net, gov_version: c.govVersion, entry_digest: digest }) }],
-    time: clock, recertified: false, original_leaf: null, log: [],
+    time: re?.time ?? clock, recertified: !!re, original_leaf: re?.original_leaf ?? null, log: [],
   };
   const leaf = await appendLeaf(c.tx, leafHashOf(cert));
   cert.log.push({ press: cfg.pressId, tree_size: leaf.tree_size, leaf_index: leaf.leaf_index, root: leaf.root,

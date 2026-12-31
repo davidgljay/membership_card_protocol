@@ -9,16 +9,17 @@ import {
   mayIssue, openBlob, openEnvelope, parseHeaderCore, permissionsOf, pressCheckUpdate, proofPartSchema, recoveryKemHash, requiredRecipientCards,
   schema, successorSchema, signedBody, unb64u, unhex, updateHeaderSchema, registryEntrySchema, urlCarriesFetchProof, verifyAncestors, verifyDidLog, verifyObject, verifyProofPart,
   headerChallengeSchema, recoveryHoldSchema, issuedAckSchema, allowEntry, signObject, ZERO_PREV, recoveryKeyMatches,
-  verifyGapRecord, type Checkpoint, type DidLog, type EntryInfo, type Envelope, type ProofPart, type UpdateHeader,
+  verifyGapRecord, verifyRecertifiedList, type Checkpoint, type DidLog, type EntryInfo, type Envelope, type ProofPart, type UpdateHeader,
 } from '../../press-core/src/index.js';
 import type { BackupMeta } from './types.js';
 import { aeadSeal, randomBytes, sealEnvelope } from '../../press-core/src/index.js';
+import { leafHashOf } from './verify.js';
 import { Overlay, applyOps, type Storage, type Tx } from './storage.js';
-import { appendLeaf, currentTree } from './merkle.js';
+import { appendLeaf, currentTree, mth } from './merkle.js';
 import {
   Ctx, Refuse, sigKeyOfState as sigKeyOfStateLocal, attestation, certTime, certify, currentKeyFor, endFreeze, freshState, kemKeyOfState, lastState, loadState, notice, openAllow, pendingAnswer, sealAllow,
 } from './core.js';
-import { acceptWitness, adopt, govGate, loadChain, raiseAlerts } from './govstate.js';
+import { acceptWitness, adopt, currentRecord, govGate, loadChain, raiseAlerts } from './govstate.js';
 import type { CheckpointWitness } from './holder.js';
 import { checkAgreement, checkDeletionOrderSig, checkEnvelopeDeletionSig, checkFreezeCancel, checkRevocationOrder, deletionObjId, orderHash } from './orders.js';
 import type {
@@ -301,6 +302,8 @@ export class PressService {
           cardIssuedOthers: st.issuing, isRoot: false, endedFreezeByNamedParty: !!fz0 && fz0.signer_card !== updaterCard && !isIssuer });
       }
       const keyChange = !!stored && sub.length > stored.length;
+      // entries after a swap's final checkpoint wait for re-certification; only a revocation goes through meanwhile (PR 8.2)
+      if (st.unconfirmed === 'RECERTIFICATION_PENDING' && !newRevocation) c.fail('RECERTIFICATION_PENDING');
       if (st.hold && st.hold.until > c.now && !newRevocation && !selfRecov) c.fail('RECOVERY_HOLD');   // a revocation is never delayed by a hold (PCF 3.2, R4-M11)
       if (st.freeze && !newRevocation) {
         // the one exception: a recovery-key change with the SAME content key, once per freeze (PCF 7.2 item 6, tests 134, 187)
@@ -902,6 +905,72 @@ export class PressService {
       return { cards: g.cards.length };
     }, { closedOk: true });
   }
+  // =====================================================================================================================
+  // Standby takeover (PR 8.2): the swap takes effect at once, at the chosen checkpoint; later entries wait in RECERTIFICATION_PENDING
+  // =====================================================================================================================
+  /**
+   * The standby, restored from the off-site journal, adopts the swap record that names it. Every card entry after the swap's final checkpoint
+   * becomes `chain_unconfirmed` / `RECERTIFICATION_PENDING`; revocations, freezes and deletions found in the journal stay in force.
+   */
+  async beginTakeover(pkg: import('../../press-core/src/index.js').RecordPackage) {
+    return this.exec(async (c) => {
+      c.authed = true;
+      const sw = pkg.record.swap;
+      if (!sw || sw.add !== this.cfg.pressId) c.fail('NOT_THE_STANDBY');
+      if (await c.tx.get('meta/takeover')) c.fail('TAKEOVER_DONE');
+      await adopt(c, pkg);
+      const fc = sw!.final_checkpoint;
+      const t = await currentTree(c.tx);
+      if (t.tree_size < fc.tree_size) c.fail('JOURNAL_SHORTER_THAN_CHECKPOINT');
+      const leaves = (await c.tx.list<string>('log/leaf/')).map(([, v]) => v);
+      if (mth(leaves.slice(0, fc.tree_size)) !== fc.root) c.fail('FINAL_CHECKPOINT_MISMATCH');
+      let pending = 0;
+      for (const [, cert] of await c.tx.list<Certificate>('log/c/')) {
+        if (cert.log[0]!.leaf_index < fc.tree_size || cert.kind !== 'card' || cert.recertified) continue;
+        await c.tx.put(`pend/${cert.obj}/${pad10(cert.version)}`, { index: cert.log[0]!.leaf_index, leaf: leafHashOf(cert), digest: cert.entry_digest });
+        const st = await loadState(c, cert.obj); st.unconfirmed = 'RECERTIFICATION_PENDING'; await c.tx.put(`c/${cert.obj}/st`, st); pending++;
+      }
+      await c.tx.put('meta/takeover', { swap_version: pkg.record.version, from: fc.tree_size, at: c.now, removed: sw!.remove });
+      await c.alarm('takeover_started', { swap_version: pkg.record.version, pending });
+      return { pending, final_tree_size: fc.tree_size };
+    });
+  }
+  /**
+   * A wallet sends the content key again, sealed to the standby. The standby opens the stored version, runs the proof checks (blob hash, DID
+   * keys, signatures, issuance) and, if it passes, signs a new certificate: `recertified: true`, original time kept, `original_leaf` (PR 5.7).
+   */
+  async recertify(req: { card: string; version: number; sealed_key: Env }) {
+    return this.exec(async (c) => {
+      if (!HEX64.test(req.card) || !Number.isInteger(req.version)) c.fail('BAD_REQUEST');
+      const pend = await c.tx.get<{ index: number; leaf: string; digest: string }>(`pend/${req.card}/${pad10(req.version)}`);
+      if (!pend) c.fail('NOT_PENDING');
+      const K = await this.sealedFor(c, req.card, req.version, req.sealed_key);
+      const rec = (await c.tx.get<{ entry: RegistryEntry; cert: Certificate }>(`c/${req.card}/e/${pad10(req.version)}`))!;
+      if (hex(entryDigest(rec.entry)) !== pend!.digest) c.fail('ENTRY_CHANGED');
+      // holding the content key that opens and verifies the stored version is the permission; before that, only the generic refusal
+      try { await this.openVersion(c, req.card, req.version, K); } catch { c.fail('RECERTIFICATION_CHECK_FAILED'); }
+      c.authed = true;
+      // the version before it must itself be confirmed (the chain is checked in order)
+      if (req.version > 0 && (await c.tx.get(`pend/${req.card}/${pad10(req.version - 1)}`))) c.fail('PREVIOUS_PENDING');
+      const cert = await certify(c, 'card', rec.entry, req.version, c.now, { original_leaf: pend!.leaf, time: rec.cert.time });   // the original time is kept (PR 5.7)
+      await c.tx.put(`c/${req.card}/e/${pad10(req.version)}`, { entry: rec.entry, cert });
+      await c.tx.delete(`pend/${req.card}/${pad10(req.version)}`);
+      const left = (await c.tx.list(`pend/${req.card}/`)).length;
+      const st = await loadState(c, req.card); if (left === 0) st.unconfirmed = null; await c.tx.put(`c/${req.card}/st`, st);
+      return { certificate: cert, remaining: left };
+    });
+  }
+  /** The committee's batch list of re-certified entries; the press keeps it for verifiers and refuses a list that names no pending entry. */
+  async acceptRecertifiedList(list: import('../../press-core/src/index.js').RecertifiedList) {
+    return this.exec(async (c) => {
+      c.authed = true;
+      const rec = await currentRecord(c); const tk = await c.tx.get<{ swap_version: number }>('meta/takeover');
+      if (!rec || !tk || list.swap_version !== tk.swap_version || !verifyRecertifiedList(list, rec)) c.fail('RECERTIFIED_LIST_INVALID');
+      const n = ((await c.tx.get<number>('meta/rl_seq')) ?? 0) + 1; await c.tx.put('meta/rl_seq', n); await c.tx.put(`rl/${pad10(n)}`, list);
+      return { batch: n };
+    });
+  }
+  async getRecertifiedLists() { return (await this.store.list<unknown>('rl/')).map(([, v]) => v); }
   async getCheckpoints() { return (await this.store.list<unknown>('cp/')).map(([, v]) => v); }
 
   // =====================================================================================================================

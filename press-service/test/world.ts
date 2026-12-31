@@ -57,7 +57,11 @@ export interface Press {
   rawList(p: string): Promise<Array<[string, unknown]>>;
   rawJournalReplay(rows: never[]): Promise<void>;
   wipe(): Promise<void>;
-  restoreFromFiles(files: [string, Uint8Array][], keyHex: string, latest: any): Promise<{ rows: number; head: number; treeSize: number; closed: boolean; reason?: string; error?: string }>;
+  reseed(seeds: any): Promise<void>;
+  beginTakeover(pkg: any): Promise<Res<{ pending: number; final_tree_size: number }>>;
+  recertify(r: any): Promise<Res<{ certificate: Certificate; remaining: number }>>;
+  acceptRecertifiedList(l: any): Promise<Res<{ batch: number }>>;
+  restoreFromFiles(files: [string, Uint8Array][], keyHex: string, latest: any, from?: { press: string; certPublicKey: Uint8Array }): Promise<{ rows: number; head: number; treeSize: number; closed: boolean; reason?: string; error?: string }>;
   backupState(): Promise<{ shipped: number; head: number; dirty: number[]; failing: { since: number } | null; trust: { seq: number; at: number } | null; manifest: any }>;
   backupRecord(m: any): Promise<void>;
   applyGap(g: any, rec: any, lost: string[]): Promise<Res<{ cards: number }>>;
