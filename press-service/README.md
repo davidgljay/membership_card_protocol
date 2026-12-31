@@ -1,6 +1,6 @@
 # press-service
 
-Steps **5.2 and 5.3** of `plans/private-card-format/implementation-plan.md` (5.3 on branch `claude/press-governance-5-3`: governance, recovery requests, limits, backup and restore, takeover): the alpha press (`n = 1`, `f = 0`, `q = 1`; `specs/press_registry.md` 0.9 section 1.3) as one Cloudflare Durable Object, plus a Node adapter that shares every line of logic. It uses `../press-core` (step 5.1) for all formats and checks. Specs were not edited; unclear points are in `SPEC-QUESTIONS.md`.
+Steps **5.2, 5.3 and 5.4** of `plans/private-card-format/implementation-plan.md` (5.3 on branch `claude/press-governance-5-3`: governance, recovery requests, limits, backup and restore, takeover; 5.4 on `claude/press-subcards-5-4`: sub-card registry entries, open offers with private counters, the app keyring, sealing-key publication): the alpha press (`n = 1`, `f = 0`, `q = 1`; `specs/press_registry.md` 0.9 section 1.3) as one Cloudflare Durable Object, plus a Node adapter that shares every line of logic. It uses `../press-core` (step 5.1) for all formats and checks. Specs were not edited; unclear points are in `SPEC-QUESTIONS.md`.
 
 ```
 npm install        # .npmrc sets legacy-peer-deps
@@ -27,6 +27,8 @@ Node 22.24 was used here (press-core targets Node 24; nothing in this package ne
 | `adapters/node.ts` | `NodePress` (production) and `TestNodePress` (hooks), SQLite with a promise-chain mutex and `BEGIN IMMEDIATE` |
 | `test/suite.ts` | the one behavioural suite; `test/node.test.ts` and `test/do.test.ts` run it on each adapter. `test/worker.ts` is the test Durable Object with the hooks |
 | `test/gov-suite.ts`, `recovery-suite.ts`, `limits-suite.ts`, `issued-suite.ts`, `backup-suite.ts`, `takeover-suite.ts`, `unit/gov-cert.test.ts` | 5.3 suites, each run on both adapters (the unit file on node only) |
+| `src/subcards.ts`, `src/offers.ts`, `src/sealing.ts` | 5.4: sub-card registration and deregistration, open offers (publish, rotate, revoke, confirm, fetch, claim, package deletion, freezes), the press's own sealing keys and their rotation |
+| `test/subcard-suite.ts`, `offer-suite.ts`, `sealing-suite.ts` | 5.4 suites, each run on both adapters (the DO project runs the concurrent claims in workerd) |
 | `test/world.ts` | people with real did:webvh logs, a wallet that builds updates, orders, fetch proofs and challenges |
 
 ## Design (carried from the do-press spike, see `spikes/private-card-format/do-press`)
@@ -45,7 +47,7 @@ Node 22.24 was used here (press-core targets Node 24; nothing in this package ne
 
 ## Matrix rows
 
-Package `DO` or `node`, phase 5. Both adapters pass the whole suite (150 tests across the two projects and the node-only certificate unit file; run `npm test`).
+Package `DO` or `node`, phase 5. Both adapters pass the whole suite (212 tests across the two projects and the node-only certificate unit file; run `npm test`).
 
 **Done in 5.2:** 4, 6, 8, 16, 17, 18, 94, 101, 102, 151, 152, 154, 160, 161, 165, 196, 198, 203, 219; row 13 at the service level.
 
@@ -56,17 +58,22 @@ Package `DO` or `node`, phase 5. Both adapters pass the whole suite (150 tests a
 - Backup and restore: 118, 121 (`committed_not_backed_up`, alarm, shipping resumes), 123 (encrypted segments, key not with the store), 149, 194 (gap record, exact card ids from the holder copy, cards `chain_unconfirmed`), 201 (restored store equals the original row for row, holds, freezes and deletions still bind).
 - Takeover: 179, 180, 224, 247 (press side: swap adopted, final checkpoint must match the restored log, `committee-3` needs all three keys), 222 and 266 analog (entries after the checkpoint `chain_unconfirmed` / `RECERTIFICATION_PENDING`, freezes stay, recertification, thief entry stays unconfirmed, committee `recertified-list`).
 
+**Done in 5.4:**
+- Sub-cards (`src/subcards.ts`): 19 (hash-only entry, no DID, card id, app id or key in the public object), 24 and 64 (a rotated-out key is refused for new registrations), 27 (epoch equality, bump, E2 holder-only and E4 rotation-required in `submitUpdate`), 29 (permanent deregistration, idempotent repeat, `SUBCARD_TERMINAL`), 30 (`DELETION_TARGET_INVALID`), 32 and 75 (holder, sub-card key and app roles; device sub-cards need the wallet branch), 33 (two registrations at once), 34, 35, 79 (service half), 81, 200 (sub-card half: a revoked primary still deregisters).
+- Open offers (`src/offers.ts`): 41, 42, 44, 46 (1,000 garbage claims), 47, 48 (25 concurrent claims, exactly N, in workerd), 49 (100 concurrent uncounted claims in workerd), 50, 51, 52, 53, 55, 56, 57 (recorded, not a pass or fail), 58 (revoked and frozen issuer), 59, 65, 66, 68, 69, 70 (restore freezes counted offers; the counter is in the journal), 71 (race harness), 72, 126, 157, 256.
+- Sealing keys (`src/sealing.ts`): 124, 218, 254 (publication, 31-day keys, publication 7 days ahead, expired key refused for ordinary requests only, destruction of the old secret, `SEALING_KEY_STALE`; the takeover forces a fresh set).
+- App keyring: `adoptAppList` stores a list that `verifyAppList` and `checkAppListUpdate` accept; registration resolves the app branch from it (R9, R10).
+
 **Partly done:** 200 (revoked holder deletes older content; sub-card half is 5.4), 227 (one request counted once; the known-site allowance is not wired to the login-site list), 162 and 232 (no head cache: every head is read from the store), 112 and 117 (receipts, cadence and holder counter-signature exist; deadlines and the full mixed-order cases are not tested), 133 and 187 as above.
 
 **Deferred, and why:**
-- 5.4 (sub-cards, open offers): 19, 24, 27, 29 to 35, 41 to 60, 64 to 72, 75, 81, 84, 126, 157, 256, the load rows 46, 48, 49, 57, 60, 68, and the sub-card parts of 31, 70, 84 and 123 (claim detail is dropped by `dropClaimDetail`, which has nothing to drop until offers exist).
-- 124, 218, 254 (sealing-key publication and `SEALING_KEY_STALE`): not built; the sealing key is a seed in this step.
+- 5.4, not done: 45 (`KEY_STALE` after the issuer's content key changed: the press holds no content key to compare, Q-offer-key-stale), 60 (claim timing correlation: no measurement harness), 61 (beta voting, phase 6), 31 and 84 (re-seeding with a deregistration certificate: the sub-card entry exists, the re-seed rule is not wired), 155 (mailbox recipient list), 127 to 129 (wallet id, wallet-service), the wallet, verifier and e2e rows 20 to 23, 25, 26, 28, 36 to 38, 43, 62, 63, 67, 73, 77, 78, 80, 82, 83 (packages `ver`, `wsvc`, `wsdk`, `e2e`, phase 6).
 - 181, 207, 245 are human rehearsals; the code paths they exercise are the takeover and backup tests above.
 
 ## Not built
 
 - A real policy source (`SPEC-QUESTIONS.md` Q-policy-source): the production default fails closed; tests inject policies.
 - The off-site bucket wiring: `PressDO` calls `backup.ship` from `alarm()` only when a deployment sets `backup`; there is no credential, bucket or schedule in this repository (nothing is deployed). The backup key must be kept apart from the storage key.
-- Sealing-key rotation and publication (124, 218, 254), the head cache, HTTP routing (only `/v1/press` returns the public keys).
+- The head cache, HTTP routing (only `/v1/press` returns the public keys).
 - Recertification re-runs the stored-version checks (blob hash, DID keys, signatures, issuance); the policy checks of PR 6.1 are not re-run (Q-recertify).
 - Everything in 5.4: sub-cards and open offers.

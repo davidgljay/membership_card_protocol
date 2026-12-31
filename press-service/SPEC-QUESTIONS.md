@@ -67,3 +67,35 @@ Specs are frozen at 0.9 and were not edited. Each item names the unclear point, 
 **Q-closed. What a closed press answers.** `PRESS_CLOSED` with the press time, to every request except the gap procedure; reads are closed too.
 
 **Q-trust-reducing. What `committed_not_backed_up` covers.** Reading: a revocation, a freeze, a deletion, or a key-change notice, when the shipper's last attempt failed. Other writes carry no flag.
+
+## Step 5.4 (sub-cards, open offers, sealing keys)
+
+**Q-regex-engine. Which regex engine "linear time" means.** `limitations` regexes run on the verifier's engine. Reading: a pattern is accepted when it is at most 256 characters, compiles, has no back-reference, look-around or named group, and no quantified group whose body holds a quantifier or an alternation (the shapes behind exponential blow-up on a backtracking engine). Stricter than RE2 on purpose.
+
+**Q-epoch-e4. When a bump needs a key rotation.** Reading: E4 applies when `subcard_epoch` rises with `rotation_kind` other than `routine` (a bump for compromise); the DID log must have grown since the last bump. A routine holder bump needs none. E2 (only the holder changes the epoch) is enforced for every other signer.
+
+**Q-sealing-seq-hint. How the press says "your sealing key is stale".** The sealed-key envelope may carry the optional `seq` of the sealing-key set it was sealed to. A request that opens under no live key and names an older set than the newest gets `SEALING_KEY_STALE` with the press time, so the client refetches. Without the hint the answer is `SEALED_KEY_INVALID`.
+
+**Q-sealing-expired. An expired key.** Reading: a key past `valid_until` still opens requests until the next tick destroys it, but only when a newer key is published; then ordinary requests get `SEALING_KEY_STALE` and trust-reducing ones (a revocation, a recovery rotation) pass. Sealing secrets are not journaled and not shipped off-site (they live under `ss/`): a restored or standby press publishes a fresh set (the takeover forces one); a restored press re-creates seq 1 from its seed.
+
+**Q-attest-proof. T2 attestation proof format.** Not defined by the platforms in scope. Reading: the press calls an injected verifier (`PressConfig.attestVerify`) with the document and fails closed when none is set; T1 is accepted only when the policy says `accept_t1`.
+
+**Q-dns-admin. How a DNS-admin primary is recognised.** The domain format is not private yet. Reading: the policy view carries `dns_admin: true` for the card's policy; registration is then refused `DNS_ADMIN_PRIMARY_REFUSED`.
+
+**Q-subcard-private. What the press keeps per sub-card.** The registry entry is hash-only, but checking a sub-card key's own deregistration needs its public key. Reading: the press keeps a private record `sc/<obj>/priv` with the sub-card key, the holder card and the app card, never served and never in a certificate. A press that must hold nothing could ask the order to carry the document and compare its hash instead.
+
+**Q-offer-fields. Where an offer's proposed fields live.** Reading: in the encrypted package `details.proposed_fields` (hashed in `details_hash`). The claimant copies them; the press does not compare them with the card's content (it cannot read it).
+
+**Q-offer-contexts. Signing contexts the spec does not name.** Publishing an offer is signed by the issuer's current key under `mcp/offer/v1/publish`; package deletion under `mcp/offer/v1/delete`; a `policy_holder` role revoking an offer is checked against the policy's revoke permission of the named `signer` card (the order has only a `key_ref`).
+
+**Q-offer-key-stale. KEY_STALE for an offer (row 45).** The press holds neither k nor the issuer's content key, so it cannot see that the issuer's content key changed since the bundle was built. Reading: left to the claim's own proof checks (the bundle's ancestor key must open the stored issuer version) and to the issuer's `rotate`. Row 45 is not claimed.
+
+**Q-offer-restore. Unfreezing after a restore.** Reading: a restore freezes every counted offer (`OFFER_FROZEN`, reason `restore`) when the gap record is applied; the issuer's `confirm` unfreezes it. The press cannot know how many claims the lost rows held, so the issuer, who has the issued-card index, should rotate or revoke when its count says the offer is full.
+
+**Q-claim-notice. What the issuer is told of a claim.** Reading: the issued-card index item (`card_issued`, sealed to the issuer's recovery receiving key) is the only per-claim record the issuer gets; there is no registry entry, log leaf or counter in public. Receipts carry `claim_no`.
+
+**Q-notice-sealing. Notices.** Sub-card notices (`subcard_registered`, `subcard_deregistered`, `subcard_deregistered_by_app`) are stored plain in the holder's security queue like every other notice of 5.3; sealing them to the holder's receiving key and the mailbox recipient list (rows 155, 127) belong to the wallet-service step.
+
+**Q-app-list. App keyring entries.** `AppEntry` is `{scid, key, branch?, parent?}` with `key` the 32-byte content key of the app card; `branch` is `wallet`, `app` or `login` (default `app`). A key change on the same scid is refused (`APP_KEY_CHANGE_FORBIDDEN`); the press stores an adopted list under `gov/applist`.
+
+**Q-policy-members. Policy fields the press reads.** `subcard_capabilities`, `subcard_max_validity_days`, `max_active_subcards`, `accept_t1`, `allow_open_offers`, `open_offer_limits` come through the `PolicyView` the provider returns (Q-policy-source). `requester_predicate` is not evaluated.
