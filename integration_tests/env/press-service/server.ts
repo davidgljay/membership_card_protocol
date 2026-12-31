@@ -12,13 +12,15 @@ import { createServer, type IncomingMessage } from 'node:http';
 import { TestNodePress } from '../../../press-service/adapters/node.js';
 import { handleHttp } from '../../../press-service/src/http.js';
 import { SEEDS } from '../../../press-service/test/world.js';
-import { scene, type Scene } from '../../../card-verifier/test/harness.js';
+import { scene, policyDoc, type Scene } from '../../../card-verifier/test/harness.js';
 import { b64u, hex } from '../../../press-core/src/index.js';
 import type { CardCtx } from '../../../press-service/test/world.js';
 
 const PORT = Number(process.env['PORT'] ?? 3000);
 const press = new TestNodePress(SEEDS, ':memory:');
-const world: Promise<Scene> = scene({ press });
+// The policy lets its members' sub-cards carry the capabilities the harnesses register (the wallet's device sub-card: `card_offer_accept`, at attestation
+// level T1). The press's own default (no subcard_capabilities = none allowed) is unchanged; the fixture policy states what it allows.
+const world: Promise<Scene> = scene({ press, doc: (w) => policyDoc(w, { subcard_capabilities: ['card_offer_accept'], accept_t1: true }) });
 // The harness world runs the press clock at a fixed instant; the minted cards' DID logs are dated to it. After each mint the press goes back to the real
 // clock, so the head attestations a verifier reads are fresh against its own clock (default freshness 60 s).
 let chain: Promise<unknown> = Promise.resolve();

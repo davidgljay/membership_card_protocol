@@ -34,7 +34,6 @@ import {
   mlDsa44Sign,
   requestSubCard,
   createServerCardRequest,
-  createPressSubCardRegistrar,
   type ObliviousProtocolTransport,
   type SecureKeyProvider,
   type SignedSubCardDocument,
@@ -50,6 +49,7 @@ import { CardVerifier, readCardFields } from '@membership-card-protocol/verifier
 import { EthersRpcProvider } from '@membership-card-protocol/verifier-rpc-provider';
 import { FilebaseIpfsProvider } from '@membership-card-protocol/verifier-ipfs-provider';
 import { ensureLiveGovernance, PRESS_BASE_URL, ARBITRUM_RPC_URL } from './liveCard.js';
+import { createLegacyPressSubCardRegistrar } from './legacyRegistrar.js';
 import { createRegistryContract } from './registryContract.js';
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -183,7 +183,7 @@ export async function buildLoginWorld(options: { run?: string } = {}): Promise<L
       newSubCardPublicKey: newPubkey,
     });
   };
-  const registrar = createPressSubCardRegistrar({ transport: directTransport, pressBaseUrl: PRESS_BASE_URL });
+  const registrar = createLegacyPressSubCardRegistrar({ transport: directTransport, pressBaseUrl: PRESS_BASE_URL });
 
   // Server card (subcards.md §Server Cards).
   const keyProvider = createDevSecureKeyProvider();
