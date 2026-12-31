@@ -28,13 +28,15 @@ export class MemoryOffsite implements OffsiteStore {
 
 export const CTX_MANIFEST = 'mcp/backup/v1/manifest';
 type Row = { seq: number; time: string; ops: Array<{ k: string; v?: unknown; del?: true; tombstone?: true }> };
-export interface Manifest { v: 1; kind: 'backup-manifest'; net: string; press: string; /** the manifests of one press are numbered; the newest is the one a restore reads */ seq: number; head: number; at: string; segments: { name: string; from: number; to: number; hash: string; gen: number }[]; signature?: string }
+export interface Manifest { v: 1; kind: 'backup-manifest'; net: string; press: string; /** the manifests of one press are numbered; the newest is the one a restore reads */ seq: number; head: number; at: string; segments: { name: string; from: number; to: number; hash: string; gen: number; /** size of the plain segment (J1: merges are limited by bytes) */ bytes?: number }[]; signature?: string }
 const SEG = 200;
 const aadOf = (net: string, press: string, from: number, to: number, gen: number) => utf8(`${net}|${press}|${from}|${to}|${gen}`);
 const manifestName = (seq: number) => `manifest-${pad10(seq)}`;
 const MANIFEST_NAME = /^manifest-(\d{10})$/;
 /** Round 6 (G3): the manifest holds at most about this many segments (older ones are merged into larger ones, up to MAX_SPAN rows each), so one stored value cannot grow with the number of shipments. */
 const COMPACT_AT = 64, MAX_SPAN = 10_000;
+/** Round 7 (J1): a segment holds at most about this many bytes of rows (one row more at the most), and rows are read PAGE_ROWS at a time, so a shipment never holds more than one segment in memory. The manifest then lists up to about 600 segments (about 2.4 GB of journal) before a value limit of 128 KiB; past that a list of segment lists is needed (SPEC-QUESTIONS). */
+const MAX_SEG_BYTES = 4 * 1024 * 1024, PAGE_ROWS = 50;
 /** Round 6 (G2): every off-site call has a limit; a manifest number counts above what the store lists, within this bound of the last recorded one (a stray name far above is ignored). */
 const OFFSITE_CALL_LIMIT_MS = 20_000, STRAY_MANIFEST_BOUND = 1000;
 
@@ -45,9 +47,9 @@ export const backupKeyFrom = (seed: Uint8Array): Uint8Array => H('mcp/backup/v1/
 export const dropClaimDetail = (rows: Row[], retainSeq = 0): Row[] => rows.map((r) => ({ ...r, ops: r.ops.filter((o) => !(o.k.startsWith('claim/') && r.seq <= retainSeq)) }));
 
 /** a segment as planned for this shipment: `name` set = already off-site and unchanged; otherwise it is written now, replacing the segments in `supersedes` */
-interface Ent { from: number; to: number; gen: number; name?: string; hash?: string; supersedes: string[] }
+interface Ent { from: number; to: number; gen: number; name?: string; hash?: string; bytes?: number; supersedes: string[] }
 
-export interface BackupOptions { claimRetainSeq?: () => number; /** limit of one off-site call (ms) */ limitMs?: number; /** rows of a new segment */ seg?: number; /** merge segments when more than this many */ compactAt?: number; /** most rows of a merged segment */ maxSpan?: number }
+export interface BackupOptions { claimRetainSeq?: () => number; /** limit of one off-site call (ms) */ limitMs?: number; /** rows of a new segment */ seg?: number; /** merge segments when more than this many */ compactAt?: number; /** most rows of a merged segment */ maxSpan?: number; /** most bytes of a segment (rows as JSON) */ maxBytes?: number }
 
 export class Backup {
   constructor(private svc: Pick<PressService, 'backupState' | 'backupRecord' | 'exportJournal'>, private offsite: OffsiteStore, private key: Uint8Array, private net: string, private press: string, private certSecret: Uint8Array, private opts: BackupOptions = {}) {}
@@ -77,47 +79,84 @@ export class Backup {
     if (st.state === 'CLOSED' || st.head === 0) return false;
     const prior = st.manifest as Manifest | null;
     const man: Manifest = prior ?? { v: 1, kind: 'backup-manifest', net: this.net, press: this.press, seq: 0, head: 0, at: iso(now), segments: [] };
-    const seg = this.opts.seg ?? SEG, compactAt = this.opts.compactAt ?? COMPACT_AT, maxSpan = this.opts.maxSpan ?? MAX_SPAN;
-    try {
-      // 1. plan: which segments are rewritten (scrubbed rows), which new ones are cut, which old ones are merged (G3)
-      let ents: Ent[] = man.segments.map((s) => ({ ...s, supersedes: [] }));
-      ents = ents.map((e) => (st.dirty.some((d) => d >= e.from && d <= e.to) ? { from: e.from, to: e.to, gen: e.gen + 1, supersedes: [e.name!] } : e));
-      if (st.head > st.shipped) {
-        let next = st.shipped + 1; const last = ents.at(-1);
-        if (last && last.to === st.shipped && last.to - last.from + 1 < seg) {   // fill the partial last segment instead of adding one per shipment
-          const to = Math.min(st.head, last.from + seg - 1);
-          ents[ents.length - 1] = { from: last.from, to, gen: last.gen + 1, supersedes: [...last.supersedes, ...(last.name ? [last.name] : [])] }; next = to + 1;
-        }
-        for (let from = next; from <= st.head; from += seg) ents.push({ from, to: Math.min(st.head, from + seg - 1), gen: 0, supersedes: [] });
+    // Round 7 (J1): a failed merge must not stop new rows from being shipped. The first attempt compacts; when anything in it fails, a second one writes only the new rows.
+    const first = await this.attempt(st, man, prior, now, true);
+    if (first.ok) return true;
+    if (first.merged && (await this.attempt(st, man, prior, now, false)).ok) return true;
+    await this.svc.backupRecord({ shipped: st.shipped, manifest: st.manifest, failing: st.failing ?? { since: now } });
+    return false;
+  }
+
+  /** The rows [from, ...] of the journal as one segment: read a page at a time, stopped by bytes as well as rows (J1); `to` is at least `minTo` and at most `maxTo`. */
+  private async cut(from: number, minTo: number, maxTo: number, maxBytes: number): Promise<{ rows: Row[]; to: number }> {
+    const rows: Row[] = []; let bytes = 0, next = from, done = false;
+    while (!done && next <= maxTo) {
+      const got = (await this.svc.exportJournal(next, Math.min(PAGE_ROWS, maxTo - next + 1))).rows as Row[];
+      if (!got.length) break;
+      for (const r of got) {
+        if (r.seq < next || r.seq > maxTo) continue;
+        const size = JSON.stringify(r).length;
+        if (rows.length && r.seq > minTo && bytes + size > maxBytes) { done = true; break; }
+        rows.push(r); bytes += size; next = r.seq + 1;
       }
-      while (ents.length > compactAt) {
-        let i = 0; while (i + 1 < ents.length && ents[i + 1]!.to - ents[i]!.from + 1 > maxSpan) i++;   // the first neighbours that fit together
-        if (i + 1 >= ents.length) break;
-        let j = i + 1; while (j + 1 < ents.length && ents[j + 1]!.to - ents[i]!.from + 1 <= maxSpan) j++;
-        const run = ents.slice(i, j + 1);
+    }
+    return { rows, to: rows.length ? rows.at(-1)!.seq : from - 1 };
+  }
+
+  private async attempt(st: Awaited<ReturnType<Backup['svc']['backupState']>>, man: Manifest, prior: Manifest | null, now: number, compact: boolean): Promise<{ ok: boolean; merged: boolean }> {
+    const seg = this.opts.seg ?? SEG, compactAt = this.opts.compactAt ?? COMPACT_AT, maxSpan = this.opts.maxSpan ?? MAX_SPAN, maxBytes = this.opts.maxBytes ?? MAX_SEG_BYTES;
+    let merged = false;
+    try {
+      // 1. plan: which segments are rewritten (scrubbed rows), which are merged (by bytes as well as rows, J1), and where the new rows start
+      let ents: Ent[] = man.segments.map((s) => ({ ...s, supersedes: [] }));
+      ents = ents.map((e) => (st.dirty.some((d) => d >= e.from && d <= e.to) ? { from: e.from, to: e.to, gen: e.gen + 1, bytes: e.bytes, supersedes: [e.name!] } : e));
+      let tail: { from: number; supersedes: string[]; minTo: number; gen: number } | null = null;
+      if (st.head > st.shipped) {
+        const last = ents.at(-1);
+        if (last && last.to === st.shipped && last.to - last.from + 1 < seg && (last.bytes ?? maxBytes) < maxBytes) {   // fill the partial last segment instead of adding one per shipment
+          ents.pop(); tail = { from: last.from, supersedes: [...last.supersedes, ...(last.name ? [last.name] : [])], minTo: last.to, gen: last.gen + 1 };
+        } else tail = { from: st.shipped + 1, supersedes: [], minTo: st.shipped, gen: 0 };
+      }
+      while (compact && ents.length > compactAt) {
+        // the first run of neighbours (two or more) whose rows and bytes fit together; a segment of unknown size is never merged
+        let i = 0, j = -1;
+        for (; i + 1 < ents.length; i++) {
+          let bytes = ents[i]!.bytes ?? Infinity, k = i;
+          while (k + 1 < ents.length && ents[k + 1]!.to - ents[i]!.from + 1 <= maxSpan && bytes + (ents[k + 1]!.bytes ?? Infinity) <= maxBytes) { k++; bytes += ents[k]!.bytes ?? Infinity; }
+          if (k > i) { j = k; break; }
+        }
+        if (j < 0) break;
+        const run = ents.slice(i, j + 1); merged = true;
         ents.splice(i, run.length, { from: run[0]!.from, to: run.at(-1)!.to, gen: Math.max(...run.map((e) => e.gen)) + 1, supersedes: run.flatMap((e) => [...e.supersedes, ...(e.name ? [e.name] : [])]) });
       }
       // 2. nothing new and the last shipment recorded: probe that the store answers, write no manifest (G3)
-      if (!ents.some((e) => !e.name) && prior && !st.failing && st.head === st.shipped) { await this.limited(this.offsite.list()); return true; }
-      // 3. write the new segments (create-only, new names)
+      if (!tail && !ents.some((e) => !e.name) && prior && !st.failing && st.head === st.shipped) { await this.limited(this.offsite.list()); return { ok: true, merged }; }
+      // 3. write the new segments (create-only, new names), one at a time: only one segment's rows are in memory at once
       const segs: Manifest['segments'] = [], superseded: string[] = [];
-      for (const e of ents) {
-        if (e.name) { segs.push({ name: e.name, from: e.from, to: e.to, hash: e.hash!, gen: e.gen }); continue; }
-        const rows: Row[] = [];
-        for (let from = e.from; from <= e.to;) {
-          const got = (await this.svc.exportJournal(from, Math.min(1000, e.to - from + 1))).rows as Row[];
-          if (!got.length) break;
-          rows.push(...got.filter((r) => r.seq >= e.from && r.seq <= e.to)); from = got.at(-1)!.seq + 1;
-        }
+      const write = async (from: number, minTo: number, maxTo: number, gen: number, sup: string[]) => {
+        const { rows, to } = await this.cut(from, minTo, maxTo, maxBytes);
+        if (to < minTo) throw new Error('JOURNAL_ROWS_MISSING');
         const part = dropClaimDetail(rows, this.opts.claimRetainSeq?.() ?? 0);
-        const plain = canonBytes({ v: 1, net: this.net, press: this.press, from: e.from, to: e.to, rows: part } as never);
-        const sealed = aeadSeal(this.key, 'backup', aadOf(this.net, this.press, e.from, e.to, e.gen), plain);
+        const plain = canonBytes({ v: 1, net: this.net, press: this.press, from, to, rows: part } as never);
+        const sealed = aeadSeal(this.key, 'backup', aadOf(this.net, this.press, from, to, gen), plain);
         const bytes = canonBytes({ nonce: b64u(sealed.nonce), commitment: b64u(sealed.commitment), ct: b64u(sealed.ciphertext) } as never);
         const hash = hex(H('mcp/backup/v1/seg', bytes));
         // a new name every time: a failed shipment leaves unused segments behind, never a segment that something else has to replace
-        const name = `seg-${pad10(e.from)}-${pad10(e.to)}-g${e.gen}-${hash.slice(0, 8)}`;
+        const name = `seg-${pad10(from)}-${pad10(to)}-g${gen}-${hash.slice(0, 8)}`;
         await this.limited(this.offsite.put(name, bytes));
-        segs.push({ name, from: e.from, to: e.to, hash, gen: e.gen }); superseded.push(...e.supersedes);
+        segs.push({ name, from, to, hash, gen, bytes: plain.length }); superseded.push(...sup);
+        return to;
+      };
+      for (const e of ents) {
+        if (e.name) { segs.push({ name: e.name, from: e.from, to: e.to, hash: e.hash!, gen: e.gen, ...(e.bytes !== undefined ? { bytes: e.bytes } : {}) }); continue; }
+        await write(e.from, e.to, e.to, e.gen, e.supersedes);
+      }
+      if (tail) {
+        let from = tail.from, first = true;
+        while (from <= st.head) {
+          const to = await write(from, first ? tail.minTo : from, Math.min(st.head, from + seg - 1), first ? tail.gen : 0, first ? tail.supersedes : []);
+          from = to + 1; first = false;
+        }
       }
       // 4. the manifest, numbered above every manifest the store lists (G2): attempts whose answer was late and unrecorded cannot use up the numbers
       const base = Math.max(st.mseq ?? 0, man.seq ?? 0);
@@ -131,12 +170,13 @@ export class Backup {
       }
       if (!manifest) throw new Error('MANIFEST_NUMBER');
       await this.svc.backupRecord({ shipped: st.head, manifest, failing: null, cleanedDirty: st.dirty });
-      for (const n of superseded) { try { await this.limited(this.offsite.remove?.(n) ?? Promise.resolve()); } catch { /* a segment that stays is old ciphertext */ } }
-      return true;
-    } catch {
-      await this.svc.backupRecord({ shipped: st.shipped, manifest: st.manifest, failing: st.failing ?? { since: now } });
-      return false;
-    }
+      // Round 7 (J8): the shipment is recorded. Old segments are removed together, within ONE limit, never one after the other; what stays is old ciphertext.
+      if (superseded.length) {
+        const rm = this.offsite.remove?.bind(this.offsite);
+        if (rm) { try { await this.limited(Promise.allSettled(superseded.map((n) => rm(n)))); } catch { /* the rest stays */ } }
+      }
+      return { ok: true, merged };
+    } catch { return { ok: false, merged }; }
   }
 }
 
