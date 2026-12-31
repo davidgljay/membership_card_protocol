@@ -22,6 +22,14 @@ RUN pnpm install
 COPY membership_card_verifier/packages/verifier/ ./
 RUN npm run build
 
+# The card key resolver (src/press/wiring.ts) is card-verifier's, which reads press-core's source: sibling directories outside wallet-service/.
+# Nitro bundles their TypeScript into the Worker; press-core's own dependencies (@noble/*, @scure/base) must be installed next to it for that.
+WORKDIR /repo/press-core
+COPY press-core/package.json press-core/package-lock.json press-core/.npmrc ./
+RUN npm ci --omit=dev --no-audit --no-fund
+COPY press-core/src/ ./src/
+COPY card-verifier/src/ /repo/card-verifier/src/
+
 WORKDIR /repo/wallet-service
 COPY wallet-service/package.json wallet-service/pnpm-lock.yaml* ./
 # pnpm's patchedDependencies (package.json) references patches/*.patch —

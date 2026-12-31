@@ -289,7 +289,7 @@ run_integration() {
   # suites' typecheck and the web harness alike). Built once here, before
   # anything in this stack needs it.
   step "fixtures: npm run build" \
-    bash -c "cd '$INTEGRATION_DIR/fixtures' && npm ci && npm run build"
+    bash -c "cd '$INTEGRATION_DIR/fixtures' && npm ci && npm run build && npx vitest run test/mintPrivateCard.test.ts"
 
   # No --build: `up` already builds any image that doesn't exist yet (the
   # clean-checkout/CI case), and forcing a rebuild of every service on
