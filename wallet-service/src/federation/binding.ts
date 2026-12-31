@@ -6,6 +6,7 @@
 
 import { ml_dsa44 } from '@noble/post-quantum/ml-dsa.js';
 import { canonicalize } from '../canonicalize.js';
+import { cardIdFromScid } from '../press/ids.js';
 import type { CardKeyResolver } from '../press/interfaces.js';
 import { verifyPeerWalletSignature } from '../auth/peer-wallet-signature.js';
 import { verifyPrimaryCardSignature } from '../auth/primary-card-signature.js';
@@ -14,6 +15,8 @@ import type { BindingType, RoutingTableRow } from '../../server/db/routing.js';
 export interface CardBindingAnnouncementPayload {
   type: BindingType;
   card_hash: string;
+  /** DID identifier of the card; required for card_migration (M1: the DID log is read against the DID, never by card id alone). Signed with the payload. */
+  scid?: string;
   wallet_service_id: string;
   endpoint: string;
   timestamp: string; // ISO 8601
@@ -107,9 +110,15 @@ export async function verifyAnnouncementEnvelope(
     if (!keys) {
       return { ok: false, code: 'PRESS_NOT_CONFIGURED', reason: 'no card key resolver is wired; a migration cannot be checked' };
     }
+    const cardId = payload.card_hash.toLowerCase().replace(/^0x/, '');
+    let scidOk = false;
+    try { scidOk = typeof payload.scid === 'string' && cardIdFromScid(payload.scid) === cardId; } catch { /* malformed scid */ }
+    if (!scidOk) {
+      return { ok: false, code: 'CARDHOLDER_KEY_MISMATCH', reason: 'card_migration requires the scid that hashes to card_hash' };
+    }
     let resolvedKey: Uint8Array | null;
     try {
-      resolvedKey = await keys.signingKey(payload.card_hash.toLowerCase().replace(/^0x/, ''));
+      resolvedKey = await keys.signingKey(cardId, undefined, { scid: payload.scid! });
     } catch {
       return { ok: false, code: 'REGISTRY_UNAVAILABLE', reason: 'card key lookup failed' };
     }

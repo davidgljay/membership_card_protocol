@@ -9,6 +9,7 @@ import {
   type AnnouncementEnvelope,
 } from '../src/federation/binding.js';
 import { canonicalize } from '../src/canonicalize.js';
+import { cardIdFromScid } from '../src/press/ids.js';
 import type { RoutingTableRow } from '../server/db/routing.js';
 
 function walletServiceKeys() {
@@ -18,10 +19,11 @@ function walletServiceKeys() {
   return { ...keys, id };
 }
 
-function resolverFor(c: { cardHash: string; publicKey: Uint8Array }) {
+// M1: the DID log is served only against the DID (scid), so the resolver gives a key only when it is handed the card's scid.
+function resolverFor(c: { cardHash: string; scid: string; publicKey: Uint8Array }) {
   return {
-    async signingKey(card: string) {
-      return card === c.cardHash.replace(/^0x/, '') ? c.publicKey : null;
+    async signingKey(card: string, _keyRef?: string, auth?: { scid: string }) {
+      return card === c.cardHash.replace(/^0x/, '') && auth?.scid === c.scid ? c.publicKey : null;
     },
   };
 }
@@ -29,8 +31,8 @@ function resolverFor(c: { cardHash: string; publicKey: Uint8Array }) {
 function cardholderKeys() {
   const seed = crypto.getRandomValues(new Uint8Array(32));
   const keys = ml_dsa44.keygen(seed);
-  const cardHash = '0x' + Buffer.from(keccak_256(keys.publicKey)).toString('hex');
-  return { ...keys, cardHash };
+  const scid = 'Scid' + Buffer.from(crypto.getRandomValues(new Uint8Array(8))).toString('hex');
+  return { ...keys, scid, cardHash: cardIdFromScid(scid) };
 }
 
 describe('buildRegistrationAnnouncement / verifyAnnouncementEnvelope', () => {
@@ -90,6 +92,7 @@ describe('buildRegistrationAnnouncement / verifyAnnouncementEnvelope', () => {
     const payload: CardBindingAnnouncementPayload = {
       type: 'card_migration',
       card_hash: cardholder.cardHash,
+      scid: cardholder.scid,
       wallet_service_id: ws.id,
       endpoint: 'https://ws.example.com',
       timestamp: new Date().toISOString(),
@@ -122,6 +125,30 @@ describe('buildRegistrationAnnouncement / verifyAnnouncementEnvelope', () => {
     expect((noKeys as { code?: string }).code).toBe('PRESS_NOT_CONFIGURED');
   });
 
+  it('fails closed on a card_migration with no scid, or one that does not hash to card_hash (M1)', async () => {
+    const ws = walletServiceKeys();
+    const cardholder = cardholderKeys();
+    const other = cardholderKeys();
+    const build = (scid: string | undefined) => {
+      const payload: CardBindingAnnouncementPayload = {
+        type: 'card_migration', card_hash: cardholder.cardHash, ...(scid ? { scid } : {}), wallet_service_id: ws.id,
+        endpoint: 'https://ws.example.com', timestamp: new Date().toISOString(),
+        nonce: Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url'),
+      };
+      const m = canonicalize(payload);
+      return {
+        payload,
+        signatures: [
+          { public_key: Buffer.from(ws.publicKey).toString('base64url'), role: 'wallet_service' as const, signature: Buffer.from(ml_dsa44.sign(m, ws.secretKey)).toString('base64url') },
+          { public_key: Buffer.from(cardholder.publicKey).toString('base64url'), role: 'cardholder' as const, signature: Buffer.from(ml_dsa44.sign(m, cardholder.secretKey)).toString('base64url') },
+        ],
+      } as AnnouncementEnvelope;
+    };
+    expect((await verifyAnnouncementEnvelope(build(cardholder.scid), resolverFor(cardholder))).ok).toBe(true);
+    expect((await verifyAnnouncementEnvelope(build(undefined), resolverFor(cardholder))).ok).toBe(false);
+    expect((await verifyAnnouncementEnvelope(build(other.scid), resolverFor(cardholder))).ok).toBe(false);
+  });
+
   it('rejects a card_migration where the cardholder pubkey does not match the DID-log key', async () => {
     const ws = walletServiceKeys();
     const cardholder = cardholderKeys();
@@ -130,6 +157,7 @@ describe('buildRegistrationAnnouncement / verifyAnnouncementEnvelope', () => {
     const payload: CardBindingAnnouncementPayload = {
       type: 'card_migration',
       card_hash: cardholder.cardHash,
+      scid: cardholder.scid,
       wallet_service_id: ws.id,
       endpoint: 'https://ws.example.com',
       timestamp: new Date().toISOString(),
