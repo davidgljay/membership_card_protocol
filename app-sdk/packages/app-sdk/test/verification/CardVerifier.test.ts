@@ -1,7 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import { CardVerifier } from '@membership-card-protocol/verifier';
 import type { IpfsProvider, RpcProvider } from '@membership-card-protocol/verifier';
-import { createCardVerifier } from '../../src/verification/CardVerifier.js';
+import { createCardVerifier, createPressCardVerifier } from '../../src/verification/CardVerifier.js';
+import type { BlobReader, CardVerifierPort, ContentKeySource, PressDeps, RegistryReader } from '../../src/press/interfaces.js';
 
 // keccak256-shaped (64 lowercase hex chars, no 0x prefix) fixture addresses,
 // matching the address format the verifier package's own crypto.ts and
@@ -39,15 +40,14 @@ const fakeIpfs: IpfsProvider = {
 };
 
 /**
- * Smoke-tests the Step 1.4 factory: a single shared CardVerifier is
- * constructed from SDK-level config, and verifyCard()'s result reaches the
- * caller unmodified — no re-derivation of chain-walk or revocation logic
- * inside client-sdk.
+ * Legacy factory (superseded 2026-12-31): kept for the envelope, login and
+ * sub-card call sites outside step 6.2. It no longer bundles an IPFS gateway.
  */
-describe('createCardVerifier', () => {
+describe('createCardVerifier (legacy)', () => {
   it('is a real CardVerifier instance from the verifier package', () => {
     const verifier = createCardVerifier({
       rpc: fakeRpc(),
+      ipfs: fakeIpfs,
       appCertificationRoot: TRUSTED_ROOT,
       loginServiceCertificationRoot: '5e'.repeat(32), // card login: login service branch node (not on any test chain)
     });
@@ -67,11 +67,6 @@ describe('createCardVerifier', () => {
     const result = await verifier.verifyCard(TRUSTED_ROOT);
 
     expect(result.chain_reaches_trusted_root).toBe(true);
-    // No `options.pubkey` is supplied, so CardVerifier can't decrypt the
-    // card's content and falls back to the documented "verifyCard
-    // limitation" (card_verifier.md §7.4): revocation status is
-    // structurally unknowable without the real chain, so Stage 4 reports
-    // 'skipped' rather than true/false.
     expect(result.is_currently_valid).toBe('skipped');
     expect(result.errors).toEqual([]);
   });
@@ -91,20 +86,32 @@ describe('createCardVerifier', () => {
     expect(result.chain_reaches_trusted_root).toBe('skipped');
     expect(result.errors.some((e) => e.code === 'CARD_NOT_FOUND')).toBe(true);
   });
+});
 
-  it('defaults ipfs to FilebaseIpfsProvider when not supplied', async () => {
-    const verifier = createCardVerifier({
-      rpc: fakeRpc(),
-      appCertificationRoot: TRUSTED_ROOT,
-      loginServiceCertificationRoot: '5e'.repeat(32), // card login: login service branch node (not on any test chain)
-      trustedRoots: [TRUSTED_ROOT],
-      fetchAnnotations: false,
-    });
+const never = async (): Promise<never> => { throw new Error('not used'); };
+function fakeDeps(log: string[]): PressDeps {
+  const registry: RegistryReader = {
+    status: async (r) => { log.push('registry.status'); return { ok: true, results: r.cards.map((c) => ({ card: c.card, head: null, pending: 'unavailable' as const })) }; },
+    entry: never, entries: never, subHead: never, appList: never,
+  };
+  const blobs: BlobReader = { getBlob: never, getDidLog: never };
+  const keys: ContentKeySource = { keyFor: async () => { log.push('keys.keyFor'); return null; } };
+  return { registry, blobs, keys };
+}
 
-    // The default IpfsProvider is never exercised by verifyCard() on a
-    // trusted-root card with fetchAnnotations: false — this just confirms
-    // construction succeeds without an explicit ipfs option.
-    const result = await verifier.verifyCard(TRUSTED_ROOT);
-    expect(result.chain_reaches_trusted_root).toBe(true);
+describe('createPressCardVerifier (step 6.2)', () => {
+  it('hands the three read interfaces and the config to the verifier unchanged, and returns what it builds', async () => {
+    const calls: string[] = [];
+    let seen: { deps: PressDeps; config: unknown } | undefined;
+    const port: CardVerifierPort = { verifyCard: async (card) => ({ result: 'unavailable', reason: 'NO_HEAD', card, as_of: '2026-12-31T00:00:00Z', notes: [] }) };
+    const deps = fakeDeps(calls);
+    const config = { net: 'test' };
+    const v = createPressCardVerifier({ ...deps, config, create: (d, c) => { seen = { deps: d, config: c }; return port; } });
+    expect(v).toBe(port);
+    expect(seen!.config).toBe(config);
+    expect(seen!.deps.registry).toBe(deps.registry);
+    expect(seen!.deps.blobs).toBe(deps.blobs);
+    expect(seen!.deps.keys).toBe(deps.keys);
+    expect(Object.keys(seen!.deps).sort()).toEqual(['blobs', 'keys', 'registry']);
   });
 });

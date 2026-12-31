@@ -17,8 +17,10 @@ function makeFakeSecureKeyProvider(keyId: string, keypair: { publicKey: Uint8Arr
   };
 }
 
-const ANCESTOR_A = mlDsa44GenerateKeypair();
-const ANCESTOR_B = mlDsa44GenerateKeypair();
+const REF_A = { scid: 'QmIssuerScid', version: 2, blob: 'aa'.repeat(32), key: bytesToBase64Url(new Uint8Array(32).fill(1)) };
+const REF_B = { scid: 'QmRootScid', version: 0, blob: 'bb'.repeat(32), key: bytesToBase64Url(new Uint8Array(32).fill(2)) };
+const BUNDLE = { issuer_chain: [REF_A, REF_B], policy_chain: [REF_B] };
+const EMPTY_BUNDLE = { issuer_chain: [], policy_chain: [] };
 
 describe('assembleAndSignTargetedOffer', () => {
   it('serializes to the spec JSON shape and signs correctly, leaving recipient/holder/press fields absent', async () => {
@@ -31,7 +33,7 @@ describe('assembleAndSignTargetedOffer', () => {
       policyId: 'policy-cid-123',
       issuerCard: 'issuer-card-pointer',
       pressCard: 'press-card-pointer',
-      ancestryPubkeys: [ANCESTOR_A.publicKey, ANCESTOR_B.publicKey],
+      bundle: BUNDLE,
       fieldValues: { membership_tier: 'gold', display_name: 'Alice' },
       issuedAt: '2026-01-01T00:00:00.000Z',
     });
@@ -41,7 +43,8 @@ describe('assembleAndSignTargetedOffer', () => {
     expect(offer.issuer_card).toBe('issuer-card-pointer');
     expect(offer.press_card).toBe('press-card-pointer');
     expect(offer.issued_at).toBe('2026-01-01T00:00:00.000Z');
-    expect(offer.ancestry_pubkeys).toEqual([bytesToBase64Url(ANCESTOR_A.publicKey), bytesToBase64Url(ANCESTOR_B.publicKey)]);
+    expect(offer.bundle).toEqual(BUNDLE);
+    expect('ancestry_pubkeys' in offer).toBe(false);
     expect(offer.issuer_signature).toBeTruthy();
 
     // Policy-defined fields merged in at the top level, per protocol-objects.md §1.
@@ -73,7 +76,7 @@ describe('assembleAndSignTargetedOffer', () => {
       policyId: 'policy-cid',
       issuerCard: 'issuer-card',
       pressCard: 'press-card',
-      ancestryPubkeys: [],
+      bundle: EMPTY_BUNDLE,
       fieldValues: {},
       pastKeys: [{ pubkey: oldKey.publicKey, validFrom: '2025-01-01T00:00:00.000Z', rotatedAt: '2025-06-01T00:00:00.000Z' }],
     });
@@ -87,7 +90,7 @@ describe('assembleAndSignTargetedOffer', () => {
     ]);
   });
 
-  it('supports ancestry_pubkeys: [] for a card whose parent is (or is) a trusted root', async () => {
+  it('supports empty bundle chains for a card whose parent is (or is) a trusted root', async () => {
     const issuer = mlDsa44GenerateKeypair();
     const secureKeyProvider = makeFakeSecureKeyProvider('issuer-key', issuer);
 
@@ -97,11 +100,11 @@ describe('assembleAndSignTargetedOffer', () => {
       policyId: 'policy-cid',
       issuerCard: 'issuer-card',
       pressCard: 'press-card',
-      ancestryPubkeys: [],
+      bundle: EMPTY_BUNDLE,
       fieldValues: {},
     });
 
-    expect(offer.ancestry_pubkeys).toEqual([]);
+    expect(offer.bundle).toEqual(EMPTY_BUNDLE);
   });
 
   it('rejects fieldValues that use a protocol-reserved field name', async () => {
@@ -115,7 +118,7 @@ describe('assembleAndSignTargetedOffer', () => {
         policyId: 'policy-cid',
         issuerCard: 'issuer-card',
         pressCard: 'press-card',
-        ancestryPubkeys: [],
+        bundle: EMPTY_BUNDLE,
         fieldValues: { press_signature: 'not-allowed' },
       })
     ).rejects.toThrow(/protocol-reserved field name/);

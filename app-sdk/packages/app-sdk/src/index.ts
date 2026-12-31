@@ -1,6 +1,7 @@
 export * from './providers/index.js';
 export * from './crypto/index.js';
 export * from './verification/index.js';
+export * from './press/index.js';
 export * from './transport/index.js';
 export * from './offers/index.js';
 export * from './subcards/index.js';
