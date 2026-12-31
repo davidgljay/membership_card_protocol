@@ -1,6 +1,6 @@
 # Private Card Format — Exploratory Proposal
 
-**Version:** 0.1 (draft)
+**Version:** 0.2 (draft)
 **Date:** 2026-12-30
 **Status:** Exploratory. For review. Nothing here is built.
 
@@ -40,6 +40,7 @@ This proposal separates the jobs:
 | Presses host the encrypted cards, not IPFS | Decided |
 | Someone shown a card can follow later updates, including revocation | Decided |
 | Cards are encrypted on the updater's device; two presses get the key for the policy check | Decided |
+| Community and policy cards are private like any other. Their content keys are shared along with the card being read (§10) | Decided |
 | DID method (§3), two-part blobs (§4), fetch tokens (§6.2), revocation flag (§7), everything else | Proposed |
 
 ---
@@ -65,7 +66,7 @@ The holder sends a signed statement, the DID, and the content key sealed to the 
 2. Check the statement's signature with the public key.
 3. Hash the DID and look that up in the registry, following the read rule in `press_registry.md §7`.
 4. Hash the encrypted card and the DID document, and check both against the latest entry. This shows they are the current versions.
-5. Unseal the content key, decrypt the card, and check its signatures, policy and issuer chain.
+5. Unseal the content key and decrypt the card. Use the ancestor keys inside it (§10) to open the policy and issuer cards, and check signatures and policy up to a trusted root.
 6. Confirm that the DID written inside the card is the one you were given.
 
 The holder may send the encrypted card directly. The verifier then needs only the registry lookup, and no press learns which card was fetched.
@@ -108,7 +109,7 @@ The press certificate covers this entry. Entries are append-only.
 
 Each version has two parts, both encrypted with the content key:
 
-- **Proof part:** DID, version, policy, issuer, dates, update code, all signatures, and a salted hash of the content part.
+- **Proof part:** DID, version, policy, issuer, dates, update code, all signatures, the ancestor keys (§10), and a salted hash of the content part.
 - **Content part:** the card's fields, any notes, and the salt.
 
 The registry hash covers the proof part, which names the hash of the encrypted content part. Signatures cover the salted content hash, not the content itself. So the content can be deleted later and the signatures still check.
@@ -194,7 +195,7 @@ Revocation is a plain flag in the registry entry, with an effective date. The re
 |---|---|
 | Someone scanning the registry | Hashed entries, and when and how often each changes. No DIDs, no contents |
 | Someone who knows a DID | The above for that card, its public keys and its revocation status. Not its contents |
-| Someone shown the card | The card, its future versions until the key changes, and its status |
+| Someone shown the card | The card, its future versions until the key changes, and its status. Also its policy and every card above it (§10) |
 | Relays and logs between them | A DID at most |
 | Presses that did not read it | The DID, the public key, who signed updates, and lookups. Not its contents |
 | Presses that read it for a policy check | The card. **See below** |
@@ -221,22 +222,48 @@ Elsewhere: ADR-006, `object_specs/ipfs_card.md`, `protocol-objects.md` §1 to §
 
 ## 10. The chain of trust
 
-Checking a card means also reading the issuer's card, the policy, and so on up to a trusted root. Each now has its own content key. **This is the largest unsolved part.**
+Checking a card means also reading its policy, the issuer's card, and so on up to a trusted root. Those cards are private too, so whoever is shown a card needs their content keys as well.
 
-| Option | Good | Bad |
-|---|---|---|
-| **A. Community and policy cards are public.** Their content keys are published | Simple. Anyone can check a card. Fits identity standards | Community rules are visible. An issuer who is a private member is still a problem |
-| **B. Each card carries its ancestors' content keys,** inside the encrypted part | Close to today, where a card carries its ancestors' public keys | If an ancestor changes its key, every card below it breaks. Everyone shown one card can read all its ancestors |
-| **C. Each card carries a press-certified summary** of its ancestry | Ancestors stay private | Verifiers trust the presses for the chain instead of checking it |
+### 10.1 How the keys are shared
 
-Proposed starting point: **A for policies and communities, B for issuers who are private members**, with a way to look up a changed key.
+Each version of a card carries an **ancestor list** in its encrypted proof part. For each card needed to reach the root it gives the DID, the version relied on, that version's blob hash, and its content key.
+
+- **The holder still sends one key.** It opens their card, and the card holds the keys to the rest.
+- **The list is signed** along with the rest of the card. A swapped key or version fails the hash check.
+- The two reader presses open the chain the same way.
+
+This matches today's `ancestry_pubkeys`, which gives the same access using public keys.
+
+### 10.2 When a community changes its key
+
+**Existing cards keep working.** A card is judged by the policy version in force when it was issued (`card_protocol_spec.md`, "Policy compliance is always anchored to `policy_id`"). That version still opens with the key in the card's list. Whether an ancestor has since been revoked is a public flag (§7), so no key is needed to check it.
+
+| Situation | What happens |
+|---|---|
+| Checking an existing card | Works with the keys it carries |
+| Issuing a new card | It carries the new key |
+| Updating an existing card | Today's rules check updates against the **current** policy, so the updater needs its key. The new version then records the policy version and key it was checked against |
+
+For that last case, the community seals its new key to each member's card and leaves it with the presses to collect. A member who has not collected it cannot update their card until they do.
+
+### 10.3 What this means for communities
+
+- **Community cards are private from the public, not from people its members meet.** Everyone shown a member's card can read the community's policy and every card above it. Changing the key hides only later versions.
+- **An issuer's own card is exposed the same way.** A person who issues cards should do it from a role card with little personal information, not their own membership card.
+- **A policy version cannot be deleted without cost.** Cards issued under it could no longer be fully checked. Such a deletion should warn how many cards depend on it, where the community knows, and those cards would need reissuing.
+- **Cards get slightly larger,** by roughly 200 bytes for each ancestor.
+
+### 10.4 Alternatives not chosen
+
+- **Making community and policy cards public.** Simpler and closer to standard tools, but ruled out: they should not be public (David, 2026-12-30).
+- **A press-certified summary of the chain.** Ancestors would stay hidden from verifiers, but verifiers would have to trust the presses for it. It could be offered later to communities that need more privacy.
 
 ---
 
 ## 11. Open questions
 
 1. **Who can order a deletion?** The person harmed may be neither holder nor issuer. The community, the governance committee, or either?
-2. **Are community and policy cards public?** (§10)
+2. **Is it acceptable that anyone shown a member's card can read the community's policy and issuer cards?** (§10.3) If not, the certified summary is the main alternative.
 3. **Should presses require the fetch token,** or serve encrypted cards to anyone with the DID, as many standard tools expect?
 4. **Is a public revocation flag acceptable?**
 5. **DID method.** A custom `did:mcard` needs a resolver that others would have to adopt. `did:web` works today, but ties a card to a domain name. The earlier notes ruled out `did:key` and `did:webvh`.
@@ -257,3 +284,6 @@ Proposed starting point: **A for policies and communities, B for issuers who are
 7. After a content key change, a past viewer sees a revocation but cannot read new versions.
 8. A revocation succeeds while the holder is submitting updates continuously.
 9. A press that is not a reader can check a signature but not decrypt.
+10. A verifier given one content key can check a card all the way to the root.
+11. After a community changes its key, existing cards still check, and a member can update theirs once they collect the new key.
+12. A card with an altered ancestor key or version is rejected.
