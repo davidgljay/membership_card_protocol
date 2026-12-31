@@ -152,7 +152,7 @@ A press must stop serving the content as soon as it sees the order.
 
 ### 6.2 Who can order a deletion
 
-The card's policy says, in a new field, `deletion_permissions`. It works like `revocation_permissions`: a rule about which cards the requester must hold. A community could name the holder, the issuer, a moderator role, or require several people to agree.
+The card's policy says, in a new field, `deletion_permissions`. It works like `revocation_permissions`: a rule about which cards the requester must hold. A community could name the holder, the issuer or a moderator role. Requiring several people to agree would need a new kind of rule, because today's rules look at one requester at a time.
 
 - **Checked like an update.** The two reader presses check the order against the community's **current** policy, so a community can fix a bad rule for cards it has already issued.
 - **Policy cards** follow the policy above them.
