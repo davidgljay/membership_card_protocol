@@ -81,9 +81,17 @@ export async function endFreeze(c: Ctx, card: string, st: CardState, at: number,
   await c.tx.delete(`fz/${f.signer_card}/${card}`);
 }
 export const pendingOf = (st: CardState) => st.freeze;
-export async function notice(c: Ctx, card: string, st: CardState, kind: string, extra: Record<string, unknown> = {}) {
+/**
+ * A notice goes to one of a card's queues (security, issuance, keys). A security notice is never dropped: when the queue is full it is
+ * kept as a compact stub from the reserve and the operator is alarmed (PCF 7.2, design 1.11, test 193).
+ */
+export async function notice(c: Ctx, card: string, st: CardState, kind: string, extra: Record<string, unknown> = {}, queue: 'security' | 'issuance' | 'keys' = 'security') {
   st.notice_seq += 1;
-  await c.tx.put(`n/${card}/${pad10(st.notice_seq)}`, { kind, time: iso(c.now), ...extra });
+  st.queues = st.queues ?? {};
+  const n = (st.queues[queue] = (st.queues[queue] ?? 0) + 1);
+  const full = n > c.limits().mailbox_items_per_queue;
+  if (full && n === c.limits().mailbox_items_per_queue + 1) await c.alarm('mailbox_queue_full', { card, queue });
+  await c.tx.put(`n/${card}/${pad10(st.notice_seq)}`, full ? { kind, queue, time: iso(c.now), stub: true } : { kind, queue, time: iso(c.now), ...extra });
 }
 
 // ---- certificates -------------------------------------------------------------------------------------------------------

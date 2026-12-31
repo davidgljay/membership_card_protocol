@@ -50,6 +50,10 @@ export interface CardState {
   recoveries?: number;
   /** versions and dates used after the first revocation (PCF 4.6) */
   post_rev?: { versions: number; corrections: number; first_link_used: boolean };
+  /** the `card_near_limit` notice was posted */
+  near_notified?: boolean;
+  /** per-queue item counts of the mailbox */
+  queues?: Record<string, number>;
 }
 export interface Head { version: number; entry_digest: string; blob: string; time: string; updater: string }
 
@@ -79,11 +83,28 @@ export interface Limits {
   max_freezes_per_signer: number; orders_per_signer_per_hour: number; header_per_card_per_hour: number; header_per_addr_per_hour: number;
   status_per_addr_per_hour: number; freeze_days: number; freeze_max_days: number; cooldown_days: number;
   header_recovery_per_card_per_hour: number; holds_per_card_per_hour: number; hold_minutes: number;
+  // PR 10.2, PCF 4.6 (the limit table; the record may set stricter values)
+  proof_blob_bytes: number; proof_reserve_bytes: number; content_blob_bytes: number; content_reserve_bytes: number;
+  versions_per_card: number; versions_reserved: number; post_revocation_versions: number; post_revocation_per_day: number; date_corrections: number;
+  did_log_entries: number; did_log_recovery_reserved: number; recovery_entries_per_day: number; ordinary_after_recovery: number;
+  envelopes_per_header: number; updates_per_card_per_day: number; new_cards_per_issuer_per_day: number; new_cards_alarm_pct: number;
+  registrations_per_primary_per_day: number; active_subcards_per_primary: number; open_offers_per_issuer: number;
+  successor_links_per_issuer_per_day: number; ancestors_per_card: number; allowed_recipients_per_version: number; head_attestation_max_age_seconds: number;
+  mailbox_items_per_queue: number; community_storage_bytes: number; storage_alarm_pct: number; storage_reserve_pct: number; overall_storage_bytes: number;
+  auditors_per_policy: number; near_limit_pct: number;
 }
 export const DEFAULT_LIMITS: Limits = {
   max_freezes_per_signer: 20, orders_per_signer_per_hour: 100, header_per_card_per_hour: 60, header_per_addr_per_hour: 600,
   status_per_addr_per_hour: 600, freeze_days: 7, freeze_max_days: 14, cooldown_days: 30,
   header_recovery_per_card_per_hour: 10, holds_per_card_per_hour: 1, hold_minutes: 10,
+  proof_blob_bytes: 128 * 1024, proof_reserve_bytes: 16 * 1024, content_blob_bytes: 256 * 1024, content_reserve_bytes: 32 * 1024,
+  versions_per_card: 1000, versions_reserved: 50, post_revocation_versions: 50, post_revocation_per_day: 5, date_corrections: 10,
+  did_log_entries: 64, did_log_recovery_reserved: 8, recovery_entries_per_day: 5, ordinary_after_recovery: 16,
+  envelopes_per_header: 12, updates_per_card_per_day: 20, new_cards_per_issuer_per_day: 200, new_cards_alarm_pct: 80,
+  registrations_per_primary_per_day: 30, active_subcards_per_primary: 64, open_offers_per_issuer: 20,
+  successor_links_per_issuer_per_day: 20, ancestors_per_card: 16, allowed_recipients_per_version: 12, head_attestation_max_age_seconds: 60,
+  mailbox_items_per_queue: 4096, community_storage_bytes: 1024 ** 3, storage_alarm_pct: 80, storage_reserve_pct: 10, overall_storage_bytes: 0,
+  auditors_per_policy: 3, near_limit_pct: 80,
 };
 
 /** Injected time: the press clock, and the outside time sources used for the 5-minute rule (PR 10). */

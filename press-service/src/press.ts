@@ -7,7 +7,7 @@ import {
   checkContent, checkDeletionOrder, checkEnvelopeDeletion, checkEpochStep, checkProofRecoveryFields, checkRequiredEnvelopes, checkRevocationDate, checkRevoker,
   checkRotationFields, checkUpdateOfRevoked, checkFetchProof, contentAuthors, didLogHash, entryDigest, fetchKeyDerivesFrom, hex, isNoneRecovery, logExtends,
   mayIssue, openBlob, openEnvelope, parseHeaderCore, permissionsOf, pressCheckUpdate, proofPartSchema, recoveryKemHash, requiredRecipientCards,
-  schema, signedBody, unb64u, unhex, updateHeaderSchema, registryEntrySchema, urlCarriesFetchProof, verifyAncestors, verifyDidLog, verifyObject, verifyProofPart,
+  schema, successorSchema, signedBody, unb64u, unhex, updateHeaderSchema, registryEntrySchema, urlCarriesFetchProof, verifyAncestors, verifyDidLog, verifyObject, verifyProofPart,
   headerChallengeSchema, recoveryHoldSchema, allowEntry, signObject, ZERO_PREV, recoveryKeyMatches,
   type DidLog, type EntryInfo, type Envelope, type ProofPart, type UpdateHeader,
 } from '../../press-core/src/index.js';
@@ -158,8 +158,10 @@ export class PressService {
       let recPk: Uint8Array | null = null, upKey: Uint8Array | null;
       if (recov) {
         recPk = unb64u(header.recovery_public_key!);
-        const li = stored ? verifyDidLog(stored).entries.at(-1) : undefined;
-        if (!stored || !li || updaterCard !== card || header.key_ref !== stored[stored.length - 1]!.versionId || !recoveryKeyMatches(recPk, li)) c.fail('KEY_NOT_CURRENT');
+        // the card's own recovery key, or (for a date correction on a revoked card) the recovery key of the card above: the log of `updaterCard`
+        const ul = logs.get(updaterCard);
+        const li = ul ? verifyDidLog(ul).entries.at(-1) : undefined;
+        if (!stored || !ul || !li || header.key_ref !== ul[ul.length - 1]!.versionId || !recoveryKeyMatches(recPk, li)) c.fail('KEY_NOT_CURRENT');
         upKey = recPk;
       } else upKey = currentKeyFor(logs.get(updaterCard), header.key_ref);
       if (!upKey) c.fail('KEY_NOT_CURRENT');
@@ -177,6 +179,8 @@ export class PressService {
       if (!logs.has(issuerCard)) { const l = await this.logOf(c, issuerCard); if (l) logs.set(issuerCard, l); }
       const proof = verifyProofPart({ K: K!, net, card: ids.card, version: e.version, proofBlob: proofW, expectedBlobHash: unhex(e.blob, 32), keys: this.keysFrom(logs) });
       if (proof.updater_ref.card !== updaterCard) c.fail('UPDATER_MISMATCH');
+      const selfRecov = recov && updaterCard === card, otherRecov = recov && !selfRecov;
+      if (otherRecov && !(st.revoked && updaterCard === issuerCard)) c.fail('NOT_PERMITTED');
       if ((proof.updater_ref.signer === 'recovery') !== recov || proof.updater_ref.recovery_public_key !== header.recovery_public_key) c.fail('UPDATER_MISMATCH');
 
       // 3. permission: only now may the requester learn why a request is refused
@@ -233,30 +237,39 @@ export class PressService {
         const pk = this.openSealed(req.prev_sealed_key, card, head.version, parseHeaderCore(unb64u(pw!.header)).header.nonce);
         for (const k of [K!, pk]) {
           if (!k) continue;
-          try { prev = verifyProofPart({ K: k, net, card: ids.card, version: head.version, proofBlob: fromWire(pw!), expectedBlobHash: unhex(head.blob, 32), keys: this.keysFrom(logs) }); prevKeySame = k === K; break; } catch { /* try next key */ }
+          try {
+            // the previous version may have been signed by another party (a named updater, the issuer): load that card's DID log too
+            const pre = schema.parseObject<ProofPart>(proofPartSchema, openBlob(k, { net, card: ids.card, version: head.version }, fromWire(pw!)));
+            if (!logs.has(pre.updater_ref.card)) { const l = await this.logOf(c, pre.updater_ref.card); if (l) logs.set(pre.updater_ref.card, l); }
+            prev = verifyProofPart({ K: k, net, card: ids.card, version: head.version, proofBlob: fromWire(pw!), expectedBlobHash: unhex(head.blob, 32), keys: this.keysFrom(logs) }); prevKeySame = k === K; break;
+          } catch { /* try next key */ }
         }
         if (!prev) c.fail('PREV_KEY_REQUIRED');
         checkBlockEqualsV0(prev!.issuance_block, proof.issuance_block);
         if (prev!.issuer.scid !== proof.issuer.scid || prev!.policy.scid !== proof.policy.scid) c.fail('POLICY_OR_ISSUER_CHANGED');
         checkEpochStep(prev!.subcard_epoch, proof.subcard_epoch);
-        if (recov && proof.subcard_epoch !== prev!.subcard_epoch + 1) c.fail('RECOVERY_EPOCH_REQUIRED');
+        if (selfRecov && proof.subcard_epoch !== prev!.subcard_epoch + 1) c.fail('RECOVERY_EPOCH_REQUIRED');
       }
       // key change: previous card key (or recovery key) signs, new keys are proven (PCF 3.2, 4.0 H7)
       if (stored && sub.length > stored.length) {
         const prevInfo = verifyDidLog(stored).entries.at(-1)!;
         authoriseKeyChange(prevInfo, info, { net, card, version: e.version, message: signedBody(proof), signature: unb64u(proof.updater_signature), signer: recov ? 'recovery' : 'current', recoveryPublicKey: recPk ?? undefined, keyPossession: proof.key_possession });
       }
-      if (recov) {
+      if (selfRecov) {
         if (!stored || sub.length !== stored.length + 1 || !info.signedByRecovery) c.fail('RECOVERY_ENTRY_REQUIRED');
         if (proof.rotation_kind === 'routine') c.fail('ROTATION_KIND_REQUIRED');
       }
+      if (otherRecov && sub.length !== stored!.length) c.fail('RECOVERY_ENTRY_NOT_ALLOWED');
       if (stored && sub.length > stored.length && st.revoked) c.fail('DID_KEYS_FIXED');       // after a revocation the DID keys are fixed (PCF 3.5, 7.1)
-      checkRotationFields(proof, recov);
+      checkRotationFields(proof, selfRecov);
       if (!head && (proof.revoked)) c.fail('REVOKED_AT_ISSUANCE');
 
       // revocation and freeze rules
       const newRevocation = proof.revoked && !(prev?.revoked ?? false);
-      if (prev?.revoked) checkUpdateOfRevoked(prev, proof, { updaterIsHolder: isHolder, updaterAllowedByPolicy: isIssuer || named });
+      const issuerRevoked = issuerCard === card ? st.revoked : ((await c.tx.get<CardState>(`c/${issuerCard}/st`))?.revoked ?? false);
+      const linkChanged = !!proof.successor && JSON.stringify(proof.successor) !== JSON.stringify(prev?.successor ?? null);
+      const successorBy = linkChanged ? await this.checkLink(c, { proof, version: e.version, card, updaterCard, issuerCard, pol, logs, issuerRevoked }) : 'other' as const;
+      if (prev?.revoked) checkUpdateOfRevoked(prev, proof, { updaterIsHolder: isHolder, updaterAllowedByPolicy: isIssuer || named || successorBy === 'policy_party', successorSetBy: successorBy, dateCorrection: { authorised: otherRecov } });
       if (newRevocation) {
         if (!(isIssuer || perms.revoke || isHolder)) c.fail('REVOCATION_NOT_ALLOWED');
         if (isHolder) checkRevoker('self_daily', { usedAsPolicyRootOrIssuer: st.issuing || issuerCard === card, hasRecoveryKey: !isNoneRecovery(info) });
@@ -265,13 +278,13 @@ export class PressService {
           cardIssuedOthers: st.issuing, isRoot: false, endedFreezeByNamedParty: !!fz0 && fz0.signer_card !== updaterCard && !isIssuer });
       }
       const keyChange = !!stored && sub.length > stored.length;
-      if (st.hold && st.hold.until > c.now && !newRevocation && !recov) c.fail('RECOVERY_HOLD');   // a revocation is never delayed by a hold (PCF 3.2, R4-M11)
+      if (st.hold && st.hold.until > c.now && !newRevocation && !selfRecov) c.fail('RECOVERY_HOLD');   // a revocation is never delayed by a hold (PCF 3.2, R4-M11)
       if (st.freeze && !newRevocation) {
         // the one exception: a recovery-key change with the SAME content key, once per freeze (PCF 7.2 item 6, tests 134, 187)
-        if (!(recov && prevKeySame && !st.freeze.recovery_used)) c.fail('CARD_FROZEN');
+        if (!(selfRecov && prevKeySame && !st.freeze.recovery_used)) c.fail('CARD_FROZEN');
         st.freeze.recovery_used = true;
       }
-      if (recov) { st.recoveries = (st.recoveries ?? 0) + 1; st.hold = null; }
+      if (selfRecov) { st.recoveries = (st.recoveries ?? 0) + 1; st.hold = null; }
       void keyChange;
       if (st.revoked && !proof.revoked) c.fail('REVOKED_FINAL');
 
@@ -297,6 +310,57 @@ export class PressService {
       }
       verifyAncestors(proof, { get: (cd, v) => anc.get(`${cd}/${v}`) ?? null }, net);
 
+      // 7b. limits (PR 10.2, PCF 4.6): the first revocation of a card is accepted beyond every cap
+      const lim = c.limits(), day = Math.floor(c.now / DAY);
+      const firstRevocation = newRevocation && !st.revoked;
+      const reserved = isIssuer || perms.revoke || selfRecov || otherRecov;
+      const count = e.version + 1, pbytes = proofW.headerBytes.length + proofW.ciphertext.length + proofW.envelopes.length * 1200, cbytes = contentW ? contentW.headerBytes.length + contentW.ciphertext.length : 0;
+      if (proofW.envelopes.length > lim.envelopes_per_header) c.fail('TOO_MANY_ENVELOPES');
+      if (allowEntries.length > lim.allowed_recipients_per_version) c.fail('TOO_MANY_ALLOWED_RECIPIENTS');
+      if (proof.ancestors.length > lim.ancestors_per_card) c.fail('TOO_MANY_ANCESTORS');
+      if ((pol.auditors ?? []).length > lim.auditors_per_policy) c.fail('TOO_MANY_AUDITORS');
+      if (!firstRevocation) {
+        const dateCorrection = !!prev?.revoked && prev.revoked_at !== proof.revoked_at;
+        const firstLink = !!prev?.revoked && !prev.successor && !!proof.successor;
+        const pr = (st.post_rev ??= { versions: 0, corrections: 0, first_link_used: false });
+        if (st.revoked) {   // an update of a revoked card
+          if (dateCorrection) { if (++pr.corrections > lim.date_corrections) c.fail('CORRECTION_LIMIT'); }
+          else if (firstLink && !pr.first_link_used) pr.first_link_used = true;     // own allowance (R5-M5)
+          else {
+            if (pr.versions >= lim.post_revocation_versions) c.fail('POST_REVOCATION_LIMIT');
+            if ((await c.bump(`lim/postrev/${card}/${day}`, DAY)) > lim.post_revocation_per_day) c.fail('POST_REVOCATION_LIMIT');
+            pr.versions += 1;
+          }
+        } else if (head) {
+          if (count > lim.versions_per_card) c.fail('VERSION_LIMIT');
+          if (!reserved && count > lim.versions_per_card - lim.versions_reserved) c.fail('VERSION_LIMIT');
+          if (!reserved && (await c.bump(`lim/upd/${card}/${day}`, DAY)) > lim.updates_per_card_per_day) c.fail('UPDATE_RATE_LIMIT');
+        }
+        if (pbytes > lim.proof_blob_bytes - (reserved ? 0 : lim.proof_reserve_bytes) || cbytes > lim.content_blob_bytes - (reserved ? 0 : lim.content_reserve_bytes)) c.fail('BLOB_TOO_LARGE');
+        if (stored && sub.length > stored.length) {   // DID log: 8 of 64 entries are for the recovery key; 16 more ordinary entries after a recovery entry (Q-recovery-capacity)
+          const rec = st.recoveries ?? 0;
+          if (selfRecov) {
+            if ((await c.bump(`lim/rec/${card}/${day}`, DAY)) > lim.recovery_entries_per_day) c.fail('RECOVERY_DAILY_LIMIT');
+            if (sub.length > lim.did_log_entries + lim.ordinary_after_recovery * rec) c.fail('DID_LOG_FULL');
+          } else if (sub.length - rec > lim.did_log_entries - lim.did_log_recovery_reserved + lim.ordinary_after_recovery * rec) c.fail('DID_LOG_FULL');
+        }
+      }
+      // new cards per issuing card per day, an alarm at 80%, and the storage budget per community (R4-M14, R3-M12)
+      const ist = issuerCard === card ? st : ((await c.tx.get<CardState>(`c/${issuerCard}/st`)) ?? freshState());
+      if (!head && issuerCard !== card) {
+        const cap = Math.max(lim.new_cards_per_issuer_per_day, pol.policy.parties.new_cards_per_day), nn = await c.bump(`lim/new/${issuerCard}/${day}`, DAY);
+        if (nn > cap) c.fail('NEW_CARDS_LIMIT');
+        if (nn === Math.ceil((cap * lim.new_cards_alarm_pct) / 100)) { await notice(c, issuerCard, ist, 'new_cards_near_limit', { used: nn, cap }); await c.alarm('new_cards_near_limit', { issuer: issuerCard, used: nn, cap }); }
+      }
+      const bytesKey = `meta/bytes/${issuerCard}`, used = (await c.tx.get<number>(bytesKey)) ?? 0, total = (await c.tx.get<number>('meta/bytes/total')) ?? 0, add = pbytes + cbytes;
+      const trustReducingWrite = proof.revoked || recov;
+      if (!trustReducingWrite && (used + add > (lim.community_storage_bytes * (100 - lim.storage_reserve_pct)) / 100 || (lim.overall_storage_bytes > 0 && total + add > (lim.overall_storage_bytes * (100 - lim.storage_reserve_pct)) / 100))) c.fail('STORAGE_BUDGET');
+      if (used < (lim.community_storage_bytes * lim.storage_alarm_pct) / 100 && used + add >= (lim.community_storage_bytes * lim.storage_alarm_pct) / 100) { await c.alarm('storage_near_budget', { issuer: issuerCard, used: used + add }); await notice(c, issuerCard, ist, 'storage_near_budget', {}, 'issuance'); }
+      await c.tx.put(bytesKey, used + add); await c.tx.put('meta/bytes/total', total + add);
+      if (!st.near_notified && (count >= Math.floor((lim.versions_per_card * lim.near_limit_pct) / 100) || pbytes >= (lim.proof_blob_bytes * lim.near_limit_pct) / 100 || cbytes >= (lim.content_blob_bytes * lim.near_limit_pct) / 100)) {
+        st.near_notified = true; await notice(c, issuerCard, ist, 'card_near_limit', { card, version: e.version }, 'issuance');
+      }
+
       // 8. commit: entry, certificate, blobs, log, keys, state; the freeze ends when the revoked version is certified
       const cert = await certify(c, 'card', e, e.version, time);
       const wireProof: WireBlob = { header: req.proof_blob.header, ciphertext: req.proof_blob.ciphertext, envelopes: req.proof_blob.envelopes ?? [] };
@@ -321,8 +385,14 @@ export class PressService {
           }
         }
       }
-      if (issuerCard === card) st.issuing = true;
-      else { const ist = (await c.tx.get<CardState>(`c/${issuerCard}/st`)) ?? freshState(); if (!ist.issuing) { ist.issuing = true; await c.tx.put(`c/${issuerCard}/st`, ist); } }
+      if (linkChanged) {   // a successor_link notice to the old card's security queue and to the successor card's (PCF 3.5, 7.3; test 138)
+        const link = proof.successor as unknown as { new_card: string };
+        await notice(c, card, st, 'successor_link', { old_card: card, new_card: link.new_card, version: e.version });
+        const nst = await c.tx.get<CardState>(`c/${link.new_card}/st`);
+        if (nst) { await notice(c, link.new_card, nst, 'successor_link', { old_card: card, new_card: link.new_card, version: e.version }); await c.tx.put(`c/${link.new_card}/st`, nst); }
+      }
+      ist.issuing = true;
+      if (issuerCard !== card) await c.tx.put(`c/${issuerCard}/st`, ist);
       await c.tx.put(`c/${card}/st`, st);
       return { certificate: cert, attestation: await attestation(c, e, c.now) };
     });
@@ -429,6 +499,38 @@ export class PressService {
       c.authed = true;
       return { notices: mine.map((n, i) => ({ seq: i + 1, time: iso(n.time), expires: iso(n.expires), version: n.version, nonce: n.nonce, key: n.key, body: n.body })) };
     });
+  }
+
+  /** Validates the successor link inside a revoked version (PCF 3.5, 7.3). Returns who signed it. */
+  private async checkLink(c: Ctx, a: { proof: ProofPart; version: number; card: string; updaterCard: string; issuerCard: string; pol: import('./types.js').PolicyView; logs: Map<string, DidLog>; issuerRevoked: boolean }): Promise<'issuer' | 'policy_party'> {
+    const s = a.proof.successor as unknown as { v: 1; kind: 'successor'; net: string; old_card: string; new_card: string; old_version: number; key_ref: string; signer: string; recovery_public_key?: string; signature: string };
+    try { schema.validate(successorSchema, s); } catch { c.fail('SUCCESSOR_BAD_FIELDS'); }
+    if (!a.proof.revoked) c.fail('SUCCESSOR_ON_ACTIVE_CARD');
+    if (s.net !== this.cfg.net || s.old_card !== a.card || s.old_version !== a.version || s.new_card === a.card) c.fail('SUCCESSOR_BAD_FIELDS');
+    const recoveryKind = s.signer.endsWith('_recovery'), partyKind = s.signer.startsWith('policy_party');
+    let signerCard = a.issuerCard;
+    if (partyKind) {
+      if (!a.issuerRevoked) c.fail('SUCCESSOR_ISSUER_NOT_REVOKED');          // permission to revoke gives no power to link (R5-H2)
+      signerCard = a.updaterCard;
+      if (!a.pol.policy.parties.link_signers.some((r) => r.card === signerCard)) c.fail('SUCCESSOR_SIGNER_NOT_LISTED');
+      if (((await c.tx.get<CardState>(`c/${signerCard}/st`))?.revoked ?? false)) c.fail('SUCCESSOR_SIGNER_REVOKED');
+    } else {
+      if (a.issuerRevoked) c.fail('SUCCESSOR_ISSUER_REVOKED');
+      if (a.updaterCard !== a.issuerCard) c.fail('SUCCESSOR_SIGNER_MISMATCH');
+    }
+    const log = a.logs.get(signerCard) ?? (await this.logOf(c, signerCard));
+    if (!log) c.fail('SUCCESSOR_SIGNER_UNKNOWN');
+    let key: Uint8Array | null;
+    if (recoveryKind) {
+      const pk = s.recovery_public_key ? unb64u(s.recovery_public_key) : null, li = verifyDidLog(log!).entries.at(-1)!;
+      key = pk && s.key_ref === log![log!.length - 1]!.versionId && recoveryKeyMatches(pk, li) ? pk : null;
+    } else key = currentKeyFor(log, s.key_ref);                                // a retired key signs nothing (PCF 13 item 16)
+    if (!key) c.fail('SUCCESSOR_KEY_NOT_CURRENT');
+    const { signature, ...body } = s;
+    if (!verifyObject(CTX.successor, body, unb64u(signature), key!)) c.fail('SUCCESSOR_SIGNATURE_INVALID');
+    const n = await c.bump(`lim/link/${signerCard}/${Math.floor(c.now / DAY)}`, DAY);   // counted per signing party
+    if (n > c.limits().successor_links_per_issuer_per_day && !recoveryKind) c.fail('LINK_LIMIT_RECOVERY_REQUIRED');
+    return partyKind ? 'policy_party' : 'issuer';
   }
 
   /** A recovery hold (PCF 3.2): for 10 minutes every other key change and ordinary update is refused so the recovery entry lands on the head that will stand. */

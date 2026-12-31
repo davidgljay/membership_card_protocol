@@ -98,7 +98,7 @@ export interface CardCtx {
 export interface BuildOpts {
   updater?: Person; updaterKeyRef?: string; fields?: Record<string, string>; authors?: Record<string, string>; newK?: Uint8Array; revoke?: { at?: number; code?: number };
   log?: DidLog; keyPossession?: unknown[]; updateCode?: number; extraRecipients?: Person[]; dropRecipients?: Person[]; dropAllow?: string[]; prevK?: Uint8Array;
-  recoverySigner?: Uint8Array; rotationKind?: 'routine' | 'compromised' | 'recovery'; compromisedSince?: string; epochBump?: number; successor?: unknown; replaces?: string; noRecoveryEnvelopes?: boolean;
+  recoverySigner?: Uint8Array; revokedAt?: number; rotationKind?: 'routine' | 'compromised' | 'recovery'; compromisedSince?: string; epochBump?: number; successor?: unknown; replaces?: string; noRecoveryEnvelopes?: boolean;
   signSecret?: Uint8Array; time?: number; keepRevoked?: boolean; versionOverride?: number; prevOverride?: string; notes?: { id: string; author: string; text: string }[];
 }
 
@@ -157,8 +157,8 @@ export class World {
     const mk = (cc: string, block: IssuanceBlock) => {
       const body: Omit<ProofBody, 'content_commit'> = {
         v: 1, net: NET, scid: c.p.scid, version, prev: o.prevOverride ?? c.digest, policy: c.policy, issuer: { scid: c.issuer.scid }, valid_until: null,
-        revoked: !!o.revoke || (!!o.keepRevoked), revoked_at: o.revoke ? iso(o.revoke.at ?? this.now) : (o.keepRevoked ? (c.head!.proof.revoked_at) : null),
-        revoked_at_original: null, revocation_code: o.revoke ? (o.revoke.code ?? 801) : (o.keepRevoked ? c.head!.proof.revocation_code : null),
+        revoked: !!o.revoke || (!!o.keepRevoked), revoked_at: o.revoke ? iso(o.revoke.at ?? this.now) : (o.keepRevoked ? (o.revokedAt !== undefined ? iso(o.revokedAt) : c.head!.proof.revoked_at) : null),
+        revoked_at_original: o.keepRevoked ? (o.revokedAt !== undefined ? (c.head!.proof.revoked_at_original ?? c.head!.proof.revoked_at) : c.head!.proof.revoked_at_original) : null, revocation_code: o.revoke ? (o.revoke.code ?? 801) : (o.keepRevoked ? c.head!.proof.revocation_code : null),
         subcard_epoch: c.epoch + (o.epochBump ?? 0), recovery_commitment: log[log.length - 1]!.parameters.nextKeyHashes ? (log[log.length - 1]!.parameters.nextKeyHashes as string[])[0]! : c.p.recoveryCommitment,
         recovery_receiving_key: c.p.noRecovery ? null : b64u(c.p.recovery.receivingPublicKey), rotation_kind: o.rotationKind ?? 'routine', compromised_since: o.compromisedSince ?? null, successor: (o.successor ?? null) as never, replaces: o.replaces ?? null,
         update_code: o.updateCode ?? 300, key_possession: (o.keyPossession ?? []) as never, ancestors: c.ancestors as never, issuance_block: block,
@@ -218,6 +218,14 @@ export class World {
       c.lastWire = req; (c.history ??= new Map()).set(built.entry.version, built); (c.ks ??= new Map()).set(built.entry.version, K);
     }
     return r;
+  }
+  /** A successor link by `signer` (the issuer, normally) for the next version of the old card (PCF 7.3). */
+  link(old: CardCtx, signer: CardCtx, newCard: string, o: { kind?: 'issuer' | 'issuer_recovery' | 'policy_party' | 'policy_party_recovery'; keyRef?: string; sk?: Uint8Array } = {}) {
+    const kind = o.kind ?? 'issuer', rec = kind.endsWith('_recovery');
+    const body = { v: 1 as const, kind: 'successor' as const, net: NET, old_card: old.p.card, new_card: newCard, old_version: old.version + 1,
+      key_ref: o.keyRef ?? (rec ? signer.p.log[signer.p.log.length - 1]!.versionId : signer.p.keyRef), signer: kind, ...(rec ? { recovery_public_key: b64u(signer.p.recovery.signing.publicKey) } : {}) };
+    const sk = o.sk ?? (rec ? signer.p.recovery.signing.secretKey : signer.p.sig.secretKey);
+    return { ...body, signature: b64u(signObject(CTX.successor, body, sk, true)) };
   }
   /** A recovery hold signed by the committed recovery key (PCF 3.2). */
   hold(c: CardCtx, o: { at?: number; id?: string; version?: number; sk?: Uint8Array; lifeMs?: number } = {}) {
