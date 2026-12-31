@@ -1,8 +1,17 @@
 # Private Card Format — Exploratory Proposal
 
-**Version:** 0.13 (draft)
+**Version:** 0.14 (draft)
 **Date:** 2026-12-31
 **Status:** Exploratory. For review. Nothing here is built.
+
+**Changes in 0.14 (fourth code review; rule changes W89 to W94; details in `plans/private-card-format/security-fix-log.md`, table "Fourth code review")**
+
+- **[OWNER] PROVISIONAL, unconfirmed: revocation dates with a silent clock (W89, S1).** While the outside clock is silent, a revocation or freeze commits at the last certified time (unchanged), but its date is checked against the press's own clock with the usual 30 second tolerance both ways. A revocation dated now is accepted after any quiet period; a moderator cannot backdate beyond the normal rule (`BACKDATE_NOT_ALLOWED`), and a date in the future is refused. A verifier already accepts a revocation date later than the certificate time (note `REVOCATION_DATE_FUTURE` until it passes). The older `CLOCK_SKEW` branch (press clock known to be wrong) is unchanged and still clamps both time and date check; undecided.
+- **Time limit covers the body (W90, S2).** The 5 second limit on an outside call runs until the response body has been read; the clock refresh has an overall limit of 6 seconds. A stalled source adds nothing and cannot stop the cadence or a starting press.
+- **One matching budget for sub-card patterns (W91, S3).** All limitation patterns checked for one sub-card statement draw on the card budget of 2,000,000 steps; past it the statement fails with `LIMITATION_BUDGET_EXCEEDED`. A limited field longer than 4096 characters fails `LIMITATION_VIOLATED`.
+- **[OWNER] PROVISIONAL, unconfirmed: restart with the backup down (W92, S4).** A press that has passed the startup check once on its store keeps serving reads and trust-reducing writes after a restart while the backup or holder is down; ordinary writes get `PRESS_NOT_CONFIGURED` until the check passes. A press that never passed stays closed. Risk: a freeze made in that time exists in one place until the backup returns; the alarm and the holder note are unchanged.
+- **Restore closes first (W93, S5).** A restore writes `meta/closed` in the transaction that loads the rows and removes it only after every check has passed.
+- **A holder may revoke without repeating `valid_until` (W94, R3).** The `VALID_UNTIL_EXTENDED` check does not apply when the new version is revoked.
 
 **Changes in 0.13 (third code review; rule changes W85 to W88; details in `plans/private-card-format/security-fix-log.md`, table "Third code review")**
 
@@ -540,7 +549,7 @@ Blob size, version count, DID log length and update rates are capped (`press_reg
 
 ### 4.7 Wire format changes in 0.5, 0.6, 0.7, 0.8, 0.9 and 0.10
 
-Every change to bytes or schemas made in 0.5 (W1 to W19), 0.6 (W20 to W34), 0.7 (W35 to W48) 0.8 (W49 to W58), 0.9 (W59), 0.10 (W60 to W66), 0.11 (W67 to W78), 0.12 (W79 to W84) and 0.13 (W85 to W88), in one list. **This is the one place where byte and schema changes are settled.** **They must be settled before any test vector is generated** (review-2 §8). Implementations built from 0.4 text must be revised.
+Every change to bytes or schemas made in 0.5 (W1 to W19), 0.6 (W20 to W34), 0.7 (W35 to W48) 0.8 (W49 to W58), 0.9 (W59), 0.10 (W60 to W66), 0.11 (W67 to W78), 0.12 (W79 to W84), 0.13 (W85 to W88) and 0.14 (W89 to W94), in one list. **This is the one place where byte and schema changes are settled.** **They must be settled before any test vector is generated** (review-2 §8). Implementations built from 0.4 text must be revised.
 
 | # | Change | Where | Finding |
 |---|---|---|---|
@@ -632,6 +641,12 @@ Every change to bytes or schemas made in 0.5 (W1 to W19), 0.6 (W20 to W34), 0.7 
 | W86 | Pattern limits (nesting 12, 200 atoms, 2048 states, 20,000 build steps), `[]` refused, card matching budget, `FIELD_BUDGET_EXCEEDED` | §4.8 | R1, C6, R4 |
 | W87 | 5 second limit on outside calls, `CLOCK_UNVERIFIED`, alarm `clock_unverified_clamped`, a source's answer kept 5 minutes | `press_registry.md §10`, §10.1 | R2 |
 | W88 | Refused restore leaves the store closed, head 0 is no acknowledgement, `startup_check` control | `press_registry.md §10.1` | C9, C8 |
+| W89 | **[OWNER] provisional:** with a silent outside clock, a revocation date is checked against the press clock (tolerance as usual); certificate time stays clamped | `press_registry.md §10` | S1 |
+| W90 | The 5 second outside-call limit covers the response body; clock refresh has an overall limit | `press_registry.md §10` | S2 |
+| W91 | One matching budget for all sub-card limitation patterns of a statement, `LIMITATION_BUDGET_EXCEEDED` | §4.8, §1.9 of the sub-card design | S3 |
+| W92 | **[OWNER] provisional:** a press that passed the startup check once holds only ordinary writes after a restart with the backup down | `press_registry.md §10.1` | S4 |
+| W93 | A restore closes the store in the loading transaction and opens it last | `press_registry.md §10.1` | S5 |
+| W94 | `VALID_UNTIL_EXTENDED` does not apply to a revoked version | §7.1 | R3 |
 
 ### 4.8 Schemas of the signed and encrypted objects (R4-M9)
 

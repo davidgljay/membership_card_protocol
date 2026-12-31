@@ -1,8 +1,13 @@
 # Press-Hosted Registry — Exploratory Spec
 
-**Version:** 0.13 (draft) — uses the private card format 0.13
+**Version:** 0.14 (draft) — uses the private card format 0.14
 **Date:** 2026-12-31
 **Status:** Exploratory. For review. Nothing here is built, and no code should be written from it until David approves it.
+
+**Changes in 0.14 (fourth code review; rule changes W89 to W94 in `private_card_format.md`, "Changes in 0.14")**
+
+- **Clock (§10, W89, W90).** With the outside clock silent, revocation dates are checked against the press clock (provisional, owner unconfirmed). The 5 second limit covers the body, and the refresh has an overall limit.
+- **Restart and restore (§10.1, W92, W93).** After a restart with the backup down, a press that passed the startup check once still takes trust-reducing writes and holds ordinary ones (provisional, owner unconfirmed). A restore is closed from the moment its rows are loaded.
 
 **Changes in 0.13 (third code review; rule changes W85 to W88 in `private_card_format.md`, "Changes in 0.13")**
 
@@ -87,7 +92,7 @@
 
 - The full design for option H in `plans/chain-risk-decision.md`, which builds on option G ("no chain").
 - An alternative to the gossip design in `off_chain_registry_migration.md`. That design catches conflicting updates afterwards. This one prevents them, within the limits in §4.
-- `private_card_format.md` (0.13) is the companion document. It covers the DID, the content key, deletion and the chain of trust. This one covers the press network. Together they are option H. **Where the two disagree on a hash input, `private_card_format.md §4.0` wins.**
+- `private_card_format.md` (0.14) is the companion document. It covers the DID, the content key, deletion and the chain of trust. This one covers the press network. Together they are option H. **Where the two disagree on a hash input, `private_card_format.md §4.0` wins.**
 - `plans/private-card-format/design-subcards-open-offers.md` (revision 7) is authoritative for sub-cards and open offers.
 - Would replace `object_specs/registry_contract.md` if adopted. That contract stays the system of record until then.
 

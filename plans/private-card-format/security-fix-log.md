@@ -523,3 +523,20 @@ Source: `security-review-code-3.md`. Branch `claude/fixes-6-5`, one commit per g
 | R4 `[]a]`, `[^]a]` | Fixed (with condition 1) | refused as an empty class | W86 | `safe-regex.test.ts` |
 
 **Not done (outside the five conditions):** R3 (a holder's self-revocation without `valid_until`), the signed acknowledgement in place of a typed head for restores, and the holder service, HTTP backup store and production restore command, which are not in this repository.
+
+## Fourth code review (round 0.14)
+
+Source: `security-review-code-4.md`. Branch `claude/fixes-6-5`, one commit per finding, test first. Specs go from 0.13 to 0.14, rule changes W89 to W94.
+
+> **[OWNER] PROVISIONAL, UNCONFIRMED (conservative option taken, review section 5):** (1) with the outside clock silent a revocation uses the press's own clock for its date check, with the alarm kept (W89); (2) after a restart with the backup down, freezes and revocations work only if the press passed the startup check before on this store, and ordinary writes are held (W92). Question 3 of section 5 was answered conservatively: nothing is trusted before one passed check. The owner has not confirmed any of this. The `all_under_policy` stopgap stays as in round 3.
+
+| Finding | Status | Change | Spec | Tests |
+|---|---|---|---|---|
+| S1 silent clock blocks revocations, allows backdating | Fixed, provisional | `Ctx.dateRef` set by the silent branch of `timeFor`; `checkRevocationDate` uses it. The `CLOCK_SKEW` branch is unchanged (press clock known wrong; undecided) | W89 | `review-suite.ts` (S1) |
+| S2 body stall | Fixed | `withTimeout` keeps its timer until the body is read; `OutsideClock.refresh` has an overall 6 s limit | W90 | `unit/production.test.ts` (S2) |
+| S3 sub-card patterns without a shared budget | Fixed | one `MatchBudget` of 2,000,000 steps per statement; `LIMITATION_BUDGET_EXCEEDED`; values over 4096 characters refused | W91 | `card-verifier/test/subcard.test.ts` (S3) |
+| S4 restart with the backup down | Fixed, provisional | `meta/startup_ok` stored on the first passed check; `exec` serves reads and trust-reducing writes when only `startup_check` is open and the flag exists, refuses ordinary writes with `PRESS_NOT_CONFIGURED` | W92 | `review-suite.ts` (S4) |
+| S5 crash during a restore | Fixed | `meta/closed` written in the loading transaction, deleted last | W93 | `unit/restore-crash.test.ts` |
+| R3 holder revocation without `valid_until` | Fixed | check skipped for a revoked version | W94 | `review-suite.ts` (R3) |
+
+**Not done:** the holder's head is still a typed number (signed acknowledgement required later); the holder service, HTTP backup store and production restore command are not in this repository. The `CLOCK_SKEW` branch needs its own decision.
