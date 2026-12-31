@@ -82,6 +82,20 @@ describe('R2 (code review 3): every outside call has a time limit, and one silen
     const t = Date.now(); await w.clock!.refresh();
     expect(Date.now() - t).toBeLessThan(500); expect(w.clock!.times()).toEqual([7]);
   });
+  it('S2 (code review 4): a source that sends headers and then stalls the body is cut at the limit, in refresh and in the holder link and backup reads', async () => {
+    const stall = () => new Promise<never>(() => undefined);
+    const f: Fetch = async (u) => (u.includes('t1') ? { ok: true, status: 200, arrayBuffer: stall, json: stall } : { ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(0), json: async () => ({ now: 9 }) });
+    const w = wireProduction(full, svc, id, f, () => 0, { timeoutMs: 50 });
+    const t = Date.now(); await w.clock!.refresh();
+    expect(Date.now() - t).toBeLessThan(500); expect(w.clock!.times()).toEqual([9]);
+    const slowAll: Fetch = async () => ({ ok: true, status: 200, arrayBuffer: stall, json: stall });
+    const w2 = wireProduction(full, svc, id, slowAll, () => 0, { timeoutMs: 50 });
+    const t2 = Date.now(); expect(await w2.shipper!.ship(0)).toBe(false); expect(Date.now() - t2).toBeLessThan(1000);
+  });
+  it('S2: refresh has one overall limit even when the fetch itself ignores the abort', async () => {
+    const c = new OutsideClock(['https://a.example/'], never, () => 0, 300_000, 50);
+    const t = Date.now(); await c.refresh(); expect(Date.now() - t).toBeLessThan(500);
+  });
   it('a failed refresh keeps the earlier answer of that source until it is five minutes old', async () => {
     let t = 0, up = true;
     const f: Fetch = async () => { if (!up) throw new Error('down'); return { ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(0), json: async () => ({ now: 1_000 }) }; };

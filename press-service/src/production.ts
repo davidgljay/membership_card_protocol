@@ -10,12 +10,19 @@ export type Fetch = (url: string, init?: { method?: string; headers?: Record<str
 export const OUTSIDE_CALL_TIMEOUT_MS = 5_000;
 /** Wrap a fetch so that a call that does not answer within `ms` fails (and the connection is dropped where the runtime supports it). */
 export function withTimeout(fetchFn: Fetch, ms = OUTSIDE_CALL_TIMEOUT_MS): Fetch {
-  return (url, init) => new Promise((resolve, reject) => {
+  // S2 (code review 4): the limit covers the whole call, body included. The timer is kept until the body has been read.
+  return async (url, init) => {
     const ac = typeof AbortController === 'function' ? new AbortController() : null;
-    const timer = setTimeout(() => { try { ac?.abort(); } catch { /* ignore */ } reject(new Error('OUTSIDE_TIMEOUT')); }, ms);
+    let fire!: (e: Error) => void; const dead = new Promise<never>((_, rej) => { fire = rej; });
+    dead.catch(() => undefined);
+    const timer = setTimeout(() => { try { ac?.abort(); } catch { /* ignore */ } fire(new Error('OUTSIDE_TIMEOUT')); }, ms);
     const i = ac ? { ...(init ?? {}), signal: ac.signal } : init;
-    fetchFn(url, i as never).then((r) => { clearTimeout(timer); resolve(r); }, (e) => { clearTimeout(timer); reject(e); });
-  });
+    try {
+      const r = await Promise.race([fetchFn(url, i as never), dead]);
+      const body = <T>(f: () => Promise<T>) => async (): Promise<T> => { try { return await Promise.race([f(), dead]); } finally { clearTimeout(timer); } };
+      return { ok: r.ok, status: r.status, arrayBuffer: body(() => r.arrayBuffer()), json: body(() => r.json()) };
+    } catch (e) { clearTimeout(timer); throw e; }
+  };
 }
 const raceTimeout = <T>(p: Promise<T>, ms: number, fallback: T): Promise<T> => new Promise((resolve) => { const t = setTimeout(() => resolve(fallback), ms); p.then((v) => { clearTimeout(t); resolve(v); }, () => { clearTimeout(t); resolve(fallback); }); });
 /** the byte length of a signature public key; a holder key of any other length cannot verify an acknowledgement, so the press does not start with it (C8) */
@@ -50,11 +57,12 @@ export class HttpOffsite implements OffsiteStore {
 export class OutsideClock {
   /** the last good answer of each source; one source that fails keeps its earlier answer until it is `maxAgeMs` old */
   private seen = new Map<string, { at: number; t: number }>();
-  constructor(private urls: string[], private fetchFn: Fetch, private now: () => number, private maxAgeMs = 5 * 60_000) {}
+  constructor(private urls: string[], private fetchFn: Fetch, private now: () => number, private maxAgeMs = 5 * 60_000, private limitMs = OUTSIDE_CALL_TIMEOUT_MS + 1_000) {}
   async refresh(): Promise<void> {
-    await Promise.all(this.urls.map(async (u) => {
+    // S2: one overall limit for the refresh, whatever the fetch does; a source that stalls adds nothing
+    await raceTimeout(Promise.all(this.urls.map(async (u) => {
       try { const r = await this.fetchFn(u); if (!r.ok) return; const j = (await r.json()) as { now?: unknown }; if (typeof j.now === 'number' && Number.isFinite(j.now)) this.seen.set(u, { at: this.now(), t: j.now }); } catch { /* a source that does not answer adds nothing, and costs nothing it had */ }
-    }));
+    })), this.limitMs, undefined);
   }
   times = (): number[] => [...this.seen.values()].filter((x) => this.now() - x.at <= this.maxAgeMs).map((x) => x.t + (this.now() - x.at));
 }
