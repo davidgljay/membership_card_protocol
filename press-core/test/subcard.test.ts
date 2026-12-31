@@ -151,7 +151,7 @@ describe('registry entry and permanence (design 1.3, 1.7; row 29, 30 as function
     const order = signDeregOrder({ v: 1, kind: 'subcard-dereg', net: NET, obj, doc: docHash(d), version: 0, role: 'subcard', reason: 811, ordered_at: iso(T0) }, sub.secretKey);
     const e1 = buildDeregEntry(e0, order);
     expect(() => checkSubcardChain(e1, { ...e0 })).toThrow('SUBCARD_TERMINAL');
-    expect(() => checkSubcardChain(e1, { ...e1, version: 2 })).toThrow('SUBCARD_TERMINAL');
+    expect(() => checkSubcardChain(e1, { ...e1, version: 2 } as never)).toThrow('SUBCARD_TERMINAL');
     expect(() => checkSubcardChain(e0, { ...e1, doc: '11'.repeat(32) })).toThrow('SUBCARD_DOC_MISMATCH');
     expect(() => checkSubcardChain(e0, { ...e1, prev: '22'.repeat(32) })).toThrow('SUBCARD_ENTRY_INVALID');
     expect(() => checkSubcardChain(null, e1)).toThrow('SUBCARD_ENTRY_INVALID');

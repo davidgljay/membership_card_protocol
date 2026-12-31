@@ -8,6 +8,7 @@ import { type Envelope, checkContentKey, sealEnvelope } from './envelope.js';
 import { contentPartSchema, proofPartSchema } from './objects.js';
 import { parseObject } from './schema.js';
 import { sign, verify, signObject } from './sig.js';
+import { checkOfferCore, type OfferCore } from './offer.js';
 
 export type ProofPart = {
   v: 1; net: string; scid: string; version: number; prev: string; policy: { scid: string; version: number }; issuer: { scid: string };
@@ -83,6 +84,7 @@ export function verifyIssuanceBlock(block: IssuanceBlock, ctx: { net: string; sc
   } else {
     // PCF 4.8 offer form. The offer core's own schema belongs to 5.4 (design document 2.5); only the checks
     // of 4.8 that need no core schema are made here: the id, the issuer and policy equality and the issuer signature.
+    try { checkOfferCore(block.offer_core as unknown as OfferCore); } catch { return bad('ISSUANCE_BLOCK_INVALID'); }
     const core = block.offer_core as { issuer?: { scid?: string; key_ref?: string }; policy?: unknown; issuer_signature?: string } | null;
     if (!core || typeof core !== 'object' || !core.issuer || !core.issuer_signature || !core.issuer.key_ref) return bad('ISSUANCE_BLOCK_INVALID');
     if (t.offer_id !== hex(H('mcp/offer/v1/id', canonBytes(core)))) bad('ISSUANCE_BLOCK_INVALID');

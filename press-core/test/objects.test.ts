@@ -77,7 +77,7 @@ describe('test 229: every 4.8 object reproduces; document rules; direct vs offer
   it('offer form: holder signs the terms; the issuer signed only the offer core; offer_id = H(offer core); issuer and policy must match the core', () => {
     const c = cast();
     const terms0 = { net: NET, scid: c.holder.scid, policy: POLICY, issuer: { scid: c.issuer.scid }, subcard_epoch: 0, content_commit: '11'.repeat(32) };
-    const coreUnsigned = { v: 1, kind: 'offer-core', net: NET, issuer: { scid: c.issuer.scid, key_ref: c.issuer.keyRef }, policy: POLICY, expires_at: '2027-01-01T00:00:00Z' };
+    const coreUnsigned = { v: 2, net: NET, offer_type: 'open', issuer: { scid: c.issuer.scid, key_ref: c.issuer.keyRef }, policy: POLICY, max_acceptances: 5, expires_at: '2027-01-01T00:00:00Z', details_hash: '11'.repeat(32), offer_nonce: 'AAAAAAAAAAAAAAAAAAAAAA' };
     const core = { ...coreUnsigned, issuer_signature: b64u(sign('mcp/offer/v1/issuer', canonBytes(coreUnsigned), c.issuer.sig.secretKey, true)) };
     const offer_id = hex(H('mcp/offer/v1/id', canonBytes(core)));
     const terms = { ...terms0, offer_id };
