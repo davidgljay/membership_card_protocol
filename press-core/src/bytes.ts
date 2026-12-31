@@ -50,7 +50,8 @@ export const b64u = (b: Uint8Array): string => base64urlnopad.encode(b);
 /** Strict unpadded base64url: no padding, no other alphabet, and trailing unused bits must be zero (R4-L4). */
 export function unb64u(s: string): Uint8Array {
   if (typeof s !== 'string' || !/^[A-Za-z0-9_-]*$/.test(s) || s.length % 4 === 1) throw new FormatError('BAD_BASE64URL');
-  const out = base64urlnopad.decode(s);
+  let out: Uint8Array;
+  try { out = base64urlnopad.decode(s); } catch { throw new FormatError('BAD_BASE64URL_BITS'); }
   // canonical form: re-encoding must give back the same text (rejects non-zero trailing bits)
   if (base64urlnopad.encode(out) !== s) throw new FormatError('BAD_BASE64URL_BITS');
   return out;
