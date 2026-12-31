@@ -46,6 +46,7 @@ class EntriesInvalid extends Error { constructor(readonly card: string) { super(
 class Run {
   /** card id -> DID identifier, learned from the ancestor list and the issuer reference: what a DID log is asked for with (M1) */
   scids = new Map<string, string>();
+  learning = new Set<string>();
   heads = new Map<string, StatusResult | null>(); logs = new Map<string, CardLog | { code: string }>(); entries = new Map<string, EntryRecord[]>();
 }
 interface Node {
@@ -96,6 +97,21 @@ export class CardVerifier {
     run.logs.set(card, out); return out;
   }
 
+  /** Record `{card, scid}` of every party the card's policy lists. Best effort: a policy that cannot be read adds nothing, and the log request then fails closed. */
+  private async learnPartyScids(run: Run, pre: ProofPart): Promise<void> {
+    const a = findPolicyAncestor(pre.ancestors, pre.policy);
+    if (!a || run.learning.has(a.card)) return;
+    run.learning.add(a.card);
+    try {
+      const listed = unb64u(a.key), fetchKey = (await this.deps.keys.keyFor(a.card)) ?? listed;
+      const q = await this.loadVersion(run, a.card, a.version, fetchKey, listed, a.blob);
+      if (isFail(q) || !q.content) return;
+      const p = policyFromContent(q.content).parties;
+      const lists = [Array.isArray(p.revokers) ? p.revokers : [], p.updaters ?? []];
+      for (const l of lists) for (const r of l) if (r.card === cardIdHex(r.scid) && !run.scids.has(r.card)) run.scids.set(r.card, r.scid);
+    } catch { /* fail closed */ } finally { run.learning.delete(a.card); }
+  }
+
   /**
    * Fetch one version against a fetch proof made with `fetchKey`, check the certificate, hash, DID log and signatures, open with `openKey`
    * (the key of that version) and read the content part. `expectBlob` is the hash the ancestor list names.
@@ -123,6 +139,8 @@ export class CardVerifier {
     }
     const issuerCard = cardIdHex(pre.issuer.scid);
     run.scids.set(issuerCard, pre.issuer.scid); for (const a of pre.ancestors) run.scids.set(a.card, a.scid);
+    // N1: a revoker or updater the policy names is in neither list above; its DID comes from the policy's party lists (read through the ancestor entry the card names)
+    if (!run.scids.has(pre.updater_ref.card) && pre.updater_ref.card !== card) await this.learnPartyScids(run, pre);
     const need = new Set([pre.updater_ref.card, issuerCard]);
     for (const c of need) if (c !== card) { const l = await this.logOf(run, c); if ('code' in l) return { fail: 'invalid', reason: l.code, detail: c }; }
     const logs = (c: string) => (c === card ? dl.value.log : (run.logs.get(c) as CardLog | undefined)?.log);
