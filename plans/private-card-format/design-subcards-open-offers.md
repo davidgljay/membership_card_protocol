@@ -1,6 +1,6 @@
 # Design: Sub-Cards and Open Offers in the Private Card Format
 
-**Status:** Phase 2 design, **revision 6** (spec writing only; no code). Revision 2 followed the Opus review `review-phase2-design.md` and the owner's decisions. Revision 3 applied the Phase 3 security review (`security-review.md`) and the owner's Phase 3 answers (`plans/milestones/private-card-3-decisions.md`); the changes are listed in §0.5. **Revision 4 applied the second security review (`security-review-2.md`) and the owner's answers to it; the changes are listed in §0.6. Revision 5 applies the third security review (`security-review-3.md`), the consistency scan and the owner's third answers; the changes are listed in §0.7. Revision 6 applies the fourth security review (`security-review-4.md`) and the owner's fourth answers; the changes are listed in §0.8.** **This document is authoritative for sub-cards and open offers.** `specs/private_card_format.md` 0.7 and `specs/press_registry.md` 0.7 are authoritative for the hash inputs (PCF §4.0), the certificate (PR §5.7) and the governance record (PR §8.1).
+**Status:** Phase 2 design, **revision 7** (spec writing only; no code). Revision 2 followed the Opus review `review-phase2-design.md` and the owner's decisions. Revision 3 applied the Phase 3 security review (`security-review.md`) and the owner's Phase 3 answers (`plans/milestones/private-card-3-decisions.md`); the changes are listed in §0.5. **Revision 4 applied the second security review (`security-review-2.md`) and the owner's answers to it; the changes are listed in §0.6. Revision 5 applies the third security review (`security-review-3.md`), the consistency scan and the owner's third answers; the changes are listed in §0.7. Revision 6 applies the fourth security review (`security-review-4.md`) and the owner's fourth answers; the changes are listed in §0.8. Revision 7 applies the fifth targeted check (`security-review-5.md`) and the owner's fifth answers; the changes are listed in §0.9.** **This document is authoritative for sub-cards and open offers.** `specs/private_card_format.md` 0.8 and `specs/press_registry.md` 0.8 are authoritative for the hash inputs (PCF §4.0), the certificate (PR §5.7) and the governance record (PR §8.1).
 **Date:** 2026-12-31
 **Inputs:** `specs/private_card_format.md` (PCF), `specs/press_registry.md` (PR), Phase 0 and Phase 1 summaries, reviews 1, 2, 4 (findings 19, 24-27), `review-phase2-design.md`, `standards-matrix.md` (KERI/ACDC rows), `specs/subcards.md`, the open-offer and offering process specs, `protocol-objects.md` §6, §7, §15, §16, `messaging_protocol.md`, `message_routing.md`, the Matrix specs, and the ACDC spec (read only for ideas, §0.3).
 
@@ -161,7 +161,7 @@ Review 4 (`security-review-4.md`, ids `R4-`) and the owner's fourth answers. Eve
 | Finding or answer | Change | Section |
 |---|---|---|
 | R4-H1 | The committed recovery key can fetch its own card's header; recovery needs only the DID and the two paper keys | §1.11, §3.1 |
-| R4-H2, answer 1 | Only the card above may backdate the revocation of a card that has issued others; the offer's issuer revocation uses the same rule | §2.6 |
+| R4-H2, answer 1 | Only the card above (since 0.8: the date-setting party) may backdate the revocation of a card that has issued others; the offer's issuer revocation uses the same rule | §2.6 |
 | R4-H3, answer 5 | Members stay valid by the version 0 certificate time; frozen issuer's existing members valid; `frozen_since` in the pending answer | §1.8, §2.6, §2.11 |
 | R4-H4 | The press publishes its own sealing keys (`GET /v1/press/sealing-keys`) | §3.1 |
 | R4-M2, answer 2 | Policy lists several revokers; offers and links after an issuer is revoked: a named party may act; policy-party link signer | §1.8, §2.6 |
@@ -172,6 +172,19 @@ Review 4 (`security-review-4.md`, ids `R4-`) and the owner's fourth answers. Eve
 | Tests | New tests 208 to 238 are in PCF §12 | §3.3 |
 
 **Deferred (with reason).** M5 of review 3 (issuer-signed fields; PCF §11 item 5, required before beta); the beta carrying of the issuing flag; M16 beta claim vote and the beta shared offer count (needs the voting library and model check); cross-press approximate sub-card counts in beta (no enforceable design that keeps privacy); L5 domain-admin signature (domains are not in the private format yet).
+
+### 0.9 Phase 3.11 changes (revision 7)
+
+Review 5 (`security-review-5.md`, ids `R5-`) and the owner's fifth answers (`plans/milestones/private-card-3-decisions.md`, "Fifth targeted check answers"). Everything else of review 5 is in PCF and PR.
+
+| Finding or answer | Change | Section |
+|---|---|---|
+| R5-H1, answer 1 | The date-setting party is the card above, or the next card up that is not revoked; a higher card may correct a date with its recovery key; an offer's issuer revocation follows the same rule | §2.6 |
+| R5-H2, answer 2 | Permission to revoke gives no power to sign a successor link or to be the issuer of the new card; those are separate listed powers (`parties.link_signers`) | §1.8 |
+| R5-M1, answer 3 | Shutting out a revoked issuer is optional; revoking an issuer rotates no key | §2.6 |
+| R5-M6 | Three older specs still state the old chain-date rule and are on the Phase 4 change list | §3.2 |
+| R5-L8 | An open offer is refused when **any** ancestor of its issuer is revoked, even though that issuer's existing members stay valid | §2.11 |
+| Tests | New tests 239 to 257 are in PCF §12 | §3.3 |
 
 ---
 
@@ -366,7 +379,7 @@ Rationale for Q1: the wallet's own app card is the `app` on every device sub-car
 | **Suspected compromise** | All sub-cards under an older epoch stop being valid | `subcard_epoch`, rules E1-E4 below |
 | **Recovery with the committed recovery key** (same DID, Phase 3 Q1; PCF §3.5) | The DID is unchanged, so the epoch must be bumped in the same step (E4), **and the recovery key may do it (E2, review-2 M16)**. Every older sub-card is invalid; the wallet re-registers. The recovery key and the recovery receiving key are offline and are not in the keyring. Recovery after theft also changes the card's content and receiving keys (PCF §3.5) |
 | **Recovery to a new DID** (last resort, Phase 0 Q7) | Sub-cards of the old DID are not carried over. Old documents fail V6 | New primary starts at epoch 0; wallet creates bindings on first use. **A device key is never reused** (fresh key per registration, H1): reuse would undo an 810 deregistration and give old and new cards the same `route_id`. T2 attestations are bound to holder and nonce, so an old one is unusable |
-| **Successor link** (PCF §7.3, H3) | Counts only when both cards carry it. **If the issuer's card is revoked, a party the policy names may sign it (`policy_party`) and be the issuer of the new card (R4-M2).** Sub-cards, issuer rights and offers **never follow** an issuer-signed link to a new card. They are registered fresh on the new card. A `successor_link` notice goes to the old card's `security` queue |
+| **Successor link** (PCF §7.3, H3) | Counts only when both cards carry it. **If the issuer's card is revoked, a party the policy lists as a link signer (`parties.link_signers`) may sign it (`policy_party`) and be the issuer of the new card (R4-M2, R5-H2); permission to revoke alone gives neither.** Sub-cards, issuer rights and offers **never follow** an issuer-signed link to a new card. They are registered fresh on the new card. A `successor_link` notice goes to the old card's `security` queue |
 | **DID key change** (PCF §3.2) | A notice sealed to the previous receiving key is posted (H6, §1.11) |
 | **Old sub-cards after recovery to a new DID** | Cannot be deregistered by the new primary | App role (if purpose `app`) and sub-card key can. Harmless otherwise |
 | **Primary lost, never recovered** | Sub-cards stay valid | As today |
@@ -701,7 +714,7 @@ After rotation:
 
 Rotation is also the answer to a community **content-key change** (PCF §10.2): the bundle holds stale keys, so the issuer rebuilds it. Private counters carry over.
 
-**Revoke.** `OfferUpdateOrder` with `action: "revoke"`, signed by the issuer **or** by the policy card's holder. Version `+1`, `state: revoked`, terminal. Later claims get `OFFER_REVOKED`. Cards already issued stay valid. The end of the issuer's card (revoked or chain failure) also ends the offer for new claims: claim checks run against the issuer's **current** card. **Cards already issued stay valid if they were certified before the issuer's revocation effective date; a 9xx date makes later ones suspect; a revocation carries only an effective date, only the card above may backdate it, and the card above may correct it with its recovery key (PCF §7.1, R3-M8, R4-H2, R4-H3). A card is compared by its version 0 certificate time, and a frozen issuer's existing members stay valid.** **The revoked offer's package and private details may be deleted** (owner decision Q8): its revocation is public and permanent, so deletion cannot stand in for it, and the "latest version" rule exists for cards. Harmful text in an offer can therefore be removed after revocation.
+**Revoke.** `OfferUpdateOrder` with `action: "revoke"`, signed by the issuer **or** by the policy card's holder. Version `+1`, `state: revoked`, terminal. Later claims get `OFFER_REVOKED`. Cards already issued stay valid. The end of the issuer's card (revoked or chain failure) also ends the offer for new claims: claim checks run against the issuer's **current** card. **Cards already issued stay valid if they were certified before the issuer's revocation effective date; a 9xx date makes later ones suspect; a revocation carries only an effective date, only the date-setting party (the card above, or the next card up that is not revoked) may backdate it, and it or a higher card that is not revoked may correct it with its recovery key (PCF §7.1, R3-M8, R4-H2, R4-H3, R5-H1). Revoking the issuer needs no key change (R5-M1). A card is compared by its version 0 certificate time, and a frozen issuer's existing members stay valid.** **The revoked offer's package and private details may be deleted** (owner decision Q8): its revocation is public and permanent, so deletion cannot stand in for it, and the "latest version" rule exists for cards. Harmful text in an offer can therefore be removed after revocation.
 
 **What the registry shows after each:**
 
@@ -830,7 +843,7 @@ The values shown for `open_offer_limits` and `max_active_subcards` are the **gov
 | P2 | At publication, `issuer_signature` verifies under the issuer's **current** key at `issuer.key_ref` (and the issuer card is not revoked). **Afterwards the key that was current at publication stays acceptable** provided the offer is not frozen (review-2 M10) | `OFFER_SIGNATURE_INVALID` |
 | P3 | `offer_obj` unused | `OFFER_ALREADY_REGISTERED` |
 | P4 | Package opens under `k` (key commitment); `sealed_k` to the issuer opens to `k`; core in the package equals the signed core; `details_hash` matches | `ENVELOPE_INVALID` |
-| P5 | Bundle: every entry hashes to a certified entry, opens with its key (inner version rule), chains reach `root_policies`; issuer and ancestors not revoked | `CHAIN_NOT_TRUSTED`, `CARD_REVOKED` |
+| P5 | Bundle: every entry hashes to a certified entry, opens with its key (inner version rule), chains reach `root_policies`; issuer and ancestors not revoked (**R5-L8: an open offer is refused if any ancestor is revoked, so a staff change higher up stops new offers from every issuer below it, while their existing members stay `valid`; this is safe and intended**) | `CHAIN_NOT_TRUSTED`, `CARD_REVOKED` |
 | P6 | Policy at `policy.version` and current: `allow_open_offers`, `requester_predicate`, `open_offer_limits` | `OFFER_POLICY_DISABLED`, `PREDICATE_FAILED`, `OFFER_LIMIT_EXCEEDED` |
 | P7 | `proposed_fields` satisfy `field_definitions` | `FIELD_INVALID` |
 | P8 | `expires_at` after certified time; `max_acceptances` positive; `claim_rate_per_minute` within the cap | `OFFER_EXPIRED`, `OFFER_MALFORMED` |
@@ -957,7 +970,8 @@ Press-to-press (beta): `reader_approval` needs no new field, because the entry's
 | `subcards.md` | Replace Steps 1-5c with §1.4; drop `active_subcards` and 510/511; rewrite §Authorization for Deregistration (holder, app with limits, sub-card key) and §Deregistration After Key Recovery; no key reuse; remove gas; add `purpose`, `sub_signature`, epoch; DNS-admin primaries refused (L5); update acceptance criteria |
 | `process_specs/subcard_creation_policy.md` | Mechanism 3 rewritten around entries and §1.7; three roles with D3 limits |
 | `protocol-objects.md` §1.1 | Remove `active_subcards`; add `subcard_epoch`. §15 `SubCardRegistration` replaced by §1.3. §16 `SubCardDocument` replaced by §1.10 (no chain keys, no pubkey fields). §6 `OpenCardOffer` by §2.5; §7 `OpenOfferClaimSubmission` by §2.12. §2 policy adds `open_offer_limits`, `subcard_max_validity_days`, `max_active_subcards`; retires `approved_presses`. Phase 0 "account id equals card id" replaced by `wallet_id` (§1.2) |
-| `card_validation.md` Stage 2, `card_verifier.md` §7.2 steps 9, 13a, 16 | Replace with V1-V10 and V3b; remove directory check. **Stage 4 (revocation) is already aligned with PCF §7.1 and §10.2 (0.3, R4-H3):** a revocation of an ancestor affects only cards issued on or after its effective date |
+| `card_validation.md` Stage 2, `card_verifier.md` §7.2 steps 9, 13a, 16 | Replace with V1-V10 and V3b; remove directory check. **Stage 4 (revocation) matches PCF §7.1 and §10.2 exactly since 0.4 (R4-H3, R5-M6):** a revocation of an ancestor affects only cards issued on or after its effective date |
+| `card_protocol_spec.md` ("Verification rule for revocations"), `card_verifier.md` ("the earliest `effective_date` across the whole chain governs"), `process_specs/card_updates.md` (no correction exception) | **Added by R5-M6.** Still apply an ancestor's date to everything below it; change to the table of PCF §7.1 (version 0 certificate time of the card below, date-setting party, the correction exception) |
 | `message_routing.md`, `messaging_protocol.md` §9-§11 and envelope | §1.12 manifest and token, §1.11, A1-A4 |
 | `key_rotation.md` §1 | Sub-card rotation and loss become deregistration orders and fresh keys; remove code 512 |
 | `update_codes.md` | 510/511/512 retired for sub-cards; 8xx kept as deregistration reasons |
@@ -975,7 +989,7 @@ Press-to-press (beta): `reader_approval` needs no new field, because the entry's
 
 ## 3.3 Tests to add (continue the numbering of `private_card_format.md` §12)
 
-Tests 19 to 84 are below. **New tests for revision 3 are numbered from 85 and live in `private_card_format.md` §12** (tests 85 to 129), so the numbering is in one place: H5 is test 105, H6 is 99 and 100, H9 is 127, M4 and M7 are 126, M6 is 128, L1 is 129, M10 is 123, M14 is 122. **Revision 4 tests are 130 to 169 in the same place** (mailbox recipient list 155, offer key rotation and `confirm` 157, header fetch 160, fetch key in `ClaimRequest` 164, freshness stamp 167). **Revision 5 tests are 170 to 207** (issued-card index 177, notice storage 193, `(epoch, seq)` 202, staples deferred 205). **Revision 6 tests are 208 to 238** (recovery with the paper keys 208, the open-offer card with the `offer` form of the issuance block 229).
+Tests 19 to 84 are below. **New tests for revision 3 are numbered from 85 and live in `private_card_format.md` §12** (tests 85 to 129), so the numbering is in one place: H5 is test 105, H6 is 99 and 100, H9 is 127, M4 and M7 are 126, M6 is 128, L1 is 129, M10 is 123, M14 is 122. **Revision 4 tests (PCF 0.5) are 130 to 169 in the same place** (mailbox recipient list 155, offer key rotation and `confirm` 157, header fetch 160, fetch key in `ClaimRequest` 164, freshness stamp 167). **Revision 5 tests are 170 to 207** (issued-card index 177, notice storage 193, `(epoch, seq)` 202, staples deferred 205). **Revision 6 tests are 208 to 238** (recovery with the paper keys 208, the open-offer card with the `offer` form of the issuance block 229). **Revision 7 tests are 239 to 257** (the next card up corrects dates 239, an open offer refused under a revoked ancestor 256).
 
 **Sub-cards**
 

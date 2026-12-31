@@ -1,8 +1,10 @@
 # Card Validation from a Signed Statement — Process Spec
 
-**Version:** 0.3 (draft)  
+**Version:** 0.4 (draft)  
 **Date:** 2026-12-31  
 **Status:** Draft  
+
+**Changelog (0.4, R5-M6 of the fifth targeted check):** Stage 4 steps 19 to 21 now match `private_card_format.md §7.1` and `§10.2` exactly on four points: (1) a card issued on or after the time its issuer was frozen, and the frozen card itself, is `revocation_pending` (a card issued before it stays valid); (2) a version of a card signed by an updater whose governing `effective_date` is on or before that version's certificate time is `chain_unconfirmed` until an issuer or a listed revoker re-signs a newer version, and a holder's own later update does not clear it; (3) only the date-setting party (the card above, or the next card up that is not revoked) may backdate a revocation, a member that has issued nothing may date its own at most 24 hours back, and a date later than the certificate time plus 30 seconds is refused; (4) a date is corrected with the **recovery key of the date-setting party or of a higher card that is not revoked**, never with the revoked card's own recovery key. The table of results has two new rows. Nothing else is changed; Stage 2 is replaced in Phase 4.
 
 **Changelog (0.3, R4-H3 of the fourth security review):** Stage 4 steps 19 to 21 are aligned with `private_card_format.md §7.1` and `process_specs/card_updates.md §Revocation Semantics`: a revocation of an **ancestor** card (the issuer, the policy card or a card above them) affects only the cards issued on or after its effective date; cards issued before it stay valid. Only a revocation of the signer's own card is compared with now. Nothing else in this spec is changed; the rest of Stage 2 is replaced in Phase 4 (`plans/private-card-format/design-subcards-open-offers.md §3.2`).
 
@@ -87,15 +89,16 @@ Verification is executed per `SignatureEntry` in the envelope's `signatures` arr
     - **1xx–7xx entries:** Not revocations; do not affect validity status.
     - **8xx (quiet revocation):** Things before `effective_date` remain trusted; the revoked card itself is not currently valid (cards it issued before the date follow steps 20 and 21).
     - **9xx (loud revocation):** Things on or after `effective_date` are suspect or invalid; things before are trusted. Verifiers should note the 9xx signal may warrant notifying issuers of other cards held by the same holder.
-    - If multiple 8xx or 9xx entries exist, the one with the earliest `effective_date` governs, except that a correction of the date made by the card above the revoked card, signed with that card's recovery key, replaces it (`private_card_format.md §7.1`).
-    - A revocation carries only an `effective_date`. Only the card above the revoked card may backdate it when the revoked card has issued others.
+    - If multiple 8xx or 9xx entries exist, the one with the earliest `effective_date` governs, except that a correction of the date replaces it when it is signed with the **recovery key of the date-setting party** (the card above the revoked card, or the next card up that is not revoked) **or of a higher card that is not revoked**, never with the revoked card's own recovery key (`private_card_format.md §7.1`). A correction by a higher card governs over one by a lower card.
+    - A revocation carries only an `effective_date`. **Only the date-setting party may backdate it**, with its current key; a card that has issued others cannot backdate its own, and a named party other than the date-setting party cannot backdate either. A member that has issued nothing may date its own revocation at most 24 hours before its certificate time. A date later than the certificate time plus 30 seconds is refused. A revocation signed while its signer's own governing date is on or before the signing time takes its certificate time as its date until a date-setting party sets another.
 20. Determine `was_valid_at_signing_time`:
     - **Signer's own card:** check whether any revocation entry on it has `effective_date` ≤ the envelope's `payload.timestamp`. If none, true.
     - **Each ancestor card in the chain** (issuer, policy card, and every card above, to the root): a revocation entry on the ancestor counts against the card **below it** (the card the ancestor issued) only if that card was issued on or after the ancestor's governing `effective_date`. "Issued" means the time the card below it was first registered (its first registry entry), never a later update. A revocation dated after that time does not affect it.
+    - **A version signed by a revoked issuer after her date:** a version of the card below that was signed by an updater whose governing `effective_date` is on or before that version's certificate time does not count as confirmed (`chain_unconfirmed` in `private_card_format.md §7.1`); `was_valid_at_signing_time` and `is_currently_valid` are not `true` for it until an issuer or a revoker the policy lists re-signs a newer version. A holder's own later update does not clear it.
     - If no revocation counts, `was_valid_at_signing_time: true`.
 21. Determine `is_currently_valid`:
     - **Signer's own card:** check whether any revocation entry on it has `effective_date` ≤ now. If so, `is_currently_valid: false`.
-    - **Each ancestor card:** apply the same rule as step 20. An ancestor that is revoked **does not by itself make a card issued before its effective date not currently valid**; a card issued on or after the date is not currently valid. A frozen or pending-revocation ancestor (where the registry shows one) does not change the result for cards issued before the freeze began.
+    - **Each ancestor card:** apply the same rule as step 20. An ancestor that is revoked **does not by itself make a card issued before its effective date not currently valid**; a card issued on or after the date is not currently valid. A frozen or pending-revocation ancestor (where the registry shows one) does not change the result for cards issued before the freeze began; **a card issued on or after the time the ancestor was frozen, and a frozen signer's own card, are `revocation_pending`** (`private_card_format.md §7.1`), so `is_currently_valid` is not `true` for them.
     - If no revocation counts, `is_currently_valid: true`.
 22. If revocation data is stale beyond the configured freshness window, flag `revocation.data_freshness_seconds` accordingly and — per default policy — treat as rejection.
 
@@ -190,7 +193,7 @@ Holder details are self-asserted. They are reported separately from card fields,
 
 ## Common Result Interpretations
 
-The rows below about the signer's own card are unchanged; the last two rows are about a revoked ancestor.
+The rows below about the signer's own card are unchanged; the next two rows are about a revoked ancestor and the last two about a frozen ancestor and an edit by a revoked issuer (0.4).
 
 | Scenario | `was_valid_at_signing_time` | `is_currently_valid` |
 |---|---|---|
@@ -202,6 +205,8 @@ The rows below about the signer's own card are unchanged; the last two rows are 
 | 1xx–7xx entry only (no revocation) | true | true |
 | Ancestor (issuer) revoked, `effective_date` after the signer's card was issued | true | true |
 | Ancestor (issuer) revoked, `effective_date` on or before the time the signer's card was issued | false | false |
+| Ancestor (issuer) frozen, the signer's card issued on or after the freeze began (`revocation_pending`) | true | false |
+| Signer's card version signed by a revoked issuer on or after her `effective_date` (`chain_unconfirmed`) | true | false |
 
 ---
 
