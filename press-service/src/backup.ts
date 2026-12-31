@@ -100,8 +100,11 @@ async function restoreBody(store: Storage, offsite: OffsiteStore, key: Uint8Arra
     const seg = JSON.parse(new TextDecoder().decode(plain)) as { rows: Row[] };
     rows.push(...seg.rows); expect = s.to + 1;
   }
+  // S5 (code review 4, W92): the head behind the holder is known before anything is loaded, and the store is closed in the same transaction that loads the
+  // rows, so a crash after it can never leave the press open; it is opened only at the end, once every check has passed
+  const pending = { reason: 'RESTORE_IN_PROGRESS', restored_size: 0, need: latest.tree_size, checkpoint: latest };
   await store.transaction(async (tx) => {
-    await tx.delete('meta/closed');          // a retry after a refusal starts open to the checks below, which close it again if it fails
+    await tx.put('meta/closed', pending);
     await applyJournal(tx, rows);
     await tx.put('meta/backup', { shipped: man.head, manifest: man, failing: null });
   });
@@ -117,6 +120,7 @@ async function restoreBody(store: Storage, offsite: OffsiteStore, key: Uint8Arra
     if (rootFromLeaves(leaves) !== latest.root) { closed = true; reason = 'ROOT_DIFFERS_FROM_CHECKPOINT'; }
   }
   if (closed) await store.put('meta/closed', { reason, restored_size: f.size, need: latest.tree_size, checkpoint: latest });
+  else await store.delete('meta/closed');
   return { rows: rows.length, head: man.head, treeSize: f.size, closed, reason };
 }
 void unhex; void L;
