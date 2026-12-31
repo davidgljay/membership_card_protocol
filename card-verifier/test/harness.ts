@@ -49,7 +49,7 @@ export class PressBlobs implements BlobReader {
   async getBlob(req: { card: string; version?: number; proof: FetchProofWire }) {
     this.calls++;
     const r = await this.press.getBlob(req as never);
-    return r.ok ? ({ ok: true as const, ...r } as never) : { ok: false as const, code: (r as { code: string }).code };
+    return r.ok ? (r as never) : { ok: false as const, code: (r as { code: string }).code };
   }
   async getDidLog(card: string): Promise<DidLog | null> { return this.press.getDidLog(card); }
 }

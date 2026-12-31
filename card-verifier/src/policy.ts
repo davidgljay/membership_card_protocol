@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: Apache-2.0
+// Field-definition evaluation (card_validation Stage 5 step 24). Presses carry `field_definitions` and do not evaluate them (PCF 4.8), so the verifier does.
+// Only the types whose validation options card_protocol_spec.md names are evaluated: text (regex), integer and number (min, max), boolean, base64url, date and timestamp (min, max).
+// A card may carry fields the policy does not declare (the schema is a floor), and those are not judged.
+const B64U = /^[A-Za-z0-9_-]*$/;
+type Def = { name?: unknown; type?: unknown; required?: unknown; regex?: unknown; min?: unknown; max?: unknown };
+
+export function checkFieldDefinitions(defs: unknown[] | undefined, fields: Record<string, unknown>): string[] {
+  const failed: string[] = [];
+  for (const raw of defs ?? []) {
+    if (!raw || typeof raw !== 'object') continue;
+    const d = raw as Def; const name = typeof d.name === 'string' ? d.name : null; if (!name) continue;
+    const present = Object.prototype.hasOwnProperty.call(fields, name);
+    if (!present) { if (d.required === true) failed.push('FIELD_REQUIRED:' + name); continue; }
+    const v = fields[name];
+    const bad = () => failed.push('FIELD_INVALID:' + name);
+    switch (d.type) {
+      case 'text': if (typeof v !== 'string') bad(); else if (typeof d.regex === 'string' && !new RegExp(d.regex).test(v)) bad(); break;
+      case 'integer': if (typeof v !== 'number' || !Number.isInteger(v) || range(v, d)) bad(); break;
+      case 'number': if (typeof v !== 'number' || range(v, d)) bad(); break;
+      case 'boolean': if (typeof v !== 'boolean') bad(); break;
+      case 'base64url': if (typeof v !== 'string' || !B64U.test(v)) bad(); break;
+      case 'date': case 'timestamp': if (typeof v !== 'string' || range(v, d)) bad(); break;
+      default: break;     // other types are not evaluated here
+    }
+  }
+  return failed;
+}
+const range = (v: number | string, d: Def): boolean => (d.min !== undefined && (v as number) < (d.min as number)) || (d.max !== undefined && (v as number) > (d.max as number));

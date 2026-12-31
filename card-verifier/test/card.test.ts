@@ -90,10 +90,6 @@ describe('card check (PCF 2.3, 10.1): one content key checks a card to the root'
     expect(r.reason).toBe('POLICY_UNKNOWN');
   });
 
-  it('114: a policy that is not listed in the ancestor list, or whose document is refused, is also issuance_policy_unavailable (fail closed)', async () => {
-    const s = await scene({ doc: { ...policyDoc(await (async () => { const t = await scene(); return t.w; })()), v: 2 } });
-    void s;
-  });
 });
 
 describe('presses and certificates (Stage 5, press_registry 5.7, 7)', () => {
@@ -130,7 +126,7 @@ describe('results (PCF 7.1): priority and memory', () => {
     const s = await scene(); const m = await s.member('Alice', 61); s.keys.set(m, m.K);
     const down = new (await import('../src/index.js')).CardVerifier({ registry: { ...s.registry, status: async () => { throw new Error('network'); } } as never, blobs: s.blobs, keys: s.keys }, s.cfg);
     expect((await down.verifyCard(m.p.card)).result).toBe('unavailable');
-    const gone = new (await import('../src/index.js')).CardVerifier({ registry: s.registry, blobs: { getDidLog: (c: string) => s.blobs.getDidLog(c), getBlob: async (r: never) => { const x = await s.blobs.getBlob(r) as any; return x.ok && !r.version && r.card === m.p.card ? { ...x, content_blob: null, content_status: 'missing' } : x; } } as never, keys: s.keys }, s.cfg);
+    const gone = new (await import('../src/index.js')).CardVerifier({ registry: s.registry, blobs: { getDidLog: (c: string) => s.blobs.getDidLog(c), getBlob: async (r: any) => { const x = await s.blobs.getBlob(r) as any; return x.ok && !r.version && r.card === m.p.card ? { ...x, content_blob: null, content_status: 'missing' } : x; } } as never, keys: s.keys }, s.cfg);
     expect((await gone.verifyCard(m.p.card)).result).toBe('content_missing');
   });
   it('146: a frozen card is revocation_pending; a revoked one is revoked with its date and code', async () => {

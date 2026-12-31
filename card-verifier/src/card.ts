@@ -1,0 +1,338 @@
+// SPDX-License-Identifier: Apache-2.0
+// Checking a card (PCF 2.3, 7.1, 10.1, 10.2; process_specs/card_validation.md 0.6 Stages 3 to 5). Structured results only.
+import {
+  FormatError, RESULTS, b64u, cardIdHex, checkContent, decodeEnvelope, findPolicyAncestor, hex, mayIssue, parsePolicyDocument, policyFromContent, randomBytes,
+  signFetchProof, unb64u, unhex, verifyProofPart, openBlob, proofPartSchema, schema, pickResult,
+  type ContentPart, type PolicyDocument, type ProofPart, type Result,
+} from '../../press-core/src/index.js';
+import type { BlobReader, CardEntry, Certificate, ContentKeySource, EntryRecord, HeadAttestation, HeadRecord, PendingAnswer, PressClient, RegistryReader, StatusResult, WireBlob } from './interfaces.js';
+import { MemorySeen } from './memory.js';
+import { checkAttestation, checkCertificate, checkDidLog, checkPending, committers, govState, keyAt, keyValidAt, type CardLog } from './trust.js';
+import { checkFieldDefinitions } from './policy.js';
+import type { Check, CardResult, ChainNode, SeenStore, VerifierConfig } from './types.js';
+
+export interface Deps { registry: RegistryReader; blobs: BlobReader; keys: ContentKeySource; press?: PressClient }
+export interface VerifyOptions {
+  /** the version a holder offered; anything but the head is `not_latest` (PCF 7.1) */
+  offeredVersion?: number;
+  /** the key to use instead of asking the key source (a sealed key just opened from a presentation) */
+  key?: Uint8Array;
+  maxHeadAgeMs?: number;
+  /** when the statement was made, to fill `was_valid_at` from the revocation dates (card_validation Stage 4) */
+  statementTime?: number;
+  /** a stapled certificate or attestation: never accepted in alpha, so it is ignored and the live head lookup decides (tests 37, 205) */
+  staple?: unknown;
+}
+
+export const iso = (ms: number): string => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z');
+const ZERO = '00'.repeat(32);
+
+interface Loaded {
+  card: string; entry: CardEntry; cert: Certificate; proof: ProofPart; content: ContentPart | null; contentKind: 'ok' | 'deleted' | 'content_missing';
+  log: CardLog; version: number; K: Uint8Array;
+}
+type Fail = { fail: Result; reason: string; refused?: boolean; detail?: string };
+const isFail = (x: Loaded | Fail): x is Fail => 'fail' in x;
+const UNREADABLE_CODES = new Set(['KEY_COMMITMENT_MISMATCH', 'AEAD_FAILED']);
+
+class Run {
+  heads = new Map<string, StatusResult | null>(); logs = new Map<string, CardLog | { code: string }>(); entries = new Map<string, EntryRecord[]>();
+}
+interface Node {
+  card: string; scid: string; fetchKey: Uint8Array; relied: Loaded; head: Loaded; status: StatusResult; role: ChainNode['role']; listed: { version: number; key: Uint8Array };
+}
+
+export class CardVerifier {
+  readonly seen: SeenStore;
+  constructor(readonly deps: Deps, readonly cfg: VerifierConfig) { this.seen = cfg.memory ?? new MemorySeen(); }
+
+  // ---- low-level reads ------------------------------------------------------------------------------------------------------
+  private proofFor(card: string, purpose: 'blob' | 'status', K: Uint8Array) {
+    const r = signFetchProof({ net: this.cfg.net, press: this.cfg.pressId, card, purpose, time: iso(this.cfg.now()), nonce: purpose === 'blob' ? b64u(randomBytes(16)) : null }, K, false);
+    return { proof: r.proof, signature: r.signature };
+  }
+  /** One combined head request for the cards in `items`. A card without a key is asked without a proof (public head only). */
+  async lookup(run: Run, items: { card: string; K: Uint8Array | null }[]): Promise<void> {
+    const r = await this.deps.registry.status({ cards: items.map((i) => ({ card: i.card, ...(i.K ? { proof: this.proofFor(i.card, 'status', i.K) } : {}) })) });
+    if (!r.ok) throw new Error('STATUS_' + r.code);
+    for (const x of r.results) run.heads.set(x.card, x);
+  }
+  private async headOf(run: Run, card: string): Promise<StatusResult | null> {
+    if (!run.heads.has(card)) await this.lookup(run, [{ card, K: null }]);
+    return run.heads.get(card) ?? null;
+  }
+  private async entriesOf(run: Run, card: string): Promise<EntryRecord[]> {
+    let e = run.entries.get(card);
+    if (!e) { e = await this.deps.registry.entries(card, 0); run.entries.set(card, e); }
+    return e;
+  }
+  /** A DID log checked against the card's registry head (used for the issuer and updater cards). */
+  private async logOf(run: Run, card: string): Promise<CardLog | { code: string }> {
+    const hit = run.logs.get(card); if (hit) return hit;
+    const st = await this.headOf(run, card);
+    let out: CardLog | { code: string };
+    if (!st?.head) out = { code: 'CARD_NOT_FOUND' };
+    else {
+      const c = checkDidLog(st.head.entry, await this.deps.blobs.getDidLog(card), this.cfg);
+      out = c.ok ? c.value : { code: c.code };
+    }
+    run.logs.set(card, out); return out;
+  }
+
+  /**
+   * Fetch one version against a fetch proof made with `fetchKey`, check the certificate, hash, DID log and signatures, open with `openKey`
+   * (the key of that version) and read the content part. `expectBlob` is the hash the ancestor list names.
+   */
+  private async loadVersion(run: Run, card: string, version: number | undefined, fetchKey: Uint8Array, openKey: Uint8Array, expectBlob?: string): Promise<Loaded | Fail> {
+    const res = await this.deps.blobs.getBlob({ card, ...(version !== undefined ? { version } : {}), proof: this.proofFor(card, 'blob', fetchKey) });
+    if (!res.ok) return { fail: 'unreadable', reason: 'ACCESS_REFUSED', refused: true, detail: res.code };
+    const entry = res.entry;
+    if (entry.obj !== card || (version !== undefined && entry.version !== version)) return { fail: 'invalid', reason: 'ENTRY_MISMATCH' };
+    const cc = checkCertificate(res.certificate, this.cfg, entry);
+    if (cc) return { fail: 'invalid', reason: 'CERT_INVALID', detail: cc };
+    if (expectBlob !== undefined && entry.blob !== expectBlob) return { fail: 'invalid', reason: 'ANCESTOR_MISMATCH', detail: 'blob hash' };
+    const dl = checkDidLog(entry, res.did_log, this.cfg);
+    if (!dl.ok) return { fail: 'invalid', reason: dl.code };
+    run.logs.set(card, dl.value);
+    // first pass: open to learn which other cards' keys are needed (the updater, the issuer), then verify with them
+    const pb = res.proof_blob;
+    const blob = { headerBytes: unb64u(pb.header), ciphertext: unb64u(pb.ciphertext), envelopes: (pb.envelopes ?? []).map(decodeEnvelope) };
+    const cardBytes = unhex(card, 32);
+    let pre: ProofPart;
+    try { pre = schema.parseObject<ProofPart>(proofPartSchema, openBlob(openKey, { net: this.cfg.net, card: cardBytes, version: entry.version }, blob)); }
+    catch (e) {
+      const code = e instanceof FormatError ? e.code : 'DECRYPT_FAILED';
+      return UNREADABLE_CODES.has(code) || code === 'DECRYPT_FAILED' ? { fail: 'unreadable', reason: 'CANNOT_OPEN', detail: code } : { fail: 'invalid', reason: code };
+    }
+    const issuerCard = cardIdHex(pre.issuer.scid);
+    const need = new Set([pre.updater_ref.card, issuerCard]);
+    for (const c of need) if (c !== card) { const l = await this.logOf(run, c); if ('code' in l) return { fail: 'invalid', reason: l.code, detail: c }; }
+    const logs = (c: string) => (c === card ? dl.value.log : (run.logs.get(c) as CardLog | undefined)?.log);
+    // the issuer key must have been valid when version 0 was certified (R4-M13)
+    const iKeyRef = pre.issuance_block.form === 'direct' ? pre.issuance_block.issuer_signature.key_ref : (pre.issuance_block.offer_core as { issuer?: { key_ref?: string } }).issuer?.key_ref ?? '';
+    const issuerEntries = await this.entriesOf(run, issuerCard);
+    let t0: number | null = null;
+    if (pre.issuance_block.form === 'direct') t0 = Date.parse((await this.entriesOf(run, card))[0]?.certificate.time ?? '');
+    else { const oe = await this.deps.registry.entries(pre.issuance_block.terms.offer_id ?? '', 0); t0 = oe[0] ? Date.parse(oe[0].certificate.time) : null; }
+    const issuerLog = logs(issuerCard);
+    const issuerValid = !!issuerLog && t0 !== null && !Number.isNaN(t0) && keyValidAt(issuerLog, iKeyRef, issuerEntries, t0);
+    let proof: ProofPart;
+    try {
+      proof = verifyProofPart({
+        K: openKey, net: this.cfg.net, card: cardBytes, version: entry.version, proofBlob: blob, expectedBlobHash: unhex(entry.blob, 32),
+        keys: (c, ref, sg) => {
+          const l = logs(c); if (!l) return null;
+          if (sg?.signer === 'recovery') return sg.recovery_public_key ? unb64u(sg.recovery_public_key) : null;
+          return keyAt(l, ref);
+        },
+        issuerKeyValidAtV0: () => issuerValid,
+      });
+    } catch (e) { return { fail: 'invalid', reason: e instanceof FormatError ? e.code : 'PROOF_INVALID' }; }
+    if (proof.prev !== entry.prev) return { fail: 'invalid', reason: 'INNER_PREV_MISMATCH' };
+    // content part (PCF 2.3 step 5: a missing latest content part is a failure)
+    const cb = res.content_blob as WireBlob | null;
+    let content: ContentPart | null = null; let contentKind: Loaded['contentKind'] = 'ok';
+    try {
+      const cr = checkContent(openKey, proof, { net: this.cfg.net, card: cardBytes, version: entry.version }, cb ? { headerBytes: unb64u(cb.header), ciphertext: unb64u(cb.ciphertext) } : null, { isLatest: version === undefined, deletionCertified: res.content_status === 'deleted' });
+      if (cr.kind === 'ok') content = cr.content; else contentKind = cr.kind === 'deleted' ? 'deleted' : 'content_missing';
+    } catch (e) { return { fail: 'invalid', reason: e instanceof FormatError ? e.code : 'CONTENT_INVALID' }; }
+    return { card, entry, cert: res.certificate, proof, content, contentKind, log: dl.value, version: entry.version, K: openKey };
+  }
+
+  // ---- the check -----------------------------------------------------------------------------------------------------------------
+  async verifyCard(card: string, opts: VerifyOptions = {}): Promise<CardResult> {
+    const cfg = this.cfg, now = cfg.now();
+    const g = govState(cfg);
+    const applicable: Result[] = []; const reasons = new Map<Result, string>(); const notes: string[] = []; const checks: Check[] = [];
+    if (g.expired) { applicable.push('governance_expired'); reasons.set('governance_expired', 'GOVERNANCE_EXPIRED'); }
+    if (g.unwitnessed) { applicable.push('governance_unwitnessed'); reasons.set('governance_unwitnessed', 'GOVERNANCE_UNWITNESSED'); }
+    const out: CardResult = { result: 'valid', card, as_of: iso(now), notes, chain: [], policy_compliant: null, non_compliance_reported: null, checks };
+    const add = (r: Result, reason: string) => { if (!applicable.includes(r)) applicable.push(r); if (!reasons.has(r)) reasons.set(r, reason); };
+    const done = (): CardResult => { const r = pickResult(applicable.length ? applicable : ['valid']); out.result = r; const rs = reasons.get(r); if (rs) out.reason = rs; return out; };
+    const stop = (r: Result, reason: string): CardResult => { add(r, reason); return done(); };
+    const maxAge = opts.maxHeadAgeMs ?? cfg.maxHeadAgeMs ?? 60_000;
+    const run = new Run();
+    try {
+      const K = opts.key ?? (await this.deps.keys.keyFor(card));
+      await this.lookup(run, [{ card, K }]);
+      const st = run.heads.get(card);
+      if (!st?.head) return stop('unavailable', 'CARD_NOT_FOUND');
+      const hv = this.checkHead(st.head, maxAge);
+      if (hv) return stop(hv.result, hv.reason);
+      if (st.chain_unconfirmed) add('chain_unconfirmed', st.chain_unconfirmed === 'RECERTIFICATION_PENDING' ? 'RECERTIFICATION_PENDING' : 'CHAIN_UNCONFIRMED_BY_PRESS');
+      const head = st.head;
+      out.version = undefined;
+      if (opts.offeredVersion !== undefined && opts.offeredVersion !== head.entry.version) return stop('not_latest', 'OFFERED_VERSION_NOT_HEAD');
+      const hi = this.seen.highest(card);
+      if (hi !== undefined && head.entry.version < hi) return stop('invalid', 'VERSION_REGRESSION');
+      if (!K) return stop('unreadable', 'NO_KEY');
+      const lv = await this.loadVersion(run, card, undefined, K, K);
+      if (isFail(lv)) {
+        if (lv.refused) return stop('unreadable', 'ACCESS_REFUSED');
+        return stop(lv.fail, lv.reason);
+      }
+      if (lv.entry.version !== head.entry.version || lv.entry.blob !== head.entry.blob) return stop('invalid', 'HEAD_BLOB_MISMATCH');
+      if (st.pending === 'unavailable') return stop('unavailable', 'NO_SIGNED_ANSWER');
+      const pc = checkPending(st.pending, card, cfg, maxAge); if (pc) return stop('unavailable', pc);
+      out.version = lv.version;
+      const main = lv.proof;
+      if (this.seen.seenRevoked(card) && !main.revoked) return stop('invalid', 'REVOCATION_CLEARED');
+      if (lv.contentKind !== 'ok') add('content_missing', 'CONTENT_MISSING');
+      const v0 = (await this.entriesOf(run, card))[0];
+      const mainV0 = v0 ? Date.parse(v0.certificate.time) : NaN;
+      // own revocation and freeze
+      let revokedAt: number | null = null;
+      if (main.revoked) {
+        revokedAt = Date.parse(main.revoked_at!);
+        out.revoked = { at: main.revoked_at!, code: main.revocation_code! };
+        if (revokedAt <= now) add('revoked', 'REVOKED'); else notes.push('REVOCATION_DATE_FUTURE');
+      }
+      if (opts.statementTime !== undefined) out.was_valid_at = revokedAt === null || revokedAt > opts.statementTime;
+      if (st.pending.pending) { add('revocation_pending', 'REVOCATION_PENDING'); }
+
+      // ---- the chain: the ancestor list names every card needed to reach the root (PCF 10.1)
+      const listed = main.ancestors;
+      if (listed.length > (cfg.maxChainDepth ?? 16)) return stop('invalid', 'CHAIN_DEPTH_EXCEEDED');
+      const nodes: Node[] = []; let unreadAncestor = false;
+      const items = await Promise.all(listed.map(async (a) => ({ a, cur: await this.deps.keys.keyFor(a.card) })));
+      for (const { a, cur } of items) if (a.card !== cardIdHex(a.scid)) return stop('invalid', 'ANCESTOR_MISMATCH');
+      await this.lookup(run, items.map(({ a, cur }) => ({ card: a.card, K: cur ?? unb64u(a.key) })));
+      for (const { a, cur } of items) {
+        const listedKey = unb64u(a.key), fetchKey = cur ?? listedKey;
+        const as = run.heads.get(a.card);
+        if (!as?.head) return stop('unavailable', 'ANCESTOR_NOT_FOUND');
+        const ah = this.checkHead(as.head, maxAge); if (ah) return stop(ah.result, ah.reason);
+        const relied = await this.loadVersion(run, a.card, a.version, fetchKey, listedKey, a.blob);
+        if (isFail(relied)) {
+          if (relied.refused) { add('chain_unconfirmed', 'ANCESTOR_KEY_STALE'); unreadAncestor = true; continue; }
+          return stop(relied.fail, relied.reason === 'CERT_INVALID' ? 'CERT_INVALID' : relied.reason === 'CANNOT_OPEN' ? 'ANCESTOR_MISMATCH' : relied.reason);
+        }
+        if (relied.proof.scid !== a.scid || relied.version !== a.version) return stop('invalid', 'ANCESTOR_MISMATCH');
+        // the latest version of the ancestor must open too (a changed key not yet collected is chain_unconfirmed, PCF 10.2)
+        let head2: Loaded | Fail = relied;
+        if (as.head.entry.version > a.version) head2 = await this.loadVersion(run, a.card, undefined, fetchKey, fetchKey);
+        if (isFail(head2)) {
+          if (head2.refused || head2.reason === 'CANNOT_OPEN') { add('chain_unconfirmed', 'ANCESTOR_KEY_STALE'); unreadAncestor = true; continue; }
+          return stop(head2.fail, head2.reason);
+        }
+        if (as.pending === 'unavailable') return stop('unavailable', 'NO_SIGNED_ANSWER');
+        const pa = checkPending(as.pending, a.card, cfg, maxAge); if (pa) return stop('unavailable', pa);
+        const role: ChainNode['role'] = a.scid === main.issuer.scid ? 'issuer' : (a.scid === main.policy.scid ? 'policy' : 'ancestor');
+        nodes.push({ card: a.card, scid: a.scid, fetchKey, relied, head: head2, status: as, role, listed: { version: a.version, key: listedKey } });
+      }
+      const mainNode: Node = { card, scid: main.scid, fetchKey: K, relied: lv, head: lv, status: st, role: 'card', listed: { version: lv.version, key: K } };
+      const all = [mainNode, ...nodes];
+      out.chain = all.map((n) => ({ card: n.card, scid: n.scid, version: n.head.version, role: n.role, revoked: n.head.proof.revoked ? { at: n.head.proof.revoked_at!, code: n.head.proof.revocation_code! } : null, frozen_since: n.status.pending !== 'unavailable' && n.status.pending.pending ? n.status.pending.frozen_since : null }));
+
+      // roots and the walk (every card on the list must reach a root through its issuer)
+      const rootDate = (c: string): number | null | undefined => {
+        if (cfg.trustedRoots.includes(c)) return null;
+        const r = cfg.retiredRoots?.find((x) => x.card === c); return r ? Date.parse(r.effective_date) : undefined;
+      };
+      const byScid = (s: string) => all.find((n) => n.scid === s);
+      const reaches = (n: Node, depth = 0, seen = new Set<string>()): boolean => {
+        if (rootDate(n.card) !== undefined) return true;
+        if (depth > (cfg.maxChainDepth ?? 16) || seen.has(n.card)) return false;
+        seen.add(n.card);
+        const nx = byScid(n.relied.proof.issuer.scid);
+        return !!nx && nx !== n && reaches(nx, depth + 1, seen);
+      };
+      if (!unreadAncestor && !all.every((n) => reaches(n))) add('invalid', 'CHAIN_NOT_TRUSTED');
+
+      // revocation table (PCF 7.1, 10.2): each card's governing date or freeze against version 0 of the card below it
+      const v0Of = async (n: Node) => { const e = (await this.entriesOf(run, n.card))[0]; return e ? Date.parse(e.certificate.time) : NaN; };
+      const govDate = new Map<string, number>();   // card -> governing effective date
+      for (const n of all) {
+        const rd = rootDate(n.card);
+        if (n.head.proof.revoked) govDate.set(n.card, Date.parse(n.head.proof.revoked_at!));
+        if (typeof rd === 'number') { govDate.set(n.card, Math.min(rd, govDate.get(n.card) ?? rd)); out.chain.find((c) => c.card === n.card)!.retired = iso(rd); }
+      }
+      for (const x of nodes) {
+        const D = govDate.get(x.card); const fz = x.status.pending !== 'unavailable' && x.status.pending.pending ? Date.parse(x.status.pending.frozen_since!) : null;
+        if (D === undefined && fz === null) continue;
+        for (const y of all) {
+          if (y === x || (y.relied.proof.issuer.scid !== x.scid && y.relied.proof.policy.scid !== x.scid)) continue;
+          const yv0 = y === mainNode ? mainV0 : await v0Of(y);
+          if (D !== undefined && yv0 >= D) add('invalid', 'ISSUED_AFTER_ISSUER_REVOKED');
+          if (fz !== null) { if (yv0 >= fz) add('revocation_pending', 'ISSUER_FROZEN_BEFORE_ISSUE'); else if (!notes.includes('ANCESTOR_FROZEN_NOTE')) notes.push('ANCESTOR_FROZEN_NOTE'); }
+        }
+      }
+      // a version signed by a revoked issuer on or after her date stays unconfirmed until a permitted party re-signs (R5-M7, tests 215, 251)
+      if (govDate.size) for (const y of all) {
+        if (await this.hasUnconfirmedEdit(run, y, govDate, all, y === mainNode ? this.policyOf(lv, nodes, run, applicable) : null)) { add('chain_unconfirmed', 'EDIT_BY_REVOKED_ISSUER'); break; }
+      }
+
+      // ---- policy (Stage 5): by the reference in the signed body, never the latest version
+      if (rootDate(card) === undefined) {
+        const pol = this.policyOf(lv, nodes, run, applicable);
+        if (!pol) add('issuance_policy_unavailable', 'POLICY_UNKNOWN');
+        else {
+          const failed: string[] = [];
+          if (!mayIssue({ key_recipients: pol.doc.key_recipients, parties: pol.doc.parties }, cardIdHex(main.issuer.scid))) failed.push('NOT_AN_ISSUER');
+          if (lv.content) failed.push(...checkFieldDefinitions(pol.doc.field_definitions, lv.content.fields as Record<string, unknown>));
+          out.policy_compliant = failed.length === 0;
+          checks.push({ id: 'policy', ok: failed.length === 0, ...(failed.length ? { code: failed[0] } : {}) });
+          if (failed.length) {
+            add('invalid', 'POLICY_VIOLATION');
+            out.non_compliance_reported = false;
+            if (this.deps.press) {
+              try {
+                const rep = await this.deps.press.reportNonCompliance({ v: 1, net: cfg.net, verifier: cfg.verifierId ?? null, entry: head.entry, certificate: head.certificate, attestation: head.attestation, policy: main.policy, failed, presses: committers(head.certificate) });
+                out.non_compliance_reported = !!rep.ok;
+              } catch { out.non_compliance_reported = false; }
+            }
+          }
+        }
+      }
+      this.seen.record(card, lv.version, main.revoked);
+      return done();
+    } catch (e) {
+      return stop('unavailable', e instanceof Error && /^STATUS_|network|fetch/i.test(e.message) ? 'REGISTRY_UNREACHABLE' : 'UNAVAILABLE');
+    }
+  }
+
+  /** Head checks shared by cards and ancestors: certificate, then the attestation's signature, digest and age (an old head is `unavailable`, CERT_STALE). */
+  private checkHead(h: HeadRecord, maxAge: number): { result: Result; reason: string } | null {
+    const c = checkCertificate(h.certificate, this.cfg, h.entry);
+    if (c) return { result: 'invalid', reason: 'CERT_INVALID' };
+    const a = checkAttestation(h.attestation, h.entry, this.cfg, maxAge);
+    if (a) return a === 'CERT_STALE' ? { result: 'unavailable', reason: 'CERT_STALE' } : { result: 'invalid', reason: a };
+    return null;
+  }
+
+  /** The policy a card relies on: the ancestor entry named by `policy`, opened and parsed; null fails closed (PCF 10.1). */
+  private policyOf(lv: Loaded, nodes: Node[], _run: Run, _a: Result[]): { doc: PolicyDocument; node: Node } | null {
+    const a = findPolicyAncestor(lv.proof.ancestors, lv.proof.policy);
+    if (!a) return null;
+    const n = nodes.find((x) => x.card === a.card && x.listed.version === a.version);
+    if (!n || n.relied.contentKind !== 'ok' || !n.relied.content) return null;
+    try { return { doc: policyFromContent(n.relied.content), node: n }; } catch { return null; }
+  }
+
+  /** Scan the versions of `y` for edits by a card whose governing date was on or before the version's certificate time and that no permitted party re-signed. */
+  private async hasUnconfirmedEdit(run: Run, y: Node, gov: Map<string, number>, all: Node[], pol: { doc: PolicyDocument } | null): Promise<boolean> {
+    const certs = await this.entriesOf(run, y.card);
+    const permitted = new Set<string>([cardIdHex(y.relied.proof.issuer.scid)]);
+    if (pol) { const p = pol.doc.parties; if (Array.isArray(p.revokers)) for (const r of p.revokers) permitted.add(r.card); for (const r of p.updaters ?? []) permitted.add(r.card); }
+    const ups: { version: number; time: number; updater: string }[] = [];
+    for (let v = y.head.version; v >= 1; v--) {
+      const lv = v === y.head.version ? y.head : await this.loadVersion(run, y.card, v, y.fetchKey, y.head.K);
+      if (isFail(lv)) break;
+      ups.push({ version: v, time: Date.parse(certs[v]!.certificate.time), updater: lv.proof.updater_ref.card });
+    }
+    ups.reverse();
+    for (let i = 0; i < ups.length; i++) {
+      const u = ups[i]!; const d = gov.get(u.updater);
+      if (d === undefined || u.updater === y.card || !all.some((n) => n.card === u.updater) || d > u.time) continue;
+      // a bad edit: is there a later version re-signed by a permitted party that is itself in good standing at that time?
+      const cleared = ups.slice(i + 1).some((w) => permitted.has(w.updater) && (gov.get(w.updater) === undefined || gov.get(w.updater)! > w.time));
+      if (!cleared) return true;
+    }
+    return false;
+  }
+}
+void RESULTS; void hex; void parsePolicyDocument;
+export type { Node, Loaded, Run };
+export { isFail };
+export type { Fail };
+void ZERO;
