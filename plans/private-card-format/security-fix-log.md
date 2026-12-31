@@ -427,3 +427,9 @@ Added as risks 15 to 22 in PCF §14, and risk 14 extended for L9.
 - **Pending owner:** only the names of the second committee member and the independent holder (`P3.5-8`).
 - **Not resolved:** `card_validation.md` Stage 2 (old format, Phase 4); `card_protocol_spec.md`, `card_verifier.md` and `card_updates.md` still state the old chain-date rule (Phase 4); the beta carrying of the issuing flag; hardware-key confirmation; issuer-signed fields before beta.
 - **Next:** the specs are ready to be frozen for Phase 4 and 5 once one person has checked each edit against the review's list (review 5 section 6).
+
+## Phase 5.1 findings
+
+| Finding | Fix | Where | Test |
+|---|---|---|---|
+| Phase 5.1 finding Q-proof-length: the proof part of a revoked version is about 40 bytes longer, so a press can tell a revocation from an update (test 13) | **Applied (owner delegate decision).** Optional-by-value `padding` member in the proof part, same encoding and rule as the content part; the canonical proof part is padded to a multiple of 1024 bytes (minimum 1024); presses accept a proof ciphertext only if (length - 16) is a multiple of 1024. Format and press registry go to 0.9 | PCF §4.2, §4.8, §13 item 7, W59, risk 37; `press_registry.md` 0.9 | 13 (revoked and ordinary blob sizes are equal) |

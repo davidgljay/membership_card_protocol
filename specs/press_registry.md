@@ -1,8 +1,12 @@
 # Press-Hosted Registry — Exploratory Spec
 
-**Version:** 0.8 (draft) — uses the private card format 0.8
+**Version:** 0.9 (draft) — uses the private card format 0.9
 **Date:** 2026-12-31
 **Status:** Exploratory. For review. Nothing here is built, and no code should be written from it until David approves it.
+
+**Changes in 0.9 (Phase 5.1 finding Q-proof-length)**
+
+- **Acceptance rule for blobs.** A press accepts a proof ciphertext only if its length minus 16 is a multiple of 1024 (minimum 1024), the same rule as for the content ciphertext; otherwise it answers `PROOF_NOT_PADDED`. This keeps a revocation the same size as an update (`private_card_format.md` W59, §4.8).
 
 **Changes in 0.8 (fifth targeted check and the owner's fifth answers; details in `plans/private-card-format/security-fix-log.md`, fifth table)**
 
@@ -58,7 +62,7 @@
 
 - The full design for option H in `plans/chain-risk-decision.md`, which builds on option G ("no chain").
 - An alternative to the gossip design in `off_chain_registry_migration.md`. That design catches conflicting updates afterwards. This one prevents them, within the limits in §4.
-- `private_card_format.md` (0.8) is the companion document. It covers the DID, the content key, deletion and the chain of trust. This one covers the press network. Together they are option H. **Where the two disagree on a hash input, `private_card_format.md §4.0` wins.**
+- `private_card_format.md` (0.9) is the companion document. It covers the DID, the content key, deletion and the chain of trust. This one covers the press network. Together they are option H. **Where the two disagree on a hash input, `private_card_format.md §4.0` wins.**
 - `plans/private-card-format/design-subcards-open-offers.md` (revision 7) is authoritative for sub-cards and open offers.
 - Would replace `object_specs/registry_contract.md` if adopted. That contract stays the system of record until then.
 

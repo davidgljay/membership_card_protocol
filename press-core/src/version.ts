@@ -18,6 +18,7 @@ export type ProofPart = {
   issuance_block: IssuanceBlock; ancestors: Ancestor[]; content_commit: string; content_ct_hash: string;
   updater_ref: { card: string; key_ref: string; signer: 'current' | 'recovery'; recovery_public_key?: string };
   updater_signature: string; issuer_signature: { key_ref: string; sig: string } | null;
+  padding: string;
 };
 export type Ancestor = { card: string; scid: string; version: number; blob: string; key: string };
 export type Terms = { net: string; scid: string; policy: { scid: string; version: number }; issuer: { scid: string }; subcard_epoch: number; content_commit: string; offer_id?: string };
@@ -28,13 +29,13 @@ export type ContentPart = {
   v: 1; net: string; scid: string; version: number; salt: string; fields: Json; authors: Json;
   notes: { id: string; author: string; text: string }[]; padding: string;
 };
-export type ProofBody = Omit<ProofPart, 'content_ct_hash' | 'updater_signature' | 'issuer_signature'>;
+export type ProofBody = Omit<ProofPart, 'content_ct_hash' | 'updater_signature' | 'issuer_signature' | 'padding'>;
 
 /** Resolve the public key a signature names: (card id hex, key_ref). Null when unknown. */
 export type KeyResolver = (card: string, keyRef: string) => Uint8Array | null;
 
 export const signedBody = (p: ProofPart | (ProofBody & Partial<ProofPart>)): Uint8Array => {
-  const { content_ct_hash: _a, updater_signature: _b, issuer_signature: _c, ...rest } = p as ProofPart; void _a; void _b; void _c;
+  const { content_ct_hash: _a, updater_signature: _b, issuer_signature: _c, padding: _d, ...rest } = p as ProofPart; void _a; void _b; void _c; void _d;
   return canonBytes(rest);
 };
 
@@ -48,6 +49,12 @@ export function padContent(c: Omit<ContentPart, 'padding'>): ContentPart {
   const base = utf8(canonicalize({ ...c, padding: '' })).length;
   const target = paddedLength(base);
   return { ...c, padding: 'A'.repeat(target - base) };
+}
+
+/** Pad the proof part to a multiple of PAD_STEP so a revoked version is the same size as any other (PCF 4.8). */
+export function padProof(p: Omit<ProofPart, 'padding'>): ProofPart {
+  const base = utf8(canonicalize({ ...p, padding: '' })).length;
+  return { ...p, padding: 'A'.repeat(paddedLength(base) - base) };
 }
 
 // ---- issuance block ---------------------------------------------------------------------------
@@ -122,11 +129,13 @@ export function buildVersion(inp: BuildInput, didLogVersionId: string): BuiltVer
   const base = { ...body, content_commit: hex(contentCommitOf(content)) } as ProofBody;
   const msg = signedBody(base);
   const det = inp.deterministicSignatures ?? false;
-  const proof: ProofPart = {
+  const unpadded: Omit<ProofPart, 'padding'> = {
     ...base, content_ct_hash: hex(contentBlob.hash),
     updater_signature: b64u(sign(CTX.proof, msg, inp.updaterSk, det)),
     issuer_signature: inp.issuerSig ? { key_ref: inp.issuerSig.keyRef, sig: b64u(sign(CTX.proofIssuer, msg, inp.issuerSig.sk, det)) } : null,
   };
+  // Pad the canonical proof part like the content part (PCF 4.8, Q-proof-length); padding is not signed.
+  const proof: ProofPart = padProof(unpadded);
   // Envelopes in certified headers are deterministic (PCF 4.3), so the nonce is chosen first.
   const nonce = inp.nonces?.proof ?? randomBytes(24);
   const envs: Envelope[] = inp.recipients.map((pk) => sealEnvelope(inp.K, pk, { net: body.net, card, version: body.version, nonce }, 'deterministic'));

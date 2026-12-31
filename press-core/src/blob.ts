@@ -86,3 +86,6 @@ export function contentCiphertextLengthOk(ciphertextLen: number): boolean {
   const pt = ciphertextLen - TAG_LEN;
   return pt >= PAD_STEP && pt % PAD_STEP === 0;
 }
+
+/** Same rule for the proof ciphertext (PCF 4.8 padding member, 0.9). */
+export const proofCiphertextLengthOk = contentCiphertextLengthOk;

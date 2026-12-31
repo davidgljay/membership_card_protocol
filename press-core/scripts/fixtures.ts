@@ -112,7 +112,7 @@ export async function generateFixtures(): Promise<Fixtures> {
     spec: 'PCF 4.1, 4.2, 4.8: registry entries, proof part, content part, issuance block (direct)', net: NET, K: hex(K), public_keys: pubs,
     holder: { scid: holder.scid, card: holderCard, key_ref: holder.ref }, issuer: { scid: issuer.scid, card: issuerCard, key_ref: issuer.ref },
     versions: [v0, v1].map((v) => ({
-      proof_part: v.proof, proof_part_canonical: hex(canonBytes(v.proof)), signed_body: hex(canonBytes((({ content_ct_hash: _a, updater_signature: _b, issuer_signature: _c, ...r }) => (void _a, void _b, void _c, r))(v.proof))),
+      proof_part: v.proof, proof_part_canonical: hex(canonBytes(v.proof)), signed_body: hex(canonBytes((({ content_ct_hash: _a, updater_signature: _b, issuer_signature: _c, padding: _p, ...r }) => (void _a, void _b, void _c, void _p, r))(v.proof))),
       content_part: v.content, content_part_canonical: hex(canonBytes(v.content)), content_commit_input_label: L.content,
       proof_blob: { header_core: hex(v.proofBlob.headerBytes), ciphertext: hex(v.proofBlob.ciphertext), blob_hash: hex(v.proofBlob.hash), envelopes: v.proofBlob.envelopes.map((e) => ({ tag: hex(e.tag), sealed: hex(e.sealed) })) },
       content_blob: { header_core: hex(v.contentBlob.headerBytes), ciphertext: hex(v.contentBlob.ciphertext), blob_hash: hex(v.contentBlob.hash) },

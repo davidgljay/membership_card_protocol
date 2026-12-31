@@ -54,6 +54,7 @@ export const proofPartSchema: S = obj({
   updater_ref: obj({ card: hex32, key_ref: VERSION_ID, signer: oneOfLit('current', 'recovery'), recovery_public_key: opt(b64u()) }),
   updater_signature: b64u(),
   issuer_signature: nullable(sigRef),
+  padding: zeros,
 });
 
 export const contentPartSchema: S = obj({

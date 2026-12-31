@@ -5,7 +5,7 @@ import { FormatError, b64u, compareBytes, concat, ctEq, hex, unb64u, unhex } fro
 import { CTX, H, L, entryDigest, keyHash } from './hash.js';
 import { canonBytes } from './jcs.js';
 import { type Envelope, envelopesHash } from './envelope.js';
-import { type BlobHeader, blobHash, contentCiphertextLengthOk, parseHeaderCore } from './blob.js';
+import { type BlobHeader, blobHash, contentCiphertextLengthOk, proofCiphertextLengthOk, parseHeaderCore } from './blob.js';
 import { fetchProofSchema, keyPossessionSchema, registryEntrySchema, updateHeaderSchema } from './objects.js';
 import { isDate, validate } from './schema.js';
 import { kdf } from './hash.js';
@@ -103,6 +103,7 @@ export function pressCheckUpdate(i: PressUpdateInput): void {
   const { header, length } = parseHeaderCore(i.proofBlob.headerBytes);
   if (length !== i.proofBlob.headerBytes.length || header.label !== 'proof') throw new FormatError('BAD_HEADER');
   if (!ctEq(envelopesHash(i.proofBlob.envelopes), (header as BlobHeader).envelopesHash!)) throw new FormatError('ENVELOPES_HASH_MISMATCH');
+  if (!proofCiphertextLengthOk(i.proofBlob.ciphertext.length)) throw new FormatError('PROOF_NOT_PADDED');
   if (hex(blobHash('proof', i.proofBlob.headerBytes, i.proofBlob.ciphertext)) !== e.blob) throw new FormatError('BLOB_HASH_MISMATCH');
   if (i.contentBlob) {
     const c = parseHeaderCore(i.contentBlob.headerBytes);

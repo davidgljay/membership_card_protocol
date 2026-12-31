@@ -48,6 +48,8 @@ describe('test 9: a press that is not a reader checks the signature but cannot d
   it('refuses an unpadded content blob and a swapped fetch key or allow list', () => {
     const short = { headerBytes: s.v0.contentBlob.headerBytes, ciphertext: s.v0.contentBlob.ciphertext.slice(0, 700) };
     expect(code(() => pressCheckUpdate({ ...s.input, contentBlob: short }))).toBe('CONTENT_NOT_PADDED');
+    const shortProof = { ...s.input.proofBlob, ciphertext: s.input.proofBlob.ciphertext.slice(0, -5) };
+    expect(code(() => pressCheckUpdate({ ...s.input, proofBlob: shortProof }))).toBe('PROOF_NOT_PADDED');
     expect(code(() => pressCheckUpdate({ ...s.input, fetchPublicKey: sigKeygen().publicKey }))).toBe('FETCH_KEY_MISMATCH');
     expect(code(() => pressCheckUpdate({ ...s.input, allowEntries: s.allowEntries.slice(1) }))).toBe('ALLOW_LIST_MISMATCH');
   });
@@ -125,9 +127,10 @@ describe('test 13 (library part): a revocation is not told apart from an update 
     const text = JSON.stringify(rev.entry) + hex(rev.proofBlob.headerBytes);
     expect(text).not.toMatch(/revok/i);
   });
-  // The proof ciphertext length is NOT equal: the revoked fields add about 40 bytes. See SPEC-QUESTIONS.md Q-proof-length.
-  it('KNOWN GAP, documented: proof blob length differs between a revocation and an ordinary update', () => {
-    expect(rev.proofBlob.ciphertext.length).not.toBe(upd.proofBlob.ciphertext.length);
+  it('the proof blob and ciphertext lengths are EQUAL for a revoked and an ordinary version (Q-proof-length)', () => {
+    expect(rev.proofBlob.ciphertext.length).toBe(upd.proofBlob.ciphertext.length);
+    expect((rev.proofBlob.ciphertext.length - 16) % 1024).toBe(0);
+    expect(rev.proofBlob.headerBytes.length + rev.proofBlob.ciphertext.length).toBe(upd.proofBlob.headerBytes.length + upd.proofBlob.ciphertext.length);
   });
 });
 

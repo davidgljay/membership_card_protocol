@@ -1,8 +1,12 @@
 # Private Card Format — Exploratory Proposal
 
-**Version:** 0.8 (draft)
+**Version:** 0.9 (draft)
 **Date:** 2026-12-31
 **Status:** Exploratory. For review. Nothing here is built.
+
+**Changes in 0.9 (Phase 5.1 finding Q-proof-length; details in `plans/private-card-format/security-fix-log.md`, last table)**
+
+- **The proof part is padded like the content part (owner delegate decision).** A revoked version carried about 40 more bytes than an ordinary one (`revoked_at`, `revocation_code`, `true`), so a press comparing blob sizes could tell a revocation from an update (test 13). The proof part gains a `padding` member (base64url of zero bytes, not signed, same rule as the content part); the canonical proof part is padded to a multiple of 1024 bytes (minimum 1024), and presses accept a proof ciphertext only if its length minus 16 is a multiple of 1024 (§4.2, §4.8, W59, §13 item 7, risk 37).
 
 **Changes in 0.8 (fifth targeted check and the owner's fifth answers; details in `plans/private-card-format/security-fix-log.md`, fifth table)**
 
@@ -65,7 +69,7 @@
 
 **Relationship to other documents**
 
-- The companion to `press_registry.md` (0.8). This one covers the card; that one covers the press network. Together they are option H in `plans/chain-risk-decision.md`.
+- The companion to `press_registry.md` (0.9). This one covers the card; that one covers the press network. Together they are option H in `plans/chain-risk-decision.md`.
 - Sub-cards and open offers: `plans/private-card-format/design-subcards-open-offers.md` (revision 7) is authoritative; §9 summarizes it.
 - Would replace ADR-006 in `ARCHITECTURE.md`, which derives a card's encryption key from its public key.
 - Replaces the hash-only DID idea in the 2026-12-29 interop notes: here the DID gives out the public key. It also reopens `did:webvh`, which those notes ruled out (§3).
@@ -425,7 +429,7 @@ Each version is stored as two blobs, both encrypted with the content key and bot
 
 **The encryption commits to its key.** With plain AES-GCM, someone who controls the keys can craft one blob that opens as two different cards under two keys. The scheme must rule this out. The commitment sits **outside** the encrypted body, in the header, and is covered by `blob` (and by `content_ct_hash` for the content blob). A commitment inside the plaintext would not work, because each key would decrypt its own commitment. Every key envelope must open to the same key as the commitment.
 
-**Padding.** The content part is padded to size steps, so a press cannot see that a note was added from a changed length (§13).
+**Padding.** The content part and the proof part are each padded to size steps, so a press cannot see that a note was added, or that a version is a revocation, from a changed length (§13). Presses accept a content or proof ciphertext only if its length minus 16 (the AEAD tag) is a multiple of 1024.
 
 ### 4.3 The blob header and key envelopes
 
@@ -480,9 +484,9 @@ Blob size, version count, DID log length and update rates are capped (`press_reg
 - **New cards per issuer (R4-M14).** At most **200 new cards a day** per issuing card (a policy may raise it, `parties.new_cards_per_day` in §4.8), an alarm to the issuer's `security` queue at 80% of the day's limit, and a storage budget of **1 GiB per community** (the overall budget is the operator's; `press_registry.md §10.2`), so a stolen issuer key cannot fill a community's storage.
 - **Warning at 80%.** When a card passes 800 versions or 80% of a size limit, the press posts a `card_near_limit` notice to the issuer's `issuance` queue (design document §1.11).
 
-### 4.7 Wire format changes in 0.5, 0.6, 0.7 and 0.8
+### 4.7 Wire format changes in 0.5, 0.6, 0.7, 0.8 and 0.9
 
-Every change to bytes or schemas made in 0.5 (W1 to W19), 0.6 (W20 to W34), 0.7 (W35 to W48) and 0.8 (W49 to W58), in one list. **This is the one place where byte and schema changes are settled.** **They must be settled before any test vector is generated** (review-2 §8). Implementations built from 0.4 text must be revised.
+Every change to bytes or schemas made in 0.5 (W1 to W19), 0.6 (W20 to W34), 0.7 (W35 to W48) 0.8 (W49 to W58) and 0.9 (W59), in one list. **This is the one place where byte and schema changes are settled.** **They must be settled before any test vector is generated** (review-2 §8). Implementations built from 0.4 text must be revised.
 
 | # | Change | Where | Finding |
 |---|---|---|---|
@@ -544,6 +548,7 @@ Every change to bytes or schemas made in 0.5 (W1 to W19), 0.6 (W20 to W34), 0.7 
 | W56 | `press-sealing-keys` gains `seq`; wallets refuse a lower `seq`; the press answers `SEALING_KEY_STALE` with the current set; the certificate key named in an expired record is still accepted for checking the list | `press_registry.md §8.1` | R5-L3 |
 | W57 | Login-site list entries gain `status_per_hour` (the site's own status allowance) | `press_registry.md §8.1`, §10.2 | R5-M4 |
 | W58 | Result `chain_unconfirmed` gains reason `RECERTIFICATION_PENDING`; `min_format` example is the current format and an earlier format is never valid in a network that names a later one | §7.1, `press_registry.md §8.1` | R5-M2, R5-L5 |
+| W59 | The proof part gains the member `padding` (base64url of zero bytes, any length, always present, may be empty); it is not part of the signed body (like `content_ct_hash` and the signatures, it is removed before signing); the canonical proof part is padded to a multiple of 1024 bytes, minimum 1024; presses refuse a proof ciphertext whose length minus 16 is not a multiple of 1024 (`PROOF_NOT_PADDED`) | §4.2, §4.8, §13 item 7 | Phase 5.1 Q-proof-length |
 
 ### 4.8 Schemas of the signed and encrypted objects (R4-M9)
 
@@ -584,10 +589,12 @@ Every change to bytes or schemas made in 0.5 (W1 to W19), 0.6 (W20 to W34), 0.7 
   "content_commit": "<hex32>", "content_ct_hash": "<hex32>",
   "updater_ref": { "card": "<card id>", "key_ref": "<versionId>", "signer": "current", "recovery_public_key": "<only when signer is recovery>" },
   "updater_signature": "<base64url, ML-DSA-44, context mcp/card/v1/proof>",
-  "issuer_signature": "<null, or {key_ref, sig} where the policy requires the issuer's signature>" }
+  "issuer_signature": "<null, or {key_ref, sig} where the policy requires the issuer's signature>",
+  "padding": "<base64url, zeros, to the size step>" }
 ```
 
-- **The signed body** is the RFC 8785 JSON of every field except `content_ct_hash`, `updater_signature` and `issuer_signature`. `updater_signature` uses context `mcp/card/v1/proof` and `issuer_signature` uses its own context **`mcp/card/v1/proof-issuer`** over the same body, so one signature cannot stand in for the other (R5-M4). `updater_ref` is the proof part's name for what the update header (§4.4) calls `updater` (a card id string) plus its key reference. `recovery_commitment` is the multihash text of §3.2, or null. `key_possession` is empty unless the version changes the card's signing or update key (§3.2, §4.0). `revoked_at` is the **effective date** of §7.1; `revoked_at_original` is null until the card above corrects the date. `compromised_since` is null unless `rotation_kind` is not `routine`, and it is **never set on a revocation** (§7.1).
+- **The signed body** is the RFC 8785 JSON of every field except `content_ct_hash`, `updater_signature`, `issuer_signature` and `padding`. `updater_signature` uses context `mcp/card/v1/proof` and `issuer_signature` uses its own context **`mcp/card/v1/proof-issuer`** over the same body, so one signature cannot stand in for the other (R5-M4). `updater_ref` is the proof part's name for what the update header (§4.4) calls `updater` (a card id string) plus its key reference. `recovery_commitment` is the multihash text of §3.2, or null. `key_possession` is empty unless the version changes the card's signing or update key (§3.2, §4.0). `revoked_at` is the **effective date** of §7.1; `revoked_at_original` is null until the card above corrects the date. `compromised_since` is null unless `rotation_kind` is not `routine`, and it is **never set on a revocation** (§7.1).
+- **Padding (W59).** The canonical proof part (with its `padding`) is a multiple of 1024 bytes, minimum 1024, by the same rule as the content part: compute the canonical form with `"padding": ""`, then fill `padding` with `A` characters up to the next step. The member is always present, so a revoked version and an ordinary one have the same size (test 13). Presses accept a proof ciphertext only if its length minus 16 is a multiple of 1024.
 - **Free text is not allowed here** (§4.2): every field is a reference, a hash, a date or a number.
 
 **The content part** (the encrypted body of the content blob; §4.2):
@@ -930,7 +937,7 @@ A revoked card never reactivates. It may carry a **link** to a new active card. 
 
 ## 9. Effect on the rest of the specs
 
-`press_registry.md` (version 0.8) reflects this format. Version numbers: this document and `press_registry.md` are both 0.8.
+`press_registry.md` (version 0.9) reflects this format. Version numbers: this document and `press_registry.md` are both 0.9.
 
 **Sub-cards and open offers are designed** in `plans/private-card-format/design-subcards-open-offers.md` (revision 7, authoritative for both). In short:
 
@@ -1292,7 +1299,7 @@ Findings that are rules for the code, not for the format. They are binding for t
 4. **Sealing library.** Use X-Wing from `@noble/post-quantum` (already installed) for the KEM, with the committing AEAD on top and the context bound as in §4.0 (crypto M6). `encapsulate(pk, seed)` overwrites the caller's seed buffer, so pass a copy. Catch invalid recipient keys and return a structured failure; add a range check on the 12-bit ML-KEM public key coefficients, because the installed version accepts out-of-range values (L4). Report it upstream. X-Wing is an individual draft, not a standard.
 5. **Typed contexts.** Contexts are typed and length-prefixed (network id, card id, version, role). `cardKey` and card id are parsed and validated from a DID identifier; passing a full DID must fail (L5).
 6. **Known-answer vectors and mutation tests.** Vectors for every derivation and for the envelope. Tests that fail when: either half of the hybrid is dropped; the salt appears in the proof part; a fixed salt is used; the salted content hash check is removed; ciphertexts and public keys are dropped from the combiner; the card id is returned unhashed. Add the attacks of crypto H1 and H2 as tests (crypto M5).
-7. **Padding.** Pad the content part to size steps (L6).
+7. **Padding.** Pad the content part and the proof part to size steps of 1024 bytes (L6, W59); presses refuse a content or proof ciphertext whose length minus 16 is not a multiple of 1024.
 8. **Versions.** Exact versions for crypto libraries, no `^` ranges. Pin `@interop/did-method-webvh` exactly and pass `method: 'did:webvh:1.1'`. Keep our own verifier as a second check in CI, reading serialised logs (L6, Phase 1).
 9. **Verifier results.** Implement §7.1 as twelve separate results in the stated priority order. Label cached data with its `as_of` time. Remember the highest version seen per card. Test each path: unreachable press, refused token, changed head, holder-supplied old blob, long login session (M9).
 10. **Key hygiene.** Rotate receiving keys and destroy old ones after collection (M16). Fetch proofs never go in URLs or logs (M4).
@@ -1371,6 +1378,7 @@ These are the risks the owner accepts for the alpha test, and **that every alpha
 | 34 | **A later holder update hides an edit made by a compromised issuer.** A verifier that reads only the latest version sees a clean updater; only the wallet list, the full-history check and the issuer's own watching catch it (R5-M7) |
 | 35 | **A policy that lets every card revoke lets any member, or a thief of one member's key, permanently revoke every card that member has been shown.** The protocol sets no limit; the policy author is warned (R5-H2) |
 | 36 | **After a stolen press key, recent cards show "cannot be confirmed" until their owners' wallets reconnect and the committee signs the re-certification list.** Revocations, freezes and deletions stay in force meanwhile (R5-M2) |
+| 37 | **Proof and content sizes still show coarse size.** Both parts are padded to steps of 1024 bytes, so a press sees only the step, not the exact size; a revocation is the same size as an update, but a very large content part still reveals its step (Phase 5.1 Q-proof-length) |
 
 ---
 

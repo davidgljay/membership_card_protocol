@@ -103,13 +103,14 @@ cv = load('card-version')
 for i, v in enumerate(cv['versions']):
     p = v['proof_part']; c = v['content_part']
     check(f'v{i} proof part canonical', canon(p).encode().hex(), v['proof_part_canonical'])
-    body = {k: x for k, x in p.items() if k not in ('content_ct_hash', 'updater_signature', 'issuer_signature')}
+    body = {k: x for k, x in p.items() if k not in ('content_ct_hash', 'updater_signature', 'issuer_signature', 'padding')}
     check(f'v{i} signed body', canon(body).encode().hex(), v['signed_body'])
     check(f'v{i} content part canonical', canon(c).encode().hex(), v['content_part_canonical'])
     cwo = {k: x for k, x in c.items() if k != 'padding'}
     salt = base64.urlsafe_b64decode(c['salt'] + '==')
     check(f'v{i} content_commit', H('mcp/card/v1/content', salt, canon(cwo).encode()).hex(), p['content_commit'])
     check(f'v{i} padded to 1024', len(canon(c).encode()) % 1024, 0)
+    check(f'v{i} proof part padded to 1024', len(canon(p).encode()) % 1024, 0)
     check(f'v{i} blob hash', H('mcp/blob/v1/proof', h(v['proof_blob']['header_core']), h(v['proof_blob']['ciphertext'])).hex(), v['proof_blob']['blob_hash'])
     check(f'v{i} content_ct_hash', H('mcp/blob/v1/content', h(v['content_blob']['header_core']), h(v['content_blob']['ciphertext'])).hex(), p['content_ct_hash'])
     check(f'v{i} envelopes_hash in header', v['proof_blob']['header_core'][-64:], H('mcp/blob/v1/envs', canon([{'tag': b64u(h(e['tag'])), 'sealed': b64u(h(e['sealed']))} for e in sorted(v['proof_blob']['envelopes'], key=lambda e: h(e['tag']))]).encode()).hex())

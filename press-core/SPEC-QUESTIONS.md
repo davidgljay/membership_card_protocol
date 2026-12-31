@@ -6,7 +6,7 @@ Specs are frozen at 0.8 and were not edited. Each item names where the spec is u
 
 **Q-update-kind. The update header shows `update_kind` to every press** (PCF 4.4), so a revocation code (8xx, 9xx) would tell a revocation from an update (test 13). Code: the header always carries 500 (`publicUpdateKind`); the real code is only inside the encrypted proof part. `src/requests.ts`.
 
-**Q-proof-length. The proof ciphertext is longer for a revoked version** (about 40 bytes: `revoked_at`, `revocation_code`, `true`), and only the content part is padded (4.2, 13 item 7). A press comparing successive blob sizes can see a revocation, against test 13 ("revocation cannot be told apart ... in the registry, logs"). Not fixed: the proof part schema (4.8) has no padding member. Test 13 asserts the equal parts and documents this gap with a test that expects the lengths to differ. Suggested: a `padding` member in the proof part, or fixed-width encodings.
+**Q-proof-length. RESOLVED in PCF 0.9 (W59).** The proof part has a `padding` member (not signed) and is padded to a multiple of 1024 bytes; presses accept a proof ciphertext only if (length - 16) is a multiple of 1024 (`PROOF_NOT_PADDED`). Test 13 asserts equal sizes for revoked and ordinary versions. `src/version.ts` (`padProof`), `src/blob.ts`, `src/requests.ts`.
 
 **Q-service-endpoint. The DID document's `service` URL cannot hold the card id in the first log entry** (4.8: `https://<press host>/v1/card/<card id>`): the card id is a hash of the SCID, and the SCID is a hash of the first entry. Code: `https://<host>/v1/card/{card}` (a URI template the reader fills in) in every entry. `src/did-build.ts`.
 
