@@ -191,6 +191,30 @@ export function defineSubcardSuite(name: string, make: () => Promise<Press>) {
       expect(real(await press.registerSubcard(request(old.d)))).toBe('SUBCARD_EPOCH_MISMATCH');
     });
 
+    // ---- round 7 (coordinator's question): the holder recovers after a lost device WITHOUT the old sub-card documents ----
+    it('E1: recovery with the recovery key (no old documents needed) bumps the epoch by one: the lost device\'s sub-cards are cut off, new ones cannot be made at the old epoch, and the stale ones do not use up the new epoch\'s limit', async () => {
+      w.extra = { subcard: { subcard_capabilities: ['sign'], accept_t1: true, max_active_subcards: 2 } }; await w.setPolicies();
+      const lost1 = doc(), lost2 = doc(); await ok(press.registerSubcard(request(lost1.d))); await ok(press.registerSubcard(request(lost2.d)));
+      expect(real(await press.registerSubcard(request(doc().d)))).toBe('SUBCARD_LIMIT');                       // the thief filled the limit
+      await w.advance(1000);
+      expect(real(await w.recover(holder))).toBe('OK');                                                          // only the recovery key: she holds none of the documents
+      await w.advance(1000);
+      expect(real(await press.registerSubcard(request(doc({ epoch: 0 }).d))), 'old epoch').toBe('SUBCARD_EPOCH_MISMATCH');
+      const fresh = request(doc({ epoch: holder.epoch }).d, { version: holder.version });
+      await ok(press.registerSubcard(fresh));                                                                      // the stale count was reset by the bump
+      // a stale document deregistered later (by whoever holds it) does not lower the new epoch's count
+      await ok(press.deregisterSubcard(dereg(lost1.d, lost1.sub, { role: 'subcard' })));
+      await ok(press.registerSubcard(request(doc({ epoch: holder.epoch }).d, { version: holder.version })));
+      expect(real(await press.registerSubcard(request(doc({ epoch: holder.epoch }).d, { version: holder.version })))).toBe('SUBCARD_LIMIT');
+    });
+    it('E2: a routine bump by the holder needs no documents either; nobody but the holder (or her recovery key) bumps; the epoch never goes down or jumps', async () => {
+      await ok(press.registerSubcard(request(doc().d))); await w.advance(1000);
+      expect(real(await w.submit(holder, { updater: w.issuer.p, epochBump: 1 }))).toBe('EPOCH_HOLDER_ONLY');
+      expect(real(await w.submit(holder, { epochBump: 2 }))).not.toBe('OK');                                      // a jump
+      expect(real(await w.submit(holder, { epochBump: -1 }))).not.toBe('OK');                                     // a decrease
+      expect(real(await w.submit(holder, { epochBump: 1 }))).toBe('OK');
+    });
+
     it('24, 64: after a routine rotation new registrations need the new key; the old key is refused', async () => {
       const oldKeyReq = request(doc().d);
       await w.advance(1000); await ok(w.rotateKeys(holder));

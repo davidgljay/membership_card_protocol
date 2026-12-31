@@ -134,8 +134,9 @@ export async function deregisterSubcard(svc: PressService, order: Deregistration
     await c.tx.put(`sc/${order.obj}/e/${pad10(1)}`, { entry: next, cert });
     await c.tx.put(`sc/${order.obj}/head`, { version: 1, entry_digest: hex(entryDigest(next)), blob: next.doc, time: cert.time, updater: order.role } satisfies Head);
     await c.tx.put(`sc/${order.obj}/dd`, od);
-    await c.tx.put(`scc/${holderCard}`, Math.max(0, ((await c.tx.get<number>(`scc/${holderCard}`)) ?? 1) - 1));
     const st = (await c.tx.get<ReturnType<typeof freshState>>(`c/${holderCard}/st`)) ?? freshState();
+    // E1 (W114): only a document of the primary's current epoch counts as active; an older one was dropped from the count when the epoch rose
+    if (d.holder.epoch === (st.epoch ?? 0)) await c.tx.put(`scc/${holderCard}`, Math.max(0, ((await c.tx.get<number>(`scc/${holderCard}`)) ?? 1) - 1));
     await notice(c, holderCard, st, order.role === 'app' ? 'subcard_deregistered_by_app' : 'subcard_deregistered', { role: order.role, reason: order.reason });   // J5: no object name
     await c.tx.put(`c/${holderCard}/st`, st);
     return { certificate: cert, attestation: await attestation(c, next, c.now) };

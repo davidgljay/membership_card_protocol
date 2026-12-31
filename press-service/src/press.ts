@@ -642,6 +642,9 @@ export class PressService {
       ist.issuing = true;
       if (issuerCard !== card) await c.tx.put(`c/${issuerCard}/st`, ist);
       // a revoked card's stored date never moves later (J7): the earlier of the two stays
+      // Round 7 (E1, W114): a raised epoch cuts off every older sub-card (V7, R5), so the count of active ones starts again; a holder who recovered without the old documents is not locked out by them
+      if (head && prev && proof.subcard_epoch > prev.subcard_epoch && (await c.tx.get(`scc/${card}`)) !== undefined) await c.tx.put(`scc/${card}`, 0);
+      st.epoch = proof.subcard_epoch;
       st.valid_until = proof.revoked && st.valid_until && !isNoExpiry(st.valid_until) && (!proof.valid_until || Date.parse(proof.valid_until) > Date.parse(st.valid_until)) ? st.valid_until : (proof.valid_until ?? null);
       await c.tx.put(`c/${card}/st`, st);
       return { certificate: cert, attestation: await attestation(c, e, c.now) };

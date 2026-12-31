@@ -60,6 +60,8 @@ export interface CardState {
   queues?: Record<string, number>;
   /** the entry or card cannot be confirmed: `GAP` after a restore with a gap record, `RECERTIFICATION_PENDING` after a takeover (PR 8.2, 10.1) */
   unconfirmed?: string | null;
+  /** the primary's current `subcard_epoch` (round 7): a deregistration lowers the active count only for a document of this epoch */
+  epoch?: number;
 }
 export interface Head { version: number; entry_digest: string; blob: string; time: string; updater: string }
 
