@@ -17,3 +17,16 @@ export {
   type ForwardTargetedOfferOptions,
   type ForwardTargetedOfferResult,
 } from './targetedOfferAcceptance.js';
+export {
+  assembleTargetedCardOffer,
+  approveCardDraft,
+  type TargetedCardOffer,
+  type CardDraftWire,
+  type CardTerms,
+  type ContextSigner,
+  type IssuerCardKit,
+  type OfferLedger,
+  type AssembleTargetedCardOfferOptions,
+  type ApproveCardDraftOptions,
+  type CardDraftApproval,
+} from './cardCreation.js';
