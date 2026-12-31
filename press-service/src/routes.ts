@@ -4,7 +4,8 @@
 // header (status) or a body (blob).
 //
 // Not routes (operator actions, over the Durable Object RPC or in process only): tick, takeover, backup and gap records, journal export,
-// alarms, every test hook.
+// alarms, every test hook. Notices of a card (`getNotices`) are not a route either: they show freezes, links and offers (C4); a signed-challenge route
+// with sealed notices may follow.
 
 export type RouteSpec = {
   /** the PressService method */
@@ -35,7 +36,6 @@ export const ROUTES: RouteSpec[] = [
   { name: 'getCheckpoints', verb: 'GET', path: '/v1/checkpoints' },
   { name: 'getRecertifiedLists', verb: 'GET', path: '/v1/recertified-lists' },
   { name: 'listOffers', verb: 'GET', path: '/v1/issuer/:issuerCard/offers', args: ['issuerCard'] },
-  { name: 'getNotices', verb: 'GET', path: '/v1/card/:card/notices', args: ['card'] },
   // reads that carry a proof or a signed challenge in the body
   { name: 'getBlob', verb: 'POST', path: '/v1/card/:card/blob' },
   { name: 'getDeletionOrder', verb: 'POST', path: '/v1/card/:card/deletion-order' },

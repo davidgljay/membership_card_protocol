@@ -17,6 +17,16 @@ export function defineHttpSuite(name: string, make: () => Promise<HttpRig>) {
     beforeEach(async () => { rig = await make(); press = httpPress(rig.send, rig.hooks, rig.base) as never; w = await World.create(press); await w.init({ moderator: true }); });
     const raw = (path: string, init?: RequestInit) => rig.send(new Request(rig.base + path, init));
 
+    it('C4: there is no public route to a card\'s notices; a freeze, a successor link or an offer is not readable by a stranger', async () => {
+      const a = w.member('Alice', 20); await ok(w.submit(a)); await w.advance(1000);
+      await ok(press.revocationOrder(w.freezeOrder(a, w.issuer)));
+      for (const verb of ['GET', 'POST']) {
+        const res = await raw(`/v1/card/${a.p.card}/notices`, { method: verb, ...(verb === 'POST' ? { body: '{}' } : {}) });
+        expect(res.status).toBe(404);
+        expect(await res.text()).not.toContain('card_frozen');
+      }
+    });
+
     it('serves the public keys and the sealing keys', async () => {
       const k = await press.publicKeys();
       expect(k.press).toBe(PRESS_ID);
