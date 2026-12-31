@@ -103,6 +103,11 @@ export interface WalletServiceConfig {
   MATRIX_SYNAPSE_URL: string;
   /** Matrix user ID of the dedicated enforcement/moderation account the Synapse policy module's revocation watcher uses as `sender` for force-part (ModuleApi.update_room_membership) — see .env.example's comment. Every card-gated room created by POST /matrix/rooms (Phase 4 Step 16) must grant this account at least kick-level power in that room's m.room.power_levels state, or future force-parts in that room fail with a permission error. */
   MATRIX_ENFORCEMENT_USER_ID: string;
+  /**
+   * Step 6.3: the base URL of the press (its HTTP routes, press-service/src/routes.ts). Unset: the press readers are not wired and the routes that
+   * need them answer PRESS_NOT_CONFIGURED. It must be a URL that reaches the press through the OHTTP gateway or Tor (src/press/readers.ts).
+   */
+  PRESS_URL: string | undefined;
 }
 
 export interface PeerConfig {
@@ -254,6 +259,7 @@ export function loadConfig(): WalletServiceConfig {
     MATRIX_SERVER_NAME: optionalEnv('MATRIX_SERVER_NAME', 'matrix.internal'),
     MATRIX_SYNAPSE_URL: optionalEnv('MATRIX_SYNAPSE_URL', 'http://synapse:8008'),
     MATRIX_ENFORCEMENT_USER_ID: optionalEnv('MATRIX_ENFORCEMENT_USER_ID', '@matrix-policy-bot:matrix.internal'),
+    PRESS_URL: process.env['PRESS_URL'] || undefined,
   };
 
   if (secretsBackend === 'webcrypto' && !config.WEBCRYPTO_MASTER_KEY) {

@@ -46,3 +46,26 @@ describe('wallet-service press adapters (matrix rows 271-274)', () => {
     expect(PRESS_NOT_CONFIGURED).toBe('PRESS_NOT_CONFIGURED');
   });
 });
+
+describe('press readers over HTTP (step 6.3)', () => {
+  it('builds readers from PRESS_URL, shares them while the URL is the same, and keeps the ports set at startup', async () => {
+    const { setPressPorts, resetPressReaders: reset } = await import('../src/press/readers.js');
+    reset();
+    expect(getPressReaders({ PRESS_URL: undefined } as never)).toBeNull();
+    const a = getPressReaders({ PRESS_URL: 'http://press.invalid' } as never);
+    expect(a).not.toBeNull();
+    expect(getPressReaders({ PRESS_URL: 'http://press.invalid' } as never)).toBe(a);
+    expect(a!.opener).toBeUndefined();
+    const opener = { open: async () => ({ code: 'X' }) };
+    setPressPorts({ opener });
+    expect(getPressReaders({ PRESS_URL: 'http://press.invalid' } as never)!.opener).toBe(opener);
+    expect(await getPressReaders({ PRESS_URL: 'http://press.invalid' } as never)!.keys.keyFor('a')).toBeNull();
+    reset();
+  });
+  it('a press that cannot be reached answers a code, not an exception', async () => {
+    const { HttpPress } = await import('../src/press/http-client.js');
+    const dead = new HttpPress({ baseUrl: 'http://press.invalid', fetch: (async () => { throw new Error('down'); }) as never });
+    expect(await dead.status({ cards: [{ card: 'ab'.repeat(32) }] })).toEqual({ ok: false, code: 'PRESS_UNREACHABLE' });
+    expect(await dead.reportNonCompliance({})).toEqual({ ok: false });
+  });
+});
