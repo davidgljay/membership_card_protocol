@@ -61,6 +61,11 @@ Proposed boundary (Phase 6): new `RegistryReader`, `BlobReader`, `ContentKeySour
 - Q4: accepted. New keys are sealed to designated parties only; exclusion re-keys differ from routine ones.
 - Q5: DID host is `did.membershipcard.io` for now. DIDs are created portable so the host can be transferred later (domain transfer to a neutral holder before beta is the plan; `mcard.id` and a generic TLD were considered and not chosen). Verifiers must never depend on the host.
 
+- Q6-Q14: accepted as recommended (ML-KEM-768 + X25519 hybrid sealing; recovery issues a new DID; Ed25519 update-key fallback acceptable for alpha; sub-card documents travel with the signer with a hash-only registry entry and no `active_subcards` directory; open-offer links carry ancestor keys; fetch token required; stapled certificates optional with max-age; encrypted-store-only backups replaying deletion orders, committee key held by David plus one offline copy; card id = hashed DID identifier everywhere).
+- Q15 (+ new rule): **the latest version of a card can never be deleted**; to remove harmful content, publish a clean new version, then delete older ones. This keeps deletion from standing in for revocation. Deleting an old policy version is allowed with a warning (dependents count where the community knows); cards issued under it are then checked by signatures, chain and the issuance-time certificate, accepting a small trust gap.
+
+All 15 Phase 0 decisions are made (CP-A closed 2026-12-30).
+
 ## Gaps to carry into later phases
 
 - Phase 1 must also test: ML-KEM sealing library choice, certificate and governance schemas, and the n=1 certificate matching the beta format.
