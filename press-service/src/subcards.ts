@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Step 5.4: sub-card registry entries (design rev 7, part 1). Hash-only entries, active or deregistered (permanent).
-// Registration checks R1-R14, deregistration D1-D6, entry chain N1-N4. The registry holds no document; the press keeps the keys it needs
-// to verify a later deregistration in a private record (Q-subcard-private).
+// Registration checks R1-R14, deregistration D1-D6, entry chain N1-N4. The registry holds no document and, since round 7 (owner request,
+// Q-subcard-private), neither does the press: no key, holder card or app card is kept per sub-card. A deregistration order carries the signed
+// document; the press compares its hash with the entry's and reads the parties from it (W107).
 import {
   FormatError, H, canonBytes, cardIdHex, checkAppForDocument, checkAppListUpdate, checkAttestationLevel, checkDocumentFields, checkLimitations, checkPrimaryAllowed,
-  checkRequestTimes, checkSubcardChain, checkSubcardScope, buildDeregEntry, buildSubcardEntry, deregOrderSchema, entryDigest, hex, registerRequestSchema,
+  checkRequestTimes, checkSubcardChain, docHash, checkSubcardScope, buildDeregEntry, buildSubcardEntry, deregOrderSchema, entryDigest, hex, registerRequestSchema,
   resolveApp, resolveSubcardLimits, schema, subObj, unb64u, unhex, verifyAppList, verifyDeregOrder, verifyDocumentSignatures, verifyRegisterRequest,
   type AppList, type SubCardDocument, type SubCardRegisterRequest, type DeregistrationOrder, type SubcardEntry,
 } from '../../press-core/src/index.js';
@@ -14,7 +15,6 @@ import { currentRecord } from './govstate.js';
 import type { Certificate, Env, Head, HeadAttestation, Res } from './types.js';
 import { DAY, iso, pad10 } from './util.js';
 
-interface Priv { holder: string; holder_scid: string; app: string; sub_pk: string; doc: string; purpose: string; registered_at: string }
 type StoredEntry = { entry: SubcardEntry; cert: Certificate };
 
 export async function subHead(c: Ctx, obj: string): Promise<Head | undefined> { return c.tx.get<Head>(`sc/${obj}/head`); }
@@ -82,8 +82,7 @@ export async function registerSubcard(svc: PressService, req: SubCardRegisterReq
     const time = await svc.timeFor(c, false);
     const cert = await certify(c, 'subcard', entry, 0, time);
     await c.tx.put(`sc/${obj}/e/${pad10(0)}`, { entry, cert });
-    await c.tx.put(`sc/${obj}/head`, { version: 0, entry_digest: hex(entryDigest(entry)), blob: entry.doc, time: cert.time, updater: holderCard } satisfies Head);
-    await c.tx.put(`sc/${obj}/priv`, { holder: holderCard, holder_scid: d.holder.scid, app: appCard, sub_pk: d.sub.pubkey, doc: entry.doc, purpose: d.purpose, registered_at: iso(c.now) } satisfies Priv);
+    await c.tx.put(`sc/${obj}/head`, { version: 0, entry_digest: hex(entryDigest(entry)), blob: entry.doc, time: cert.time, updater: 'register' } satisfies Head);   // W107: no holder card, no private row
     await c.tx.put(`scc/${holderCard}`, active + 1);
     await c.tx.put(`sc/req/${rd}`, { obj });
     await notice(c, holderCard, st, 'subcard_registered', { obj, purpose: d.purpose }, 'security');
@@ -96,13 +95,18 @@ export async function deregisterSubcard(svc: PressService, order: Deregistration
   return svc.exec('deregister_subcard', async (c) => {
     schema.validate(deregOrderSchema, order);
     if (order.net !== svc.cfg.net) c.fail('WRONG_NET');
-    const priv = await c.tx.get<Priv>(`sc/${order.obj}/priv`);
-    if (!priv) c.fail('SUBCARD_UNKNOWN');
-    // D1: the signer's key for the role
+    // D0 (W107): the order carries the document; its hash must equal the order's `doc` and the registry entry's, and the object id must follow from it
+    const head0 = await subHead(c, order.obj);
+    if (!head0) c.fail('SUBCARD_UNKNOWN');
+    const cur0 = (await subEntry(c, order.obj, head0!.version))!;
+    const d = order.document;
+    if (order.doc !== cur0.entry.doc || docHash(d) !== cur0.entry.doc || subObj(d.holder.scid, unb64u(d.sub.pubkey)) !== order.obj) c.fail('SUBCARD_DOC_MISMATCH');
+    const holderCard = cardIdHex(d.holder.scid), appCard = cardIdHex(d.app.scid);
+    // D1: the signer's key for the role, from the document; a device sub-card has no app party (holder or its own key only)
     let pk: Uint8Array | null = null;
-    if (order.role === 'subcard') pk = unb64u(priv!.sub_pk);
-    else if (order.role === 'holder') pk = order.key_ref ? currentKeyFor(await svc.logOf(c, priv!.holder), order.key_ref) : null;
-    else pk = order.key_ref ? currentKeyFor(await svc.logOf(c, priv!.app), order.key_ref) : null;
+    if (order.role === 'subcard') pk = unb64u(d.sub.pubkey);
+    else if (order.role === 'holder') pk = order.key_ref ? currentKeyFor(await svc.logOf(c, holderCard), order.key_ref) : null;
+    else pk = order.key_ref && d.purpose !== 'device' ? currentKeyFor(await svc.logOf(c, appCard), order.key_ref) : null;
     if (!pk || !verifyDeregOrder(order, pk)) c.fail('SUBCARD_REQUEST_INVALID');
     c.authed = true;
     const head = (await subHead(c, order.obj))!;
@@ -126,10 +130,10 @@ export async function deregisterSubcard(svc: PressService, order: Deregistration
     await c.tx.put(`sc/${order.obj}/e/${pad10(1)}`, { entry: next, cert });
     await c.tx.put(`sc/${order.obj}/head`, { version: 1, entry_digest: hex(entryDigest(next)), blob: next.doc, time: cert.time, updater: order.role } satisfies Head);
     await c.tx.put(`sc/${order.obj}/dd`, od);
-    await c.tx.put(`scc/${priv!.holder}`, Math.max(0, ((await c.tx.get<number>(`scc/${priv!.holder}`)) ?? 1) - 1));
-    const st = (await c.tx.get<ReturnType<typeof freshState>>(`c/${priv!.holder}/st`)) ?? freshState();
-    await notice(c, priv!.holder, st, order.role === 'app' ? 'subcard_deregistered_by_app' : 'subcard_deregistered', { obj: order.obj, role: order.role, reason: order.reason });
-    await c.tx.put(`c/${priv!.holder}/st`, st);
+    await c.tx.put(`scc/${holderCard}`, Math.max(0, ((await c.tx.get<number>(`scc/${holderCard}`)) ?? 1) - 1));
+    const st = (await c.tx.get<ReturnType<typeof freshState>>(`c/${holderCard}/st`)) ?? freshState();
+    await notice(c, holderCard, st, order.role === 'app' ? 'subcard_deregistered_by_app' : 'subcard_deregistered', { obj: order.obj, role: order.role, reason: order.reason });
+    await c.tx.put(`c/${holderCard}/st`, st);
     return { certificate: cert, attestation: await attestation(c, next, c.now) };
   });
 }

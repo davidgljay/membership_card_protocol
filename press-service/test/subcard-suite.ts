@@ -7,6 +7,9 @@ import {
 } from '../../press-core/src/index.js';
 import { NET, POLICY, PRESS_ID, World, type CardCtx, type Press } from './world.js';
 import { iso } from '../src/util.js';
+import { Backup, MemoryOffsite, backupKeyFrom } from '../src/backup.js';
+import { sigKeygen as sk2, unhex as unhex2 } from '../../press-core/src/index.js';
+import { SEEDS } from './world.js';
 import { verifyAttestation } from '../src/verify.js';
 
 const code = (r: { ok: boolean }) => (r.ok ? 'OK' : (r as unknown as { code: string }).code);
@@ -42,11 +45,13 @@ export function defineSubcardSuite(name: string, make: () => Promise<Press>) {
       const r = signRegisterRequest(body, holder.p.sig.secretKey, true);
       return o.sign === false ? { ...r, request_signature: '' } : r;
     };
-    const dereg = (d: SubCardDocument, sub: SigKey, o: { role?: 'holder' | 'app' | 'subcard'; reason?: number; version?: number } = {}) => {
-      const role = o.role ?? 'holder', obj = subObj(holder.p.scid, sub.publicKey);
-      const sk = role === 'subcard' ? sub.secretKey : role === 'app' ? app.p.sig.secretKey : holder.p.sig.secretKey;
-      const keyRef = role === 'app' ? app.p.keyRef : holder.p.keyRef;
-      return signDeregOrder({ v: 1, kind: 'subcard-dereg', net: NET, obj, doc: docHash(d), version: o.version ?? 0, role, ...(role === 'subcard' ? {} : { key_ref: keyRef }), reason: o.reason ?? 801, ordered_at: iso(w.now) }, sk, true);
+    // the order carries the signed sub-card document: the press keeps no private record of the sub-card (round 7, owner request)
+    const dereg = (d: SubCardDocument, sub: SigKey, o: { role?: 'holder' | 'app' | 'subcard'; reason?: number; version?: number; as?: CardCtx; document?: SubCardDocument; docField?: string; obj?: string } = {}) => {
+      const role = o.role ?? 'holder', obj = o.obj ?? subObj(holder.p.scid, sub.publicKey);
+      const ap = o.as ?? app;
+      const sk = role === 'subcard' ? sub.secretKey : role === 'app' ? ap.p.sig.secretKey : (o.as ?? holder).p.sig.secretKey;
+      const keyRef = role === 'app' ? ap.p.keyRef : (o.as ?? holder).p.keyRef;
+      return signDeregOrder({ v: 1, kind: 'subcard-dereg', net: NET, obj, doc: o.docField ?? docHash(d), document: o.document ?? d, version: o.version ?? 0, role, ...(role === 'subcard' ? {} : { key_ref: keyRef }), reason: o.reason ?? 801, ordered_at: iso(w.now) }, sk, true);
     };
 
     it('19: a registration writes one hash-only entry: no DID, card id, app id, link or key in the public entry or certificate', async () => {
@@ -96,7 +101,7 @@ export function defineSubcardSuite(name: string, make: () => Promise<Press>) {
       const last = (await press.rawGet('meta/last_time')) as number;
       await press.setClock(w.now + 20 * 86_400_000); await press.setOutside([w.now]);                       // the press clock is the odd one out
       expect((await press.getState()).state).toBe('DEGRADED');
-      const dd = signDeregOrder({ v: 1, kind: 'subcard-dereg', net: NET, obj: subObj(holder.p.scid, sub.publicKey), doc: docHash(d), version: 0, role: 'holder', key_ref: holder.p.keyRef, reason: 801, ordered_at: iso(w.now + 20 * 86_400_000) }, holder.p.sig.secretKey, true);
+      const dd = signDeregOrder({ v: 1, kind: 'subcard-dereg', net: NET, obj: subObj(holder.p.scid, sub.publicKey), doc: docHash(d), document: d, version: 0, role: 'holder', key_ref: holder.p.keyRef, reason: 801, ordered_at: iso(w.now + 20 * 86_400_000) }, holder.p.sig.secretKey, true);
       await ok(press.deregisterSubcard(dd));
       expect((await press.rawGet('meta/last_time')) as number).toBe(last);
       await press.setClock(w.now); await press.setOutside([w.now]); expect((await press.getState()).state).toBe('OPEN');
@@ -205,6 +210,119 @@ export function defineSubcardSuite(name: string, make: () => Promise<Press>) {
       const q = w.deletionReq(holder, holder, [0]);
       const r = await press.deletionOrder({ ...q, order: { ...q.order, card: obj } } as never);
       expect(code(r)).toBe('DELETION_TARGET_INVALID');
+    });
+
+    // ---- round 7 (owner request 2026-12-31): the press keeps NO per-sub-card private record ----
+    /** every stored row (key and value) under the sub-card prefixes, as text */
+    const subRows = async () => (await press.rawList('')).filter(([k]) => k.startsWith('sc/')).map(([k, v]) => k + ' ' + JSON.stringify(v));
+    const noPrivate = async (d: SubCardDocument) => {
+      const keys = (await press.rawList('')).map(([k]) => k);
+      expect(keys.filter((k) => /^sc\/[0-9a-f]{64}\/priv$/.test(k))).toEqual([]);
+      const rows = (await subRows()).join('\n');
+      for (const secret of [d.sub.pubkey, d.holder.scid, d.app.scid, holder.p.card, app.p.card, d.holder.key_ref, d.app.key_ref]) expect(rows).not.toContain(secret);
+      expect(rows).not.toContain('"purpose"');
+      // the only per-primary row is a bare count (needed for max_active_subcards): a number, naming no sub-card
+      for (const [k, v] of (await press.rawList('scc/'))) { expect(typeof v).toBe('number'); void k; }
+    };
+    it('R7-1: after create and after deregister the store holds no sub-card private record (no key, holder card, app card, purpose)', async () => {
+      const { d, sub } = doc(); await ok(press.registerSubcard(request(d)));
+      await noPrivate(d);
+      await w.advance(1000); await ok(press.deregisterSubcard(dereg(d, sub)));
+      await noPrivate(d);
+    });
+    it('R7-2: the same holds for every role and for a device sub-card', async () => {
+      const a = doc(), b = doc(), c = doc();
+      for (const x of [a, b, c]) await ok(press.registerSubcard(request(x.d)));
+      await noPrivate(a.d);
+      await ok(press.deregisterSubcard(dereg(a.d, a.sub, { role: 'holder' }))); await ok(press.deregisterSubcard(dereg(b.d, b.sub, { role: 'subcard' }))); await ok(press.deregisterSubcard(dereg(c.d, c.sub, { role: 'app' })));
+      for (const x of [a, b, c]) await noPrivate(x.d);
+    });
+    it('R7-3: a wrong document (another valid document) is refused, and nothing changes', async () => {
+      const a = doc(), other = doc(); await ok(press.registerSubcard(request(a.d)));
+      expect(real(await press.deregisterSubcard(dereg(a.d, a.sub, { document: other.d })))).toBe('SUBCARD_DOC_MISMATCH');
+      const tampered = { ...a.d, capabilities: ['sign', 'read'] };
+      expect(real(await press.deregisterSubcard(dereg(a.d, a.sub, { document: tampered })))).toBe('SUBCARD_DOC_MISMATCH');
+      expect((await ok(press.getSubHead(subObj(holder.p.scid, a.sub.publicKey)))).entry.state).toBe('active');
+    });
+    it('R7-4: a wrong hash (order.doc differs from the registry entry) is refused even when the document is right', async () => {
+      const a = doc(), other = doc(); await ok(press.registerSubcard(request(a.d)));
+      expect(real(await press.deregisterSubcard(dereg(a.d, a.sub, { docField: docHash(other.d) })))).toBe('SUBCARD_DOC_MISMATCH');
+    });
+    it('R7-5: a document of another sub-card cannot deregister this one (obj and document must agree)', async () => {
+      const a = doc(), b = doc(); await ok(press.registerSubcard(request(a.d))); await ok(press.registerSubcard(request(b.d)));
+      // b's own document and key, aimed at a's object
+      const o = dereg(b.d, b.sub, { role: 'subcard', obj: subObj(holder.p.scid, a.sub.publicKey) });
+      expect(real(await press.deregisterSubcard(o))).toBe('SUBCARD_DOC_MISMATCH');
+      // an object that was never registered
+      expect(real(await press.deregisterSubcard(dereg(a.d, a.sub, { obj: 'cd'.repeat(32) })))).toBe('SUBCARD_UNKNOWN');
+      expect(code(await press.deregisterSubcard({ ...dereg(a.d, a.sub), document: undefined } as never))).toBe('REFUSED');
+    });
+    it('R7-6: wrong party: another card\'s key as holder, a foreign key as sub-card, the holder\'s key as app, a bad key_ref are all refused', async () => {
+      const a = doc(); await ok(press.registerSubcard(request(a.d)));
+      const stranger = w.member('Stranger', 12); await ok(w.submit(stranger));
+      expect(real(await press.deregisterSubcard(dereg(a.d, a.sub, { role: 'holder', as: stranger })))).toBe('SUBCARD_REQUEST_INVALID');
+      expect(real(await press.deregisterSubcard(dereg(a.d, sigKeygen(), { role: 'subcard', obj: subObj(holder.p.scid, a.sub.publicKey) })))).toBe('SUBCARD_REQUEST_INVALID');
+      expect(real(await press.deregisterSubcard(dereg(a.d, a.sub, { role: 'app', as: stranger })))).toBe('SUBCARD_REQUEST_INVALID');
+      // the holder's key signing under the app role
+      const o = signDeregOrder({ v: 1, kind: 'subcard-dereg', net: NET, obj: subObj(holder.p.scid, a.sub.publicKey), doc: docHash(a.d), document: a.d, version: 0, role: 'app', key_ref: app.p.keyRef, reason: 801, ordered_at: iso(w.now) }, holder.p.sig.secretKey, true);
+      expect(real(await press.deregisterSubcard(o))).toBe('SUBCARD_REQUEST_INVALID');
+      const o2 = signDeregOrder({ v: 1, kind: 'subcard-dereg', net: NET, obj: subObj(holder.p.scid, a.sub.publicKey), doc: docHash(a.d), document: a.d, version: 0, role: 'holder', key_ref: '9-QmNoSuchKey', reason: 801, ordered_at: iso(w.now) }, holder.p.sig.secretKey, true);
+      expect(real(await press.deregisterSubcard(o2))).toBe('SUBCARD_REQUEST_INVALID');
+      expect((await ok(press.getSubHead(subObj(holder.p.scid, a.sub.publicKey)))).entry.state).toBe('active');
+    });
+    it('R7-7: a replayed order is idempotent; an old order against a later (different) one is SUBCARD_TERMINAL; a stale ordered_at is refused', async () => {
+      const a = doc(); await ok(press.registerSubcard(request(a.d)));
+      const o = dereg(a.d, a.sub); const r = await ok(press.deregisterSubcard(o));
+      expect((await ok(press.deregisterSubcard(o))).certificate.entry_digest).toBe(r.certificate.entry_digest);
+      await w.advance(1000);
+      expect(real(await press.deregisterSubcard(dereg(a.d, a.sub, { role: 'subcard' })))).toBe('SUBCARD_TERMINAL');
+      const b = doc(); await ok(press.registerSubcard(request(b.d)));
+      await w.advance(11 * 60_000);
+      const stale = signDeregOrder({ v: 1, kind: 'subcard-dereg', net: NET, obj: subObj(holder.p.scid, b.sub.publicKey), doc: docHash(b.d), document: b.d, version: 0, role: 'holder', key_ref: holder.p.keyRef, reason: 801, ordered_at: iso(w.now - 11 * 60_000) }, holder.p.sig.secretKey, true);
+      expect(real(await press.deregisterSubcard(stale))).toBe('SUBCARD_STALE_REQUEST');
+    });
+    it('R7-8: the holder count falls on deregistration although the press keeps no record of the holder (counter only)', async () => {
+      w.extra = { subcard: { subcard_capabilities: ['sign'], accept_t1: true, max_active_subcards: 1 } }; await w.setPolicies();
+      const a = doc(); await ok(press.registerSubcard(request(a.d)));
+      expect(real(await press.registerSubcard(request(doc().d)))).toBe('SUBCARD_LIMIT');
+      await ok(press.deregisterSubcard(dereg(a.d, a.sub)));
+      await ok(press.registerSubcard(request(doc().d)));
+    });
+    it('R7-9: device sub-cards are holder or sub-card key only: the app (a wallet-branch card) is refused', async () => {
+      const wallet = w.member('WalletApp', 13); await ok(w.submit(wallet));
+      await press.rawPut('gov/applist', appList([{ scid: app.p.scid, key: b64u(app.K), branch: 'app' }, { scid: wallet.p.scid, key: b64u(wallet.K), branch: 'wallet' }]));
+      const a = doc({ purpose: 'device', appCard: wallet, level: 'T1' }), b = doc({ purpose: 'device', appCard: wallet }), c = doc({ purpose: 'device', appCard: wallet });
+      for (const x of [a, b, c]) await ok(press.registerSubcard(request(x.d)));
+      await noPrivate(a.d);
+      expect(real(await press.deregisterSubcard(dereg(a.d, a.sub, { role: 'app', as: wallet })))).toBe('SUBCARD_REQUEST_INVALID');
+      await ok(press.deregisterSubcard(dereg(a.d, a.sub, { role: 'holder' })));
+      await ok(press.deregisterSubcard(dereg(b.d, b.sub, { role: 'subcard' })));
+      expect((await ok(press.getSubHead(subObj(holder.p.scid, c.sub.publicKey)))).entry.state).toBe('active');
+    });
+    it('R7-10: subcard_epoch still invalidates older documents for new registrations; deregistering an old-epoch document still works', async () => {
+      const old = doc(); await ok(press.registerSubcard(request(old.d)));
+      await w.advance(1000); await ok(w.submit(holder, { epochBump: 1 }));
+      expect(real(await press.registerSubcard(request(doc({ epoch: 0 }).d)))).toBe('SUBCARD_EPOCH_MISMATCH');
+      await ok(press.deregisterSubcard(dereg(old.d, old.sub)));
+      await noPrivate(old.d);
+    });
+    it('R7-11: backup, shipped files and restore carry no sub-card private record (the restored sub-card rows equal the originals)', async () => {
+      const a = doc(), b = doc(); await ok(press.registerSubcard(request(a.d))); await ok(press.registerSubcard(request(b.d)));
+      await w.advance(1000); await ok(press.deregisterSubcard(dereg(a.d, a.sub)));
+      const KEY = backupKeyFrom(randomBytes(32)), off = new MemoryOffsite();
+      const backup = new Backup(press as never, off, KEY, NET, PRESS_ID, sk2(unhex2(SEEDS.PRESS_CERT_SEED, 32)).secretKey);
+      await w.advance(61_000); await press.tick(); const cp = (await press.getCheckpoints()).at(-1) as never;
+      expect(await backup.ship(w.now)).toBe(true);
+      const shipped = [...off.files.values()].map((x) => new TextDecoder().decode(x)).join('');
+      expect(shipped).not.toContain(b.d.sub.pubkey);
+      const second = await make(); await second.setClock(w.now);
+      const res = await second.restoreFromFiles([...off.files.entries()] as [string, Uint8Array][], [...KEY].map((x) => x.toString(16).padStart(2, '0')).join(''), cp, undefined, (await press.journalHeadNote()).head);
+      expect(res.error).toBeUndefined();
+      const rows = (await second.rawList('')).map(([k]) => k);
+      expect(rows.filter((k) => k.startsWith('sc/') && k.endsWith('/priv'))).toEqual([]);
+      expect(rows.filter((k) => k.startsWith('sc/')).sort()).toEqual((await press.rawList('')).map(([k]) => k).filter((k) => k.startsWith('sc/')).sort());
+      // the restored press serves the sub-card head
+      const before = await second.getSubHead(subObj(holder.p.scid, b.sub.publicKey)); expect((before as { ok: boolean }).ok).toBe(true);
     });
     void hex; void entryDigest; void unb64u; void POLICY;
   });

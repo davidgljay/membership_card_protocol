@@ -107,7 +107,7 @@ describe('sub-card statements (design 1.9): V0 to V10 and V3b', () => {
     const { d, sub } = mkDoc(); await register(d);
     const staple = await s.registry.subHead(subObj(holder.p.scid, sub.publicKey));
     const o = subObj(holder.p.scid, sub.publicKey);
-    const dr = signDeregOrder({ v: 1, kind: 'subcard-dereg', net: NET, obj: o, doc: docHash(d), version: 0, role: 'holder', key_ref: holder.p.keyRef, reason: 801, ordered_at: iso(s.w.now) }, holder.p.sig.secretKey, true);
+    const dr = signDeregOrder({ v: 1, kind: 'subcard-dereg', net: NET, obj: o, doc: docHash(d), document: d, version: 0, role: 'holder', key_ref: holder.p.keyRef, reason: 801, ordered_at: iso(s.w.now) }, holder.p.sig.secretKey, true);
     expect((await s.press.deregisterSubcard(dr)).ok).toBe(true);
     const r = await v.verifySubcardStatement({ ...show(d, sub), staple } as never);
     expect([r.result, r.reason]).toEqual(['invalid', 'SUBCARD_DEREGISTERED']);
@@ -138,7 +138,7 @@ describe('sub-card statements (design 1.9): V0 to V10 and V3b', () => {
   it('77: a backdated statement from a deregistered sub-card is rejected unless the relying party has its own receipt from before the event', async () => {
     const { d, sub } = mkDoc(); await register(d);
     const at = s.w.now; await s.w.advance(10_000);
-    const dr = signDeregOrder({ v: 1, kind: 'subcard-dereg', net: NET, obj: subObj(holder.p.scid, sub.publicKey), doc: docHash(d), version: 0, role: 'holder', key_ref: holder.p.keyRef, reason: 801, ordered_at: iso(s.w.now) }, holder.p.sig.secretKey, true);
+    const dr = signDeregOrder({ v: 1, kind: 'subcard-dereg', net: NET, obj: subObj(holder.p.scid, sub.publicKey), doc: docHash(d), document: d, version: 0, role: 'holder', key_ref: holder.p.keyRef, reason: 801, ordered_at: iso(s.w.now) }, holder.p.sig.secretKey, true);
     expect((await s.press.deregisterSubcard(dr)).ok).toBe(true);
     const backdated = { type: 'sign', holder: d.holder.scid, text: 'old', timestamp: iso(at) };
     expect(code(await v.verifySubcardStatement(show(d, sub, { statement: backdated })))).toBe('SUBCARD_DEREGISTERED');

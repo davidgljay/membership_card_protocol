@@ -154,7 +154,7 @@ export function defineE2E(name: string, makeRig: () => Promise<Rig>) {
       const show = () => ({ presentation: buildPresentation({ net: NET, holder: holder.p.card, subObj: subObj(d.holder.scid, sub.publicKey), verifier: 'verifier.example', nonce: v.nonces.issue(), purpose: 'statement', issuedAt: w.now, sealed: sk, statement, sk: sub.secretKey }), statement, document: d, sealed: [sk] });
       const r = await v.verifySubcardStatement(show());
       expect([r.result, r.reason, r.valid]).toEqual(['valid', undefined, true]);
-      const dr = signDeregOrder({ v: 1, kind: 'subcard-dereg', net: NET, obj: subObj(holder.p.scid, sub.publicKey), doc: (await st.http.subHead(subObj(holder.p.scid, sub.publicKey)))!.entry.doc, version: 0, role: 'holder', key_ref: holder.p.keyRef, reason: 801, ordered_at: iso(w.now) }, holder.p.sig.secretKey, true);
+      const dr = signDeregOrder({ v: 1, kind: 'subcard-dereg', net: NET, obj: subObj(holder.p.scid, sub.publicKey), doc: (await st.http.subHead(subObj(holder.p.scid, sub.publicKey)))!.entry.doc, document: d, version: 0, role: 'holder', key_ref: holder.p.keyRef, reason: 801, ordered_at: iso(w.now) }, holder.p.sig.secretKey, true);
       expect(code(await press.deregisterSubcard(dr as never))).toBe('OK');
       const after = await v.verifySubcardStatement(show());
       expect(after.valid).toBe(false);

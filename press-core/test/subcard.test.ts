@@ -4,7 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   SUB_CTX, SUB_LABEL, attestationBinding, buildDeregEntry, buildSubcardEntry, checkAppForDocument, checkAttestationLevel, checkDocumentFields, checkLimitations, checkPrimaryAllowed,
-  checkSubcardChain, checkSubcardScope, deregHash, docHash, isLinearTimeRegex, resolveSubcardLimits, routeId, signDeregOrder, signSubDocument, subObj, verifyDeregOrder, verifyDocumentSignatures,
+  checkSubcardChain, deregOrderSchema, checkSubcardScope, deregHash, docHash, isLinearTimeRegex, resolveSubcardLimits, routeId, signDeregOrder, signSubDocument, subObj, verifyDeregOrder, verifyDocumentSignatures,
   subcardEntrySchema, b64u, hex, sigKeygen, cardIdHex, canonBytes, schema, H, type SubCardDocument, type AppEntry,
 } from '../src/index.js';
 
@@ -27,8 +27,13 @@ describe('identifiers and hashes (design 1.2)', () => {
     expect(subObj('QmOther000001', sub.publicKey)).not.toBe(subObj(holderScid, sub.publicKey));
     expect(docHash(d)).toBe(docHash(JSON.parse(JSON.stringify(d))));
     expect(docHash(d)).not.toBe(docHash({ ...d, capabilities: ['x'] }));
-    const order = signDeregOrder({ v: 1, kind: 'subcard-dereg', net: NET, obj: subObj(holderScid, sub.publicKey), doc: docHash(d), version: 0, role: 'subcard', reason: 811, ordered_at: iso(T0) }, sub.secretKey);
+    const order = signDeregOrder({ v: 1, kind: 'subcard-dereg', net: NET, obj: subObj(holderScid, sub.publicKey), doc: docHash(d), document: d, version: 0, role: 'subcard', reason: 811, ordered_at: iso(T0) }, sub.secretKey);
     expect(deregHash(order)).toMatch(/^[0-9a-f]{64}$/);
+    // W107: the order carries the document and the signature covers it; without it the schema refuses
+    expect(() => schema.validate(deregOrderSchema, order)).not.toThrow();
+    const { document: _doc, ...bare } = order; void _doc;
+    expect(() => schema.validate(deregOrderSchema, bare)).toThrow();
+    expect(verifyDeregOrder({ ...order, document: { ...d, nonce: 'AAAAAAAAAAAAAAAAAAAAAA' } }, sub.publicKey)).toBe(false);
     expect(SUB_LABEL.regKey).toBe('mcp/subcard/v1/reg-key');
   });
   it('the attestation binding covers net, holder, nonce and both keys', () => {
@@ -140,7 +145,7 @@ describe('registry entry and permanence (design 1.3, 1.7; row 29, 30 as function
     const e0 = buildSubcardEntry(NET, obj, d);
     expect(e0).toMatchObject({ kind: 'subcard', net: NET, obj, version: 0, state: 'active', doc: docHash(d), dereg: null, prev: '00'.repeat(32) });
     schema.validate(subcardEntrySchema, e0);
-    const order = signDeregOrder({ v: 1, kind: 'subcard-dereg', net: NET, obj, doc: docHash(d), version: 0, role: 'subcard', reason: 811, ordered_at: iso(T0) }, sub.secretKey);
+    const order = signDeregOrder({ v: 1, kind: 'subcard-dereg', net: NET, obj, doc: docHash(d), document: d, version: 0, role: 'subcard', reason: 811, ordered_at: iso(T0) }, sub.secretKey);
     const e1 = buildDeregEntry(e0, order);
     expect(e1).toMatchObject({ version: 1, state: 'deregistered', doc: e0.doc, dereg: deregHash(order) });
     expect(() => checkSubcardChain(null, e0)).not.toThrow();
@@ -148,7 +153,7 @@ describe('registry entry and permanence (design 1.3, 1.7; row 29, 30 as function
   });
   it('nothing follows a deregistered head (SUBCARD_TERMINAL); version 2 does not exist; shapes are enforced', () => {
     const e0 = buildSubcardEntry(NET, obj, d);
-    const order = signDeregOrder({ v: 1, kind: 'subcard-dereg', net: NET, obj, doc: docHash(d), version: 0, role: 'subcard', reason: 811, ordered_at: iso(T0) }, sub.secretKey);
+    const order = signDeregOrder({ v: 1, kind: 'subcard-dereg', net: NET, obj, doc: docHash(d), document: d, version: 0, role: 'subcard', reason: 811, ordered_at: iso(T0) }, sub.secretKey);
     const e1 = buildDeregEntry(e0, order);
     expect(() => checkSubcardChain(e1, { ...e0 })).toThrow('SUBCARD_TERMINAL');
     expect(() => checkSubcardChain(e1, { ...e1, version: 2 } as never)).toThrow('SUBCARD_TERMINAL');
@@ -170,7 +175,7 @@ describe('registry entry and permanence (design 1.3, 1.7; row 29, 30 as function
 describe('deregistration orders (design 1.5, D5)', () => {
   const d = doc(), obj = subObj(holderScid, sub.publicKey);
   it('sign and verify per role; reason must be an 8xx code', () => {
-    const mk = (role: 'holder' | 'app' | 'subcard', sk: Uint8Array, reason = 801) => signDeregOrder({ v: 1, kind: 'subcard-dereg', net: NET, obj, doc: docHash(d), version: 0, role, ...(role === 'subcard' ? {} : { key_ref: '1-QmKey' }), reason, ordered_at: iso(T0) }, sk);
+    const mk = (role: 'holder' | 'app' | 'subcard', sk: Uint8Array, reason = 801) => signDeregOrder({ v: 1, kind: 'subcard-dereg', net: NET, obj, doc: docHash(d), document: d, version: 0, role, ...(role === 'subcard' ? {} : { key_ref: '1-QmKey' }), reason, ordered_at: iso(T0) }, sk);
     expect(verifyDeregOrder(mk('holder', holder.secretKey), holder.publicKey)).toBe(true);
     expect(verifyDeregOrder(mk('holder', holder.secretKey), app.publicKey)).toBe(false);
     expect(verifyDeregOrder(mk('subcard', sub.secretKey, 811), sub.publicKey)).toBe(true);

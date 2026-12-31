@@ -199,10 +199,11 @@ export function checkSubcardChain(head: SubcardEntry | null, next: SubcardEntry)
 
 // ---- wire objects (1.5) --------------------------------------------------------------------------------------------------------------
 export interface DeregistrationOrder {
-  v: 1; kind: 'subcard-dereg'; net: string; obj: string; doc: string; version: number; role: 'holder' | 'app' | 'subcard'; key_ref?: string; reason: number; ordered_at: string; signature: string;
+  v: 1; kind: 'subcard-dereg'; net: string; obj: string; doc: string; /** the signed sub-card document itself: the press keeps no private record, so it checks `docHash(document) == doc == entry.doc` and reads the parties from it */ document: SubCardDocument;
+  version: number; role: 'holder' | 'app' | 'subcard'; key_ref?: string; reason: number; ordered_at: string; signature: string;
 }
 export const deregOrderSchema: S.S = S.obj({
-  v: S.lit(1), kind: S.lit('subcard-dereg'), net: NET, obj: S.hex32, doc: S.hex32, version: S.int(0, 1), role: S.oneOfLit('holder', 'app', 'subcard'), key_ref: S.opt(KEYREF),
+  v: S.lit(1), kind: S.lit('subcard-dereg'), net: NET, obj: S.hex32, doc: S.hex32, document: subCardDocumentSchema, version: S.int(0, 1), role: S.oneOfLit('holder', 'app', 'subcard'), key_ref: S.opt(KEYREF),
   reason: S.int(800, 899), ordered_at: S.date, signature: S.b64u(),
 });
 export function signDeregOrder(o: Omit<DeregistrationOrder, 'signature'>, sk: Uint8Array, deterministic = false): DeregistrationOrder {
