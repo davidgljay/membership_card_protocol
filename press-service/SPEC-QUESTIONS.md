@@ -31,3 +31,39 @@ Specs are frozen at 0.9 and were not edited. Each item names the unclear point, 
 **Q-status-public. What a head lookup shows without a fetch proof.** Entry, certificate and head attestation are public (PR 7); the pending answer is `"unavailable"` without a valid proof. An unknown card returns `head: null`, so existence of a card id is visible to anyone who holds the id, as in the registry itself.
 
 **Q-notices. Notices.** The `card_frozen` notice is stored in a per-card queue and read with `getNotices`, unauthenticated: a stub. The mailbox (design document 1.11: encryption once under a notice key, wraps per device, queue limits) is step 5.4.
+
+## Step 5.3 questions (governance, recovery, limits, backup, takeover)
+
+**Q-record-hash. What a record hash covers.** Reading: the hash of the record without its signatures (so committee members sign the same bytes and `prev_record` does not depend on who signed). The same for lists.
+
+**Q-list-age. When an app or login-site list is too old.** Reading: a list's `expires_at` may not be later than the holder's `seen_at` plus `max_age_days`; a list older than that is not used.
+
+**Q-effective-merge. Which record counts while a trust-adding change waits.** Reading: the latest record whose trust-adding part has served its delay counts for trust-adding items; trust-reducing parts of later records apply at once.
+
+**Q-hold-id. Size of a hold's `order_id`.** The schema says 32 bytes (hex32); the prose examples use 16. Reading: 32.
+
+**Q-recovery-capacity. DID log room.** Reading: ordinary entries may fill `cap - reserve` plus 16 per recovery entry; recovery entries may fill `cap` plus 16 per recovery entry, at most 5 a day. A recovery entry needs `rotation_kind` other than routine and an epoch step of one.
+
+**Q-allowances. Amounts left open.** The date-correction allowance is 10 per card; the first successor link has its own single allowance outside the version cap. A compromised or recovery rotation ends older freezes without starting a cooldown. The effective `new_cards_per_issuer` is the larger of the limit and the policy's `new_cards_per_day`.
+
+**Q-recovery-key-ref. What a recovery-signed header names.** Reading: `key_ref` names the latest certified DID `versionId`; the recovery public key must hash to position 0 of the commitment in that entry. DID keys are fixed after a revocation (a recovery entry is refused).
+
+**Q-recovery-envelope. Envelopes to the recovery receiving key.** Reading: every version carries an envelope for the card's own recovery receiving key (if it has one) and for the issuer's. The press now refuses a version without them.
+
+**Q-issued-index. Issued-card index item.** `{v, kind, net, seq, sealed}`, where `sealed` is `tag || sealed` of an X-Wing envelope of the new card id to the issuer's recovery receiving key, with a nonce derived from the issuer card and `seq`. It is collected with a challenge signed by the issuer's current key; only an `issued-ack` signed by the recovery key removes items.
+
+**Q-date-correction. Who corrects a revoked date.** Reading: the issuer of a revoked card signs the header with `signer: recovery` (the card above's recovery key), up to the allowance; the holder's recovery key does not.
+
+**Q-pending-update. Updates while an entry waits.** Reading: after a takeover, an update on a card with an entry in `RECERTIFICATION_PENDING` is refused except a revocation.
+
+**Q-recertify. How much the standby re-checks.** The standby opens the stored version with the resent key and runs the proof checks (blob hash, signatures, DID keys, issuance). The rest of PR 6.1 (policy and content checks) needs the policy source (Q-policy-source) and is not re-run. Permission is holding a key that opens the stored version; until then only the generic `REFUSED`.
+
+**Q-storage-key-takeover. The storage key.** The standby decrypts the old press's allowed-recipient lists, so it needs the same storage key. Reading: the storage key is shared with the standby under the operator's custody; the backup key is separate and kept with the off-site credentials. Proposal: say so in PR 8.6.
+
+**Q-backup-shape. Manifest and segments.** Segments of 200 journal rows, encrypted with the backup key (AAD: net, press, from, to, generation), listed in a manifest signed by the press certificate key; a segment holding a scrubbed row is shipped again under the same name. Restore checks the signature, hashes, contiguity from row 1 and decryption, then compares the tree size and root with the latest checkpoint.
+
+**Q-gap-lost-leaves. Rebuilding the log after a gap.** The gap record carries card ids only; the press needs the lost leaf hashes to continue the log from the checkpointed root. Reading: the operator takes them from the holder's full copy, and the press checks that they rebuild the checkpoint root exactly.
+
+**Q-closed. What a closed press answers.** `PRESS_CLOSED` with the press time, to every request except the gap procedure; reads are closed too.
+
+**Q-trust-reducing. What `committed_not_backed_up` covers.** Reading: a revocation, a freeze, a deletion, or a key-change notice, when the shipper's last attempt failed. Other writes carry no flag.

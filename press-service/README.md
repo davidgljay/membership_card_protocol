@@ -1,6 +1,6 @@
 # press-service
 
-Step **5.2** of `plans/private-card-format/implementation-plan.md`: the alpha press (`n = 1`, `f = 0`, `q = 1`; `specs/press_registry.md` 0.9 section 1.3) as one Cloudflare Durable Object, plus a Node adapter that shares every line of logic. It uses `../press-core` (step 5.1) for all formats and checks. Specs were not edited; unclear points are in `SPEC-QUESTIONS.md`.
+Steps **5.2 and 5.3** of `plans/private-card-format/implementation-plan.md` (5.3 on branch `claude/press-governance-5-3`: governance, recovery requests, limits, backup and restore, takeover): the alpha press (`n = 1`, `f = 0`, `q = 1`; `specs/press_registry.md` 0.9 section 1.3) as one Cloudflare Durable Object, plus a Node adapter that shares every line of logic. It uses `../press-core` (step 5.1) for all formats and checks. Specs were not edited; unclear points are in `SPEC-QUESTIONS.md`.
 
 ```
 npm install        # .npmrc sets legacy-peer-deps
@@ -21,9 +21,12 @@ Node 22.24 was used here (press-core targets Node 24; nothing in this package ne
 | `src/merkle.ts` | append-only Merkle log (RFC 6962 shape), receipts |
 | `src/orders.ts`, `src/verify.ts` | signing and checking of orders; what a verifier checks on certificates, attestations, pending answers and served DID logs |
 | `src/config.ts`, `src/types.ts` | keys from seeds, hooks (injectable clock and outside time), limits |
+| `src/govstate.ts`, `src/govverify.ts`, `src/holder.ts` | the adopted governance chain, expiry gate and alerts (30, 14, 3 days; holder silent 1 h and 24 h); the certificate-chain check a verifier runs (retired presses need inclusion proofs, recertified lists, reader-set time); the independent holder stub (full log copy, counter-signing, misconduct proof, record witness, `gapCards`) |
+| `src/backup.ts` | `Backup` (encrypted, contiguous journal segments, signed manifest, shipped outside the transaction, scrubbed segments shipped again), `OffsiteStore` and `MemoryOffsite`, `restoreFromOffsite` |
 | `adapters/do.ts` | `PressDO` (production class: no test hooks) and `DOStorage` over `storage.transaction()` |
 | `adapters/node.ts` | `NodePress` (production) and `TestNodePress` (hooks), SQLite with a promise-chain mutex and `BEGIN IMMEDIATE` |
 | `test/suite.ts` | the one behavioural suite; `test/node.test.ts` and `test/do.test.ts` run it on each adapter. `test/worker.ts` is the test Durable Object with the hooks |
+| `test/gov-suite.ts`, `recovery-suite.ts`, `limits-suite.ts`, `issued-suite.ts`, `backup-suite.ts`, `takeover-suite.ts`, `unit/gov-cert.test.ts` | 5.3 suites, each run on both adapters (the unit file on node only) |
 | `test/world.ts` | people with real did:webvh logs, a wallet that builds updates, orders, fetch proofs and challenges |
 
 ## Design (carried from the do-press spike, see `spikes/private-card-format/do-press`)
@@ -34,7 +37,7 @@ Node 22.24 was used here (press-core targets Node 24; nothing in this package ne
 - **Refusals before the permission check are all `REFUSED`** (PCF 7.2 item 12). A refused request writes nothing, except sticky rate counters and alarms.
 - **The press keeps no content key.** It opens a key sealed to its sealing key, checks, and drops it. Update requests carry the new key and, when it changed, the previous one (`prev_sealed_key`).
 - **One certificate signature**: a commit and a reader approval by the one press key (PR 5.7), a receipt from the Merkle log, a head attestation and the pending answer from a separate attestation key.
-- **Journal**: every transaction's write set is a row `j/<seq>` written in the same transaction; deleted content is tombstoned in the earlier rows. `applyJournal` replays it. Shipping, encryption and the restore drill are 5.3.
+- **Journal**: every transaction's write set is a row `j/<seq>` written in the same transaction; deleted content is tombstoned in the earlier rows. `applyJournal` replays it. Shipping, encryption, restore, the gap procedure and the drill are in `src/backup.ts` (5.3). Backup bookkeeping (`meta/backup*`, `meta/closed`) is not journaled.
 
 ## What a request goes through (`submitUpdate`)
 
@@ -42,22 +45,28 @@ Node 22.24 was used here (press-core targets Node 24; nothing in this package ne
 
 ## Matrix rows
 
-Package `DO` or `node`, phase 5. Both adapters pass the whole suite (65 tests with the DO-only test).
+Package `DO` or `node`, phase 5. Both adapters pass the whole suite (150 tests across the two projects and the node-only certificate unit file; run `npm test`).
 
-**Done (the row's service-level behaviour is tested):** 4, 6, 8, 16, 17, 18 (the plan's done-when), 94, 101, 102, 150 (cooldown, cancel, expiry; not the compromised-rotation part), 151, 152, 154, 160, 161, 165, 170, 171 (revocation and freeze; not recovery), 196, 198, 203, 219. Row 13 at the service level (entry, certificate, header kind, blob sizes, checkpoint timing).
+**Done in 5.2:** 4, 6, 8, 16, 17, 18, 94, 101, 102, 151, 152, 154, 160, 161, 165, 196, 198, 203, 219; row 13 at the service level.
 
-**Partly done:** 133 (update, freeze order, cancel, deletion order, envelope deletion order; the successor link does not exist yet), 187 (cooldown per card and the revoked version from the freeze signer; not the recovery entry), 200 (revoked holder deletes older content; not the sub-card half), 227 (one status request counted once, nonces apart; the known-site allowance is governance), 237 (order ids remembered 30 minutes; not the recovery hold), 162 and 232 (attestation fields and a fresh pending answer; there is no head cache yet, so the cache rules are not exercised), 201 (the journal replays the whole store; the individual lists are not asserted), 12 (service level: altered ancestors refused).
+**Done in 5.3:**
+- Governance: 119 (press side), 120, 144, 217, 222 (alarms, 24 h rule); verifier side in press-core and `test/unit/gov-cert.test.ts`: 115, 116, 148, 246.
+- Recovery requests, holds, notices: 99, 134, 150 (compromised rotation ends freezes), 171, 175, 187, 208, 231, 237.
+- Limits and links: 133 (successor link), 138, 158, 174, 178, 193, 226, 234, 249, 177 (issued-card index and `issued-ack`).
+- Backup and restore: 118, 121 (`committed_not_backed_up`, alarm, shipping resumes), 123 (encrypted segments, key not with the store), 149, 194 (gap record, exact card ids from the holder copy, cards `chain_unconfirmed`), 201 (restored store equals the original row for row, holds, freezes and deletions still bind).
+- Takeover: 179, 180, 224, 247 (press side: swap adopted, final checkpoint must match the restored log, `committee-3` needs all three keys), 222 and 266 analog (entries after the checkpoint `chain_unconfirmed` / `RECERTIFICATION_PENDING`, freezes stay, recertification, thief entry stays unconfirmed, committee `recertified-list`).
 
-**Deferred to 5.3 (governance, backup):** 112 (receipts exist; deadlines and backups do not), 117, 118, 120, 121, 123, 124, 144, 149, 179, 180, 181, 194, 217, 218, 222, 224, 254, 31, 70; the certificate rows 115, 116, 148, 246 (an n=1 certificate, log receipts and checkpoints exist, but there is no governance record, so gov_version is a constant and the chain is not tested).
+**Partly done:** 200 (revoked holder deletes older content; sub-card half is 5.4), 227 (one request counted once; the known-site allowance is not wired to the login-site list), 162 and 232 (no head cache: every head is read from the store), 112 and 117 (receipts, cadence and holder counter-signature exist; deadlines and the full mixed-order cases are not tested), 133 and 187 as above.
 
-**Deferred to 5.4 (sub-cards, open offers):** 19, 24, 27, 29 to 35, 41 to 60, 64 to 72, 75, 81, 84, 126, 157, 256 and the load rows 46, 48, 49, 57, 60, 68.
-
-**Deferred, no row yet in 5.2 scope (need recovery-key requests, holds, successor links or limits tables):** 99, 134, 138, 158, 174, 175, 177, 178, 183 (press side), 193, 208, 226, 231, 234, 249.
+**Deferred, and why:**
+- 5.4 (sub-cards, open offers): 19, 24, 27, 29 to 35, 41 to 60, 64 to 72, 75, 81, 84, 126, 157, 256, the load rows 46, 48, 49, 57, 60, 68, and the sub-card parts of 31, 70, 84 and 123 (claim detail is dropped by `dropClaimDetail`, which has nothing to drop until offers exist).
+- 124, 218, 254 (sealing-key publication and `SEALING_KEY_STALE`): not built; the sealing key is a seed in this step.
+- 181, 207, 245 are human rehearsals; the code paths they exercise are the takeover and backup tests above.
 
 ## Not built
 
 - A real policy source (`SPEC-QUESTIONS.md` Q-policy-source): the production default fails closed; tests inject policies.
-- Recovery-key signed requests (`signer: "recovery"`), recovery holds, rotation kinds other than routine, successor links, the issued-card index.
-- The limits table beyond the freeze, order, header and status allowances (versions, sizes, daily counts, storage budget, reserves).
-- Head cache outside the DO, the HTTP routing (only `/v1/press` returns the public keys), the holder counter-signature and the independent holder, the governance record.
-- Cadence scheduling: `tick()` is the checkpoint logic; the DO has an `alarm()` handler and `startCadence()`, but no deployment wiring calls it yet.
+- The off-site bucket wiring: `PressDO` calls `backup.ship` from `alarm()` only when a deployment sets `backup`; there is no credential, bucket or schedule in this repository (nothing is deployed). The backup key must be kept apart from the storage key.
+- Sealing-key rotation and publication (124, 218, 254), the head cache, HTTP routing (only `/v1/press` returns the public keys).
+- Recertification re-runs the stored-version checks (blob hash, DID keys, signatures, issuance); the policy checks of PR 6.1 are not re-run (Q-recertify).
+- Everything in 5.4: sub-cards and open offers.
