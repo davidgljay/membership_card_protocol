@@ -94,7 +94,8 @@
       "output": "f994b752f3b9f956c5c52b6c9de8bbf7e7f7b241fabe89a1914ae3bf34923930"
     }
   ],
-  "none_recovery_commitment": "zQmaLb9etXq9hGW1iNd1uu6M3kvTqVdbb3iKLpkymNJUpye",
+  "none_recovery_commitment": "QmaLb9etXq9hGW1iNd1uu6M3kvTqVdbb3iKLpkymNJUpye",
+  "none_recovery_commitment_spec_text": "zQmaLb9etXq9hGW1iNd1uu6M3kvTqVdbb3iKLpkymNJUpye",
   "none_recovery_kem_hash": "181c166b2765e012ed9fd22765ae0416f660fe9c73f4d391c673fa72444642a2",
   "card_id_example": {
     "scid": "QmExampleScid0001",

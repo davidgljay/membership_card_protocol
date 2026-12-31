@@ -67,7 +67,9 @@ def b58(b):
     n = int.from_bytes(b, 'big'); s = ''
     while n: n, r = divmod(n, 58); s = A[r] + s
     return '1' * (len(b) - len(b.lstrip(b'\x00'))) + s
-check('none commitment text', 'z' + b58(b'\x12\x20' + H('mcp/card/v1/no-recovery')), hv['none_recovery_commitment'])
+check('none commitment text (library form)', b58(b'\x12\x20' + H('mcp/card/v1/no-recovery')), hv['none_recovery_commitment'])
+check('none commitment text (spec form, z prefix)', 'z' + hv['none_recovery_commitment'], hv['none_recovery_commitment_spec_text'])
+check('none commitment text (spec form is the printed one)', hv['none_recovery_commitment_spec_text'], 'zQmaLb9etXq9hGW1iNd1uu6M3kvTqVdbb3iKLpkymNJUpye')
 
 a = load('aead')
 card = h(a['card_id'])

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, it, expect } from 'vitest';
-import { H, Hhex, cardIdHex, aadFor, aadHash, keyCommitment, didLogHash, NONE_RECOVERY_COMMITMENT, NONE_RECOVERY_KEM_HASH } from '../src/hash.js';
+import { H, Hhex, cardIdHex, aadFor, aadHash, keyCommitment, didLogHash, NONE_RECOVERY_KEM_HASH } from '../src/hash.js';
+import { NONE_RECOVERY_COMMITMENT, NONE_RECOVERY_COMMITMENT_SPEC_TEXT } from '../src/multihash.js';
 import { utf8, hex, unhex } from '../src/bytes.js';
 import { sha3_256 } from '@noble/hashes/sha3.js';
 
@@ -21,7 +22,8 @@ describe('test 85: PCF 4.0 vectors', () => {
     expect(hex(keyCommitment(fill(32, 1), fill(24, 2), 'proof', ah))).toBe('4995ef3cf00e0b510e57c3ca0e4648eb96907932ef2ea775061978a94b1e7dfc');
   });
   it('none values', () => {
-    expect(NONE_RECOVERY_COMMITMENT).toBe('zQmaLb9etXq9hGW1iNd1uu6M3kvTqVdbb3iKLpkymNJUpye');
+    expect(NONE_RECOVERY_COMMITMENT_SPEC_TEXT).toBe('zQmaLb9etXq9hGW1iNd1uu6M3kvTqVdbb3iKLpkymNJUpye');
+    expect(NONE_RECOVERY_COMMITMENT).toBe('QmaLb9etXq9hGW1iNd1uu6M3kvTqVdbb3iKLpkymNJUpye'); // library form, see SPEC-QUESTIONS
     expect(NONE_RECOVERY_KEM_HASH).toBe('181c166b2765e012ed9fd22765ae0416f660fe9c73f4d391c673fa72444642a2');
     expect(Hhex('mcp/card/v1/no-recovery')).toBe('b24837e586f1af2a1c2693b59a030ceb16f8a2dcfd4d17bb1884b46bc13958d9');
   });

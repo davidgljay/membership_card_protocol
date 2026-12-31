@@ -41,7 +41,7 @@ export async function generateFixtures(): Promise<Fixtures> {
       hv('u64be version input', 'mcp/test/v1/version', [u64be(3)]),
       hv('empty part', 'mcp/test/v1/empty', [new Uint8Array(0)]),
     ],
-    none_recovery_commitment: NONE_RECOVERY_COMMITMENT, none_recovery_kem_hash: NONE_RECOVERY_KEM_HASH,
+    none_recovery_commitment: NONE_RECOVERY_COMMITMENT, none_recovery_commitment_spec_text: 'z' + NONE_RECOVERY_COMMITMENT, none_recovery_kem_hash: NONE_RECOVERY_KEM_HASH,
     card_id_example: { scid: 'QmExampleScid0001', card_id: cardIdHex('QmExampleScid0001') },
     did_log_example: { version_id: '3-QmExampleVersionId', blob: hex(fill(32, 0x11)), did_log: hex(didLogHash('3-QmExampleVersionId', fill(32, 0x11))) },
   };

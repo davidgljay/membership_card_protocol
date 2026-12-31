@@ -4,7 +4,7 @@ import { arr, b64u, bool, date, hex32, int, lit, nullable, obj, oneOfLit, opt, r
 
 const SCID = re(/^[A-Za-z0-9]{1,128}$/);               // identifier text, never prose
 const VERSION_ID = re(/^[0-9]{1,6}-[A-Za-z0-9]{1,128}$/); // did:webvh versionId
-const MULTIHASH = re(/^z[1-9A-HJ-NP-Za-km-z]{40,60}$/);   // did:webvh multihash text
+const MULTIHASH = re(/^[1-9A-HJ-NP-Za-km-z]{40,60}$/);    // did:webvh multihash text (library form, no multibase prefix)
 const NET = re(/^[A-Za-z0-9._-]{1,64}$/);
 const partyRef = obj({ card: hex32, scid: SCID });
 export const kv = { SCID, VERSION_ID, MULTIHASH, NET };
@@ -21,6 +21,7 @@ export const didDocumentSchema: S = obj({
   authentication: arr(re(/^#sig-[0-9]+$/, 16), 1), assertionMethod: arr(re(/^#sig-[0-9]+$/, 16), 1), keyAgreement: arr(re(/^#kem-[0-9]+$/, 16), 1),
   service: arr(obj({ id: lit('#card'), type: lit('McardCard'), serviceEndpoint: str(256) }), 1),
   recoveryReceivingKeyHash: hex32,
+  alsoKnownAs: opt(arr(str(256), 8)), // present only after a portable move (did:webvh requires it); SPEC-QUESTIONS Q-alsoknownas
 });
 
 const termsBase = { net: NET, scid: SCID, policy: obj({ scid: SCID, version: int(0) }), issuer: obj({ scid: SCID }), subcard_epoch: int(0), content_commit: hex32 };
