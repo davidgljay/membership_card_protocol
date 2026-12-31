@@ -1,8 +1,15 @@
 # Press-Hosted Registry — Exploratory Spec
 
-**Version:** 0.9 (draft) — uses the private card format 0.9
+**Version:** 0.10 (draft) — uses the private card format 0.10
 **Date:** 2026-12-31
 **Status:** Exploratory. For review. Nothing here is built, and no code should be written from it until David approves it.
+
+**Changes in 0.10 (Phase 5 review, section A items 1 to 7; wire changes W60 to W66 in `private_card_format.md §4.7`)**
+
+- **Where a press gets a policy.** A press reads a policy from the ancestor list of the proof part that names it, with the schema and the rule of `private_card_format.md` §4.8 and §10.1. It has no built-in policy source; a policy it cannot read gives `POLICY_UNKNOWN` (fail closed).
+- **Names the press uses are now in the contexts table** (`private_card_format.md §4.0`): the offer, deletion, revocation, log and backup contexts and labels, including `mcp/log/v1/node` and `mcp/log/v1/empty` for the Merkle tree of §3.2.
+- **Content keys in requests** use one envelope form (`private_card_format.md §4.4`, `sealed_key`, `sealed_keys`, `prev_sealed_key`).
+- **The public deletion entry** is `{kind, net, obj, order_hash, prev}` (§6.1 of the card format); alpha sub-cards accept T1 attestation only.
 
 **Changes in 0.9 (Phase 5.1 finding Q-proof-length)**
 
@@ -62,7 +69,7 @@
 
 - The full design for option H in `plans/chain-risk-decision.md`, which builds on option G ("no chain").
 - An alternative to the gossip design in `off_chain_registry_migration.md`. That design catches conflicting updates afterwards. This one prevents them, within the limits in §4.
-- `private_card_format.md` (0.9) is the companion document. It covers the DID, the content key, deletion and the chain of trust. This one covers the press network. Together they are option H. **Where the two disagree on a hash input, `private_card_format.md §4.0` wins.**
+- `private_card_format.md` (0.10) is the companion document. It covers the DID, the content key, deletion and the chain of trust. This one covers the press network. Together they are option H. **Where the two disagree on a hash input, `private_card_format.md §4.0` wins.**
 - `plans/private-card-format/design-subcards-open-offers.md` (revision 7) is authoritative for sub-cards and open offers.
 - Would replace `object_specs/registry_contract.md` if adopted. That contract stays the system of record until then.
 

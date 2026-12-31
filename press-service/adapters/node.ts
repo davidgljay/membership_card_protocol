@@ -36,11 +36,12 @@ export class SqliteStorage implements Storage {
   close() { this.db.close(); }
 }
 
-export const failClosedPolicies: PolicyProvider = () => null;
+/** No injected policies: the press reads each policy from the ancestor list of the proof part that names it (PCF 10.1). */
+export const noInjectedPolicies: PolicyProvider = () => null;
 
 /** The production Node press: no test hooks. */
 export class NodePress extends PressService {
-  constructor(seeds: Seeds, path = ':memory:', hooks: Hooks = { now: () => Date.now(), outside: () => [] }, policies: PolicyProvider = failClosedPolicies, protected sqlite = new SqliteStorage(path), debug = false) {
+  constructor(seeds: Seeds, path = ':memory:', hooks: Hooks = { now: () => Date.now(), outside: () => [] }, policies: PolicyProvider = noInjectedPolicies, protected sqlite = new SqliteStorage(path), debug = false) {
     super(configFromSeeds(seeds, hooks, policies, debug), sqlite);
   }
 }

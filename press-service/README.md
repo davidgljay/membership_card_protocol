@@ -72,7 +72,7 @@ Package `DO` or `node`, phase 5. Both adapters pass the whole suite (212 tests a
 
 ## Not built
 
-- A real policy source (`SPEC-QUESTIONS.md` Q-policy-source): the production default fails closed; tests inject policies.
+- The policy source is real since round 0.10 (`src/policy.ts`, PCF §10.1): a press reads the policy from the ancestor list of the proof part that names it and fails closed (`POLICY_UNKNOWN`) when it cannot; tests may still inject policies, which override the reader.
 - The off-site bucket wiring: `PressDO` calls `backup.ship` from `alarm()` only when a deployment sets `backup`; there is no credential, bucket or schedule in this repository (nothing is deployed). The backup key must be kept apart from the storage key.
 - The head cache, HTTP routing (only `/v1/press` returns the public keys).
 - Recertification re-runs the stored-version checks (blob hash, DID keys, signatures, issuance); the policy checks of PR 6.1 are not re-run (Q-recertify).

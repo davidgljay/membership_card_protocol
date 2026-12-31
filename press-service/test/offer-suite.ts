@@ -2,11 +2,11 @@
 // Step 5.4 rows (open offers): 41, 42, 44, 46, 47, 48, 49, 50, 51, 52, 53, 55, 56, 57, 58, 59, 65, 66, 68, 69, 71, 72, 126, 157, 256.
 import { describe, it, expect, beforeEach } from 'vitest';
 import {
-  b64u, buildOfferEntry, buildOfferPackage, claimDigest, detailsHash, fetchToken, hex, offerId, offerObj, openEnvelope, parseOfferHeader, randomBytes, sealEnvelope, signClaim,
+  b64u, POLICY_FIELD, buildOfferEntry, buildOfferPackage, claimDigest, detailsHash, fetchToken, hex, offerId, offerObj, openEnvelope, parseOfferHeader, randomBytes, sealEnvelope, signClaim,
   signOfferCore, signOfferUpdate, unb64u, unhex, verifyReceipt, OFFER_ZERO_PREV, entryDigest, type OfferCore, type OfferDetails,
 } from '../../press-core/src/index.js';
 import { signOfferDelete, signOfferPublish, type OfferPublishRequest } from '../src/offers.js';
-import { NET, POLICY, PRESS_ID, World, type CardCtx, type Press } from './world.js';
+import { NET, POLICY, PRESS_ID, ROOT_POLICY, Person, World, type CardCtx, type Press } from './world.js';
 import { encEnv, iso } from '../src/util.js';
 import { Backup, MemoryOffsite, backupKeyFrom } from '../src/backup.js';
 import { IndependentHolder, gapCards } from '../src/holder.js';
@@ -31,15 +31,15 @@ export function defineOfferSuite(name: string, make: () => Promise<Press>) {
     });
     const pkgWire = (p: { headerBytes: Uint8Array; ciphertext: Uint8Array; envelopes: { tag: Uint8Array; sealed: Uint8Array }[] }) => ({ header: b64u(p.headerBytes), ciphertext: b64u(p.ciphertext), envelopes: p.envelopes.map(encEnv) });
     /** Build the signed core, the package and the publish request of an offer; `version`/`epoch`/`prev` serve rotations. */
-    const make1 = (o: { issuer?: CardCtx; max?: number | null; expiresIn?: number | null; rate?: number; core?: OfferCore; k?: Uint8Array; version?: number; epoch?: number; prev?: string } = {}) => {
+    const make1 = (o: { issuer?: CardCtx; max?: number | null; expiresIn?: number | null; rate?: number; core?: OfferCore; k?: Uint8Array; version?: number; epoch?: number; prev?: string; policy?: { scid: string; version: number }; policyChain?: unknown[] } = {}) => {
       const iss = o.issuer ?? w.issuer, details: OfferDetails = { details_salt: b64u(randomBytes(16)), proposed_fields: { name: 'Member' } };
       const core = o.core ?? signOfferCore({
-        v: 2, net: NET, offer_type: 'open', issuer: { scid: iss.p.scid, key_ref: iss.p.keyRef }, policy: POLICY, max_acceptances: o.max === undefined ? 5 : o.max,
+        v: 2, net: NET, offer_type: 'open', issuer: { scid: iss.p.scid, key_ref: iss.p.keyRef }, policy: o.policy ?? POLICY, max_acceptances: o.max === undefined ? 5 : o.max,
         expires_at: o.expiresIn === undefined ? iso(w.now + 30 * 24 * HOUR) : o.expiresIn === null ? null : iso(w.now + o.expiresIn), ...(o.rate ? { claim_rate_per_minute: o.rate } : {}),
         details_hash: detailsHash(details), offer_nonce: b64u(randomBytes(16)),
       }, iss.p.sig.secretKey, true);
       const id = offerId(core), obj = offerObj(id), k = o.k ?? randomBytes(32), version = o.version ?? 0;
-      const bundle = { issuer_chain: [{ scid: iss.p.scid, version: 0, blob: hex(iss.head!.proofBlob.hash), key: b64u(iss.K) }], policy_chain: [] };
+      const bundle = { issuer_chain: [{ scid: iss.p.scid, version: 0, blob: hex(iss.head!.proofBlob.hash), key: b64u(iss.K) }], policy_chain: (o.policyChain ?? []) as never };
       const pkg = buildOfferPackage({ k, net: NET, offerObj: obj, version, core, details, bundle, issuerKemPublicKey: iss.p.kem.publicKey });
       const nonce = parseOfferHeader(pkg.headerBytes).nonce;
       const sealed = sealEnvelope(k, w.sealingPk, { net: NET, card: unhex(obj, 32), version, nonce }, 'random');
@@ -62,6 +62,26 @@ export function defineOfferSuite(name: string, make: () => Promise<Press>) {
       await press.setPolicy(POLICY.scid, POLICY.version, { policy: { key_recipients: revokers, parties: { issuers: [ref(w.issuer), ref(sub)], revokers, updaters: null, link_signers: [ref(w.issuer)], new_cards_per_day: 200 } }, deletion: { holder_may: true }, ...w.extra });
       return sub;
     };
+    describe('round 0.10: the real policy reader serves offers (publish, claim, policy-holder revoke)', () => {
+      it('publish reads the policy from the bundle chain, the claim from the claimed card\'s ancestors; no injected policy', async () => {
+        const pp = Person.create('example.com', 70), pc = w.newCard(pp, pp, ROOT_POLICY, [], {});
+        const ref = (c: CardCtx) => ({ card: c.p.card, scid: c.p.scid }), revokers = [ref(w.issuer), ref(w.moderator)];
+        pc.fields = { [POLICY_FIELD]: { v: 1, key_recipients: revokers, parties: { issuers: [ref(w.issuer)], revokers, updaters: null, link_signers: [ref(w.issuer)], new_cards_per_day: 200 }, allow_open_offers: true } } as never; pc.authors = {};
+        await ok(w.submit(pc));
+        const policy = { scid: pp.scid, version: 0 };
+        const entry = { card: pp.card, scid: pp.scid, version: 0, blob: hex(pc.head!.proofBlob.hash), key: b64u(pc.K) };
+        const m1 = make1({ policy, policyChain: [{ scid: entry.scid, version: 0, blob: entry.blob, key: entry.key }] });
+        await ok(press.publishOffer(m1.req));
+        const off = { ...m1.off, anc: [...m1.off.anc, entry] } as Off;
+        const m = newMember('Claimer', off); m.policy = policy;
+        const cr = claimReq(m, off);
+        const r = await press.claimOffer(cr.claim as never);
+        expect(code(r)).toBe('OK');
+        // without the policy entry the policy cannot be read: the publish fails closed
+        const m2 = make1({ policy, policyChain: [] });
+        expect(real(await press.publishOffer(m2.req))).toBe('POLICY_UNKNOWN');
+      });
+    });
     const claimReq = (m: CardCtx, off: Off, o: { token?: Uint8Array; epoch?: number; life?: number; sk?: Uint8Array } = {}) => {
       m.offerCore ??= off.core; if (!m.head) m.ancestors = off.anc as never;
       const { req, built, K } = w.build(m);

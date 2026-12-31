@@ -4,7 +4,7 @@
   "private": true,
   "license": "Apache-2.0",
   "type": "module",
-  "description": "Runtime-neutral press core library for the private card format 0.8 (step 5.1)",
+  "description": "Runtime-neutral press core library for the private card format 0.10 (step 5.1)",
   "engines": {
     "node": ">=24"
   },

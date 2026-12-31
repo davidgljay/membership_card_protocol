@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, it, expect } from 'vitest';
 import { cardIdHex } from '../src/hash.js';
-import { MAX_KEY_RECIPIENTS, checkPolicyPublishable, linkSigningDecision, mayIssue, mayUpdatePolicy, parsePolicyParties, permissionsOf, requiredRecipientCards, type PartyRef, type PolicyParties } from '../src/policy.js';
+import { POLICY_FIELD, findPolicyAncestor, parsePolicyDocument, policyFromContent, MAX_KEY_RECIPIENTS, checkPolicyPublishable, linkSigningDecision, mayIssue, mayUpdatePolicy, parsePolicyParties, permissionsOf, requiredRecipientCards, type PartyRef, type PolicyParties } from '../src/policy.js';
 
 const code = (f: () => unknown) => { try { f(); } catch (e) { return (e as { code?: string }).code ?? (e as Error).message; } return 'NO_ERROR'; };
 const ref = (name: string): PartyRef => ({ card: cardIdHex(name), scid: name });
@@ -75,5 +75,35 @@ describe('policy parties (tests 236, 241, 153, 220, 242, 243, 199, 170)', () => 
   });
   it('170 (library part): required recipients include issuer, key_recipients and auditors', () => {
     expect(requiredRecipientCards(policy(), C.card, [D], () => false)).toEqual([C.card, A.card, B.card, D.card].sort());
+  });
+});
+
+describe('policy document (PCF 4.8, W60)', () => {
+  const A = { card: cardIdHex('QmA'), scid: 'QmA' };
+  const base = () => ({ v: 1, key_recipients: [A], parties: { issuers: [A], revokers: 'all_under_policy', updaters: null, link_signers: [], new_cards_per_day: 200 } });
+  it('parses every member the code reads; optional members stay absent', () => {
+    const full = { ...base(), auditors: [A], deletion_permissions: { holder_may: false, named: [A.card] }, subcard_capabilities: ['login'], subcard_max_validity_days: 30, max_active_subcards: 8,
+      accept_t1: true, dns_admin: false, allow_open_offers: true, open_offer_limits: { allow_unbounded: false, max_acceptances_cap: 10 } };
+    expect(parsePolicyDocument(full).deletion_permissions?.holder_may).toBe(false);
+    expect(parsePolicyDocument(base()).auditors).toBeUndefined();
+  });
+  it('refuses an unknown member, an unknown version, a missing parties member and a party whose card is not H(scid)', () => {
+    expect(code(() => parsePolicyDocument({ ...base(), surprise: 1 }))).toBe('UNKNOWN_FIELD');
+    expect(code(() => parsePolicyDocument({ ...base(), v: 2 }))).toBe('BAD_VALUE');
+    expect(code(() => parsePolicyDocument({ ...base(), open_offer_limits: { bogus: 1 } }))).toBe('UNKNOWN_FIELD');
+    const { parties, ...rest } = base();
+    expect(code(() => parsePolicyDocument(rest))).toBe('MISSING_FIELD');
+    expect(code(() => parsePolicyDocument({ ...base(), auditors: [{ card: cardIdHex('QmX'), scid: 'QmY' }] }))).toBe('PARTY_CARD_SCID_MISMATCH');
+  });
+  it('the document is the member mcp.policy of the content fields', () => {
+    expect(policyFromContent({ fields: { [POLICY_FIELD]: base() } }).v).toBe(1);
+    expect(code(() => policyFromContent({ fields: {} }))).toBe('POLICY_DOCUMENT_MISSING');
+  });
+  it('ancestor reader rule: exactly one entry for the reference, with card = H(scid)', () => {
+    const e = { card: A.card, scid: 'QmA', version: 3, blob: '00'.repeat(32), key: 'x' };
+    expect(findPolicyAncestor([e], { scid: 'QmA', version: 3 })).toBe(e);
+    expect(findPolicyAncestor([e], { scid: 'QmA', version: 2 })).toBeNull();
+    expect(findPolicyAncestor([e, { ...e }], { scid: 'QmA', version: 3 })).toBeNull();
+    expect(findPolicyAncestor([{ ...e, card: cardIdHex('QmB') }], { scid: 'QmA', version: 3 })).toBeNull();
   });
 });

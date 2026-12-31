@@ -1,8 +1,18 @@
 # Private Card Format — Exploratory Proposal
 
-**Version:** 0.9 (draft)
+**Version:** 0.10 (draft)
 **Date:** 2026-12-31
 **Status:** Exploratory. For review. Nothing here is built.
+
+**Changes in 0.10 (Phase 5 review, section A items 1 to 7; owner delegate decisions; details in `plans/private-card-format/security-fix-log.md`, table "Phase 5 findings")**
+
+- **One policy content schema (W60, Q-policy-source, Q-policy-members).** §4.8 gives the policy document: versioned (`v: 1`), unknown members refused, with `parties` inside, and the members the presses already read (`auditors`, `deletion_permissions`, `subcard_*`, `max_active_subcards`, `accept_t1`, `dns_admin`, `allow_open_offers`, `open_offer_limits`). The policy lives in the policy card's content part as `fields["mcp.policy"]`. §10.1 gives the ancestor-key reader rule: how a verifier or press obtains a policy from the ancestor list.
+- **The offer core schema (W61, Q-offer-core)** is copied from the design document into §4.8.
+- **The signature contexts and hash labels the code invented (W62, Q-contexts, Q-offer-contexts)** are added to the §4.0 tables.
+- **`sealed_key`, `sealed_keys`, `ancestor_keys` and `prev_sealed_key` (W63, Q-sealed-key, Q-prev-key)** have one envelope form, in §4.4 (request fields) and §7.2.
+- **The deletion entry and the order limits (W64, Q-deletion-entry)** are fixed in §6.1.
+- **The wire form of the "none" recovery commitment (W65, Q-none-prefix)** is the library form `Qm...`; the `z` form is display only (§3.2, §4.0).
+- **Alpha ships T1 attestation only (W66, Q-attest-proof, Q-dns-admin).** `accept_t1` and `dns_admin` are policy flags; T2 is not defined and is refused.
 
 **Changes in 0.9 (Phase 5.1 finding Q-proof-length; details in `plans/private-card-format/security-fix-log.md`, last table)**
 
@@ -69,7 +79,7 @@
 
 **Relationship to other documents**
 
-- The companion to `press_registry.md` (0.9). This one covers the card; that one covers the press network. Together they are option H in `plans/chain-risk-decision.md`.
+- The companion to `press_registry.md` (0.10). This one covers the card; that one covers the press network. Together they are option H in `plans/chain-risk-decision.md`.
 - Sub-cards and open offers: `plans/private-card-format/design-subcards-open-offers.md` (revision 7) is authoritative; §9 summarizes it.
 - Would replace ADR-006 in `ARCHITECTURE.md`, which derives a card's encryption key from its public key.
 - Replaces the hash-only DID idea in the 2026-12-29 interop notes: here the DID gives out the public key. It also reopens `did:webvh`, which those notes ruled out (§3).
@@ -340,14 +350,16 @@ One table for every hash input. Everything in this document and in `press_regist
 | `revocation_pending` answer | `{v, kind: "revocation-pending", net, card, pending, frozen_since, freeze_until, press, as_of}` signed by the press attestation key, context `mcp/registry/v1/pending`. `pending` is true or false; `frozen_since` (the time the freeze began) and `freeze_until` are null when false (`frozen_since` is new in 0.7, R4-H3) | §7.2 item 10 |
 | successor link | `{v, kind: "successor", net, old_card, new_card, old_version, key_ref, signer: "issuer", "issuer_recovery", "policy_party" or "policy_party_recovery", [recovery_public_key], signature}`, context `mcp/card/v1/successor`, signature over the RFC 8785 JSON of the object without `signature` (R4-M9) | §7.3. Carries no expiry: it is part of a certified proof part (exception to the expiry rule below) |
 | head attestation | `{v, net, kind, obj, version, entry_digest, as_of, gov_version, press, tree_size, root, signature}`, context `mcp/registry/v1/head` | `press_registry.md §7`. One definition; the design document refers to it |
-| recovery commitment, none value, recovery receiving key hash | Position 0 of `nextKeyHashes` in did:webvh's own SHA-256 multihash form (not `H`); "none" is the multihash `0x12 0x20 ‖ H("mcp/card/v1/no-recovery")` in base58btc multibase (exact text in §3.2 and the vectors below); `recoveryReceivingKeyHash = H("mcp/card/v1/recovery-kem", X-Wing public key)` as lowercase hex, and its "none" value is `H("mcp/card/v1/no-recovery-kem")` = `181c166b2765e012ed9fd22765ae0416f660fe9c73f4d391c673fa72444642a2` | §3.2, §3.5 |
+| recovery commitment, none value, recovery receiving key hash | Position 0 of `nextKeyHashes` in did:webvh's own SHA-256 multihash form (not `H`); "none" is the multihash `0x12 0x20 ‖ H("mcp/card/v1/no-recovery")` in base58btc **without** a multibase prefix, the form the did:webvh library writes and reads, and that is the form on the wire (W65; `z` + that text is a display form only; exact text in §3.2 and the vectors below); `recoveryReceivingKeyHash = H("mcp/card/v1/recovery-kem", X-Wing public key)` as lowercase hex, and its "none" value is `H("mcp/card/v1/no-recovery-kem")` = `181c166b2765e012ed9fd22765ae0416f660fe9c73f4d391c673fa72444642a2` | §3.2, §3.5 |
 | issuance block | The version 0 terms and both signatures (§4.2); contexts `mcp/card/v1/issuer-approve` and `mcp/card/v1/holder-approve` | §4.2 |
 | governance record hash | `H("mcp/gov/v1/record", RFC 8785 JSON of the record)` | `press_registry.md §8.1` |
 | list hashes and list signature contexts | `H("mcp/gov/v1/app-list", canonical list)`, `H("mcp/gov/v1/login-list", canonical list)`. **The same strings are the signature contexts** of the two lists. The record witness receipt context is `mcp/gov/v1/witness`. The prefix is always `mcp/gov/`, never `mcp/governance/` | App list and login-site list (`press_registry.md §8.1`) |
 | checkpoint, witness, leaf, receipt | `H("mcp/log/v1/leaf", certificate without its `log` field)`; checkpoint signature context `mcp/log/v1/checkpoint`; holder's counter-signature context `mcp/log/v1/witness`; the log receipt in a certificate (`log[].sig`) uses context `mcp/log/v1/receipt` over `(net, press, tree_size, leaf_index, root)` | `press_registry.md §3.2`, §5.7, §10 |
 | offer package hash and key | `H("mcp/offer/v1/pkg", header core, ciphertext)`. Offer AAD: `lp(net) ‖ lp(offer_obj, 32 bytes) ‖ lp(version, u64be) ‖ lp("offer")`; `offer_aad_hash = H("mcp/blob/v1/aad", offer AAD)`; encryption key `HKDF-SHA3-256(k, salt = nonce, info = "mcp/offer/v1/enc" ‖ offer_aad_hash)`; commitment `H("mcp/blob/v1/commit", k, nonce, "offer", offer_aad_hash)` (design document §2.2) | Offers |
 | receipt (claim) | Context `mcp/offer/v1/receipt` (design document §2.7 step 14) | Claim receipt |
-| signature context | The FIPS 204 context string is the label: `mcp/card/v1/proof`, `mcp/card/v1/proof-issuer`, `mcp/card/v1/update`, `mcp/pres/v1`, and so on | A signature made for one purpose cannot be replayed for another |
+| round 0.10 additions (W62), request and order contexts | Signature contexts (FIPS 204 context strings): `mcp/offer/v1/publish` (issuer's publish request), `mcp/offer/v1/delete` (offer package deletion), `mcp/offer/v1/claim` (claim), `mcp/offer/v1/update` (rotate, revoke, confirm), `mcp/offer/v1/issuer` (offer core), `mcp/offer/v1/receipt`; `mcp/deletion/v1/order`, `mcp/deletion/v1/envelope`, `mcp/deletion/v1/receipt` (the press's receipt over `{order_digest, versions, deleted_at, press}`), `mcp/deletion/v1/agreement` (the issuer's agreement, a signature over the envelope-deletion order id); `mcp/log/v1/witness`, `mcp/log/v1/misconduct`; `mcp/backup/v1/manifest` (backup manifest, signed by the press certificate key); the six `mcp/subcard/v1/*` contexts of the design document (`pop`, `app`, `holder`, `register`, `dereg`, `attest-proof`) | Every signed request has its own context; none is shared |
+| round 0.10 additions (W62), labelled hashes | `H("mcp/offer/v1/id", RFC 8785 of the offer core)` (offer id), `H("mcp/offer/v1/reg-key", offer id)` (registry key), `H("mcp/offer/v1/details", details_salt, RFC 8785 of the details without the salt)`, `H("mcp/offer/v1/fetch", k, offer obj, press id)` and `H("mcp/offer/v1/fetch-check", token)`, `H("mcp/offer/v1/claim-digest", RFC 8785 of the claim)`; `H("mcp/revocation/v1/order-hash", RFC 8785 of a freeze order)` (the private hash a press keeps of a freeze order); `H("mcp/log/v1/node", left, right)` (interior node of the log, two 32-byte parts), `H("mcp/log/v1/empty")` (root of the empty log), `H("mcp/log/v1/checkpoint-hash", RFC 8785 of the checkpoint)`; `HKDF-SHA3-256(env-seed, info = "mcp/blob/v1/env-rand", 64 bytes)` (the 64 bytes of encapsulation randomness of the deterministic envelope form: the 32-byte seed of the envelope row is expanded to what X-Wing needs); `H("mcp/issued/v1/nonce", issuer card id, seq as decimal text)` (first 24 bytes: the nonce of an issued-card index item); `H("mcp/backup/v1/key", seed)` (backup key), `H("mcp/backup/v1/seg", segment bytes)`; the `mcp/subcard/v1/{reg-key, route, doc, dereg, attest, request-digest, dereg-digest}` hashes of the design document | Labels the code introduced in Phase 5 and the 0.9 text did not list. A verifier needs exactly these strings |
+| signature context (rule) | The FIPS 204 context string is the label: `mcp/card/v1/proof`, `mcp/card/v1/proof-issuer`, `mcp/card/v1/update`, `mcp/pres/v1`, and so on | A signature made for one purpose cannot be replayed for another |
 
 **Rules for every signed object.**
 
@@ -365,7 +377,7 @@ One table for every hash input. Everything in this document and in `press_regist
 | `H("mcp/registry/v1/did-log", "3-QmExampleVersionId", 32 bytes of 0x11)` | `7ca49986972ccb03fd663dd05029a13bc884338e95a51afe973116aa4701b4b6` |
 | `H("mcp/blob/v1/aad", 32 bytes of 0x03)` | `65018b314556e831852839386c0a4da9f028b4376f4fe11f6116343a85e18aa1` |
 | `H("mcp/blob/v1/commit", 32 bytes of 0x01, 24 bytes of 0x02, "proof", aad_hash from the row above as 32 bytes)` | `4995ef3cf00e0b510e57c3ca0e4648eb96907932ef2ea775061978a94b1e7dfc` |
-| "none" recovery value in did:webvh form (R4-L2) | `zQmaLb9etXq9hGW1iNd1uu6M3kvTqVdbb3iKLpkymNJUpye` |
+| "none" recovery value in did:webvh form (R4-L2, W65): the wire form, in the DID log and the proof part | `QmaLb9etXq9hGW1iNd1uu6M3kvTqVdbb3iKLpkymNJUpye` (display form `zQmaLb9etXq9hGW1iNd1uu6M3kvTqVdbb3iKLpkymNJUpye`, never on the wire) |
 | `H("mcp/card/v1/no-recovery-kem")` (R4-L2) | `181c166b2765e012ed9fd22765ae0416f660fe9c73f4d391c673fa72444642a2` |
 
 **Vector 3 of 0.4 is withdrawn.** It was `5c97a911...0567`, computed without the AAD hash; the commitment now includes it (review-2 L1). **The spike code (`spikes/private-card-format/crypto/src/aead.ts`) must be fixed to match:** it computes `H("mcp/pcf/v1/key-commit", K)` with no nonce, label or AAD, so it differs from this table in more than one way. The first three vectors above were checked by an independent implementation in this review. The full set of vectors, including the envelope and the AEAD, is an implementation requirement (§13) and is generated after §4.7 is frozen.
@@ -470,6 +482,17 @@ The person making an update signs a small header, over the canonical form of:
 - The header has no separate time. The time is the certificate's.
 - Every press can check the header. Whether the updater is **allowed** to make the update depends on the policy, so only the reader presses check that.
 
+**Request fields that carry a content key (W63, Phase 5 Q-sealed-key, Q-prev-key).** A press never keeps a content key, so a request that needs one carries it sealed to the press. There is one form, the same everywhere:
+
+```json
+{ "tag": "<base64url, 32 bytes>", "sealed": "<base64url, 1168 bytes>", "seq": 4 }
+```
+
+- `sealed` is an X-Wing envelope **in the random form** of §4.0 to the press's **sealing key** (`press_registry.md §8.1`): the KEM ciphertext (1120 bytes) followed by the XChaCha20-Poly1305 encryption of `K` (48 bytes), with the context `H("mcp/blob/v1/env", net, card id, version, rkh)` and the nonce of **the proof blob header of the version it opens**, exactly as for the envelopes in a blob header; `rkh` is the hash of the sealing public key. `tag` is the recipient tag of §4.0 for that envelope. Both are unpadded base64url. For an offer package the card id is the offer object id and the version is the offer's version, with the offer package nonce.
+- `seq` is an optional hint: the sequence number of the sealing-key set the key was sealed to (W56). A request that opens under no live key and names an older `seq` than the newest published one is answered `SEALING_KEY_STALE` with the press's time, so the client refetches the set.
+- **`sealed_key`** (an update, a deletion order, a recovery or an offer request) is the content key of the version the request names: for an update, of the new version; for a deletion order, of the card's head, so the press can read the policy. **`prev_sealed_key`** (an update) is the content key of the **current head**, sent only when it differs from the new version's key; without it a key-changing update is refused (`PREV_KEY_REQUIRED`). A deletion order by a holder also carries **`version_keys`**, an object from each named version number to that version's sealed key.
+- **`sealed_keys`** and **`ancestor_keys`** of a revocation order (§7.2) are lists `[{press, sealed}]` of the same envelopes, one per reader press: `sealed_keys` opens version V, `ancestor_keys` the ancestor entries needed to read the policy. A press in alpha reads the policy from the opened proof part's own ancestor list (§10.1) and does not need `ancestor_keys`; the field stays for the beta, where readers differ.
+
 ### 4.5 The certificate
 
 The registry entry is certified by the presses (`press_registry.md §5.7` gives the schema). In this document a certificate is "the signed proof that enough presses committed to this entry digest, with the time the network gave it". It replaces the press signature that cards carry today.
@@ -484,9 +507,9 @@ Blob size, version count, DID log length and update rates are capped (`press_reg
 - **New cards per issuer (R4-M14).** At most **200 new cards a day** per issuing card (a policy may raise it, `parties.new_cards_per_day` in §4.8), an alarm to the issuer's `security` queue at 80% of the day's limit, and a storage budget of **1 GiB per community** (the overall budget is the operator's; `press_registry.md §10.2`), so a stolen issuer key cannot fill a community's storage.
 - **Warning at 80%.** When a card passes 800 versions or 80% of a size limit, the press posts a `card_near_limit` notice to the issuer's `issuance` queue (design document §1.11).
 
-### 4.7 Wire format changes in 0.5, 0.6, 0.7, 0.8 and 0.9
+### 4.7 Wire format changes in 0.5, 0.6, 0.7, 0.8, 0.9 and 0.10
 
-Every change to bytes or schemas made in 0.5 (W1 to W19), 0.6 (W20 to W34), 0.7 (W35 to W48) 0.8 (W49 to W58) and 0.9 (W59), in one list. **This is the one place where byte and schema changes are settled.** **They must be settled before any test vector is generated** (review-2 §8). Implementations built from 0.4 text must be revised.
+Every change to bytes or schemas made in 0.5 (W1 to W19), 0.6 (W20 to W34), 0.7 (W35 to W48) 0.8 (W49 to W58), 0.9 (W59) and 0.10 (W60 to W66), in one list. **This is the one place where byte and schema changes are settled.** **They must be settled before any test vector is generated** (review-2 §8). Implementations built from 0.4 text must be revised.
 
 | # | Change | Where | Finding |
 |---|---|---|---|
@@ -549,6 +572,13 @@ Every change to bytes or schemas made in 0.5 (W1 to W19), 0.6 (W20 to W34), 0.7 
 | W57 | Login-site list entries gain `status_per_hour` (the site's own status allowance) | `press_registry.md §8.1`, §10.2 | R5-M4 |
 | W58 | Result `chain_unconfirmed` gains reason `RECERTIFICATION_PENDING`; `min_format` example is the current format and an earlier format is never valid in a network that names a later one | §7.1, `press_registry.md §8.1` | R5-M2, R5-L5 |
 | W59 | The proof part gains the member `padding` (base64url of zero bytes, any length, always present, may be empty); it is not part of the signed body (like `content_ct_hash` and the signatures, it is removed before signing); the canonical proof part is padded to a multiple of 1024 bytes, minimum 1024; presses refuse a proof ciphertext whose length minus 16 is not a multiple of 1024 (`PROOF_NOT_PADDED`) | §4.2, §4.8, §13 item 7 | Phase 5.1 Q-proof-length |
+| W60 | One policy content schema: the **policy document** `{v: 1, key_recipients, parties, [auditors], [deletion_permissions], [subcard_capabilities], [subcard_max_validity_days], [max_active_subcards], [accept_t1], [dns_admin], [allow_open_offers], [open_offer_limits], [field_definitions], [revocation_permissions], [requester_predicate]}`, kept in the policy card's content part as `fields["mcp.policy"]`; unknown members refused; `parsePolicyParties` input is its first two members. Ancestor-key reader rule for obtaining a policy | §4.8, §10.1 | Phase 5 A1 |
+| W61 | The offer core (v 2) schema is part of §4.8: `{v, net, offer_type, issuer: {scid, key_ref}, policy: {scid, version}, max_acceptances, expires_at, [claim_rate_per_minute], details_hash, offer_nonce, issuer_signature}`; no free text, no claim code; offer id, registry key and details hash defined | §4.8, §4.0 | Phase 5 A4 |
+| W62 | Signature contexts and hash labels added to the §4.0 tables: `mcp/offer/v1/{publish, delete, claim, claim-digest, update, details, id, reg-key, fetch, fetch-check}`, `mcp/deletion/v1/{receipt, agreement}`, `mcp/revocation/v1/order-hash`, `mcp/log/v1/{node, empty, checkpoint-hash, misconduct}`, `mcp/blob/v1/env-rand`, `mcp/issued/v1/nonce`, `mcp/backup/v1/{key, manifest, seg}`, `mcp/subcard/v1/*` | §4.0 | Phase 5 A5 |
+| W63 | Envelope form of `sealed_key`, `sealed_keys`, `ancestor_keys` and `prev_sealed_key` (`{tag, sealed, [seq]}`, X-Wing random form to the press sealing key) | §4.4, §7.2 | Phase 5 A3 |
+| W64 | Public deletion entry is `{kind, net, obj, order_hash, prev}` with `prev` 32 zero bytes and certificate version 0; deletion order `expires_at` at most 365 days ahead; `reason` is `[a-z0-9_]{1,64}`; request fields `sealed_key` and `version_keys` | §6.1 | Phase 5 A6 |
+| W65 | The "none" recovery commitment is `QmaLb9etXq9hGW1iNd1uu6M3kvTqVdbb3iKLpkymNJUpye` on the wire, in the DID log and in the proof part; `z` + that text is a display form only | §3.2, §4.0 | Phase 5 A2 |
+| W66 | Alpha accepts T1 attestation only, when the policy sets `accept_t1`; T2 is refused (no proof format is defined); a policy with `dns_admin: true` refuses primaries (`DNS_ADMIN_PRIMARY_REFUSED`) | §4.8 | Phase 5 A7 |
 
 ### 4.8 Schemas of the signed and encrypted objects (R4-M9)
 
@@ -609,19 +639,50 @@ Every change to bytes or schemas made in 0.5 (W1 to W19), 0.6 (W20 to W34), 0.7 
 
 `content_commit` is `H("mcp/card/v1/content", salt, the canonical content part with its padding field removed)`, so the padding can change without a new signature.
 
-**The policy fields of this format (R5-M4, R5-H2).** One schema for the members this format adds to a policy; the older `revocation_permissions` predicate object of `card_protocol_spec.md` stays and still says which code ranges (8xx, 9xx) each party may post, while **who** may revoke, issue, update and sign links comes from `parties`:
+**The policy document (W60; R5-M4, R5-H2; Phase 5 Q-policy-source, Q-policy-members, Q-auditors).** One schema for everything a press or verifier reads from a policy. It is the member `fields["mcp.policy"]` of the policy card's content part (§4.2), found by the reader rule of §10.1. The older `revocation_permissions` predicate object of `card_protocol_spec.md` stays and still says which code ranges (8xx, 9xx) each party may post, while **who** may revoke, issue, update and sign links comes from `parties`:
 
 ```json
-{ "key_recipients": [ { "card": "<card id>", "scid": "<text>" } ],
+{ "v": 1,
+  "key_recipients": [ { "card": "<card id>", "scid": "<text>" } ],
   "parties": {
     "issuers":      [ { "card": "<card id>", "scid": "<text>" } ],
     "revokers":     "\"all_under_policy\" or [ { \"card\": \"<card id>\", \"scid\": \"<text>\" } ]",
     "updaters":     "<null, or [ { \"card\": \"<card id>\", \"scid\": \"<text>\" } ], a range of cards that may update this policy>",
     "link_signers": [ { "card": "<card id>", "scid": "<text>" } ],
-    "new_cards_per_day": 200 } }
+    "new_cards_per_day": 200 },
+  "auditors": [ { "card": "<card id>", "scid": "<text>" } ],
+  "deletion_permissions": { "holder_may": true, "named": [ "<card id>" ] },
+  "subcard_capabilities": [ "<message type>" ], "subcard_max_validity_days": 365, "max_active_subcards": 64,
+  "accept_t1": false, "dns_admin": false,
+  "allow_open_offers": false,
+  "open_offer_limits": { "max_acceptances_cap": 1000, "max_validity_days": 90, "allow_unbounded": false,
+                         "max_active_offers_per_issuer": 20, "claim_rate_cap_per_minute": 1200 },
+  "field_definitions": [ "<as card_protocol_spec.md>" ], "revocation_permissions": "<as card_protocol_spec.md>", "requester_predicate": "<as card_protocol_spec.md>" }
 ```
 
-- Each list is present and may be empty, except as §4.3 requires of `revokers`. `updaters: null` means the policy above's `update_policy` decides; otherwise any listed card may publish a new version of the policy, so it is not limited to one admin. `new_cards_per_day` is the per-policy issuing limit of §4.6 (it may raise the default). `link_signers` are the `policy_party` of §7.3. Unknown members are refused.
+- **Versioned, strict.** `v` is 1 and is required, with `key_recipients` and `parties`; every other member is optional. **Unknown members, a missing required member, a `v` other than 1 and a duplicate key are refused**, and a reader that cannot parse the document treats the policy as unknown (§10.1). A later format raises `v` together with `min_format`. Every party is `{card, scid}` with `card = H("mcp/card/v1/id", scid)` (`PARTY_CARD_SCID_MISMATCH`), including `auditors`.
+- **`parties`.** Each list is present and may be empty, except as §4.3 requires of `revokers`. `updaters: null` means the policy above's `update_policy` decides; otherwise any listed card may publish a new version of the policy, so it is not limited to one admin. `new_cards_per_day` is the per-policy issuing limit of §4.6 (it may raise the default; 1 to 100000). `link_signers` are the `policy_party` of §7.3.
+- **`auditors`** (absent: none; at most three at publication, `TOO_MANY_AUDITORS`; the schema allows up to eight so that a policy can be parsed and refused with a reason). Each auditor receives an envelope in every version (§4.3). They are part of the policy, not a separate input.
+- **`deletion_permissions`** (absent: the default rule of §6.2). `holder_may: false` forbids a holder's deletion order (`DELETION_NOT_ALLOWED`); `holder_may: true` or absent leaves the default rule (a holder may delete only versions with no field written by anyone else). `named` lists cards (up to 16, by card id) that may order deletions as "named parties" (§6.2); the issuer needs no listing.
+- **Sub-cards** (design document §1.13). `subcard_capabilities`: the message types a sub-card of a card under this policy may carry; **absent or empty means none allowed** (this is the reading the presses implement and it is the safe one: it replaces the older text "absent means no limit" of `protocol-objects.md`, which no press can check against an unlisted type). `subcard_max_validity_days` (absent: no limit): a document with no `valid_until`, or a later one, is refused (`SUBCARD_SCOPE_EXCEEDED`). `max_active_subcards` (absent: the governance default 64).
+- **Attestation and DNS (W66, Phase 5 Q-attest-proof, Q-dns-admin).** **Alpha ships T1 only.** A T1 sub-card is accepted only when the policy sets `accept_t1: true` (absent: false). **T2 is not defined in this format** (no platform proof format is fixed) and is refused (`ATTESTATION_LEVEL_INSUFFICIENT`) until a later version defines it. `dns_admin: true` marks a policy whose primaries administer a DNS domain; presses refuse to register sub-cards for it (`DNS_ADMIN_PRIMARY_REFUSED`) until domains exist in the private format. **`dns_admin` is a policy flag, not a card property.**
+- **Open offers** (design document §2.10). `allow_open_offers` (absent: false) is the kill switch: with it off, no offer is published and no claim is accepted (`OFFERS_NOT_ALLOWED`). `open_offer_limits` members are optional and default to the values shown (the governance defaults); an offer may be stricter than the policy, never looser.
+- **Evaluated by wallets, not presses.** `field_definitions`, `revocation_permissions` and `requester_predicate` keep the meaning they have in `card_protocol_spec.md`; the presses carry them and do not evaluate them (`requester_predicate` evaluation is a wallet check).
+
+**The offer core (W61; Phase 5 Q-offer-core, Q-offer-fields).** The signed core of an open offer (design document §2.5), version 2. It has **no free text and no claim code**; any other member is refused (`OFFER_MALFORMED`):
+
+```json
+{ "v": 2, "net": "<network id>", "offer_type": "open",
+  "issuer": { "scid": "<text>", "key_ref": "<versionId>" },
+  "policy": { "scid": "<text>", "version": 12 },
+  "max_acceptances": 100, "expires_at": "<date or null>", "claim_rate_per_minute": 300,
+  "details_hash": "<hex32>", "offer_nonce": "<base64url 16 bytes>",
+  "issuer_signature": "<ML-DSA-44, context mcp/offer/v1/issuer>" }
+```
+
+- `max_acceptances` is an integer from 1 to 2^32 - 1, or null (uncounted); `expires_at` a date or null; both null is refused unless the policy's `open_offer_limits.allow_unbounded` is true. `claim_rate_per_minute` is optional (at most the policy's `claim_rate_cap_per_minute`). `issuer.key_ref` names the issuer card's current key at publication; later checks accept the key that was current then.
+- `issuer_signature` is over the RFC 8785 JSON of the core without that member. **Offer id** `= H("mcp/offer/v1/id", RFC 8785 of the whole core, signature included)`; **registry key** `= H("mcp/offer/v1/reg-key", offer id)`; `details_hash = H("mcp/offer/v1/details", details_salt, RFC 8785 of the details without `details_salt`)`. The details object `{details_salt, proposed_fields, [display_message], [redirect_url], [terms]}` is in the encrypted package, not in the core, and **the proposed fields live there** (`details.proposed_fields`); the press does not compare them with a card's content (it cannot read it).
+- The encrypted package, the private offer record, the claim and the receipt stay in the design document (§2.5 to §2.9).
 
 **The issuance block**, in two forms (§2.3 step 5). Both start from the **version 0 terms** `{net, scid, policy: {scid, version}, issuer: {scid}, subcard_epoch, content_commit}` (the `offer` form adds `offer_id`, and §4.0 lists both layouts); the signature objects carry the `key_ref` of the signing key beside the signature, outside the signed bytes.
 
@@ -635,7 +696,7 @@ Every change to bytes or schemas made in 0.5 (W1 to W19), 0.6 (W20 to W34), 0.7 
 ```json
 { "form": "offer",
   "terms": { "net": "...", "scid": "...", "policy": { "scid": "...", "version": 12 }, "issuer": { "scid": "..." }, "subcard_epoch": 0, "content_commit": "<hex32>", "offer_id": "<hex32>" },
-  "offer_core": { "<the signed core of design document §2.5, with its issuer_signature>" },
+  "offer_core": { "<the signed offer core of this section, with its issuer_signature>" },
   "holder_signature": { "key_ref": "<versionId>", "sig": "<base64url, context mcp/card/v1/holder-approve>" } }
 ```
 
@@ -685,6 +746,7 @@ The proof blob stays, so issuer and holder signatures and the issuance block sti
 
 - The reader presses check the order against the card's **current** policy (§6.2) and refuse it if any named version is the **latest** (`DELETION_LATEST_VERSION`), if the card does not have that version, or if the requester's key is not current. Orders mixing allowed and refused versions are refused whole, and the result names the reason.
 - **Presses stop serving content only once the order is certified.** A bogus order that fails the reader check therefore cannot make any press hide real content.
+- **Limits and shape (W64, Phase 5 Q-deletion-entry).** `reason` is a code of the form `[a-z0-9_]{1,64}`; the order carries it in the private order only, so no reason shows in public. This version fixes the form, not a list of codes: any code of that form is accepted, and a list may be added later without a format change. `versions` has 1 to 64 entries. `expires_at` must be in the future and **at most 365 days** after the press's time (`ORDER_EXPIRED` otherwise). The public deletion entry is **not** a §4.1 registry entry: it has no `version`, `blob` or `did_log`, `prev` is 32 zero bytes (a deletion object has exactly one entry), and the certificate's `version` is 0. The press's receipt is signed under `mcp/deletion/v1/receipt`; a holder's order for an envelope deletion carries the issuer's agreement under `mcp/deletion/v1/agreement` (§4.3). The request carries `sealed_key` and `version_keys` as in §4.4.
 - **The public entry holds only `{kind: "deletion", net, obj, order_hash, prev}`** (M14), with object id `H("mcp/deletion/v1/obj", card id, order_id)` and `order_hash` as in §4.0. The order itself, with its `card`, `requester` and `reason`, is **not public**: it is served only against a valid fetch proof for the card (§6.3), so the entry does not link a member to an issuer. The object id includes the random `order_id`, so a scanner who knows a card id **cannot** compute which orders exist for it. (The 0.4 sentence saying the opposite was wrong and is removed.)
 - Envelope deletion orders (§4.3) follow the same entry shape with `kind: "envelope-deletion"`.
 - A card's **sub-card or offer object** can never be named in a deletion order (`DELETION_TARGET_INVALID`). A revoked open offer's package is the one stated exception, in the design document §2.6.
@@ -840,7 +902,7 @@ This is about the step **before** any verifier is involved. A revocation is a ne
   "card": "<card id>", "version": 7, "key_ref": "<versionId of the signer, current>",
   "signer_card": "<card id of the issuer, or of a party named in key_recipients and listed in parties.revokers>",
   "order_id": "<random 16 bytes>", "signed_at": "<date>", "expires_at": "<signed_at + at most 10 minutes>",
-  "sealed_keys": [ { "press": "<id>", "sealed": "<K for version 7, sealed to the readers>" } ],
+  "sealed_keys": [ { "press": "<id>", "sealed": "<K for version 7, sealed to the readers: the envelope form of §4.4>" } ],
   "ancestor_keys": [ { "press": "<id>", "sealed": "<the current ancestor keys needed to check policy, sealed to the readers>" } ],
   "signature": "<ML-DSA-44, context mcp/revocation/v1/order>" }
 ```
@@ -937,7 +999,7 @@ A revoked card never reactivates. It may carry a **link** to a new active card. 
 
 ## 9. Effect on the rest of the specs
 
-`press_registry.md` (version 0.9) reflects this format. Version numbers: this document and `press_registry.md` are both 0.9.
+`press_registry.md` (version 0.10) reflects this format. Version numbers: this document and `press_registry.md` are both 0.10.
 
 **Sub-cards and open offers are designed** in `plans/private-card-format/design-subcards-open-offers.md` (revision 7, authoritative for both). In short:
 
@@ -962,6 +1024,16 @@ Each version of a card carries an **ancestor list** inside its encrypted proof p
 - **Every reader and verifier checks each ancestor in three steps:** fetch its entry and check that `blob` matches the ancestor list; check that the listed key opens it (and matches its `key_commitment`); check that its inner DID identifier, version and `prev` equal the entry's (the inner version rule). A list taken from another card by the same signer fails, because it is inside this card's signed body.
 - The reader presses open the chain the same way.
 - Ancestor keys come only from that ancestor's **current** key envelope, never from a holder's say-so.
+
+**The policy reader rule (W60, Phase 5 Q-policy-source).** A verifier or press obtains a card's policy from the card's own ancestor list, never from a say-so:
+
+1. The proof part names the policy as `policy: {scid, version}`. Find the ancestor entry whose `scid` and `version` equal it. **There must be exactly one**, and its `card` must equal `H("mcp/card/v1/id", scid)`. No entry, two entries or a wrong card id mean the policy is unknown, and the reader fails closed (a press answers `POLICY_UNKNOWN`; a verifier returns `issuance_policy_unavailable`).
+2. Fetch that version's registry entry and check that its `blob` equals the entry's `blob` (the three steps above).
+3. Open the policy card's proof part with the listed key and check it as for any card (hash, signatures, inner identifiers). Then open its content part with the same key: the content hash must equal `content_ct_hash`, the content commit must match, and the content must be present (a deleted or missing content part also means "unknown").
+4. The policy document is the member `fields["mcp.policy"]` of that content part. Parse it with the schema of §4.8: unknown members, a `v` other than the reader's own, or a party whose card id is not `H(scid)` make the policy unknown.
+5. **Which version.** A card relies on exactly the policy version it names. A new policy version applies to a card only when that card's next version names it (a press reads the version named by the version it is checking). Whether a revoked or deleted policy version still lets a card be `valid` is decided by §6.1 and §7.1, not here.
+
+The reader does not walk the policy card's own ancestors for this read; chain checks of the policy card (is it revoked, does its own chain reach a trusted root) are the chain rules of §7.1 and `process_specs/card_validation.md`.
 
 This matches today's `ancestry_pubkeys`, which gives the same access using public keys.
 
@@ -1250,7 +1322,7 @@ Most questions were answered between 2026-12-30 and 2026-12-31 (§1.1). Closed: 
 232. (R4-M12) A freeze, a renewal, a cancel and an expiry clear the head cache; a "not pending" answer older than 60 seconds is refused.
 233. (R4-M13) A verifier dates the issuer's key from the issuer's registry entries (`entries` endpoint for cards), not from the DID log's own times; a key whose log version began after version 0 was certified fails.
 234. (R4-M14) A stolen issuer key cannot certify more than 200 cards in a day; an alarm fires at 80%; a community stays within its storage budget and the clean-up after a recovery is bounded.
-235. (R4-L2 to L4, L6) The "none" text `zQmaLb9etXq9hGW1iNd1uu6M3kvTqVdbb3iKLpkymNJUpye` and `181c166b...42a2` reproduce; versions in `H("mcp/blob/v1/env", ...)` and the rank hash are `u64be`; a list of card ids in a hash input is one sorted part per id; a date in any other form, or base64url with non-zero trailing bits, is refused; a first DID log entry with a witness or `deactivated` is refused.
+235. (R4-L2 to L4, L6) The "none" text `QmaLb9etXq9hGW1iNd1uu6M3kvTqVdbb3iKLpkymNJUpye` (the `z` form is display only, W65) and `181c166b...42a2` reproduce; versions in `H("mcp/blob/v1/env", ...)` and the rank hash are `u64be`; a list of card ids in a hash input is one sorted part per id; a date in any other form, or base64url with non-zero trailing bits, is refused; a first DID log entry with a witness or `deactivated` is refused.
 236. (R4-L5, L7, R5-H2) `key_recipients` entries carry `{card, scid}` and the readers check the card id against the identifier; the policy check "at least two revokers, or the rule" is computed from the policy text alone.
 237. (R4-L8, L9) Order ids are remembered until expiry plus 10 minutes and at least 30 minutes (one rule in §7.2 and §13); a recovery hold is accepted after the governance record expired.
 238. (R4-M1, M11; property test) A random sequence of freeze, renewal, cancel, hold, recovery, revocation, deletion and key change, run against a model of one card (about ten states): a permitted revocation always lands, and a revoked card is never `valid`.
@@ -1333,6 +1405,8 @@ Findings that are rules for the code, not for the format. They are binding for t
 38. **Strict fields.** `requester`, `purpose`, `ancestor_keys`, `updater_ref`, `signer_card`, `retired_roots`, `seq`, `recertified`, `original_leaf` and `status_per_hour` are parsed and reproduced byte for byte (R5-M4, R5-M8, R5-L3).
 39. **Allowances.** A date correction and the first successor link have their own allowance; the recovery header fetch has 10 an hour per card (R5-M5, R5-L4).
 40. **Alpha gap.** A verifier that reads only the latest version cannot see an edit hidden under a later holder update; the wallet list of cards edited after the date and the full-history check cover it (R5-M7).
+41. **Policy document and reader rule (W60, round 0.10).** Presses and verifiers parse the policy with the §4.8 schema (strict, `v: 1`) and obtain it only by the reader rule of §10.1; a policy they cannot read is unknown and the answer is fail-closed. The press has no built-in or injected policy in production.
+42. **Wire forms promoted from code (W61 to W66).** The offer core schema, the contexts and labels of the §4.0 round 0.10 rows, the sealed-key envelope form of §4.4, the deletion entry of §6.1 and the library form of the "none" commitment are normative; the Python second implementation (`press-core/fixtures/second_impl.py`) reproduces the hash vectors and canonical forms of the new objects.
 
 ---
 

@@ -58,7 +58,7 @@ export async function registerSubcard(svc: PressService, req: SubCardRegisterReq
     const sig = verifyDocumentSignatures(d, { sub: subPk, app: akey!, holder: hkey! });
     if (sig) c.fail(sig);
     // R7, R8: policy scope
-    const pol = await svc.policyOf(c, proof.policy);
+    const pol = await svc.policyOf(c, proof.policy, proof.ancestors);
     if (pol.dns_admin) checkPrimaryAllowed({ dns_admin: true });
     checkSubcardScope(d, pol.subcard ?? {}, c.now);
     // R9, R10: the app keyring of the governance record

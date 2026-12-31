@@ -28,9 +28,9 @@ export class DOStorage implements Storage {
 
 export interface Env extends Seeds { PRESS: DurableObjectNamespace }
 
-/** Production policy source. Policies are read from the cards that carry them (via the ancestor keys in a proof part); that reader is
- *  not built yet (SPEC-QUESTIONS Q-policy-source), so the production default fails closed: POLICY_UNKNOWN. */
-export const failClosedPolicies: PolicyProvider = () => null;
+/** Production policy source: none injected, so the press reads each policy from the ancestor list of the proof part that names it
+ *  (PCF 10.1, `src/policy.ts`). A policy it cannot read gives POLICY_UNKNOWN (fail closed). */
+export const noInjectedPolicies: PolicyProvider = () => null;
 
 export class PressDO extends DurableObject<Env> {
   protected hooks: Hooks = { now: () => Date.now(), outside: () => [] };
@@ -38,7 +38,7 @@ export class PressDO extends DurableObject<Env> {
   protected svc: PressService;
   /** the off-site shipper; set by the deployment with the bucket credentials and the backup key (not in this repository's config) */
   protected backup?: { ship(now: number): Promise<boolean> };
-  constructor(ctx: DurableObjectState, env: Env, policies: PolicyProvider = failClosedPolicies, debug = false) {
+  constructor(ctx: DurableObjectState, env: Env, policies: PolicyProvider = noInjectedPolicies, debug = false) {
     super(ctx, env);
     this.store = new DOStorage(ctx.storage);
     this.svc = new PressService(configFromSeeds(env, this.hooks, policies, debug), this.store);

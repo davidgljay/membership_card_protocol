@@ -133,6 +133,14 @@ check('fetch proof canonical', canon(fp['proof']).encode().hex(), fp['canonical'
 for name, o in load('objects').items():
     check('object ' + name, canon(o['object']).encode().hex(), o['canonical'])
     check('object digest ' + name, H('mcp/registry/v1/entry', canon(o['object']).encode()).hex(), o['entry_digest_if_registry_entry'])
+# round 0.10 (W60): the policy document: every named party's card id is H(scid), the document is versioned, unknown members would be refused by the schema
+pd = load('objects')['policy-document']['object']
+check('policy document version', pd['v'], 1)
+for lst in (pd['key_recipients'], pd['parties']['issuers'], pd['auditors']):
+    for r in lst: check('policy party card id ' + r['scid'], H('mcp/card/v1/id', r['scid'].encode()).hex(), r['card'])
+check('policy document members', sorted(pd.keys()), sorted(['v', 'key_recipients', 'parties', 'auditors', 'deletion_permissions', 'subcard_capabilities', 'subcard_max_validity_days', 'max_active_subcards', 'accept_t1', 'dns_admin', 'allow_open_offers', 'open_offer_limits']))
+oc = load('objects')['offer-core']['object']
+check('offer core members (no claim code, no free text)', sorted(oc.keys()), sorted(['v', 'net', 'offer_type', 'issuer', 'policy', 'max_acceptances', 'expires_at', 'claim_rate_per_minute', 'details_hash', 'offer_nonce', 'issuer_signature']))
 for extra in ('did-logs',):
     if os.path.exists(os.path.join(D, extra + '.json')):
         for name, l in load(extra)['logs'].items():

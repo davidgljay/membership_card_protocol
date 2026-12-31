@@ -1,6 +1,6 @@
 # press-core
 
-Runtime-neutral TypeScript library for the private card format 0.8 (`specs/private_card_format.md`) and the press (`specs/press_registry.md`): step **5.1** of `plans/private-card-format/implementation-plan.md`. No Node-only APIs and no `Buffer` in `src/` (a test checks it); only `@noble/*` and `@scure/base`, pinned exactly. Strict TypeScript, Node 24 target (the pinned DID library declares `engines.node >=24`; it was also run on Node 22.24 here), vitest.
+Runtime-neutral TypeScript library for the private card format 0.10 (`specs/private_card_format.md`) and the press (`specs/press_registry.md`): step **5.1** of `plans/private-card-format/implementation-plan.md`. No Node-only APIs and no `Buffer` in `src/` (a test checks it); only `@noble/*` and `@scure/base`, pinned exactly. Strict TypeScript, Node 24 target (the pinned DID library declares `engines.node >=24`; it was also run on Node 22.24 here), vitest.
 
 ```
 npm install        # .npmrc sets legacy-peer-deps

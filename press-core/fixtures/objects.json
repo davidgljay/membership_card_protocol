@@ -72,6 +72,83 @@
     "text": "{\"key_recipients\":[{\"card\":\"d5653954cb969ea98f1c2745a428bb07adf9ed3b188c2a8eeb1e6a2c9ceb6da3\",\"scid\":\"QmIssuer0001\"},{\"card\":\"b0db37c9204a99815e9146131260b7d692e9595b463baa1e4b3e9044bfe85822\",\"scid\":\"QmHolder0001\"}],\"parties\":{\"issuers\":[{\"card\":\"d5653954cb969ea98f1c2745a428bb07adf9ed3b188c2a8eeb1e6a2c9ceb6da3\",\"scid\":\"QmIssuer0001\"}],\"link_signers\":[{\"card\":\"d5653954cb969ea98f1c2745a428bb07adf9ed3b188c2a8eeb1e6a2c9ceb6da3\",\"scid\":\"QmIssuer0001\"}],\"new_cards_per_day\":200,\"revokers\":[{\"card\":\"d5653954cb969ea98f1c2745a428bb07adf9ed3b188c2a8eeb1e6a2c9ceb6da3\",\"scid\":\"QmIssuer0001\"},{\"card\":\"b0db37c9204a99815e9146131260b7d692e9595b463baa1e4b3e9044bfe85822\",\"scid\":\"QmHolder0001\"}],\"updaters\":[{\"card\":\"d5653954cb969ea98f1c2745a428bb07adf9ed3b188c2a8eeb1e6a2c9ceb6da3\",\"scid\":\"QmIssuer0001\"}]}}",
     "entry_digest_if_registry_entry": "ad719b84783c1a22c5b2c49c8582caf43df0f8d4faadffaa6630414735e9016f"
   },
+  "policy-document": {
+    "object": {
+      "v": 1,
+      "key_recipients": [
+        {
+          "card": "d5653954cb969ea98f1c2745a428bb07adf9ed3b188c2a8eeb1e6a2c9ceb6da3",
+          "scid": "QmIssuer0001"
+        }
+      ],
+      "parties": {
+        "issuers": [
+          {
+            "card": "d5653954cb969ea98f1c2745a428bb07adf9ed3b188c2a8eeb1e6a2c9ceb6da3",
+            "scid": "QmIssuer0001"
+          }
+        ],
+        "revokers": "all_under_policy",
+        "updaters": null,
+        "link_signers": [],
+        "new_cards_per_day": 200
+      },
+      "auditors": [
+        {
+          "card": "b0db37c9204a99815e9146131260b7d692e9595b463baa1e4b3e9044bfe85822",
+          "scid": "QmHolder0001"
+        }
+      ],
+      "deletion_permissions": {
+        "holder_may": true,
+        "named": [
+          "d5653954cb969ea98f1c2745a428bb07adf9ed3b188c2a8eeb1e6a2c9ceb6da3"
+        ]
+      },
+      "subcard_capabilities": [
+        "login"
+      ],
+      "subcard_max_validity_days": 365,
+      "max_active_subcards": 64,
+      "accept_t1": true,
+      "dns_admin": false,
+      "allow_open_offers": true,
+      "open_offer_limits": {
+        "max_acceptances_cap": 1000,
+        "max_validity_days": 90,
+        "allow_unbounded": false,
+        "max_active_offers_per_issuer": 20,
+        "claim_rate_cap_per_minute": 1200
+      }
+    },
+    "canonical": "7b226163636570745f7431223a747275652c22616c6c6f775f6f70656e5f6f6666657273223a747275652c2261756469746f7273223a5b7b2263617264223a2262306462333763393230346139393831356539313436313331323630623764363932653935393562343633626161316534623365393034346266653835383232222c2273636964223a22516d486f6c64657230303031227d5d2c2264656c6574696f6e5f7065726d697373696f6e73223a7b22686f6c6465725f6d6179223a747275652c226e616d6564223a5b2264353635333935346362393639656139386631633237343561343238626230376164663965643362313838633261386565623165366132633963656236646133225d7d2c22646e735f61646d696e223a66616c73652c226b65795f726563697069656e7473223a5b7b2263617264223a2264353635333935346362393639656139386631633237343561343238626230376164663965643362313838633261386565623165366132633963656236646133222c2273636964223a22516d49737375657230303031227d5d2c226d61785f6163746976655f7375626361726473223a36342c226f70656e5f6f666665725f6c696d697473223a7b22616c6c6f775f756e626f756e646564223a66616c73652c22636c61696d5f726174655f6361705f7065725f6d696e757465223a313230302c226d61785f616363657074616e6365735f636170223a313030302c226d61785f6163746976655f6f66666572735f7065725f697373756572223a32302c226d61785f76616c69646974795f64617973223a39307d2c2270617274696573223a7b2269737375657273223a5b7b2263617264223a2264353635333935346362393639656139386631633237343561343238626230376164663965643362313838633261386565623165366132633963656236646133222c2273636964223a22516d49737375657230303031227d5d2c226c696e6b5f7369676e657273223a5b5d2c226e65775f63617264735f7065725f646179223a3230302c227265766f6b657273223a22616c6c5f756e6465725f706f6c696379222c227570646174657273223a6e756c6c7d2c22737562636172645f6361706162696c6974696573223a5b226c6f67696e225d2c22737562636172645f6d61785f76616c69646974795f64617973223a3336352c2276223a317d",
+    "text": "{\"accept_t1\":true,\"allow_open_offers\":true,\"auditors\":[{\"card\":\"b0db37c9204a99815e9146131260b7d692e9595b463baa1e4b3e9044bfe85822\",\"scid\":\"QmHolder0001\"}],\"deletion_permissions\":{\"holder_may\":true,\"named\":[\"d5653954cb969ea98f1c2745a428bb07adf9ed3b188c2a8eeb1e6a2c9ceb6da3\"]},\"dns_admin\":false,\"key_recipients\":[{\"card\":\"d5653954cb969ea98f1c2745a428bb07adf9ed3b188c2a8eeb1e6a2c9ceb6da3\",\"scid\":\"QmIssuer0001\"}],\"max_active_subcards\":64,\"open_offer_limits\":{\"allow_unbounded\":false,\"claim_rate_cap_per_minute\":1200,\"max_acceptances_cap\":1000,\"max_active_offers_per_issuer\":20,\"max_validity_days\":90},\"parties\":{\"issuers\":[{\"card\":\"d5653954cb969ea98f1c2745a428bb07adf9ed3b188c2a8eeb1e6a2c9ceb6da3\",\"scid\":\"QmIssuer0001\"}],\"link_signers\":[],\"new_cards_per_day\":200,\"revokers\":\"all_under_policy\",\"updaters\":null},\"subcard_capabilities\":[\"login\"],\"subcard_max_validity_days\":365,\"v\":1}",
+    "entry_digest_if_registry_entry": "abd49630bbd0e935b000865552497087b580b2161a12935b955c4b578f181741"
+  },
+  "offer-core": {
+    "object": {
+      "v": 2,
+      "net": "mcp-test-net",
+      "offer_type": "open",
+      "issuer": {
+        "scid": "QmIssuer0001",
+        "key_ref": "1-QmIssuerKey"
+      },
+      "policy": {
+        "scid": "QmPolicy0001",
+        "version": 1
+      },
+      "max_acceptances": 100,
+      "expires_at": "2027-03-31T12:00:00Z",
+      "claim_rate_per_minute": 300,
+      "details_hash": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c",
+      "offer_nonce": "DQ0NDQ0NDQ0NDQ0NDQ0NDQ",
+      "issuer_signature": "Dg4ODg4ODg4ODg4ODg4ODg4ODg4ODg4ODg4ODg4ODg4ODg4ODg4ODg4ODg4ODg4ODg4ODg4ODg4ODg4ODg4ODg"
+    },
+    "canonical": "7b22636c61696d5f726174655f7065725f6d696e757465223a3330302c2264657461696c735f68617368223a2230633063306330633063306330633063306330633063306330633063306330633063306330633063306330633063306330633063306330633063306330633063222c22657870697265735f6174223a22323032372d30332d33315431323a30303a30305a222c22697373756572223a7b226b65795f726566223a22312d516d4973737565724b6579222c2273636964223a22516d49737375657230303031227d2c226973737565725f7369676e6174757265223a224467344f4467344f4467344f4467344f4467344f4467344f4467344f4467344f4467344f4467344f4467344f4467344f4467344f4467344f4467344f4467344f4467344f4467344f4467344f4467344f4467344f4467222c226d61785f616363657074616e636573223a3130302c226e6574223a226d63702d746573742d6e6574222c226f666665725f6e6f6e6365223a224451304e4451304e4451304e4451304e4451304e4451222c226f666665725f74797065223a226f70656e222c22706f6c696379223a7b2273636964223a22516d506f6c69637930303031222c2276657273696f6e223a317d2c2276223a327d",
+    "text": "{\"claim_rate_per_minute\":300,\"details_hash\":\"0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c\",\"expires_at\":\"2027-03-31T12:00:00Z\",\"issuer\":{\"key_ref\":\"1-QmIssuerKey\",\"scid\":\"QmIssuer0001\"},\"issuer_signature\":\"Dg4ODg4ODg4ODg4ODg4ODg4ODg4ODg4ODg4ODg4ODg4ODg4ODg4ODg4ODg4ODg4ODg4ODg4ODg4ODg4ODg4ODg\",\"max_acceptances\":100,\"net\":\"mcp-test-net\",\"offer_nonce\":\"DQ0NDQ0NDQ0NDQ0NDQ0NDQ\",\"offer_type\":\"open\",\"policy\":{\"scid\":\"QmPolicy0001\",\"version\":1},\"v\":2}",
+    "entry_digest_if_registry_entry": "814f653983b48c0b652f07e78626d6094cc332fb4c73968b4562a55dab20df7b"
+  },
   "successor-link": {
     "object": {
       "v": 1,

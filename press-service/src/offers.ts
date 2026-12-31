@@ -27,7 +27,7 @@ export interface OfferPublishRequest {
 export const signOfferPublish = (r: Omit<OfferPublishRequest, 'signature'>, sk: Uint8Array): OfferPublishRequest => ({ ...r, signature: Buffer.from(signObject(PUBLISH_CTX, r, sk, true)).toString('base64url') });
 export const PUBLISH_CTX = 'mcp/offer/v1/publish';
 export const DELETE_CTX = 'mcp/offer/v1/delete';
-export interface OfferUpdateRequest { order: OfferUpdateOrder; signer: string; package?: OfferPackageWire; sealed_key?: Env }
+export interface OfferUpdateRequest { order: OfferUpdateOrder; signer: string; package?: OfferPackageWire; sealed_key?: Env; /** role policy_holder: the ancestor entries that open the policy (PCF 10.1) */ policy_chain?: { scid: string; version: number; blob: string; key: string }[] }
 export interface OfferDeleteRequest { v: 1; kind: 'offer-package-delete'; net: string; obj: string; versions: number[]; issuer: string; key_ref: string; ordered_at: string; signature: string }
 export const signOfferDelete = (r: Omit<OfferDeleteRequest, 'signature'>, sk: Uint8Array): OfferDeleteRequest => ({ ...r, signature: Buffer.from(signObject(DELETE_CTX, r, sk, true)).toString('base64url') });
 export interface ClaimResult { certificate: Certificate; attestation: HeadAttestation; receipt: ClaimReceipt; revalidated?: boolean }
@@ -83,7 +83,7 @@ export async function publishOffer(svc: PressService, req: OfferPublishRequest):
     const ist = verifyDidLog(ilog!).entries.at(-1)!;
     try { checkIssuerEnvelope(pk, k!, cfg.net, obj, e.version, kemKeyOfState(ist.state)); } catch { c.fail('OFFER_ISSUER_ENVELOPE'); }
     // policy: open offers allowed, limits, may the issuer issue under it
-    const pol = await svc.policyOf(c, core.policy);
+    const pol = await svc.policyOf(c, core.policy, body2.bundle.policy_chain.map((a) => ({ ...a, card: cardIdHex(a.scid) })));
     if (pol.offers?.allow_open_offers !== true) c.fail('OFFERS_NOT_ALLOWED');
     if (!mayIssue(pol.policy, issuerCard)) c.fail('NOT_AN_ISSUER');
     const lim = resolveOfferLimits(pol.offers?.open_offer_limits);
@@ -125,7 +125,7 @@ export async function updateOffer(svc: PressService, req: OfferUpdateRequest): P
     if (!key || !verifyOfferUpdate(o, key)) c.fail('OFFER_REQUEST_INVALID');
     if (o.role === 'issuer' ? req.signer !== priv!.issuer : false) c.fail('OFFER_REQUEST_INVALID');
     if (o.role === 'policy_holder') {
-      const pol = await svc.policyOf(c, priv!.policy);
+      const pol = await svc.policyOf(c, priv!.policy, (req.policy_chain ?? []).map((a) => ({ ...a, card: cardIdHex(a.scid) })));
       if (!permissionsOf(pol.policy, req.signer, true).revoke) c.fail('OFFER_REQUEST_INVALID');
     }
     c.authed = true;
@@ -242,8 +242,7 @@ export async function claimOffer(svc: PressService, req: ClaimRequest): Promise<
     if (priv!.state === 'revoked') c.fail('OFFER_REVOKED');
     if (priv!.frozen) c.fail('OFFER_FROZEN', priv!.frozen);
     if (priv!.expires_at !== null && c.now >= Date.parse(priv!.expires_at)) c.fail('OFFER_EXPIRED');
-    const pol = await svc.policyOf(c, priv!.policy);
-    if (pol.offers?.allow_open_offers !== true) c.fail('OFFERS_NOT_ALLOWED');
+    // the kill switch (allow_open_offers) is read in the hook below, where the claimed card's ancestor list is open
     // token bucket of the offer (burst 200, refill rate per minute): signed claims count, junk never reached this line
     const b = priv!.bucket, refill = ((c.now - b.at) / MIN) * priv!.rate_per_min;
     const tokens = Math.min(BURST, b.tokens + refill);
@@ -256,6 +255,8 @@ export async function claimOffer(svc: PressService, req: ClaimRequest): Promise<
         if (i.e.version !== 0 || i.proof.issuance_block.form !== 'offer' || t.offer_id !== priv!.offer_id) cc.fail('OFFER_CARD_MISMATCH');
         if (i.proof.issuer.scid !== priv!.issuer_scid || i.proof.policy.scid !== priv!.policy.scid || i.proof.policy.version !== priv!.policy.version) cc.fail('OFFER_CARD_MISMATCH');
         if (i.updaterCard !== i.card) cc.fail('OFFER_CARD_MISMATCH');
+        const pol = await svc.policyOf(cc, priv!.policy, i.proof.ancestors);
+        if (pol.offers?.allow_open_offers !== true) cc.fail('OFFERS_NOT_ALLOWED');
         await chainOk(svc, cc, [i.issuerCard, ...i.proof.ancestors.map((a) => a.card)]);
       },
     };

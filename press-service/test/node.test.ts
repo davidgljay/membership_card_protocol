@@ -23,4 +23,6 @@ defineBackupSuite('backup and restore on the node adapter', async () => new Test
 defineTakeoverSuite('standby takeover on the node adapter', async () => new TestNodePress(SEEDS) as never);
 defineSubcardSuite('sub-cards on the node adapter', async () => new TestNodePress(SEEDS) as never);
 defineOfferSuite('open offers on the node adapter', async () => new TestNodePress(SEEDS) as never);
+import { definePolicySuite } from './policy-suite.js';
+definePolicySuite('policy reader on the node adapter', async () => new TestNodePress(SEEDS) as never);
 defineSealingSuite('sealing keys on the node adapter', async () => new TestNodePress(SEEDS) as never);

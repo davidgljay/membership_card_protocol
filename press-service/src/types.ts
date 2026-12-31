@@ -79,7 +79,7 @@ export interface RecoveryHold { v: 1; kind: 'recovery-hold'; net: string; card: 
 export interface FetchProofWire { proof: unknown; signature: string }
 export interface HeaderChallengeWire { challenge: unknown; signature: string }
 
-/** What the press needs from a policy. `null` from the provider means unknown: fail closed. */
+/** What the press needs from a policy. `null` from the injected provider means "no override": the press then reads the policy from the ancestor list (src/policy.ts) and fails closed if it cannot. */
 export interface PolicyView extends PolicyView2 { policy: PolicyParties; auditors?: { card: string; scid: string }[]; deletion?: { holder_may?: boolean; named?: string[] } }
 /** Policy members of the sub-card and open-offer design that a reader needs (design 1.13, 2.10). Tests inject them like the rest of the view (Q-policy-source). */
 export interface PolicyOffers { allow_open_offers?: boolean; open_offer_limits?: Partial<import('../../press-core/src/index.js').OfferLimits>; field_definitions?: string[] }

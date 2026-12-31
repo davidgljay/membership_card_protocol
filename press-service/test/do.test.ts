@@ -58,6 +58,12 @@ defineOfferSuite('open offers on the Durable Object adapter (workerd)', async ()
   return ns.get(ns.idFromName('o-' + ++n + '-' + Math.random())) as never;
 });
 
+import { definePolicySuite } from './policy-suite.js';
+definePolicySuite('policy reader on the Durable Object adapter (workerd)', async () => {
+  const ns = (env as unknown as { PRESS: DurableObjectNamespace }).PRESS;
+  return ns.get(ns.idFromName('p-' + ++n + '-' + Math.random())) as never;
+});
+
 defineSealingSuite('sealing keys on the Durable Object adapter (workerd)', async () => {
   const ns = (env as unknown as { PRESS: DurableObjectNamespace }).PRESS;
   return ns.get(ns.idFromName('k-' + ++n + '-' + Math.random())) as never;

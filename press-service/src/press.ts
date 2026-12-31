@@ -9,12 +9,13 @@ import {
   mayIssue, openBlob, openEnvelope, parseHeaderCore, permissionsOf, pressCheckUpdate, proofPartSchema, recoveryKemHash, requiredRecipientCards,
   schema, successorSchema, signedBody, unb64u, unhex, updateHeaderSchema, registryEntrySchema, urlCarriesFetchProof, verifyAncestors, verifyDidLog, verifyObject, verifyProofPart,
   headerChallengeSchema, recoveryHoldSchema, issuedAckSchema, allowEntry, signObject, ZERO_PREV, recoveryKeyMatches,
-  verifyGapRecord, verifyRecertifiedList, type Checkpoint, type DidLog, type EntryInfo, type Envelope, type ProofPart, type UpdateHeader,
+  verifyGapRecord, verifyRecertifiedList, type AncestorKey, type Checkpoint, type DidLog, type EntryInfo, type Envelope, type ProofPart, type UpdateHeader,
 } from '../../press-core/src/index.js';
 import type { BackupMeta } from './types.js';
 import { claimOffer, deleteOfferPackages, freezeCountedOffers, freezeOffersOf, getOffer, getOfferHeader, listOffers, publishOffer, updateOffer, type OfferHook } from './offers.js';
 import { aeadSeal, randomBytes, sealEnvelope } from '../../press-core/src/index.js';
 import { leafHashOf } from './verify.js';
+import { readPolicyFromAncestors } from './policy.js';
 import { ensureSealing, latestSet, rotateSealing } from './sealing.js';
 import { adoptAppList, deregisterSubcard, registerSubcard, subcardReads } from './subcards.js';
 import { Overlay, applyOps, type Storage, type Tx } from './storage.js';
@@ -159,10 +160,14 @@ export class PressService {
     if (c && env.seq !== undefined && c.sealKeys.length && env.seq < Math.max(...c.sealKeys.map((k) => k.seq))) throw new Refuse('SEALING_KEY_STALE', 'a newer set of sealing keys is published', iso(c.now));
     return null;
   }
-  /** @internal */ async policyOf(c: Ctx, p: { scid: string; version: number }) {
-    const v = await this.cfg.policies(p);
+  /**
+   * @internal The policy a card names. An injected provider (tests, an operator override) answers first; otherwise the policy is read from
+   * the ancestor list of the proof part that names it (PCF 10.1). Unknown means fail closed.
+   */
+  async policyOf(c: Ctx, p: { scid: string; version: number }, ancestors: AncestorKey[] = []) {
+    const v = (await this.cfg.policies(p)) ?? (await readPolicyFromAncestors(this, c, p, ancestors));
     if (!v) c.fail('POLICY_UNKNOWN');
-    return v;
+    return v!;
   }
 
   // =====================================================================================================================
@@ -228,7 +233,7 @@ export class PressService {
       if ((proof.updater_ref.signer === 'recovery') !== recov || proof.updater_ref.recovery_public_key !== header.recovery_public_key) c.fail('UPDATER_MISMATCH');
 
       // 3. permission: only now may the requester learn why a request is refused
-      const pol = await this.policyOf(c, proof.policy);
+      const pol = await this.policyOf(c, proof.policy, proof.ancestors);
       const isHolder = updaterCard === card, isIssuer = updaterCard === issuerCard;
       const named = pol.policy.parties.updaters?.some((r) => r.card === updaterCard) ?? false;
       const perms = permissionsOf(pol.policy, updaterCard, true);
@@ -512,7 +517,7 @@ export class PressService {
       // the signature is good: the reader opens version V with the key sealed to it and applies the authority rule, then discards the key
       const K = await this.sealedFor(c, o.card, o.version, o.sealed_keys.find((x) => x.press === cfg.pressId)?.sealed);
       const { proof } = await this.openVersion(c, o.card, o.version, K);
-      const pol = await this.policyOf(c, proof.policy);
+      const pol = await this.policyOf(c, proof.policy, proof.ancestors);
       const issuerCard = cardIdHex(proof.issuer.scid), isIssuer = o.signer_card === issuerCard;
       const signerSt = await c.tx.get<CardState>(`c/${o.signer_card}/st`);
       if (!(isIssuer || permissionsOf(pol.policy, o.signer_card, true).freeze) || signerSt?.revoked) c.fail('NOT_PERMITTED');
@@ -683,7 +688,7 @@ export class PressService {
       if (!sk || !checkDeletionOrderSig(o, sk)) c.fail('ORDER_SIGNATURE_INVALID');
       const Kh = await this.sealedFor(c, o.card, head!.version, req.sealed_key);
       const { proof: hp } = await this.openVersion(c, o.card, head!.version, Kh);
-      const pol = await this.policyOf(c, hp.policy);
+      const pol = await this.policyOf(c, hp.policy, hp.ancestors);
       const issuerCard = cardIdHex(hp.issuer.scid);
       const role = o.requester === o.card ? 'holder' : o.requester === issuerCard ? 'issuer' : pol.deletion?.named?.includes(o.requester) ? 'named_party' : null;
       if (!role) c.fail('NOT_PERMITTED');

@@ -3,6 +3,7 @@
 import { FormatError, hex } from './bytes.js';
 import { cardIdHex } from './hash.js';
 import { policyPartiesSchema } from './objects.js';
+import * as S from './schema.js';
 import { validate } from './schema.js';
 
 export interface PartyRef { card: string; scid: string }
@@ -19,6 +20,69 @@ export function parsePolicyParties(o: unknown): PolicyParties {
   const lists: PartyRef[][] = [p.key_recipients, p.parties.issuers, Array.isArray(p.parties.revokers) ? p.parties.revokers : [], p.parties.updaters ?? [], p.parties.link_signers];
   for (const l of lists) for (const r of l) if (cardIdHex(r.scid) !== r.card) throw new FormatError('PARTY_CARD_SCID_MISMATCH');
   return p;
+}
+
+
+// ---- the policy content document (PCF 4.8, W60) --------------------------------------------------------------------------------------
+/** The member of the policy card's content part `fields` that holds the policy document. */
+export const POLICY_FIELD = 'mcp.policy';
+export const POLICY_DOCUMENT_VERSION = 1;
+const partyRef = S.obj({ card: S.hex32, scid: S.re(/^[A-Za-z0-9]{1,128}$/) });
+export const policyDocumentSchema: S.S = S.obj({
+  v: S.lit(POLICY_DOCUMENT_VERSION),
+  key_recipients: S.arr(partyRef, 64),
+  parties: S.obj({
+    issuers: S.arr(partyRef, 64), revokers: S.oneOf(S.lit('all_under_policy'), S.arr(partyRef, 64)),
+    updaters: S.nullable(S.arr(partyRef, 64)), link_signers: S.arr(partyRef, 64), new_cards_per_day: S.int(1, 100000),
+  }),
+  auditors: S.opt(S.arr(partyRef, 8)),
+  deletion_permissions: S.opt(S.obj({ holder_may: S.opt(S.bool), named: S.opt(S.arr(S.hex32, 16)) })),
+  subcard_capabilities: S.opt(S.arr(S.str(128), 64)),
+  subcard_max_validity_days: S.opt(S.int(1, 3650)),
+  max_active_subcards: S.opt(S.int(1, 1024)),
+  accept_t1: S.opt(S.bool),
+  dns_admin: S.opt(S.bool),
+  allow_open_offers: S.opt(S.bool),
+  open_offer_limits: S.opt(S.obj({
+    max_acceptances_cap: S.opt(S.int(1, 0xffffffff)), max_validity_days: S.opt(S.int(1, 3650)), allow_unbounded: S.opt(S.bool),
+    max_active_offers_per_issuer: S.opt(S.int(1, 10000)), claim_rate_cap_per_minute: S.opt(S.int(1, 1_000_000)),
+  })),
+  field_definitions: S.opt(S.arr(S.any, 256)),         // older members, defined by card_protocol_spec.md; presses do not evaluate them
+  revocation_permissions: S.opt(S.any),
+  requester_predicate: S.opt(S.any),
+});
+export interface PolicyDocument {
+  v: 1; key_recipients: PartyRef[]; parties: PolicyParties['parties'];
+  auditors?: PartyRef[]; deletion_permissions?: { holder_may?: boolean; named?: string[] };
+  subcard_capabilities?: string[]; subcard_max_validity_days?: number; max_active_subcards?: number; accept_t1?: boolean; dns_admin?: boolean;
+  allow_open_offers?: boolean;
+  open_offer_limits?: { max_acceptances_cap?: number; max_validity_days?: number; allow_unbounded?: boolean; max_active_offers_per_issuer?: number; claim_rate_cap_per_minute?: number };
+  field_definitions?: unknown[]; revocation_permissions?: unknown; requester_predicate?: unknown;
+}
+/** Strict parse of a policy document: exact members (unknown refused), version 1, and card id = H(scid) for every named party (4.3). */
+export function parsePolicyDocument(o: unknown): PolicyDocument {
+  validate(policyDocumentSchema, o);
+  const d = o as PolicyDocument;
+  parsePolicyParties({ key_recipients: d.key_recipients, parties: d.parties });
+  for (const r of d.auditors ?? []) if (cardIdHex(r.scid) !== r.card) throw new FormatError('PARTY_CARD_SCID_MISMATCH');
+  return d;
+}
+/** The policy document of a policy card's content part (`fields["mcp.policy"]`), or a refusal. */
+export function policyFromContent(content: { fields: unknown }): PolicyDocument {
+  const f = content.fields as Record<string, unknown> | null;
+  if (!f || typeof f !== 'object' || !(POLICY_FIELD in f)) throw new FormatError('POLICY_DOCUMENT_MISSING');
+  return parsePolicyDocument(f[POLICY_FIELD]);
+}
+export interface AncestorKey { card: string; scid: string; version: number; blob: string; key: string }
+/**
+ * The ancestor-key reader rule (PCF 10.1, W60): a policy is read from the ancestor list of the proof part of a card that names it.
+ * The entry is the one whose `scid` and `version` are the card's `policy` reference; its `card` must be H(scid). Anything else
+ * (no entry, a second entry for the same reference, a wrong card id) is "policy unknown" and the reader fails closed.
+ */
+export function findPolicyAncestor(ancestors: AncestorKey[], ref: { scid: string; version: number }): AncestorKey | null {
+  const m = ancestors.filter((a) => a.scid === ref.scid && a.version === ref.version);
+  if (m.length !== 1 || cardIdHex(m[0]!.scid) !== m[0]!.card) return null;
+  return m[0]!;
 }
 
 export interface PublishCheck { isRevoked?: (card: string) => boolean; auditors?: PartyRef[] }
