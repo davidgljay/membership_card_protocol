@@ -5,7 +5,7 @@ import { cloudflareTest } from '@cloudflare/vitest-pool-workers';
 export default defineConfig({
   test: {
     projects: [
-      { test: { name: 'node', include: ['test/node.test.ts'], environment: 'node', testTimeout: 120000 } },
+      { resolve: { alias: { '@membership-card-protocol/app-sdk': new URL('../../app-sdk/packages/app-sdk/src/press/index.ts', import.meta.url).pathname } }, test: { name: 'node', include: ['test/node.test.ts'], environment: 'node', testTimeout: 120000 } },
       {
         plugins: [cloudflareTest({ wrangler: { configPath: '../../press-service/wrangler.test.jsonc' } })],
         test: { name: 'do', include: ['test/do.test.ts'], testTimeout: 120000 },

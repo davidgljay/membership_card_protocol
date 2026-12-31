@@ -13,6 +13,10 @@ import { encEnv, iso } from '../../../press-service/src/util.js';
 import { NET, PRESS_ID, POLICY, type CardCtx } from '../../../press-service/test/world.js';
 import { policyDoc } from '../../../card-verifier/test/harness.js';
 import { CardKeyResolver, CardOpener, buildPresentation, sealKeyFor, type SealedKey } from '../../../card-verifier/src/index.js';
+import { genesis, nextRecord, pressEntry } from '../../../press-service/test/govworld.js';
+import { CardVerifier, configFromGovernance, governanceView } from '../../../card-verifier/src/index.js';
+import { checkCertificate } from '../../../card-verifier/src/trust.js';
+import { recordHash, signRecordWitness } from '../../../press-core/src/index.js';
 import { makeStack, type Rig, type Stack } from './stack.js';
 
 const DAY = 86_400_000, HOUR = 3_600_000;
@@ -196,6 +200,47 @@ export function defineE2E(name: string, makeRig: () => Promise<Rig>) {
       s.keys.set(b, b.K); expect((await s.verifier.verifyCard(b.p.card)).result).toBe('valid');   // the recovered issuer still roots B's chain
       const ro = await new CardOpener(s.cfg).open({ card: b.p.card, key: b.K, deps: { registry: st.http, blobs: st.http } });
       expect(ro).toMatchObject({ fields: { name: 'B' } });
+    });
+
+    it('6.4 / matrix 267 (beta path): a governance record adds a second press; the card, its DID log, its certificate and the verifier are unchanged, and the same card checks before and after', async () => {
+      const st = await makeStack(rig); const { s, press, http } = st; const w = s.w;
+      const m = await s.member('Alice', 61); s.keys.set(m, m.K);
+      const pk = await press.publicKeys(); const holder = sigKeygen();
+      const p1 = pressEntry(PRESS_ID, { cert: unb64u(pk.cert), attest: unb64u(pk.attest) });
+      const g = genesis({ presses: [p1], holderPk: holder.publicKey, days: 90, notBefore: w.now - DAY });
+      await (press as unknown as { setGenesis(r: unknown): Promise<void> }).setGenesis(g);
+      // the one verifier that exists: its press list, quorum and trust follow the record chain, evaluated at its own clock
+      let chain = [{ pkg: { record: g, witness: [] as never[] }, ev: { builtIn: true } }] as { pkg: { record: typeof g; witness: unknown[] }; ev: Record<string, unknown> }[];
+      const cfg = configFromGovernance({ net: s.cfg.net, pressId: s.cfg.pressId, now: () => w.now, trustedRoots: s.cfg.trustedRoots, verifierId: 'verifier.example' }, () => ({ genesisHash: recordHash(g), records: chain as never }));
+      const verifier = new CardVerifier({ registry: http, blobs: http, keys: s.keys, press: http }, cfg);
+      const snapshot = async () => {
+        const blob = await ok(press.getBlob({ card: m.p.card, version: 0, proof: w.fetchProof(m, 'blob') }));
+        return JSON.stringify({ entry: await http.entry(m.p.card, 0), did: await http.getDidLog(m.p.card), proof_blob: blob.proof_blob, content_blob: blob.content_blob });
+      };
+      const before = await snapshot();
+      expect((await verifier.verifyCard(m.p.card)).result).toBe('valid');
+      expect(governanceView({ genesisHash: recordHash(g), records: chain as never }, w.now).state.rules).toEqual({ 1: { presses: [PRESS_ID], q: 1 } });
+      // the committee signs record 2: a second press, f = 0, so q = 2; the independent holder has seen it
+      const k2 = { cert: sigKeygen(), attest: sigKeygen() };
+      const r2 = nextRecord(g, { presses: [p1, pressEntry('press-two', { cert: k2.cert.publicKey, attest: k2.attest.publicKey })] });
+      expect(code(await press.adoptRecord({ record: r2, witness: [signRecordWitness(NET, recordHash(r2), w.now, holder.secretKey)] }))).toBe('OK');
+      chain = [...chain, { pkg: { record: r2, witness: [signRecordWitness(NET, recordHash(r2), w.now, holder.secretKey)] }, ev: { firstSeen: w.now } }];
+      // while the record waits (7 days from the holder's receipt) the old rules apply; the press already stamps new certificates with record 2
+      expect((await verifier.verifyCard(m.p.card)).result).toBe('valid');
+      const upd = await ok(w.submit(m, { fields: { name: 'Alice 2' }, authors: { name: m.p.card } }));
+      expect(upd.certificate.gov_version).toBe(2); expect(upd.certificate.commits.length).toBe(1);
+      await w.advance(8 * DAY);
+      const view = governanceView({ genesisHash: recordHash(g), records: chain as never }, w.now);
+      expect(view.active.record.version).toBe(2);
+      expect(view.state.rules).toEqual({ 1: { presses: [PRESS_ID], q: 1 }, 2: { presses: [PRESS_ID, 'press-two'], q: 2 } });
+      expect(view.presses.map((p) => p.id).sort()).toEqual(['press-alpha-1', 'press-two']);
+      // the card made under record 1 checks as before, with the same verifier object, and nothing about it changed: not the entry, the DID log or the blobs
+      const v0 = await http.entry(m.p.card, 0);
+      expect(checkCertificate(v0!.certificate, cfg, v0!.entry)).toBeNull();
+      expect(await snapshot()).toBe(before);
+      // what the single-press code cannot do: its record-2 certificate has one commit where record 2 needs two (multi-press voting is not built)
+      const head = await http.entry(m.p.card, 1);
+      expect(checkCertificate(head!.certificate, cfg, head!.entry)).toBe('CERT_TOO_FEW_COMMITS');
     });
   });
 }
