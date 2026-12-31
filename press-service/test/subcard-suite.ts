@@ -110,6 +110,22 @@ export function defineSubcardSuite(name: string, make: () => Promise<Press>) {
       await ok(w.submit(n, { updater: w.issuer.p, revoke: {} }));                                       // revoking it today is not BACKDATE_NOT_ALLOWED
     });
 
+    // ---- round 7 (J3, J8) -----------------------------------------------------------------------------------------------------
+    it('J3: after a deregistration the same signed registration is never answered "active" again (SUBCARD_TERMINAL); before it, the repeat still returns the same certificate', async () => {
+      const { d, sub } = doc(); const req = request(d, { life: 600_000 });
+      const first = await ok(press.registerSubcard(req));
+      expect((await ok(press.registerSubcard(req))).certificate.entry_digest).toBe(first.certificate.entry_digest);
+      await w.advance(1000); await ok(press.deregisterSubcard(dereg(d, sub)));
+      await w.advance(3 * 86_400_000);
+      expect(real(await press.registerSubcard(req))).toBe('SUBCARD_TERMINAL');
+      const h = await ok(press.getSubHead(subObj(holder.p.scid, sub.publicKey)));
+      expect(h.entry.state).toBe('deregistered'); expect(h.attestation.version).toBe(1);
+    });
+    it('J8: a registration refused for its time carries the press time (W103)', async () => {
+      const { d } = doc(); await press.setClock(w.now); const r = await press.registerSubcard(request(d, { sentAt: w.now + 6 * 60_000 })) as unknown as { ok: boolean; press_time?: string };
+      expect(r.ok).toBe(false); expect(r.press_time).toBe(iso(w.now));
+    });
+
     it('29: deregistration is permanent: SUBCARD_TERMINAL for a second entry, same order is idempotent, the certificate is conclusive', async () => {
       const { d, sub } = doc(); await ok(press.registerSubcard(request(d)));
       const o = dereg(d, sub), r = await ok(press.deregisterSubcard(o));

@@ -40,9 +40,13 @@ export async function registerSubcard(svc: PressService, req: SubCardRegisterReq
     // idempotence: the same signed request returns the same certificate (design 1.4 step 8)
     const rd = hex(H('mcp/subcard/v1/request-digest', canonBytes(req)));
     const done = await c.tx.get<{ obj: string }>(`sc/req/${rd}`);
-    if (done) { const e = (await subEntry(c, done.obj, 0))!; return { certificate: e.cert, attestation: await attestation(c, e.entry, c.now) }; }
+    if (done) {
+      // Round 7 (J3): the repeat answers only while the sub-card is still active; a deregistration is permanent and a replay never reads as "active" again
+      const h = await subHead(c, done.obj);
+      if (h && h.version > 0) c.fail('SUBCARD_TERMINAL');
+      const e = (await subEntry(c, done.obj, 0))!; return { certificate: e.cert, attestation: await attestation(c, e.entry, c.now) }; }
     // R1, R2: shape, times, the primary version is the current one
-    checkRequestTimes(req, c.now);
+    try { checkRequestTimes(req, c.now); } catch (e) { if (e instanceof FormatError) c.failTime(e.code); throw e; }   // J8: the refusal carries the press time (W103)
     checkDocumentFields(d, { net: cfg.net, now: c.now });
     if (req.primary.scid !== d.holder.scid || req.primary.version !== head!.version) c.fail('SUBCARD_PRIMARY_NOT_CURRENT');
     // R3: the primary is not revoked (a revoked primary registers nothing; it can still deregister)
