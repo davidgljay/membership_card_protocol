@@ -485,7 +485,7 @@ The storage contract enforces these today even against a faulty logic contract. 
 
 - a card's registry entries cannot be deleted. The **content** of a version can be, by a signed order its policy allows, and the entry stays. **The latest version's content can never be deleted**
 - a DID cannot be moved to another card, and **a key change needs a signature by the previous ML-DSA card key or the committed recovery key, plus proof that the new key is held** (`private_card_format.md §3.2`). There is no "recovery process" exception
-- **revoked stays revoked:** once a card's latest version is revoked, no later entry for that card clears it. The only update allowed after revocation is a deletion order for versions that are not the latest. A verifier reports `REVOKED_FINAL`. A revoked card may carry an issuer-signed pointer to a new card, and nothing else about it changes (`private_card_format.md §7.3`)
+- **revoked stays revoked:** once a card's latest version is revoked, no later entry for that card clears it. After revocation the card may still be updated, only by parties its policy allows (never the holder), and every such version must stay revoked; deletion orders for versions that are not the latest also stay allowed. A verifier reports `REVOKED_FINAL` for a version that clears the flag. A revoked card may carry an issuer-signed pointer to a new card (`private_card_format.md §7.3`)
 - **an entry with `state: deregistered` is final;** a later entry for the same `obj` is a protocol violation and the verifier reports `PRESS_RULE_VIOLATION`
 - a sub-card's deregistration time cannot be cleared
 - history cannot be shortened
