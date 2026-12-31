@@ -1,4 +1,4 @@
-# Test matrix: private card format (tests 1 to 257)
+# Test matrix: private card format (tests 1 to 257, plus rows 258 to 274 added in Phase 4)
 
 **Task 4.2.** Source: `specs/private_card_format.md` 0.8 §12 (tests 1-18, 85-257), `plans/private-card-format/design-subcards-open-offers.md` rev 7 §3.3 (tests 19-84), `specs/press_registry.md` 0.8 (§11, §13), `plans/private-card-format/implementation-plan.md` (Phases 5, 6) and `plans/milestones/private-card-3-summary.md`. The test text in the specs is the authority; this table only assigns a home, a kind and a phase. Row descriptions are short and are not a substitute for the spec text.
 
@@ -9,7 +9,7 @@
 - *Deps:* BV = byte-vector fixtures (section 1); SM = one-card state model (section 2); CLK = injectable clock; JR = journal replay and restore harness; GOV = governance record fixtures; HLD = independent-holder stub; DIDL = pinned `did:webvh` library plus our own verifier; OFF = offer fixtures; KR = keyring stub; MP = multi-press harness; `BV subcard` = sub-card vectors.
 - Tests numbered 115 and 166 have a part that only exists with more than one press; that part runs in 6.4 (beta path), the single-press part in Phase 5. Tests 61 and 186 are placeholders (no behaviour yet).
 
-Totals: 257 rows. By package: DO 102, core 86, e2e 7, ver 40, wsdk 8, wsvc 14. By kind: unit 134, integration 109, load 8, rehearsal 4, property 2. By phase: 5: 188, 6: 69.
+Rows 258 to 274 (after the table below) were added in Phase 4 and are not in spec 0.8; the totals count only rows 1 to 257. Totals: 257 rows. By package: DO 102, core 86, e2e 7, ver 40, wsdk 8, wsvc 14. By kind: unit 134, integration 109, load 8, rehearsal 4, property 2. By phase: 5: 188, 6: 69.
 
 | # | Test | Spec | Package | Kind | Phase | Deps |
 |---|---|---|---|---|---|---|
@@ -270,6 +270,45 @@ Totals: 257 rows. By package: DO 102, core 86, e2e 7, ver 40, wsdk 8, wsvc 14. B
 | 255 | min_format enforced; wallet counts cards that would become chain_unconfirmed; friendly revocation ends freeze | §7.1 | wsdk | unit | 6 | SM |
 | 256 | Open offer refused if any issuer ancestor revoked; existing members valid | Design §2.11 | DO | integration | 5 | OFF,SM |
 | 257 | Property test extending 238: revocations, date sets, corrections; never uncorrectable or valid-after-revoked | §7.1 | core | property | 5 | SM (extends 238) |
+
+### Rows added in Phase 4, not in spec 0.8 (258 onward)
+
+These rows close gaps G1 to G4 and G7 of section 6. They are **added in Phase 4, not in spec 0.8**: spec `private_card_format.md` 0.8 §12 and `press_registry.md` 0.8 §11 do not list them, so they are not counted in the 257 above or in the totals line. Phase 5 and 6 plans must include them. The *Spec* column cites the requirement the row tests.
+
+| # | Test | Spec | Package | Kind | Phase | Deps |
+|---|---|---|---|---|---|---|
+| 258 | Alpha risk statement exists, is plain-language, and lists every row of the 36 in PCF §14 (none dropped, none reworded to hide the risk) | §14 (G1) | wsdk | unit | 6 | none |
+| 259 | Every alpha community is shown the statement before its first issued card or policy; creation cannot complete without it shown; the wallet records that it was shown (version of the statement, time) | §14 (G1) | e2e | integration | 6 | wallet |
+| 260 | Beta, 6.4: update with quorum votes (4 of 6) is certified; 3 votes is not | PR §11 item 1 | core | unit | 6 | GOV, multi-press harness |
+| 261 | Beta, 6.4: one press down, the other five still reach quorum; reads and writes continue; the down press catches up from the journal on return | PR §11 item 3 | DO | integration | 6 | GOV, multi-press harness |
+| 262 | Beta, 6.4: two presses down (below quorum): no certificate is issued, no write is accepted, a read gives `unavailable`, never `valid` | PR §11 item 4 | DO | integration | 6 | GOV, multi-press harness |
+| 263 | Beta, 6.4: conflicting votes for two updates at the same version: at most one is certified, never both; the loser gets a refusal with a reason code | PR §11 item 5 | core | unit | 6 | GOV, multi-press harness |
+| 264 | Beta, 6.4: a press votes twice (same or different updates): the second vote is ignored and recorded as double voting | PR §11 item 7 | core | unit | 6 | GOV, multi-press harness |
+| 265 | Beta, 6.4: press restarts mid-vote: resumes from its journal, does not vote twice, does not lose its earlier vote | PR §11 item 8 | DO | integration | 6 | JR, multi-press harness |
+| 266 | Beta, 6.4: standby takeover after the active press is lost: standby certifies only after re-certification; entries made after the last trusted checkpoint show `chain_unconfirmed` with `RECERTIFICATION_PENDING` until re-certified | PR §8.2, PCF §7.1 | DO | integration | 6 | GOV, JR, multi-press harness |
+| 267 | Beta, 6.4: governance record adds a second press; no card, DID or verifier changes; the same card checks before and after | plan 6.4, PR §11 item 10 | e2e | integration | 6 | GOV, multi-press harness |
+| 268 | Content padding: two cards whose content parts differ in length but fall in the same size bucket give blobs of equal length; the length shows only the bucket | §13 item 7 (L6) | core | unit | 5 | BV |
+| 269 | Padding is inside the encrypted part and covered by authentication: removed, extended or altered padding fails to open; unpadded content is refused by presses | §13 item 7 (L6) | core | unit | 5 | BV |
+| 270 | Padding bucket is the same for update and for issuance of equal content; a card growing across a bucket boundary shows only the new bucket | §13 item 7 (L6) | core | property | 5 | BV |
+| 271 | Step 6.2 adapters: every call site in the coupling table (`readCard.ts`, `offerVerification.ts`, `targetedOffer.ts`, `discovery.ts`, `room-discovery.ts`, `fetch-subcard-document.ts`, `subcard-uuid-signature.ts`, `CardVerifier.ts`) reads only through `RegistryReader`, `BlobReader` and `ContentKeySource` (and `PressClient` for writes), proved by a fake of each interface | plan 6.2 (G4) | ver | integration | 6 | interface fakes |
+| 272 | Step 6.2: no SDK or wallet-service source computes a card id as `keccak256(pubkey)`; static scan of the changed files fails on `keccak256` of a public key, `card-content-v1` or `ancestry_pubkeys` outside labelled legacy code; card ids come from the DID identifier | plan 6.2, §4.0 (G4) | wsdk | unit | 6 | none |
+| 273 | Step 6.2: no call site fetches from an IPFS gateway or an Arbitrum RPC; a network stub that fails on any such host leaves every adapter test passing | plan 6.2 (G4) | wsvc | integration | 6 | network stub |
+| 274 | Step 6.2: adapters return structured results and codes only; no UX text or decision is added in an SDK (the 2026-12-16 rule) | plan 6.2 (G4) | wsdk | unit | 6 | none |
+
+### Load test pass/fail targets (G7)
+
+Every number below is a **placeholder, to be set by first run**: run the test once on the target hardware, record the result, then replace the placeholder with a value the first run beats with margin. Until then a test that records a number but breaches its placeholder is reported, not failed. Tests 60 and 48 had no pass/fail before; they now have the placeholders below.
+
+| Test | Measures | Placeholder pass | Placeholder fail | Status |
+|---|---|---|---|---|
+| 46 | 1,000 garbage claims: valid-claim p95 latency while under flood | p95 at most 2,000 ms; 0 cards written; 0 changes to counters | any card written or counter changed | to be set by first run |
+| 48 | N-acceptance offer under 25 concurrent claims: accepted count and total time | exactly N accepted; total time at most 10 s | N+1 accepted or N-1 with free capacity | to be set by first run |
+| 49 | 100 concurrent claims on an uncounted offer | exactly 100 cards, 0 offer entries; total time at most 30 s | any other count | to be set by first run |
+| 57 | 20-person simultaneous claim: wall time and DO CPU per claim | wall time at most 15 s; CPU at most 100 ms per claim | wall time over 30 s or any claim dropped | to be set by first run |
+| 60 | Claim timing correlation on a quiet offer | measured; correlation coefficient below 0.2 | coefficient above 0.5 | to be set by first run |
+| 68 | Junk requests without token during one valid claim | valid claim finishes within 2x its unloaded time; junk uses 0 rate-bucket tokens | valid claim slowed over 5x or bucket drained | to be set by first run |
+| 158 | Limit table: every value enforced at the limit and refused at limit+1 | all limits enforced exactly | any limit unenforced | to be set by first run |
+| 234 | Stolen issuer key: certificates per day cap and alarm | cap 200 per day; alarm at 160 (80%); storage within budget | 201st certified or no alarm | to be set by first run |
 
 No row is owned by `asdk`: the 257 tests are about the format, and `app-sdk` only changes at its call sites (Phase 6.2). See gap G4.
 

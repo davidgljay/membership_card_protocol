@@ -37,7 +37,7 @@ So the plan includes a bounded adapter step (Phase 6): change these call sites t
 
 **0.3 Code coupling survey** (S). Extend the table above to every package (press, notary, verifier, SDKs, wallet-service, dev-tests, integration_tests) with file-level call sites. Done when: `review-3-code-coupling.md` exists with counts and a proposed adapter boundary.
 
-**0.4 Edge-case hunt** (S). Walk the spec's 18 tests and §2 flows looking for unforeseen problems: lost ties, ancestor key staleness, sub-cards, open offers, alpha one-press behaviours (what "two readers" means with n=1), key change while revoking, re-certification of single-signature certs, time and deadlines without chain time. Done when: `review-4-edge-cases.md` exists.
+**0.4 Edge-case hunt** (S). Walk the spec's tests (§12) and §2 flows looking for unforeseen problems: lost ties, ancestor key staleness, sub-cards, open offers, alpha one-press behaviours (what "two readers" means with n=1), key change while revoking, re-certification of single-signature certs, time and deadlines without chain time. Done when: `review-4-edge-cases.md` exists.
 
 **Phase 0 Milestone Review** (S, then D at CP-A). Context: the four review files, strategic plan. Done when: one merged conflict list with proposed resolutions, duplicates removed, and a summary at `milestones/private-card-0-summary.md`.
 
@@ -75,7 +75,7 @@ So the plan includes a bounded adapter step (Phase 6): change these call sites t
 
 **4.1 Update affected specs** (S). Apply the resolved conflict list to ADR-006, `ipfs_card.md`, `protocol-objects.md`, `key_rotation.md`, messaging, login, subcards, offers, `press.md`, registry docs. Done when: no remaining statement in `specs/` says the public key decrypts a card (grep check), and a changelog is written.
 
-**4.2 Test specification** (S). Turn spec §12's 18 tests plus new ones from phases 2 and 3 into a numbered test matrix with the package each belongs in. Done when: `plans/private-card-format/test-matrix.md` exists.
+**4.2 Test specification** (S). Turn spec §12's tests (18 when this step was written; the spec now lists tests 1 to 257 with the phase 2 and 3 additions) into a numbered test matrix with the package each belongs in. Done when: `plans/private-card-format/test-matrix.md` exists.
 
 **CP-D** (D approves the revised specs).
 
@@ -101,7 +101,7 @@ Each step is test-first, one PR into `press-registry-spec`.
 
 **6.2 Adapters at call sites** (S). Change only the call sites in the coupling table to use a new press and verifier client interface. Do not add UX decisions to SDKs (your 2026-12-16 rule): return structured results and codes. Done when: SDK and wallet-service existing tests are updated and green, and a diff shows no unrelated changes.
 
-**6.3 Integration** (S). Full end-to-end in `integration_tests`: create, show through a logging relay (test 3), update, revoke, key change, delete. Done when: all 18 matrix tests pass together. Re-run only failing tests while fixing.
+**6.3 Integration** (S). Full end-to-end in `integration_tests`: create, show through a logging relay (test 3), update, revoke, key change, delete. Done when: all matrix tests pass together (rows 1 to 257, plus the rows 258 onward added in Phase 4). Re-run only failing tests while fixing.
 
 **6.4 Beta path proof** (S). Test environment where the governance record adds a second press; no card, DID or verifier change needed. Done when: that run passes.
 
