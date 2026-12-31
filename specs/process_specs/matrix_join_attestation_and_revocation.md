@@ -1,8 +1,10 @@
 # Matrix Join Attestation & Event-Driven Revocation — Process Spec
 
-**Version:** 0.2 (draft, amended 2026-07-12)
-**Date:** 2026-07-11 (amended 2026-07-12)
+**Version:** 0.3 (draft, amended 2026-07-12)
+**Date:** 2026-07-11 (amended 2026-12-31)
 **Status:** Draft
+
+> **Revised 2026-12-31 (Phase 4.1, version 0.3; was 0.2).** Module no longer derives `card_hash` from a key or watches public head-update events (design A6): attestations need V1-V10, a sealed primary key and re-check within `max_age`.
 
 **Amended 2026-07-12:** wire transport for the join attestation and the force-part mechanism were both resolved (see §1 and §3.1) — the attestation rides in the `m.room.member` join event's own content, verified inside `check_event_for_spam`, and force-part uses an in-process `ModuleApi.update_room_membership` call rather than a Synapse Admin API token.
 
@@ -29,7 +31,11 @@ Neither change touches the predicate evaluation logic itself (`matrix_room.md`'s
 
 ## 1. The Join Attestation
 
+> **Changed 2026-12-31 (design §1.15, A6):** the module cannot derive `card_hash` from a key and cannot watch public `CardHeadUpdated` events: the registry holds hashes only and there is no chain. A join attestation by a device sub-card is checked by V1-V10 with a sealed primary key and is re-checked every `max_age`. Revocation reaches the module through status lookups with a fetch proof, not event watching.
+
 A card holder's client signs a short-lived statement asserting which card is about to join which room, under which shadow Matrix account. Reuses the existing envelope shape and signing machinery (`messaging_protocol.md §Common Envelope`, ML-DSA-44 over canonical RFC 8785 JSON — the same signing call site used everywhere else in the protocol) rather than inventing a new format.
+
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (address `keccak256(pubkey)`, content key from the public key, chain registry). Authoritative: `private_card_format.md` (card id from the DID identifier; the public key only verifies).
 
 ```json
 {

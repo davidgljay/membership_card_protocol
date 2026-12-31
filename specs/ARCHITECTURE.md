@@ -1,9 +1,11 @@
 # Card Protocol — Architecture Decision Record
 
-**Version:** 1.3  
-**Date:** 2026-11-11  
+**Version:** 1.4  
+**Date:** 2026-11-11 (amended 2026-12-31)  
 **Status:** Current  
 **Source:** Synthesized from `card_protocol_spec.md` (v0.3) and supporting raw notes. v1.1 adds ADR-012 (secp256r1 for on-chain verification; ML-DSA-44 retained for IPFS content signing) and closes OQ-2. v1.2 adds ADR-009-AMEND: the keyring blob moves off IPFS to traditional, deletable storage replicated across the wallet service federation.  
+
+> **Revised 2026-12-31 (Phase 4.1, version 1.4; was 1.3).** ADR-006 is replaced by a pointer to `private_card_format.md`: the public key only verifies signatures; the card id comes from the DID; the content key is separate and sealed. Chain (Arbitrum One), IPFS and on-chain press authorization are marked superseded: alpha is one press as a Durable Object, beta a press network, hashes only in the registry. Data flow 2 rewritten as a pointer. Sub-cards, open offers, revocation and freeze rules, cards non-transferable with no personal details (no role cards): see `private_card_format.md §1.2`, §7, and `plans/private-card-format/design-subcards-open-offers.md`.
 
 **Amended 2026-11-11 (notaries):** v1.3 adds ADR-013 (notaries: attested computation over signed inputs on AWS Nitro Enclaves), notary components in the Component Map, Key Data Flow 5, and a terminology note on "Nitro" in the System Overview. The TOC also gains the previously missing ADR-012 entry.
 
@@ -37,6 +39,8 @@
 
 ## System Overview
 
+> **Updated 2026-12-31:** the paragraphs below describe the original chain-and-IPFS design. Current model: a card is a two-part encrypted blob hosted by presses, named by a `did:webvh` DID, with hash-only registry entries kept by a single press in alpha (Durable Object, no chain) and a press network in beta. See `private_card_format.md` and `press_registry.md`.
+
 The Card Protocol is a decentralized, privacy-preserving credential system. Its core primitive — the **card** — is a cryptographically signed credential issued under a policy, held by a user-sovereign keypair, whose current state is tracked on Arbitrum One and whose full content and history live on IPFS.
 
 **Design goals:**
@@ -64,6 +68,8 @@ Existing specs are not rewritten; this note is the key for reading them.
 ---
 
 ## ADR-001: Registry Substrate — Arbitrum One
+
+> **Superseded for alpha (2026-12-31):** alpha has no chain. The registry is a hash-only log kept by a single press (a Cloudflare Durable Object); beta uses a press network with a threshold certificate. See `press_registry.md` §1, §8. Arbitrum One is not part of alpha or beta.
 
 **Status:** Accepted  
 **Date:** 2026-05-19 (v0.3 spec)
@@ -109,6 +115,8 @@ Deploy a single registry contract on **Arbitrum One**, using the **RIP-7212 secp
 
 ## ADR-002: Off-Chain Content Storage — IPFS
 
+> **Superseded (2026-12-31):** presses host the encrypted cards (a two-part blob); IPFS is not used for card content. See `private_card_format.md §4`, §6.
+
 **Status:** Accepted
 
 ### Context
@@ -136,6 +144,8 @@ Use **IPFS** for all off-chain content that benefits from public, trustless veri
 ---
 
 ## ADR-003: Append-Only Log Architecture
+
+> **Partly superseded (2026-12-31):** the per-card log is now the DID log (`did:webvh`) plus the registry entry chain; see `private_card_format.md §3`, §4. `PressIssuanceRecord` is replaced by header envelopes and a `card_issued` notice (`plans/private-card-format/design-subcards-open-offers.md §1.11`).
 
 **Status:** Accepted
 
@@ -251,6 +261,8 @@ Governance keys follow the same pattern: secp256r1 for on-chain governance opera
 
 ## ADR-005: Press Model and Key Custody
 
+> **Partly superseded (2026-12-31):** a press certifies hash-only entries and never keeps a content key; it no longer pays gas or posts CIDs. Alpha is one press (`n=1, f=0`); beta is a press network. See `press_registry.md` §3-§8.
+
 **Status:** Accepted  
 **Prior open question resolved:** Key custody is user-sovereign (not press-custodial).
 
@@ -287,7 +299,7 @@ The Arbitrum One registry contract enforces press authorization via two on-chain
 The press's observable role is constrained by the audit-encryption model and by card-content encryption (ADR-006):
 
 - **The press records each issuance by messaging each auditor** listed in `policy.auditors` with a `PressIssuanceRecord` (ADR-003). Auditors maintain their own local records.
-- **On-chain CIDs are public; card content is encrypted.** The press posts the plaintext CID to the registry, but the IPFS content at that CID is encrypted with AES-256-GCM under a content key derived from the card's public key (ADR-006). Anyone holding the card's public key can derive the content key and decrypt the document; the content is opaque ciphertext to anyone without it.
+- **Registry entries hold hashes only; card content is encrypted.** The press stores the encrypted blob; the registry has no link to it (`private_card_format.md §1`). The public key never opens a card.
 
 ### Self-Hosted Presses
 
@@ -303,58 +315,20 @@ A docker-compose reference stack enables self-hosted press deployment. Self-host
 
 ## ADR-006: Address Model — Single Public Derivation
 
-**Status:** Accepted (revised 2026-06-15 — private/selectively-shared card postures removed)
+**Status:** Superseded (2026-12-31) by `private_card_format.md` (0.8). Originally accepted 2026-06-15.
 
-### Context
+### Decision (current)
 
-Earlier versions supported three privacy postures (fully public, selectively shared, fully private) with a secret-derived registry address, encrypted on-chain CIDs, a per-card content-decryption key, and capability bundles. This added significant complexity (two keys per card, capability-grant delivery and revocation, address-secret custody) for a confidentiality property that the protocol does not require: a credential is meant to be presentable and verifiable, and message-level confidentiality is already provided by end-to-end message encryption (ADR-007).
+A card's public key is used **only to check signatures**. It does not derive the card id and it does not decrypt anything. The card id, the content key and the registry entry are defined in `private_card_format.md`:
 
-### Decision
+- **Card id:** a hash of the identifier of the card's `did:webvh` DID (`private_card_format.md §3`, §4.0). Wallets and verifiers read it from the DID; they do not compute it from a public key.
+- **Content key:** one random key per card, separate from every signing key. It is sealed to the holder, the issuer and anyone the card is shown to, and carried in the blob header (`private_card_format.md §4.2`, §4.3). Anyone who has only the public key cannot open the card.
+- **Registry entry:** hashes only, with no link to the card (`private_card_format.md §4.1`; `press_registry.md §3`). Reads need a fetch token (`private_card_format.md §6.3`).
+- **Ancestors:** the proof part of the card carries an ancestor list with the ancestors' content keys, replacing `ancestry_pubkeys` (`private_card_format.md §10`).
+- **Sub-cards:** a signed document plus a hash-only registry entry; no DID, no blob, no `active_subcards` directory, and no `holder_primary_card_pubkey` or `app_card_pubkey` fields (`plans/private-card-format/design-subcards-open-offers.md` Part 1).
+- **Offer phase:** open offers are an encrypted package opened by a link key (`plans/private-card-format/design-subcards-open-offers.md` Part 2).
 
-A card's registry address is **always** derived from its public key:
-
-```
-address = keccak256(recipient_pubkey)
-```
-
-The on-chain CID is stored in **plaintext**. IPFS card content is **encrypted** — but only for the **registered** card document that the press posts after the recipient countersigns. The content-encryption scheme requires a `recipient_pubkey`, which exists only once the holder has countersigned and the card is complete.
-
-**Content encryption scheme (registered card only):**
-
-```
-content_key  = HKDF-SHA3-256(ikm=recipient_pubkey, info="card-content-v1")
-ipfs_payload = { "nonce": <96-bit random, base64url>,
-                 "ciphertext": AES-256-GCM.Encrypt(content_key, card_document_bytes, nonce) }
-```
-
-A fresh nonce is generated for each IPFS write (each new log entry). The nonce is stored alongside the ciphertext in the IPFS payload object; the content key itself is never stored. There is no address secret, no separate capability bundle, and no per-card decryption key distinct from the public key.
-
-**Offer-phase exemption.** An offer-phase `CardDocument` (the proposed card before the recipient has countersigned, without `recipient_pubkey`, `holder_signature`, or `press_signature`) has no `recipient_pubkey` yet, so the ADR-006 content key is undefined for it. Offer-phase documents are **not** content-encrypted under this scheme. They are conveyed to the prospective recipient either in the clear within the delivery payload (e.g. the `mcard://invite` URL for open offers) or protected only by the **transport / E2E message encryption** used to deliver the `card_offer` message (ML-KEM per ADR-007). ADR-006 content encryption begins only when the press posts the completed, registered card — the document that now has `recipient_pubkey`, `holder_signature`, and `press_signature` all present.
-
-| Mode | Registry address derivation | CID on-chain | IPFS content |
-|---|---|---|---|
-| **Single mode (registered card)** | `keccak256(recipient_pubkey)` | Plaintext | AES-256-GCM, key = `HKDF-SHA3-256(recipient_pubkey)` |
-| **Offer phase** | N/A — card not yet registered | N/A | Not content-encrypted; delivered in clear or via E2E transport (ADR-007) |
-
-**What an observer sees without the public key:** registry transactions, when they occurred, the fee payer (the press wallet), and the on-chain address (a one-way hash of the public key). Registered card content on IPFS is opaque ciphertext. **With the public key:** the address is derivable, the content key is derivable, and the full registered card document is readable. Confidentiality between parties (messaging) is provided at the transport layer (ML-KEM, ADR-007) independently of this model.
-
-### Ancestor Key Hint — `ancestry_pubkeys`
-
-Because card content is encrypted under a key derived from the card's own public key, and because ancestors are referenced only by their on-chain address (`keccak256(recipient_pubkey)` — a one-way hash), a third-party verifier walking the chain cannot independently derive any ancestor's public key from the address alone. To preserve the "verifiable by anyone" property, every card document carries an **`ancestry_pubkeys`** field: an ordered array of ML-DSA-44 public keys (1,312 bytes each, base64url), one per ancestor the verifier must traverse to reach a trusted root, ordered from immediate parent up toward the root.
-
-**How a chain walker uses `ancestry_pubkeys`:** After decrypting the leaf card (using the signer's inline `public_key`), the verifier reads `ancestry_pubkeys` and, for each entry, (1) derives the expected on-chain address as `keccak256(entry_pubkey)` and confirms it matches the address being resolved; (2) derives the content key as `HKDF-SHA3-256(entry_pubkey, info="card-content-v1")` and decrypts the ancestor document; (3) verifies the ancestor's issuer signature using `entry_pubkey`. If the address check fails or decryption fails, the entry is rejected immediately — the array cannot be used to substitute a forged ancestor.
-
-**Security property:** `ancestry_pubkeys` is an **untrusted hint**. A verifier MUST confirm `keccak256(entry_pubkey)` equals the on-chain address it is resolving (the pointer it walks to) before trusting the key. A wrong or forged pubkey either yields an address mismatch (caught by the binding check) or produces an AES-GCM authentication failure on the encrypted ciphertext (caught by decryption). Either failure is a hard rejection. Per-link on-chain addresses remain the authoritative source of truth; `ancestry_pubkeys` is a performance optimization that enables parallel fetching and decryption without additional round-trips.
-
-**Signing coverage:** `ancestry_pubkeys` is a protocol-required immutable field set at issuance. It is present in the offer when the offerer signs (`issuer_signature`), present when the holder countersigns (`holder_signature`), and present when the press signs (`press_signature`). All three signatures commit to its contents.
-
-**Policy cards:** Policy cards carry `ancestry_pubkeys` under the same convention (ordered from the immediate parent up toward root). A verifier walking the policy creation chain uses the same array and the same binding check. **Root base case and walk termination:** a self-rooted trusted-root policy card — one whose own on-chain address is registered in `PolicyAuthorizerKeys` — carries `ancestry_pubkeys: []`. The empty array `[]` is a legal, signed value; it is distinct from omission (the field is always present). The chain walk terminates successfully when the next address to resolve is registered in the on-chain `PolicyAuthorizerKeys` table; at that point `chain_reaches_trusted_root` is set to `true`. If `ancestry_pubkeys` is exhausted (or `[]`) and the terminal card's address is **not** in `PolicyAuthorizerKeys`, the chain does not reach a trusted root.
-
-**Sub-card boundary — `holder_primary_card_pubkey` and `app_card_pubkey`:** Because almost all signed statements are produced by a **sub-card** (not a primary card), verification enters at a sub-card whose parents are referenced only by their on-chain addresses (one-way keccak256 hashes). To unlock those parent cards and then continue via their `ancestry_pubkeys`, every `SubCardDocument` (see `protocol-objects.md §16`) carries two additional protocol-required fields: `holder_primary_card_pubkey` (ML-DSA-44 public key of the card referenced by `holder_primary_card`) and `app_card_pubkey` (ML-DSA-44 public key of the card referenced by `app_card`). These fields apply the same design as `ancestry_pubkeys` one level down — they are untrusted hints bound by a keccak256 check: the verifier MUST confirm `keccak256(holder_primary_card_pubkey)` equals the `holder_primary_card` pointer address (and likewise for `app_card_pubkey` / `app_card`) before deriving a content key or verifying a signature. A mismatch, or an AES-GCM authentication failure when decrypting the referenced card, is a hard rejection. Once the primary card and app cards are decrypted, their own `ancestry_pubkeys` fields carry the walk the rest of the way to the trusted root. Both fields are set at sub-card issuance and are covered by both `app_signature` and `holder_signature`.
-
-### Key Separation for Policy Authorizers
-
-The policy control key and the audit log encryption key are **separate keypairs**. A compromised audit key must not grant policy control, and vice versa.
+The text of the earlier decision (address from the public key, content key from the public key, plaintext on-chain CIDs, `ancestry_pubkeys`, `holder_primary_card_pubkey`) is removed. Older documents that still quote it are labelled legacy.
 
 ---
 
@@ -402,6 +376,8 @@ The message server observes: the recipient card hash and target sub-card hash (f
 ---
 
 ## ADR-008: Annotation Layer — EAS on Arbitrum One
+
+> **Not part of alpha (2026-12-31):** EAS annotations on Arbitrum One are deferred; alpha has no chain.
 
 **Status:** Accepted
 
@@ -547,7 +523,7 @@ The tradeoff is trust surface, not cost: replicating to every operator means eve
 │                          Client (Holder)                              │
 │  - Keyring (encrypted, replicated across wallet service federation) │
 │  - Sub-card keys in Secure Enclave / TPM                            │
-│  - Derives registry address as keccak256(public_key)                 │
+│  - Reads the card id from the card's DID (see ADR-006)                     │
 │  - Countersigns card offers                                         │
 │  - Verifies chain before displaying any offer or message             │
 │  - Decrypts inbound routing envelope payloads                       │
@@ -617,48 +593,21 @@ Press
 
 ### 2. Chain Verification
 
-```
-Verifier receives signed message or card pointer
-  → verify signature against canonical payload (no network call)
-  → resolve signing sub-card's registry address on Arbitrum One
-  → decrypt leaf sub-card using signer's public_key from SignatureEntry
-      content_key = HKDF-SHA3-256(public_key, info="card-content-v1")
-  → read holder_primary_card_pubkey and app_card_pubkey from decrypted SubCardDocument
-      (sub-card boundary: these are untrusted hints for the immediate parent cards)
-      confirm keccak256(holder_primary_card_pubkey) == holder_primary_card address
-         (binding check — mismatch → hard reject)
-      confirm keccak256(app_card_pubkey) == app_card address
-         (binding check — mismatch → hard reject)
-      derive content_key = HKDF-SHA3-256(holder_primary_card_pubkey, info="card-content-v1")
-         and decrypt primary card (AES-GCM auth failure → hard reject)
-      confirm sub-card's address appears in primary card's active_subcards field
-         (keccak256 of each entry pubkey; hard reject if absent — independent of
-          the on-chain SubCardEntry.active flag; see protocol-objects.md §1.1)
-      verify primary card holder's ML-DSA-44 signature on sub-card registration
-      derive content_key = HKDF-SHA3-256(app_card_pubkey, info="card-content-v1")
-         and decrypt app card (AES-GCM auth failure → hard reject)
-      walk app card's ancestry_pubkeys to confirm chain reaches governance root
-  → read ancestry_pubkeys from decrypted primary card (ordered, immediate parent first)
-  → fetch chain CIDs from IPFS (parallelized via cached chain array + ancestry_pubkeys)
-    for each ancestor link:
-      1. confirm keccak256(ancestry_pubkeys[i]) == on-chain address being resolved
-         (binding check — mismatch → reject immediately)
-      2. derive content_key = HKDF-SHA3-256(ancestry_pubkeys[i], info="card-content-v1")
-         and decrypt ancestor document (AES-GCM auth failure → reject)
-      3. verify issuer ML-DSA-44 signature, check scope attenuation
-      per-link on-chain addresses remain authoritative; ancestry_pubkeys is an untrusted hint
-  → resolve all mutable pointers in chain on Arbitrum One (parallelized)
-    for each link: read log for revocation entries, apply code semantics:
-      7xx — before effective_date: valid; after: new issuances rejected
-      8xx — before effective_date: trusted; after: suspect
-      9xx — before effective_date: trusted; after: invalid
-  → evaluate policy predicates if authentication context
-  → (optional) query EAS for third-party annotations, filter by trusted roots
+> Rewritten 2026-12-31. The previous flow (resolve an address on Arbitrum One, derive each content key from a public key, walk `ancestry_pubkeys` and `active_subcards`) is superseded.
 
-Return per-signature structured result:
-  signature_valid / chain_reaches_trusted_root / revocation status /
-  was_valid_at_signing_time / is_currently_valid / addressed_to_verifier
 ```
+Verifier receives a presentation (signed statement + DID identifier + sealed content key)
+  → check the presentation and the statement signature with the key in the DID log
+  → look up the card id (hash of the DID identifier) at a press; check blob hash and did_log value
+  → unseal the content key; open the proof part; open ancestors from the ancestor list
+  → if the latest version will not open: stop, do not rely on the card
+  → check policy, issuance block and revocation rules (private_card_format.md §7.1, §10.2;
+    process_specs/card_validation.md Stage 4)
+  → sub-card statements: check document, registry entry and head attestation
+    (design-subcards-open-offers.md §1.9)
+```
+
+Full steps: `private_card_format.md §2.3`; `press_registry.md §7`.
 
 ### 3. Card Update / Revocation
 
@@ -678,6 +627,8 @@ Verifiers
 ### 4. Card Login (Site Requesting a Signed Statement)
 
 *Rewritten 2026-11-08 — full flow in `process_specs/card_login.md`. Replaces the earlier CHAPI / `callbacks.https` / `confirmation_code` design, which was never implemented.*
+
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (card id from `keccak256(pubkey)`, content key from the public key, chain registry). Authoritative: `private_card_format.md` and `press_registry.md`.
 
 ```
 Setup (once per domain)
@@ -842,6 +793,8 @@ All field values — including binary fields (base64url strings) and timestamp f
 
 ## ADR-011: On-Chain Press Authorization and Protocol Governance
 
+> **Superseded (2026-12-31):** press authorization and governance are a signed governance record, not contract state. See `press_registry.md §8`.
+
 **Status:** Accepted  
 **Date:** 2026-05-22  
 **Addresses:** Red-team Finding 1.1-A (approved_presses enforcement gap)  
@@ -964,6 +917,8 @@ Both bodies share a narrow, defined remit: ensuring that root policies and press
 ---
 
 ## ADR-012: On-Chain Signing — secp256r1 Now, ML-DSA-44 Upgrade Path
+
+> **Not applicable to alpha (2026-12-31):** there is no on-chain signature verification. Card signatures stay ML-DSA-44 (`private_card_format.md §4.0`).
 
 **Status:** Accepted  
 **Date:** 2026-06-14  

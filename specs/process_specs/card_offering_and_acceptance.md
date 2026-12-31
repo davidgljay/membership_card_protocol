@@ -1,9 +1,11 @@
 # Card Offering and Acceptance — Process Spec
 
-**Version:** 0.2 (draft)  
-**Date:** 2026-05-25  
+**Version:** 0.3 (draft)  
+**Date:** 2026-05-25 (amended 2026-12-31)  
 **Status:** Draft  
 **Amended 2026-11-08 (card login):** step 15a — best-effort login router registration.
+
+> **Revised 2026-12-31 (Phase 4.1, version 0.3; was 0.2).** Offer assembly and registration phases updated: `AncestorRef` bundle instead of `ancestry_pubkeys`; hash-only certified entry; `card_issued` notice with sealed envelope instead of `PressIssuanceRecord`.
 
 **Amended 2026-07-16 (spec-consistency Phase 2, Fix #11):** dropped the stale audit-epoch/AEK precondition and rewrote steps 19–21 (issuance-notification assembly and delivery), step 24 (administrator courtesy copy), the Actors table, and the Postconditions bullet on audit recording — all to match the direct E2E-encrypted `PressIssuanceRecord`-to-`policy.auditors` model in `press.md §5.5` and `protocol-objects.md §11`. See `plans/spec-consistency/inconsistencies/phase-2-consolidated-fixes.md` Fix #11.
 
@@ -67,6 +69,8 @@ Card offering and acceptance is the process by which a press issues a targeted c
 
 ### Phase 3: Offer Assembly and Signing
 
+> **Changed 2026-12-31:** `ancestry_pubkeys` become an `AncestorRef` bundle; the issuer signs the offer, the holder's wallet encrypts the two-part blob, and the issuer's sealed content key envelope sits in the blob header (`private_card_format.md §2.1`, §4.3, §10).
+
 6. The **issuer's wallet service** assembles the proposed card JSON (`CardDocument`):
    - Populates protocol-required fields: `policy_id`, `issuer_card` (the offerer's own card), `press_card` (the press that will validate and register), `issued_at`.
    - Leaves `recipient_pubkey`, `holder_signature`, and `press_signature` absent (offer phase).
@@ -108,7 +112,11 @@ Card offering and acceptance is the process by which a press issues a targeted c
 
 ### Phase 6: Validation and Registration
 
+> **Replaced 2026-12-31:** the press checks policy and certifies a hash-only registry entry (`press_registry.md §5`, §6); no `RegisterCard` on a chain, no gas, no `PressIssuanceRecord`. The issuer and policy holder receive a `card_issued` notice with the sealed envelope (design §1.11), not a record whose `recipient_pubkey` opens the card.
+
 16. The **offerer** validates the countersigned card — confirms `holder_signature` verifies against `recipient_pubkey` and covers the offer the offerer issued — then forwards it to the **press**.
+
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (address `keccak256(pubkey)`, content key from the public key, chain registry). Authoritative: `private_card_format.md` (card id from the DID identifier; the public key only verifies).
 
 17. The **press** validates the completed card: confirms `issuer_signature` and `holder_signature` verify against their respective keys, the offerer satisfies `requester_predicate`, all required fields are present, and field values conform to the policy schema. If validation passes, the press signs the complete document with its **press sub-card key** → `press_signature`, and posts the card to IPFS **encrypted** under the ADR-006 content key (`HKDF-SHA3-256(recipient_pubkey, info="card-content-v1")`, AES-256-GCM). This is the first point at which content encryption applies — the offer-phase document (steps 6–8) was not content-encrypted because `recipient_pubkey` was not yet present.
 

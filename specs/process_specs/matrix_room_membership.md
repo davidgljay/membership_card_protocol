@@ -1,9 +1,11 @@
 # Matrix Room Membership & Authorization — Process Spec
 
-**Version:** 0.2 (draft)
-**Date:** 2026-07-10 (amended 2026-07-11)
+**Version:** 0.3 (draft)
+**Date:** 2026-07-10 (amended 2026-12-31)
 **Status:** Draft
 **Companion documents:** `specs/object_specs/matrix_room.md`, `specs/object_specs/matrix_synapse_module.md`, `plans/matrix-strategic-plan.md §Goal 2`, `specs/process_specs/matrix_join_attestation_and_revocation.md`
+
+> **Revised 2026-12-31 (Phase 4.1, version 0.3; was 0.2).** Membership checks follow the changed join attestation: re-check within `max_age`, no key-derived card hash, no head-update events.
 
 **Amended 2026-07-11:** `§1` step 2 (wallet-service card-binding resolver), `§3` (Card Cache and TTL) in full, and the "wallet-service unreachable" row of `§4` are **superseded** by `specs/process_specs/matrix_join_attestation_and_revocation.md`. That document replaces the live resolver call with a client-presented signed attestation, and replaces the 60-second TTL cache with an event-driven watcher against the registry's `CardHeadUpdated` event. **§2 (Post Sequence) below is also partially superseded, not just historical**: its "Steps 1–6 above, identical, re-run for the posting card" phrasing assumed the old step 2 (a resolvable-on-demand `card_hash` lookup) still applied to posts the same way it applied to joins. It doesn't — a post carries no attestation of its own. `matrix_join_attestation_and_revocation.md §2a` (added 2026-07-11, during this Phase 1 review) specifies the actual mechanism: the module looks up `card_hash` from its own membership registry, populated once at join, not by re-resolving anything per post. §4's non-wallet-service failure rows and §5's per-room card binding are still current as written. Read `matrix_join_attestation_and_revocation.md` (including §2a) as authoritative wherever it and this document disagree.
 
@@ -14,6 +16,8 @@
 ---
 
 ## Overview
+
+> **Changed 2026-12-31:** see `process_specs/matrix_join_attestation_and_revocation.md` (design A6). Card ids are hashes of the DID identifier; the public key only verifies.
 
 This spec defines the exact sequence the Synapse policy module runs when a card attempts to join a room or post a message to one, the caching behavior that makes revocation enforcement practical without hammering Arbitrum RPC/IPFS on every action, and the failure-mode handling that keeps the module **deny-by-default** under every external-dependency failure.
 

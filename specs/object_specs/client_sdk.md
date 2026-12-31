@@ -10,9 +10,11 @@ This document is retained as a historical reference; future changes should targe
 
 # Card Protocol — `@membership-card-protocol/client-sdk` npm Package Spec
 
-**Version:** 0.1 (draft)
-**Date:** 2026-07-04
+**Version:** 0.2 (draft)
+**Date:** 2026-07-04 (amended 2026-12-31)
 **Status:** Draft — written after Phases 1–3 and Step 4.1 of implementation; reflects code as built plus the remaining planned surface from `plans/client-sdk/strategic-plan.md` and `plans/client-sdk/implementation-plan.md`
+
+> **Revised 2026-12-31 (Phase 4.1, version 0.2; was 0.1).** Notes added for the private card format (same points as `wallet_sdk.md` and `app_sdk.md`). The unified `client_sdk.md` is the older combined description.
 
 **Changelog (2026-12-07, wallet v1 D22):** `master` identifiers renamed to `primary` (for example `master_card_address` → `primary_card_address`). See `plans/wallet-site/spec-change-primary-rename.md`.
 
@@ -256,6 +258,8 @@ Server-side counterparts (also implemented, in their own codebases, not part of 
 
 Thin wrappers, no independent implementation of any primitive:
 
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (address `keccak256(pubkey)`, content key from the public key, chain registry). Authoritative: `private_card_format.md` (card id from the DID identifier; the public key only verifies).
+
 | Function | Backing library | Used for |
 |---|---|---|
 | `canonicalize(obj)` | Vendored ~30-line RFC 8785 implementation, tested byte-identical against the verifier package's own copy | Every signed payload in this package |
@@ -270,6 +274,8 @@ Canonicalization output is tested against `specs/serialization-conformance.json`
 ---
 
 ## 6. Verifier Integration
+
+> **Format change 2026-12-31:** This document describes the code as built before the private card format. The call sites change in Phase 6.2 behind new `RegistryReader`, `BlobReader`, `ContentKeySource` and `PressClient` interfaces that return structured results and codes (no UX decisions in SDKs). Card ids are hashes of the DID identifier (`private_card_format.md §4.0`); the public key only verifies, and each card's content key and DID are stored in the keyring.
 
 *(Implemented — Phase 1, Step 1.4.)*
 
@@ -296,6 +302,8 @@ function deriveDecryptionKey(devicePasskeyOutput: Uint8Array, serviceSecret: Uin
 function passkeyOutputFromPrf(prfOutput: Uint8Array): Uint8Array;
 ```
 
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (address `keccak256(pubkey)`, content key from the public key, chain registry). Authoritative: `private_card_format.md` (card id from the DID identifier; the public key only verifies).
+
 `decryption_key = HKDF-SHA3-256(ikm=devicePasskeyOutput, salt=serviceSecret, info='card-protocol-wallet-decryption-key-v1')` — folding both factors in via HKDF's dedicated `salt` slot so neither factor alone can reconstruct the output, matching `wallet_backup_and_recovery.md`'s explicit security property. `passkeyOutputFromPrf` is `keccak256(prfOutput)`, used for **both** the device-bound passkey's output and the synced-passkey backup wrapping key — the same operation, since a WebAuthn PRF output is what makes either reproducible where it needs to be (see §4.3, §12).
 
 ### 7.2 Keyring
@@ -315,6 +323,8 @@ Implements `wallet_backup_and_recovery.md §Process 1` Steps 1–14 as one conti
 `decryption_key` and the primary card private key are local variables scoped to this function's body only — never returned, logged, or exposed via any field of `WalletSetupResult`. An optional generic `postSetupHook?: (decryptionKey) => Promise<T>` runs inside this same scope, after the keyring/backups/sub-card are established but before the primary card key is cleared — the mechanism §8.4's new-wallet acceptance flow uses to "invoke wallet setup inline" without duplicating this function's body or exposing `decryption_key` to a second function.
 
 ### 7.4 Device Sub-Card
+
+> **Changed 2026-12-31:** first device sub-card on first use of a card, one binding per (device, card) (design §1.8).
 
 `wallet/deviceSubCard.ts`: `registerDeviceSubCard(options): Promise<DeviceSubCardResult>` — the wallet's own "self-signing" sub-card path (`subcards.md`'s wallet-self-signing exception: the requesting app *is* the wallet, so the user-consent step, §9.3, is skipped). Assembles and dual-signs a `SubCardDocument` (`app_signature` via the injected `WalletAppCardIdentity`, `holder_signature` via the in-scope primary card key), hardcoding `attestation_level: 'T1'` (no App Attest/Play Integrity provider exists yet in this package). `registerSubCard: RegisterSubCardFn` is an injected stub standing in for Phase 4's real press-submission primitive (§9.4).
 
@@ -343,6 +353,8 @@ function recoverWallet(options: RecoverWalletOptions): Promise<RecoverWalletResu
 ---
 
 ## 8. Card Offers
+
+> **Changed 2026-12-31:** offers per design Part 2 (signed core plus details, encrypted package, link key, atomic claim).
 
 *(Implemented — Phase 3. Module: `offers/`.)*
 
@@ -400,6 +412,8 @@ Unlike the open-offer paths, the recipient never talks to the press directly for
 ---
 
 ## 9. Sub-Cards
+
+> **Changed 2026-12-31:** sub-cards per design Part 1 (hash-only entry, three signatures, `subcard_epoch`, no `active_subcards`, no gas).
 
 *(Implemented — Phase 4, all sub-sections. Module: `subcards/` for the general/requester-side flow; `wallet/deviceSubCard.ts` and `wallet/subCardDeregistration.ts` for the wallet's own self-signing and deregistration cases, per §7.4/§7.7. A full request → validate → consent → countersign → register → revoke loop passes end-to-end against a stub press/registry; see `plans/client-sdk/milestones/phase-4-summary.md`.)*
 
@@ -488,6 +502,8 @@ function deregisterSubCardsAfterRecovery(transport, primarySecretKey, previously
 
 ### 10.1 Message Envelope Construction and Per-Subcard Fan-out (Implemented)
 
+> **Changed 2026-12-31:** fan-out from the delivery manifest, addressed by `route_id` (design §1.12).
+
 `messaging/envelope.ts`:
 
 ```ts
@@ -505,6 +521,8 @@ The concrete envelope type is named `CardMessageEnvelope`, not `SignedMessageEnv
 `messaging/fanout.ts`: `fanOutMessageToSubCards(recipientCardHash, envelope, subCards): RoutingEnvelope[]` — implements `message_routing.md §Sender-Side Fan-out`: given the recipient's currently-registered sub-card list, encrypts the same `CardMessageEnvelope` independently to each sub-card's ML-KEM-768 public key, producing one distinct `RoutingEnvelope` (`{ to, subcard_hash, payload }`) per sub-card — never one ciphertext copied N times, confirmed by a test that fans out to 3 sub-cards and asserts all 3 `payload` values are pairwise distinct, then decrypts each independently with its own sub-card's ML-KEM secret key (`messaging/decrypt.ts`'s `decryptRoutingEnvelope`) and confirms it recovers the identical envelope — plus that cross-decrypting with a different sub-card's key never succeeds.
 
 **Resolving `subCards` — `active_subcards` directory read (Planned, `subcard-registry-implementation-plan.md` Step 4.1).** `fanOutMessageToSubCards` itself never talks to chain or IPFS; `subCards` is caller-supplied. The intended caller-side helper for "message all of a holder's sub-cards" is:
+
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (address `keccak256(pubkey)`, content key from the public key, chain registry). Authoritative: `private_card_format.md` (card id from the DID identifier; the public key only verifies).
 
 ```ts
 function resolveActiveSubCardTargets(primaryCard: DecryptedCardDocument): SubCardMessageTarget[];

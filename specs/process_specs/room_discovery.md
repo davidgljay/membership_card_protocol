@@ -1,9 +1,13 @@
 # Room Discovery by Card — Process Spec
 
-**Version:** 0.1 (draft)
-**Date:** 2026-07-11
+> **Changed 2026-12-31:** the card is checked by `private_card_format.md §2.3` (ancestor list, not `ancestry_pubkeys`); policy documents come through the verifier's `BlobReader`, not an IPFS gateway, and `arbitrum_rpc` is gone. Revocation uses status lookups with fetch proofs.
+
+**Version:** 0.2 (draft)
+**Date:** 2026-07-11 (amended 2026-12-31)
 **Status:** Draft
 **Companion documents:** `specs/object_specs/matrix_room.md`, `specs/process_specs/matrix_room_membership.md`, `specs/process_specs/matrix_join_attestation_and_revocation.md`
+
+> **Revised 2026-12-31 (Phase 4.1, version 0.2; was 0.1).** Room discovery no longer walks `ancestry_pubkeys` or reads an IPFS gateway and chain RPC directly; it uses the verifier's reader interfaces and fetch proofs.
 
 **This document supersedes `matrix_room.md`'s framing that card-gated rooms are "otherwise unlisted — no public directory entry."** That was correct for the Matrix room directory specifically (rooms still aren't published there), but it left no way for a card holder to learn which rooms their card qualifies for at all. This document adds that capability without adding a public directory, and without requiring a card to reveal itself to any server to get an answer.
 

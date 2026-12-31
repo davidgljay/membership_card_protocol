@@ -1,9 +1,11 @@
 # Derived Cards and Revocation Propagation — Process Spec
 
-**Version:** 0.1 (draft)  
-**Date:** 2026-11-11  
+**Version:** 0.2 (draft)  
+**Date:** 2026-11-11 (amended 2026-12-31)  
 **Status:** Draft. `expiry_only` and `sealed_link` are in v1. `escrowed_link` is **specified, not implemented in v1**.  
 **Architecture:** `ARCHITECTURE.md` ADR-013 · **Objects:** `protocol-objects.md` §1 (`expires_at`), §2.1, §2.2, §20–§24, §26, §28, §31, §32 · **Lifecycle:** `notary_lifecycle.md` · **Replication:** `notary_replication_and_recovery.md` · **Design record:** `plans/notary-design-decisions.md` §2.6
+
+> **Revised 2026-12-31 (Phase 4.1, version 0.2; was 0.1).** Notaries are not in alpha; chain and IPFS reads and `keccak256(D_pub)` address watching are legacy. Derived cards will need the DID model when revived.
 
 **Amended 2026-12-16, approved by David 2026-12-16:** §8 states the facts the holder is told and the wallet SDK code for each; the SDK returns codes and the wallet app writes the sentences. The facts are unchanged.
 
@@ -20,6 +22,10 @@
 ---
 
 ## Overview
+
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (address `keccak256(pubkey)`, content key from the public key, chain registry). Authoritative: `private_card_format.md` (card id from the DID identifier; the public key only verifies).
+
+> **Not in alpha 2026-12-31:** notaries are frozen unless a community needs derived cards. This spec watches the registry for `keccak256(D_pub)` and reads IPFS heads; neither exists in the new format. It needs a rewrite on the DID model (card id, content key sealed to the notary, status lookups) before notaries return.
 
 A **derived card** is a reduced card that a notary issues to a holder who presents a full **source card**. For example, a Meta employee card can yield a card that states only "Meta employee". The derived card must:
 
@@ -181,6 +187,8 @@ The host must never learn which source card is presented, and must never learn w
    - asks the host to pin each card, encrypted under its content key (ADR-006);
    - has the identity leader sign one `RegisterCard` payload per card with `K_chain`;
    - writes an `issued` job-log record (`protocol-objects.md §28`) with only `{ count, period, batch_boundary }`.
+
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (address `keccak256(pubkey)`, content key from the public key, chain registry). Authoritative: `private_card_format.md` (card id from the DID identifier; the public key only verifies).
 
    No `PressIssuanceRecord`s are sent (`protocol-objects.md §11` exception).
    - *Threat note:* the host can withhold registrations, which is denial of service attributable through the holder's receipts. It cannot register a forged card, because the content needs `K_id`. It cannot deface heads once the write-gate fix is in place. It cannot match a registration to a request beyond 1 in the batch size.

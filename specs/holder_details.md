@@ -1,8 +1,12 @@
 # Holder Details — Feature Specification
 
-**Version:** 0.1 (draft)
-**Date:** 2026-12-10
+> **Changed 2026-12-31 (`private_card_format.md §1.2`):** cards never contain personal details and no policy may define a field that carries them. The prohibitions below that name IPFS, the Arbitrum One registry, `PressIssuanceRecord` and SCIP now apply to the blob (proof and content parts), the registry entry, the DID log, the press store and the `card_issued` notice. Where the profile lives (holder's devices plus the E2E-encrypted keyring backup) is unchanged.
+
+**Version:** 0.2 (draft)
+**Date:** 2026-12-10 (amended 2026-12-31)
 **Status:** Draft. All open design questions (OQ-1 to OQ-10) were resolved on 2026-12-11; see [Design Decisions](#design-decisions-formerly-open-questions). The matching edits to other specs are listed under [Related Spec Changes](#related-spec-changes).
+
+> **Revised 2026-12-31 (Phase 4.1, version 0.2; was 0.1).** Holder details stay off every card, the press and the registry; the places they must not be written are now the two-part blob, the registry entry and the DID log. Cards hold no personal details.
 
 > **Terminology note.** This concept was first drafted as "card metadata". It was renamed to **holder details** (decided in **[OQ-1]**) because older notes in `raw_notes/` and `plans/completed/` use "card metadata" loosely to mean the card document itself. In this spec, holder details means only the holder-supplied, strippable presentation data defined below. It is never part of a `CardDocument`.
 

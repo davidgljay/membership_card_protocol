@@ -1,8 +1,10 @@
 # Card Protocol — `@membership-card-protocol/app-sdk` npm Package Spec
 
-**Version:** 0.1 (draft)
-**Date:** 2026-07-06
+**Version:** 0.2 (draft)
+**Date:** 2026-07-06 (amended 2026-12-31)
 **Status:** Split from unified `client_sdk.md` (Phase 5 milestone) — represents the app-side, key-independent half of holder-side functionality
+
+> **Revised 2026-12-31 (Phase 4.1, version 0.2; was 0.1).** Notes added for the private card format: verifier integration via the new reader interfaces, sub-card request per the design, offer construction as a signed core plus details, message fan-out from the delivery manifest.
 
 > **Provenance note.** This spec is derived from `specs/object_specs/client_sdk.md` via the split described in `plans/sdk-split-strategic-plan.md`. It represents all holder-side capabilities that do not require access to the wallet's primary card key or backup material. The wallet-side counterpart, which imports and depends on this package, is `specs/object_specs/wallet_sdk.md`.
 
@@ -250,6 +252,8 @@ Server-side counterparts (also implemented, in their own codebases, not part of 
 
 Thin wrappers, no independent implementation of any primitive:
 
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (address `keccak256(pubkey)`, content key from the public key, chain registry). Authoritative: `private_card_format.md` (card id from the DID identifier; the public key only verifies).
+
 | Function | Backing library | Used for |
 |---|---|---|
 | `canonicalize(obj)` | Vendored ~30-line RFC 8785 implementation, tested byte-identical against the verifier package's own copy | Every signed payload in this package |
@@ -265,6 +269,8 @@ Canonicalization output is tested against `specs/serialization-conformance.json`
 
 ## 6. Verifier Integration
 
+> **Format change 2026-12-31:** This document describes the code as built before the private card format. The call sites change in Phase 6.2 behind new `RegistryReader`, `BlobReader`, `ContentKeySource` and `PressClient` interfaces that return structured results and codes (no UX decisions in SDKs). Card ids are hashes of the DID identifier (`private_card_format.md §4.0`); the public key only verifies, and each card's content key and DID are stored in the keyring.
+
 *(Implemented — Phase 1, Step 1.4.)*
 
 ```ts
@@ -276,6 +282,8 @@ function createCardVerifier(options: CreateCardVerifierOptions): CardVerifier;
 ---
 
 ## 7. Sub-Card Requests (Requester-Side)
+
+> **Changed 2026-12-31:** the app supplies a fresh sub-card key and `app_signature`; the wallet adds the sub-card key proof and the primary countersignature; the press certifies a hash-only entry (design §1.4, §1.5). The app card must chain to a root through the committee-signed app list.
 
 *(Implemented — Phase 4. Module: `subcards/requester/` for §7.1; planned for §7.2.)*
 
@@ -310,6 +318,8 @@ function createPressSubCardRegistrar(options: SubmitSubCardRegistrationOptions):
 
 ## 8. Card Offers (Offerer-Side)
 
+> **Changed 2026-12-31:** an offer is a signed core plus details inside an encrypted package opened by a link key (design §2.5); `ancestry_pubkeys` becomes an ancestor key bundle.
+
 *(Implemented — Phase 3. Module: `offers/`.)*
 
 ### 8.1 Offer Construction
@@ -341,6 +351,8 @@ The offerer reconstructs the signed payload from the offer *the offerer itself i
 *(Implemented — Phase 5. Module: `messaging/`.)*
 
 ### 9.1 Message Envelope Construction and Per-Subcard Fan-out (Implemented)
+
+> **Changed 2026-12-31:** fan-out comes from the recipient's signed delivery manifest, addressed by `route_id` (design §1.12).
 
 `messaging/envelope.ts`:
 

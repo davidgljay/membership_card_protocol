@@ -1,9 +1,11 @@
 # Card Protocol — Feature Specification
 
-**Version:** 0.4 (draft)
-**Date:** 2026-07-04
+**Version:** 0.5 (draft)
+**Date:** 2026-07-04 (amended 2026-12-31)
 **Status:** In Review
 **Changes from v0.3:** Corrected §3's keyring structure description and YubiKey recovery flow to describe wallet-service keyring storage and federation replication, replacing an earlier IPFS-based description (approved via CP-SPEC-2, `plans/wallet-service/spec-discrepancies.md` D-8; second passage found during the Phase 5 consistency pass).
+
+> **Revised 2026-12-31 (Phase 4.1, version 0.5; was 0.4).** Address model and content encryption replaced by a pointer (public key only verifies; card id from the DID; two-part blob; hash-only registry; no chain in alpha). Revocation verification rule updated. Sections 2, 4, 5, 6, 7, 9 carry pointers to `private_card_format.md` and the sub-card and open-offer design.
 
 **Amended 2026-11-21 (notary step 6.5a), approved by David** (`plans/notary-spec-6.5a.md`, Q1–Q6): §1 `field_definitions` entries may carry `derivable`.
 
@@ -49,21 +51,11 @@ This document specifies the behavior of nine core features:
 
 A card's stable address is an entry in the Card registry contract deployed on Arbitrum One. The on-chain entry is a mutable pointer to the current head CID of an append-only log stored on IPFS. The log is immutable and content-addressed; only the pointer moves as new entries are appended.
 
-**Address derivation.** A card's registry address is always `keccak256(recipient_pubkey)` — a one-way derivation from the card's public key. The on-chain entry stores the current IPFS log head CID in plaintext, but the IPFS content at that CID is **encrypted**. (See `ARCHITECTURE.md` ADR-006.)
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (address `keccak256(pubkey)`, content key from the public key, chain registry). Authoritative: `private_card_format.md` (card id from the DID identifier; the public key only verifies).
 
-**Content encryption (registered card only).** Once the press posts the completed, registered card to IPFS — the document that has `recipient_pubkey`, `holder_signature`, and `press_signature` all present — it is encrypted with AES-256-GCM using a content key derived from the card's public key:
+**Address and content key (replaced 2026-12-31).** A card's id is a hash of its `did:webvh` DID identifier. The registry entry is hash-only, kept by a press (alpha: one press as a Durable Object; beta: a press network) with no link to the card. The card is a two-part blob (proof part, content part) hosted by presses and encrypted under one random content key that is sealed to the holder, the issuer and anyone shown the card. **The public key only verifies signatures; it never derives an address and never decrypts.** See `private_card_format.md §1`, §4, `press_registry.md §3`. Earlier text (address from `keccak256(recipient_pubkey)`, `HKDF-SHA3-256` content key, IPFS log head on Arbitrum One) is removed.
 
-```
-content_key  = HKDF-SHA3-256(ikm=recipient_pubkey, info="card-content-v1")
-ipfs_payload = { "nonce": <96-bit random, base64url>,
-                 "ciphertext": AES-256-GCM.Encrypt(content_key, card_document_bytes, nonce) }
-```
-
-A fresh nonce is generated for each log entry. The public key is the single credential needed to derive the address (via `keccak256`) and decrypt the content (via HKDF). There is no separate address secret and no per-card decryption key distinct from the public key itself. A party cannot read a card's content by knowing its address alone — they must hold the public key. Sharing a card means sharing its public key.
-
-**Offer-phase exemption.** An offer-phase `CardDocument` (the proposed card before the recipient countersigns, without `recipient_pubkey`, `holder_signature`, or `press_signature`) has no `recipient_pubkey`, so the content key above is undefined for it. Offer-phase documents are **not** content-encrypted under this scheme. They are conveyed to the prospective recipient either in the clear within the delivery payload (e.g. the `mcard://invite` URL for open offers) or protected only by the E2E message encryption used to deliver the `card_offer` message (ML-KEM per ADR-007) — not by the at-rest content-encryption scheme. Content encryption applies only at the moment the press posts the completed, registered card.
-
-Confidentiality of *messages* between cards is a separate concern handled by end-to-end message encryption in the transport layer (ML-KEM; see ADR-007), not by the card address model.
+Offer-phase documents are replaced by offers: open offers are an encrypted package opened by a link key (`plans/private-card-format/design-subcards-open-offers.md` Part 2). Confidentiality of *messages* between cards is still end-to-end message encryption (ML-KEM; ADR-007).
 
 ### Protocol-Required Fields
 
@@ -257,7 +249,7 @@ Entries with codes 1xx–7xx use `field_updates` to record changes and do not ca
 
 See `specs/update_codes.md` for the full registry, authority rules per code, and extended notes. Additional codes within each range may be defined as use cases arise.
 
-**Verification rule for revocations:** When evaluating any card or signature, walk the full chain. For each link, check whether any 8xx or 9xx entry exists with an `effective_date` at or before the timestamp of the thing being evaluated. If so, apply the appropriate semantics: for 8xx, things before the effective date remain trusted; for 9xx, things on or after the effective date are invalid or suspect. If multiple revocation entries exist, the one with the earliest effective date governs. 1xx–7xx entries do not affect the card's revocation status.
+**Verification rule for revocations (changed 2026-12-31):** use `private_card_format.md §7.1` and `process_specs/card_validation.md` Stage 4. For each card above the one being checked, compare that card's governing effective date with the version 0 certificate time of the card below it: the card stays valid if it was certified before the date. 8xx trusts everything before the date; 9xx marks the same date as the time from which the card is suspect. The earliest date governs; only the card above (or, if revoked, the next card up that is not revoked) may backdate, and may correct a mistake with its recovery key. A revoked card never becomes active again.
 
 **Historical signature semantics by code range:**
 
@@ -531,6 +523,8 @@ This walk is independent of the standard chain walk used for card issuance. It t
 
 ## 2. Pressing Cards and Updating Logs
 
+> **Changed 2026-12-31:** pressing a card is now: the issuer and holder exchange a three-step request, the holder's wallet encrypts the two-part blob on its own device, and the press (alpha: one press; beta: a press network) checks the policy, certifies a hash-only registry entry and discards the content key (`private_card_format.md §2.1`; `press_registry.md §5`, §6). No gas, no chain, no IPFS, no `PressIssuanceRecord`. Cards are never transferable and hold no personal details; there is no role-card type (`private_card_format.md §1.2`).
+
 ### Problem Statement
 
 Once a policy card is live and a press is authorized, the press must accept issuance requests, verify they satisfy the policy's predicates, produce signed card offers, log each issuance in an auditor-encrypted record, and update the Arbitrum One registry. The smart contract enforces that only authorized presses can write to the registry; the press enforces policy compliance; verifiers can confirm both independently after the fact.
@@ -647,6 +641,8 @@ If any check fails, the transaction reverts and the card is not registered. The 
 **Issuance Records.**
 
 Every card issuance under a policy is reported point-to-point with a `PressIssuanceRecord`. Immediately after the press assembles, signs, and publishes a completed `CardDocument` and produces its SCIP, it sends the record to each issuance-record recipient: every active auditor in `policy.auditors`, the issuing card (`issuer_card`), and the policy card (`policy_id`'s card address, which reaches the policy card's holder), with duplicates removed. There are no epochs, no shared symmetric key, and no key-wrapping step.
+
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (the public key derives the address or decrypts the card; `ancestry_pubkeys`; `PressIssuanceRecord`). Authoritative: `private_card_format.md` (the public key only verifies; the content key is separate and sealed).
 
 *Why the issuer and policy holder receive records.* A card's messaging address and the key that decrypts its content both derive from `recipient_pubkey`. The record gives the issuer and the policy card's holder that key, so each builds up a list of the cards issued through them and can message those cards individually or collectively (e.g. with an `announcement`). The issuer receives records only for cards it issued; the policy card's holder and the auditors receive records for every card issued under the policy, including cards issued by delegated issuers. A card's list of issued cards is visible to the same parties who receive these records and to no one else; it is never posted to IPFS or on-chain. Directly-issued policy cards (§1) have no press: the authorizer already holds the countersigned policy card, including its `recipient_pubkey`, and records it locally.
 
@@ -785,6 +781,8 @@ A card holder's private keys are the root of their identity in the protocol. Los
 
 ## 4. Receiving a Card as a User
 
+> **Changed 2026-12-31:** open offers are an encrypted package opened by a link key; the link carries the ancestor key bundle, so it discloses the community policy and issuer card to anyone holding it; no claim code; counters are private to the press (`plans/private-card-format/design-subcards-open-offers.md` Part 2). `ancestry_pubkeys` becomes the ancestor list (`private_card_format.md §10`).
+
 ### Problem Statement
 
 A card recipient — whether a first-time participant or an existing holder — must be able to review an issuance offer, verify it was produced by an authorized press operating under a valid policy, generate their own keypair, countersign, and establish ownership of the resulting card — all without trusting the press.
@@ -877,6 +875,8 @@ A card recipient — whether a first-time participant or an existing holder — 
 ---
 
 ## 5. Updating Cards
+
+> **Changed 2026-12-31:** updates use the update header and DID log (`private_card_format.md §3`, §4.4, §5). Revocation, the freeze (7 days, one renewal), the successor link and who may revoke follow `private_card_format.md §7` and `§4.3`: policies list several issuers and revokers (or "all cards under this policy may revoke"), never a single card, and may name a range of cards that can update them. A revoked card never becomes active again.
 
 ### Problem Statement
 
@@ -1027,6 +1027,8 @@ This suppresses notification for all 5xx entries (programmatic updates). The upd
 
 ## 6. Signing a Message with a Card
 
+> **Changed 2026-12-31:** a signed statement is shown with a presentation bound to the verifier, a nonce, the DID identifier and the sealed content key (`private_card_format.md §2.2`).
+
 ### Problem Statement
 
 Card holders need to sign arbitrary messages using their card identity. Signatures must commit to specific recipients and content, support parallel co-signers, prevent replay, and keep the primary card key cold.
@@ -1078,6 +1080,8 @@ Card holders need to sign arbitrary messages using their card identity. Signatur
   ]
 }
 ```
+
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (address `keccak256(pubkey)`, content key from the public key, chain registry). Authoritative: `private_card_format.md` (card id from the DID identifier; the public key only verifies).
 
 **Signing process.**
 1. The sender assembles the payload: content, recipient mutable pointers, timestamp, and optional reply/edit/retraction fields.
@@ -1133,6 +1137,10 @@ Because the attachment sits outside the payload, removing it leaves the message 
 
 ## 7. Validating That a Message Has Been Signed by a Card
 
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (the public key derives the address or decrypts the card; `ancestry_pubkeys`; `PressIssuanceRecord`). Authoritative: `private_card_format.md` (the public key only verifies; the content key is separate and sealed).
+
+> **Changed 2026-12-31:** the validation steps are `private_card_format.md §2.3` and `process_specs/card_validation.md`. Steps that derive a content key from `ancestry_pubkeys` or `app_card_pubkey` are legacy.
+
 ### Problem Statement
 
 A recipient or service needs to determine: whether each signature is cryptographically valid; whether the signing card was valid at the time of signing; whether it is currently valid; and what revocation and annotation context surrounds it. The verification process must be independently executable and must respect the distinction between historical validity and current validity.
@@ -1164,6 +1172,8 @@ A recipient or service needs to determine: whether each signature is cryptograph
 **Verification stages** (executed per signature entry in the envelope):
 
 1. **Signature validity.** Verify the signature against the canonical serialization of the payload using the inline public key. No network call required.
+
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (address `keccak256(pubkey)`, content key from the public key, chain registry). Authoritative: `private_card_format.md` (card id from the DID identifier; the public key only verifies).
 
 2. **Sub-card to primary card link.** Derive the signing sub-card's registry address as `keccak256(public_key)` from the `SignatureEntry`. Decrypt the leaf sub-card document (content key = `HKDF-SHA3-256(public_key, info="card-content-v1")`). Read `holder_primary_card_pubkey` and `app_card_pubkey` from the decrypted `SubCardDocument` (see `protocol-objects.md §16`); these are untrusted hints — confirm `keccak256(holder_primary_card_pubkey)` equals the `holder_primary_card` pointer address and `keccak256(app_card_pubkey)` equals the `app_card` pointer address before use (a mismatch or an AES-GCM decryption failure on either parent card is a hard rejection). Derive `HKDF-SHA3-256(holder_primary_card_pubkey, info="card-content-v1")` to decrypt the primary card and confirm the sub-card's address (`keccak256(public_key)`) appears among the `keccak256`-derived addresses of the primary card's `active_subcards` entries (`protocol-objects.md §1.1`) — hard reject if absent, independent of the on-chain `SubCardEntry.active` flag; verify the primary card holder's ML-DSA-44 signature on the sub-card registration using `holder_primary_card_pubkey`. See `process_specs/card_validation.md` Stage 2 for the full procedure.
 
@@ -1227,6 +1237,8 @@ A recipient or service needs to determine: whether each signature is cryptograph
 ```
 
 **npm package API:** The concrete package API (function names and signatures) is deferred to a dedicated npm-package specification and is intentionally not fixed here. This spec defines the verification semantics and structured result that any such package must implement.
+
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (address `keccak256(pubkey)`, content key from the public key, chain registry). Authoritative: `private_card_format.md` (card id from the DID identifier; the public key only verifies).
 
 **Acceptance criteria:**
 - [ ] A 5-link chain verifies in the same order of magnitude as a 1-link chain (parallel fetch via cached chain array and `ancestry_pubkeys`).
@@ -1355,6 +1367,8 @@ A website wants to let people log in with a membership card — "log in as a ver
 
 
 ## 9. Notaries
+
+> **Not in alpha (2026-12-31):** notaries are frozen for alpha unless a community needs derived cards.
 
 **Added 2026-11-11.** Architecture: `ARCHITECTURE.md` ADR-013. Processes: `process_specs/notary_lifecycle.md`, `notary_replication_and_recovery.md`, `derived_card_revocation_propagation.md`. Objects: `protocol-objects.md` §2.1, §2.2, §20–§34. Components: `object_specs/notary_runtime.md`, `notary_host.md`. Design record: `plans/notary-design-decisions.md`. This section partly delivers the TEE-hardening items listed as P2 in §1 and §2.
 

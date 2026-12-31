@@ -1,9 +1,11 @@
 # Card Protocol — Messaging Protocol Spec
 
-**Version:** 0.1 (draft)  
-**Date:** 2026-05-28  
+**Version:** 0.2 (draft)  
+**Date:** 2026-05-28 (amended 2026-12-31)  
 **Status:** Draft  
 **Amended 2026-11-14 (notaries, 6.1):** §24: where the enclave gets the recipients' ML-KEM keys. David approved 2026-11-14 (`plans/notary-questions-phase-6.md`, Q4; the KEM key's home chosen in the 6.1 session).
+
+> **Revised 2026-12-31 (Phase 4.1, version 0.2; was 0.1).** Address model rewritten (card id from the DID identifier; public key only verifies). Offer message and sub-card sibling messages (§5, §9-§11) point to the notice mailbox, delivery manifest and encrypted offer package.
 
 **Changelog (2026-12-07, wallet v1 D22):** `master` identifiers renamed to `primary` (for example `master_card_address` → `primary_card_address`). See `plans/wallet-site/spec-change-primary-rename.md`.
 
@@ -18,11 +20,13 @@
 
 ## Overview
 
-Every message in the Card Protocol shares a common signed envelope. The envelope binds the message content, type, and recipient set together under one or more ML-DSA-44 signatures. Recipients and senders are expressed as **card hashes** — the on-chain registry addresses that serve as each card's stable identity. The same hash is the card's mutable pointer, its on-chain address, and its messaging address; no separate addressing scheme exists.
+Every message in the Card Protocol shares a common signed envelope. The envelope binds the message content, type, and recipient set together under one or more ML-DSA-44 signatures. Recipients and senders are expressed as **card ids** (hashes of the card's DID identifier, see Address Model below), each card's stable identity. The same id is the card's registry key and its messaging address; no separate addressing scheme exists. *(Revised 2026-12-31: earlier text called these on-chain registry addresses.)*
 
 ### Address Model
 
-A card's **registry address** (its mutable pointer hash in the Arbitrum One card registry) is its messaging address. It is always derived from the card's public key: `keccak256(recipient_pubkey)` (see `ARCHITECTURE.md` ADR-006). This hash appears in the `recipients` and `senders` fields of every message envelope.
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (address `keccak256(pubkey)`, content key from the public key, chain registry). Authoritative: `private_card_format.md` (card id from the DID identifier; the public key only verifies).
+
+A card's **card id** (a hash of its `did:webvh` DID identifier, `private_card_format.md §4.0`) is its messaging address. It appears in the `recipients` and `senders` fields of every message envelope. *(Replaced 2026-12-31: the earlier text derived it as `keccak256(recipient_pubkey)` in the Arbitrum One registry.)* A public key only verifies signatures and does not open the card or derive the address. Sender and sub-card resolution use the delivery manifest, not a sub-card directory (`plans/private-card-format/design-subcards-open-offers.md §1.12`).
 
 **Routing** (determining which wallet service holds a given card hash and delivering the encrypted payload to it) is handled by the wallet service layer, not the message envelope. See `process_specs/message_routing.md` for the routing protocol. The message envelope itself is E2E encrypted; wallet services see only the recipient hash from the routing header, not sender identity or message content.
 
@@ -53,6 +57,8 @@ A card's **registry address** (its mutable pointer hash in the Arbitrum One card
 ```
 
 > **RFC 8785 field ordering note:** The payload fields above are listed in their canonical lexicographic order. `protocol_version` sorts between `in_reply_to` (`in_r` < `proto`) and `recipients` (`proto` < `r`). `edit_of`, `retracts`, and `forwards` are optional; when absent they are omitted from the document (not set to `null`). Signing tools do not need to insert fields in this order — the RFC 8785 canonicalizer re-sorts automatically.
+
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (address `keccak256(pubkey)`, content key from the public key, chain registry). Authoritative: `private_card_format.md` (card id from the DID identifier; the public key only verifies).
 
 `edit_of`, `retracts`, and `forwards` are mutually exclusive (`in_reply_to` may accompany any of them). `forwards` is set only on the `forward_envelope` of a `ForwardPackage` (see `protocol-objects.md §5.1` and `process_specs/card_signing.md`). `type` is inside the payload and therefore covered by the signature — a recipient cannot be tricked about what kind of message they received. The hash of the canonical payload is the message ID; there is no separate `id` field. Each entry in `signatures` carries only `public_key` and `signature`; the signer's card hash is derived as `keccak256(public_key)` and is not stored in the entry.
 
@@ -154,6 +160,8 @@ A signed revision to a prior message. Both sender and recipient maintain the ful
 
 ### 5. `card_offer`
 
+> **Changed 2026-12-31:** the offer-phase document is not a plain document; open offers are an encrypted package opened by a link key, and issuance reaches the holder as a key envelope in the blob header plus a `card_issued` notice with the sealed envelope (`plans/private-card-format/design-subcards-open-offers.md §1.11`, Part 2; `private_card_format.md §4.3`). `offer_cid` is replaced by an offer object id.
+
 The offerer delivers a targeted card offer to a prospective holder.
 
 ```json
@@ -169,6 +177,8 @@ The offerer delivers a targeted card offer to a prospective holder.
 ```
 
 **Notes.** The full `CardDocument` (offer phase, without `recipient_pubkey`, `holder_signature`, and `press_signature`) is posted to IPFS first; this message carries the CID and a copy of the offerer's `issuer_signature` for immediate verification without an IPFS fetch. The `senders` list contains the offerer's card pointer; `recipients` contains the prospective holder's card pointer.
+
+> **Legacy (superseded 2026-12-31):** the offer-phase text below is replaced by the encrypted offer package opened by a link key (design Part 2); `offer_cid` and IPFS posting no longer exist.
 
 **Offer-phase content encryption.** The offer-phase document referenced by `offer_cid` is **not** content-encrypted under the ADR-006 scheme (it has no `recipient_pubkey` yet, so the content key is undefined). If posted to IPFS, it is stored in plaintext at that CID. The confidentiality of the offer is instead provided by the E2E encryption of this `card_offer` message itself (ML-KEM per ADR-007) — the offer document is protected in transit, not at rest. If public IPFS posting is a concern (e.g. for a sensitive targeted offer), the offerer MAY omit the IPFS post and carry the full offer document inline in the E2E-encrypted `card_offer` message body instead of as a CID reference; in that case `offer_cid` may be absent. Either way, the offer-phase `CardDocument` is not content-encrypted at rest until the press posts the completed, registered card (which has `recipient_pubkey` and all three signatures).
 
@@ -189,6 +199,8 @@ The holder sends back the countersigned, completed card document.
   }
 }
 ```
+
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (address `keccak256(pubkey)`, content key from the public key, chain registry). Authoritative: `private_card_format.md` (card id from the DID identifier; the public key only verifies).
 
 **Notes.** Sent from the holder back to the press (and optionally to an administrator). The press uses this to complete on-chain registration and issue the SCIP. The `senders` list contains the holder's existing primary card pointer (not the new card's pointer, which doesn't exist yet on-chain). The `card_cid` in this message references the **completed, registered** `CardDocument` that the press posts to IPFS after registration — the first document that has `recipient_pubkey` present and is therefore content-encrypted under ADR-006 (`content_key = HKDF-SHA3-256(recipient_pubkey, info="card-content-v1")`). The `offer_cid` still references the unencrypted offer-phase document.
 
@@ -234,6 +246,8 @@ The press notifies a holder of a post-issuance update to one of their cards.
 ---
 
 ### 9. `subcard_sibling_added`
+
+> **Changed 2026-12-31 (§9 to §11):** sibling sub-card messages are replaced by the notice mailbox and delivery manifest. Added and removed devices change the manifest (`seq`, epoch); rotation does not exist (a sub-card key is never reused). Registration and deregistration notices go to the `security` queue (design §1.11, §1.12).
 
 The press notifies a subcard that a new sibling has been registered on the same primary card.
 
@@ -706,6 +720,8 @@ Section 12 is unused; the number is retained so existing cross-references stay v
 ### Envelope design
 
 **MSG-OQ-1: Type field routing vs. encryption.** `type` is inside the payload, covered by the signature. This means a message server cannot route by type without decrypting the envelope. Should `type` (or a coarse routing category like `system | human | machine`) be in an unencrypted outer header, accepting that it leaks traffic metadata? Or should all routing be by recipient address only?
+
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (address `keccak256(pubkey)`, content key from the public key, chain registry). Authoritative: `private_card_format.md` (card id from the DID identifier; the public key only verifies).
 
 **MSG-OQ-2: `senders` field necessity.** The `signatures` array already implies sender identity via the signing `public_key` (the signer's card hash is `keccak256(public_key)`). The proposed `senders` field (primary card pointer) is a convenience, but it requires the sender to include their primary card pointer in the plaintext payload — which may be more than they want to reveal. Should `senders` be omitted and clients infer primary card identity via the sub-card to primary card link, or is the explicit field worth the disclosure?
 

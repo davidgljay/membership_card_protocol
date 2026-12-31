@@ -1,11 +1,13 @@
 # Acceptance of an Open Offer and Creation of a New Wallet — Process Spec
 
-**Version:** 0.2 (draft)  
-**Date:** 2026-07-04  
+**Version:** 0.3 (draft)  
+**Date:** 2026-07-04 (amended 2026-12-31)  
 **Status:** Draft  
 **Amended 2026-12-06 (open-offer hosting, wallet v1 D18):** the press hosts the offer and the claim link goes through the login router's `/offer` route to a wallet app; steps 1–2 rewritten, and the new wallet is set up with the wallet service the link names. In the steps below, "wallet service" means the wallet app together with the wallet service it is set up with.  
 **Amended 2026-11-08 (card login):** step 22a registers the wallet with the login router on the way to `redirect_url`.
 **Changes from v0.1:** Corrected wallet creation (Step 7) and the keyring error path to describe the wallet service's keyring storage and federation replication, replacing an earlier IPFS-based description.
+
+> **Revised 2026-12-31 (Phase 4.1, version 0.3; was 0.2).** Steps replaced by the claim flow of the open-offer design; `wallet_id` is separate from any card; first device sub-card created on first use.
 
 > **Terminology note.** This spec now uses "card" as the canonical term per the Naming Convention.
 
@@ -43,123 +45,20 @@ For recipients who already have a wallet, see `open_offer_acceptance_existing_wa
 
 ## Steps
 
-### Phase 1: Offer Display and Verification
+*Replaced 2026-12-31 by `plans/private-card-format/design-subcards-open-offers.md` §2.7 and §2.11.* The claim flow for an unknown acceptor is:
 
-1. The recipient follows the claim link. The login router forwards it to the wallet app's `handler_url` with the parameters in an `#offer=` fragment (`login_router.md §3a`). The wallet app:
-   - fetches the offer from the press: `GET <p>/open-offer/<o>`, through the press's OHTTP gateway where available (`press.md §4`). For the short form it decodes the inline offer instead;
-   - recomputes the offer ID from the fetched document (`open_offer_creation.md` step 6) and rejects it if that differs from `o`;
-   - confirms `offer.press_card` equals the `press_card_cid` the press reports at `GET <p>/press`.
+1. **Display and verify.** The wallet reads `o`, `k`, `p`, `w` from the link, refuses a press not in the governance record, fetches the package with a fetch token and runs checks A1-A8 (issuer signature, bundle entries, chain to a root in `root_policies`, issuer and ancestors not revoked, `allow_open_offers`, predicate) (design §2.7 steps 1-7, §2.11). The ancestor key bundle in the link means the link reveals the community policy and issuer card to its holder.
+2. **Keys and card build.** The wallet generates the new card's keys and a fresh content key `K`, builds the DID and log, writes everything to the keyring and waits for the wallet service to confirm before signing (design §2.7 steps 9 onward). No `recipient_pubkey` address, no IPFS pin.
+3. **Claim.** One atomic request to the press; the press re-checks, counts privately, writes **only the new card's entry** and answers after the off-site journal confirms. No claim code, no public claim entry, no public counter (design §2.9, §2.10).
+4. **Completion.** The holder receives the certificate and the card; the issuer gets a `card_issued` notice with the sealed envelope (design §1.11).
 
-   The press is only a host: it can withhold an offer but cannot alter one without failing these checks or step 2.
-
-   The new wallet will be set up with the wallet service named by `w` in the link, or the wallet app's default if `w` is absent. The wallet app may let the recipient choose another before setup finishes. Because keys stay on the recipient's device, this service is not trusted with custody.
-
-2. The wallet service verifies the offer before displaying it:
-   - Confirm `keccak256(issuer_pubkey)` equals the `issuer_card` pointer address. A mismatch is a hard rejection — do not display the offer.
-   - Verify `issuer_signature` over the canonical RFC 8785 JSON of all offer fields (excluding the signature itself) using `issuer_pubkey`.
-   - Derive the issuer card's content key as `HKDF-SHA3-256(issuer_pubkey, info="card-content-v1")` and decrypt the issuer card. An AES-GCM authentication failure is a hard rejection.
-   - Walk the issuer's card chain to a trusted root using the issuer card's `ancestry_pubkeys`. If chain verification fails, **reject the offer before displaying it** with a clear error: "This offer could not be verified. Do not proceed."
-   - Confirm the named press sub-card is authorized for this policy by checking the **on-chain `PressAuthorizations` table** (`IsPressActive` for the policy's on-chain address). This is the authoritative check (see `ARCHITECTURE.md` ADR-011). The IPFS `approved_presses` array from the policy snapshot may be consulted as an advisory cross-check; where the two diverge, on-chain `PressAuthorizations` governs. If the press is not active in the on-chain table, reject the offer.
-
-3. The wallet service displays the offer review screen:
-   - **Issuer identity:** Card pointer, chain summary (who issued the issuer's card, tracing to a trusted root).
-   - **What you'll receive:** The proposed field values from `proposed_fields`, rendered with human-readable field names from `field_definitions`.
-   - **Constraints:** Slots remaining (if `max_acceptances` is set), expiry countdown (if `expires_at` is set).
-   - **Redirect destination:** The `redirect_url`, displayed so the recipient can evaluate it before deciding.
-   - **Display message:** The issuer's `display_message` (if set).
-   - **Requested details (if any):** each entry of `details_requests` from the policy snapshot at `policy_id`, with its purpose and intended recipients. The recipient may fill in or skip each one, and may add details nobody requested. All are optional. Values are saved only to the new card's on-device details profile and never go to the press (`holder_details.md §3`).
-
-4. The recipient reviews the offer. If they choose not to accept, the flow ends with no action.
-
-### Phase 2: Wallet Creation
-
-5. Since the recipient has no existing wallet, the wallet service presents the **wallet setup flow** before allowing acceptance. The recipient must complete this before countersigning.
-
-6. The wallet service guides the recipient through passkey creation:
-   - The client generates a platform-bound passkey (WebAuthn, using the device's authenticator — Face ID, Touch ID, Windows Hello, etc.).
-   - The wallet service generates a `service_secret` — a random value retained by the service.
-   - The client generates the **keyring decryption key** (`decryption_key`) as a random 256-bit key and stores it at the wallet service only as this device's wrapper, encrypted under `KDF(device_passkey_output, service_secret)` (`wallet_backup_and_recovery.md §Keyring Key and Device Wrappers`). Neither the passkey output nor `service_secret` alone is sufficient to unwrap it.
-
-7. The client generates the recipient's **primary card keypair** (ML-DSA-44):
-   - The private key is stored in the keyring encrypted with `decryption_key`.
-   - The keyring blob (the encrypted store of every card private key the holder holds) is sent to the wallet service, which stores it and replicates it to every other wallet service in the federation (see `wallet_backup_and_recovery.md §Keyring Storage and Replication`).
-   - The primary card private key is never stored in plaintext outside secure storage.
-
-8. The client generates a **device sub-card keypair**:
-   - The sub-card private key is stored in secure device storage (Secure Enclave on Apple devices, TPM on others), scoped to this application.
-   - The primary card key signs a sub-card registration, binding the sub-card to the primary card.
-   - The sub-card registration is posted on Arbitrum One.
-
-9. The wallet service prompts the recipient to optionally set up a YubiKey backup (see `wallet_backup_and_recovery.md`). This step is strongly recommended but may be deferred.
-
-10. Wallet creation is complete. The recipient now has:
-    - A primary card keypair (private key in the keyring, stored with the wallet service and replicated across the wallet service federation).
-    - A device sub-card keypair (private key in secure device storage).
-    - A device-bound passkey that, with `service_secret`, unwraps this device's wrapper of the keyring decryption key.
-
-### Phase 3: Claim Submission
-
-11. The client generates a fresh ML-DSA-44 keypair specifically for this new card:
-    - **Do not reuse** the primary card or sub-card keys for issued card ownership. "Fresh" means never used to sign and never disclosed. A key staged for an offer whose upload failed may be reused for that same offer only.
-    - The private key is stored in the keyring before proceeding (ensuring recoverability). The keyring uploaded at setup (step 7) holds the primary key alone, so the client adds the new key to the keyring it still holds under `decryption_key`, then sends a keyring-only `PUT /accounts/{card_hash}/keyring` (`rotate_service_secret: false`, no `device`) with `expected_keyring_id` under the device session from setup (`wallet.md §7.3`). On `409 stale_keyring` it fetches the current keyring, merges as in `wallet_backup_and_recovery.md` Process 2a step 9 (its own entries trusted), and retries (§Keyring Storage and Replication). The new key signs nothing until the wallet service confirms the updated keyring.
-
-12. The client assembles the `claim_payload`:
-    ```json
-    {
-      "offer":            { <verbatim OpenCardOffer document including issuer_signature> },
-      "recipient_pubkey": "<base64url — the freshly generated ML-DSA-44 public key>"
-    }
-    ```
-
-13. The client canonically serializes `claim_payload` (canonical RFC 8785 JSON).
-
-14. The client signs the canonical serialization with the new card's private key → `recipient_signature`.
-
-    > Note: The recipient signs with the **new card's private key** (not the device sub-card key). This signature proves the recipient controls the key that will own the issued card.
-
-15. The wallet service submits an `OpenOfferClaimSubmission` to the press via HTTPS POST:
-    ```json
-    {
-      "claim_payload":        { <claim_payload from Step 12> },
-      "recipient_signature":  "<base64url>"
-    }
-    ```
-
-### Phase 4: Press Validation and Issuance
-
-16. The press validates the submission:
-    - Confirm `keccak256(claim_payload.offer.issuer_pubkey)` equals the `claim_payload.offer.issuer_card` pointer address. A mismatch is a hard press-side rejection (E-14).
-    - Re-verify `claim_payload.offer.issuer_signature` over the canonical RFC 8785 JSON of all offer fields (excluding `issuer_signature`) using `issuer_pubkey`. An AES-GCM failure when decrypting the issuer card is also a hard rejection (E-14).
-    - Verify `recipient_signature` over the canonical RFC 8785 JSON of `claim_payload`.
-    - Confirm `claim_payload.offer.press_card` matches the receiving press's own sub-card pointer.
-    - Confirm the policy has `allow_open_offers: true`.
-    - Submit an atomic Arbitrum One transaction that: checks `block.timestamp < expires_at` (if set); checks `OpenOfferUseCounts[offer_id] < max_acceptances` (if set); atomically increments the counter and registers the card. (Issuer-signature verification is press-side only — the contract does not receive or re-verify it.) If any check fails, the transaction reverts.
-
-17. If validation succeeds, the press assembles the `CardDocument` from `proposed_fields` plus `recipient_pubkey`, with the verbatim offer as `open_offer`, the `recipient_signature` as `claim_signature`, and its own `press_pubkey` (`protocol-objects.md` §1.0b, D24), signs it with the press sub-card key (`press_signature`), and posts it to IPFS **encrypted** under the ADR-006 content key (`HKDF-SHA3-256(recipient_pubkey, info="card-content-v1")`, AES-256-GCM). (The offerer's `issuer_signature` travels inside `open_offer`, and the recipient's signature is `claim_signature`. A verifier checks both, as `protocol-objects.md` §1.0b describes.) This is the first point at which content encryption applies — the open offer document was not content-encrypted because no `recipient_pubkey` was present at offer-creation time.
-
-18. The press registers the card on Arbitrum One (included in the atomic transaction from Step 16).
-
-19. The press delivers a `PressIssuanceRecord` (`offer_type: "open"`, with the `offer_id`) to every active auditor in `policy.auditors`, the issuer's card, and the policy card's holder (see `log_auditing.md` and `protocol-objects.md §11`). The issuer and the policy holder each add the new card to their list of issued cards and can message it.
-
-20. The press sends a confirmation to the wallet service.
-
-### Phase 5: Completion
-
-21. The wallet service receives the confirmation. It:
-    - Records the new card in the wallet's card list. (Its private key is already in the wallet service's keyring: step 11 uploaded it before the claim.)
-    - Presents a confirmation screen: card details, issuer identity summary, and a link to view the card.
-
-21a. If the recipient chose to share any requested details with the issuer, the wallet sends a `holder_details` message from the new card to `issuer_card` (`card_offering_and_acceptance.md` Phase 7). The details are never part of the `OpenOfferClaimSubmission` and never reach the press. The new wallet's details profiles are included in its encrypted backup alongside the keyring (`wallet_backup_and_recovery.md`).
-
-22. The wallet service displays the `redirect_url` to the recipient before navigating, and warns against known phishing domains.
-
-22a. **Login router registration** *(added 2026-11-08)*. This is the wallet's first card, so the wallet routes the redirect in step 23 through the login router: it navigates to `https://<router>/register#token=<wallet registration token>&next=<redirect_url>` (`object_specs/login_router.md §4`). The router stores the wallet (add-only) and forwards to `redirect_url` with no visible page and no consent screen. If registration fails, the router still forwards.
-
-23. The wallet service redirects the recipient to `redirect_url` (through the router, per step 22a).
+New wallet only: wallet setup with `wallet_id` (separate from any card), and the first device sub-card is created on first use. Existing wallet only: confirm which keyring receives the card.
 
 ---
 
 ## Postconditions
+
+> **Changed 2026-12-31:** read together with `plans/private-card-format/design-subcards-open-offers.md` §2.7, §2.9-§2.11. On-chain counters, `OpenOfferClaimSubmission`, claim codes, IPFS pins and gas no longer exist; error names follow the design's exact checks (for example `OFFER_FULL`, `OFFER_EPOCH_STALE`, `OFFER_REVOKED`, `OFFER_LINK_STALE`, `CARD_REVOKED`, `KEY_STALE`).
 
 - The recipient holds a complete wallet: primary card keypair in the encrypted keyring, device sub-card for routine signing.
 - The recipient holds the private key for the new card in their keyring.
@@ -171,6 +70,8 @@ For recipients who already have a wallet, see `open_offer_acceptance_existing_wa
 ---
 
 ## Error Paths
+
+> **Changed 2026-12-31:** read together with `plans/private-card-format/design-subcards-open-offers.md` §2.7, §2.9-§2.11. On-chain counters, `OpenOfferClaimSubmission`, claim codes, IPFS pins and gas no longer exist; error names follow the design's exact checks (for example `OFFER_FULL`, `OFFER_EPOCH_STALE`, `OFFER_REVOKED`, `OFFER_LINK_STALE`, `CARD_REVOKED`, `KEY_STALE`).
 
 | Condition | Resolution |
 |---|---|

@@ -1,0 +1,8 @@
+{
+  "name": "press-do-spike",
+  "main": "adapters/do.ts",
+  "compatibility_date": "2026-06-29",
+  "durable_objects": { "bindings": [{ "name": "PRESS", "class_name": "PressDO" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["PressDO"] }],
+  "vars": { "PRESS_SEED": "0101010101010101010101010101010101010101010101010101010101010101" }
+}

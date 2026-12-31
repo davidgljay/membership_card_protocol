@@ -1,8 +1,10 @@
 # Sub-Cards — Feature Specification
 
-**Version:** 0.2 (INC-7 revision, 2026-06-14)
-**Date:** 2026-06-14
+**Version:** 0.3 (Phase 4.1 revision, 2026-12-31)
+**Date:** 2026-06-14 (amended 2026-12-31)
 **Status:** Draft
+
+> **Revised 2026-12-31 (Phase 4.1, version 0.3; was 0.2).** Request flow (Steps 1-5c) and deregistration authorization replaced by pointers to the sub-card design: hash-only registry entry (`active`, then `deregistered`, permanent), three signatures, `subcard_epoch`, no `active_subcards`, no chain keys, no gas, app list in the governance record. Pre-format key derivation text labelled legacy.
 
 **Changelog (2026-12-07, wallet v1 D22):** `master` identifiers renamed to `primary` (for example `master_card_address` → `primary_card_address`). See `plans/wallet-site/spec-change-primary-rename.md`.
 
@@ -67,97 +69,13 @@ Third-party annotators may post annotations on an app's card using the EAS annot
 
 ## Sub-Card Request Flow
 
-### Step 1: App Generates Keypair and Constructs SubCardDocument
+*Replaced 2026-12-31.* Steps 1 to 5c (keypair, chain walk with `app_card_pubkey` and `holder_primary_card_pubkey`, on-chain `RegisterSubCard`, `active_subcards`, gas) are replaced by `plans/private-card-format/design-subcards-open-offers.md` §1.4 (creation flow), §1.5 (wire objects) and §1.6 (what the presses check). In short:
 
-The app generates a fresh ML-DSA-44 keypair and stores the private key device-bound: encrypted under a non-extractable key held by the platform keystore (§Sub-Card Key Management). The private key is scoped to the app's signing identity and never leaves the device in usable form.
-
-The app assembles a `SubCardDocument` (see `protocol-objects.md §16`):
-
-```json
-{
-  "holder_primary_card":        "<mutable pointer of the holder's primary card>",
-  "holder_primary_card_pubkey": "<base64url — ML-DSA-44 public key of the holder's primary card, 1312 bytes raw>",
-  "app_card":                   "<mutable pointer of this app's card>",
-  "app_card_pubkey":            "<base64url — ML-DSA-44 public key of the app's card, 1312 bytes raw>",
-  "capabilities":               ["<message type>", "..."],
-  "recipient_pubkey":           "<base64url — new ML-DSA-44 public key>",
-  "issued_at":                  "<ISO 8601>",
-  "valid_until":                "<ISO 8601 — optional>",
-  "attestation_level":          "T2",
-  "attestation_proof":          "<base64url — App Attest / Play Integrity assertion, omitted if T1>"
-}
-```
-
-The app signs canonical RFC 8785 JSON of this document (including `holder_primary_card_pubkey` and `app_card_pubkey`, without the two signature fields) with its app card key → `app_signature`. The partially-signed document is sent to the wallet.
-
-**Delivery channel.** The app sends the request to the wallet via an HTTPS callback or platform deep link. The delivery mechanism is determined by the platform integration layer (see `messaging_protocol.md`).
-
-### Step 2: Wallet Validates the App Card Chain
-
-Before presenting the request to the user, the wallet:
-
-1. Verifies `app_signature` against the app's card key (`app_card_pubkey` from the document).
-2. Applies the binding checks for both parent-pubkey hints:
-   - Confirms `keccak256(holder_primary_card_pubkey)` equals the `holder_primary_card` pointer address. A mismatch is a hard rejection.
-   - Confirms `keccak256(app_card_pubkey)` equals the `app_card` pointer address. A mismatch is a hard rejection.
-3. Walks the `app_card` chain using `app_card_pubkey` (deriving the content key as `HKDF-SHA3-256(app_card_pubkey, info="card-content-v1")` to decrypt the app card, then continuing via the app card's `ancestry_pubkeys`) to confirm it reaches the governance authority's app-certification policy root.
-4. Checks the app card's log for any revocation entries.
-5. Queries the EAS annotation layer for third-party annotations on the app's card.
-6. Verifies the attestation: if `attestation_level` is `"T2"`, verifies the `attestation_proof` assertion against the platform's attestation service and confirms the attested key hash matches `recipient_pubkey`. If `attestation_level` is `"T1"`, confirms the wrapping key is non-extractable, where the platform can report it (the keystore API on native; `CryptoKey.extractable === false` in a browser). If the policy does not accept T1 and the level is not T2, blocks the request.
-
-**Outcomes:**
-
-| App card state | Wallet behavior |
-|---|---|
-| Valid chain to governance root, no revocation, no annotations | Proceed to user prompt |
-| Valid chain, advisory annotations (6xx/7xx equivalent) | Warn user with yellow/orange advisory; allow proceed or cancel |
-| Valid chain, blocking annotation (8xx/9xx equivalent) | Block; refuse to issue sub-card; show user the reason |
-| Chain does not reach governance app-certification policy | Block; refuse to issue sub-card |
-
-The wallet caches annotation board results with a short TTL (recommended: 5 minutes).
-
-### Step 3: User Authorizes Sub-Card
-
-The wallet presents a consent screen showing:
-
-- App identity (name, version, publisher — resolved from the app's card)
-- The requested `capabilities` whitelist, with human-readable labels per type
-- Any annotation board status
-- Optional `valid_until` (the user may set a shorter duration than the app requested)
-
-The user approves or denies.
-
-**Scope limit (added 2026-12-11, D25).** Before showing the screen, the wallet reads the primary card's policy. If the policy carries `subcard_capabilities` (`protocol-objects.md` §2) and the request asks for a message type outside it, the wallet refuses the request and tells the user why. This applies to the wallet's own device sub-cards too.
-
-**Wallet self-signing exception.** When the requesting app is the wallet itself (i.e. `app_card` is the wallet's own card), this step is skipped. The user already trusts the wallet with their primary key; additional consent is not required.
-
-### Step 4: Wallet Countersigns
-
-The holder's primary card key signs canonical RFC 8785 JSON of the partially-signed document (including `app_signature` and both parent-pubkey fields `holder_primary_card_pubkey` and `app_card_pubkey`, without `holder_signature`) → `holder_signature`. The completed `SubCardDocument` is posted to IPFS.
-
-### Step 5: Press Validates the App Card Chain and Registers On-Chain
-
-The completed `SubCardDocument` is submitted to an approved press for the primary card's policy. Before calling `RegisterSubCard`, the press:
-
-1. Fetches the `SubCardDocument` from IPFS (or receives it directly) and verifies `app_signature` against `app_card_pubkey`.
-2. Applies the binding check: confirms `keccak256(app_card_pubkey)` equals the `app_card` pointer address. A mismatch is a hard rejection.
-3. Walks the `app_card` chain using `app_card_pubkey` (deriving `HKDF-SHA3-256(app_card_pubkey, info="card-content-v1")` to decrypt the app card, then continuing via the app card's `ancestry_pubkeys`) to confirm it reaches the governance authority's app-certification policy root. Rejects the registration request if the chain does not reach a trusted root.
-
-4. **Scope limit (added 2026-12-11, D25).** Confirms the sub-card's `capabilities` are within the primary card's policy `subcard_capabilities`, when the policy has that field. Otherwise it rejects with `P-32`.
-
-This press-side check is an **early gate**, not the only one: runtime verifiers also walk the `app_card` chain on every sub-card signature (`card_verifier.md §7.2` step 16, `protocol-objects.md §16`). *(Corrected 2026-11-08: this paragraph previously said runtime verifiers do not re-walk the chain, contradicting the verifier spec.)* The press also enforces the login service scope rule here (§Server Cards).
-
-The press then calls `RegisterSubCard` on the Arbitrum One registry contract, creating a `SubCardEntry` (see `protocol-objects.md §15`) that stores `primary_card_address`, `registration_log_head`, and `sub_card_doc_cid` (the CID of the IPFS SubCardDocument). The app card address is **not** stored on-chain — it lives in the IPFS document at `sub_card_doc_cid`.
-
-**DNS-admin-card co-authorization (Fix #33).** The narrative above covers the common case, where the primary card is an ordinary holder card. `registry_contract.md §4.3`'s current `RegisterSubCard` signature takes two additional parameters beyond the six described above: `admin_secp_payload` and `admin_secp_signature`. These are **required, non-empty** whenever the primary card is a DNS admin card (i.e. `DnsAdminCardKeys[primary_card_address]` is non-zero on-chain) — in that case the domain admin card holder must separately produce an `AdminAuthorizeSubCardPayload` (encoding `sub_card_address` and `sub_card_doc_cid`) and sign it with their secp256r1 key, and the contract verifies that signature on-chain via the RIP-7212 precompile before registering the sub-card — independently of, and in addition to, the ML-DSA-44 holder/app signatures described in Steps 1–4 above. When the primary card is not a DNS admin card, the press passes explicit zero-value/empty arguments for these two parameters and this step is a no-op. See `registry_contract.md §4.3` for the full precondition list and error code `E-47`, and `press.md §5.4`'s `processSubCardRegistration` step 5a for how the press obtains, validates, and forwards this payload (it does not verify the secp256r1 signature itself — the contract does).
-
-**Gas** is paid from the app's pre-funded gas account with the press (see `registry_contract.md §4.12`). The press rejects the registration request if the app's gas balance is insufficient before submitting any transaction. The app is responsible for maintaining a funded balance; the issuing organization's press does not cover sub-card registration costs.
-
-The sub-card is now a live, independently-verifiable credential in the registry.
-
-**Step 5b: Holder posts the `active_subcards` directory entry.** Registration on-chain (`RegisterSubCard`) and the holder's own `active_subcards` directory (`protocol-objects.md §1.1`) are updated separately: after (or alongside) the press's `RegisterSubCard` call, the holder submits a code-510 `UpdateIntentPayload` against their own primary card, adding the new sub-card's `recipient_pubkey` to `active_subcards`. This entry is signed by the holder's primary card key — the same key that produced `holder_signature` on the `SubCardDocument` in Step 4 — and is processed via the standard update flow (`card_updates.md`). A sub-card that is on-chain registered but never added to `active_subcards` fails the runtime verifier's directory check (§16 Verifier chain walk, step 8) even though `SubCardRegistrations[sub_card_address].active` is true — the wallet MUST post the code-510 entry as part of completing sub-card issuance, not as an optional follow-up.
-
-**Step 5c: Press notifies existing subcards of the new sibling.** When the press accepts the code-510 `LogEntry`, it sends a `subcard_sibling_added` message (`messaging_protocol.md §9`) to all existing subcards previously listed in `active_subcards` (not including the newly-added one). This alerts the holder's other devices that a new sibling has been registered, enabling detection of unauthorized additions — a key anti-compromise signal if an attacker gains access to the holder's key.
+- A sub-card is a signed document plus a one-way hash-only registry entry (`active`, then `deregistered`, permanent). It has no DID, no blob, no content key and no directory in the primary card.
+- Three signatures: the sub-card key (possession), the app, and the holder's primary card. Fresh key for every registration; the attestation is bound to holder, nonce and keys.
+- The primary card carries only `subcard_epoch` (holder-only, never decreases); a bump kills all older sub-cards and their past signatures.
+- The app-certification branch is public-read through the committee-signed app list in the governance record (`press_registry.md §8.1`); verifiers check the chain from that list, not from public keys in the document.
+- DNS-admin primaries are refused (L5). No gas.
 
 ---
 
@@ -318,22 +236,7 @@ Sub-card revocations are submitted to an approved press (for the primary card's 
 
 ### Authorization for Deregistration
 
-Sub-card deregistration (the on-chain `DeregisterSubCard` call that marks a sub-card inactive) requires a signature from the holder's **primary card key** — not from the sub-card key itself, and not from the app. The press verifies this signature off-chain before submitting the transaction; gas is paid from the requesting app's pre-funded account with the press. If the app's balance is insufficient, the issuing organization's press sponsors the cost so that deregistration is never blocked by a depleted balance (stranding an active sub-card key is a security risk). See `registry_contract.md §4.12`.
-
-Deregistration is paired with a code-511 `UpdateIntentPayload` against the holder's primary card, deleting the sub-card's pubkey from `active_subcards`. Both changes — the on-chain `active` flag and the IPFS `active_subcards` entry — should be made together; a sub-card removed from one but not the other is rejected by the runtime verifier regardless (§16 Verifier chain walk, step 8 and step 10 are independent hard-rejection checks), but leaving the two out of sync is a hygiene issue the wallet should avoid, not something to rely on the verifier to paper over.
-
-This means sub-card keys cannot unilaterally deregister themselves. An app that wants to revoke its own sub-card (e.g., on uninstall) must request deregistration through the press, which requires the holder's primary key to be available. In practice, the holder's wallet signs the deregistration request; the app triggers the flow by notifying the wallet.
-
-### Deregistration After Key Recovery
-
-If the holder's primary card key is lost and later recovered:
-
-1. The holder should treat all previously authorized sub-cards as potentially compromised — the old primary key that authorized them may have been accessible to an attacker during the window of loss.
-2. After recovery, the holder should deregister all existing sub-cards (using the newly recovered primary key).
-3. Sub-card keys are device-bound and not stored in usable form off the device — the sub-cards themselves were not compromised by the loss of the primary key. However, an attacker who held the old primary key could have deregistered and re-registered their own sub-cards, so all existing sub-card bindings should be considered suspect.
-4. Each app should be prompted to re-request a new sub-card, which the holder approves with the recovered key.
-
-The press handles deregistration of multiple sub-cards in sequence; the holder signs each individually or the wallet produces a batch of signed deregistration requests.
+*Replaced 2026-12-31* (`plans/private-card-format/design-subcards-open-offers.md` §1.7). Deregistration is permanent and can be ordered by the holder (current primary key), by the sub-card's own key, or by the app only for `purpose: app` sub-cards, using the app card's current key and with the holder notified. Device sub-cards (`purpose: device`) are deregistered by the holder or the sub-card key only. No code-511 update and no `active_subcards` entry exist. After a recovery (new DID) old documents fail, and no registration reuses a key (§1.8); to invalidate all older sub-cards at once the holder bumps `subcard_epoch`.
 
 ---
 
@@ -371,6 +274,8 @@ The wallet is the enforcement point. It:
 ---
 
 ## Acceptance Criteria
+
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (the public key derives the address or decrypts the card; `ancestry_pubkeys`; `PressIssuanceRecord`). Authoritative: `private_card_format.md` (the public key only verifies; the content key is separate and sealed).
 
 - [ ] The wallet refuses to countersign a `SubCardDocument` whose `app_card` chain does not reach the governance authority's app-certification policy root.
 - [ ] The press re-verifies the `app_card` chain (using `app_card_pubkey` and `ancestry_pubkeys`) before submitting `RegisterSubCard`; the press rejects registration if the chain does not reach the governance app-certification root.

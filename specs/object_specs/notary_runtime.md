@@ -1,10 +1,14 @@
 # Card Protocol — Notary Runtime Spec
 
-**Version:** 0.1 (draft)  
-**Date:** 2026-11-11  
+> **Not in alpha (2026-12-31):** notaries are frozen for alpha unless a community needs derived cards (Phase 0 decision 1). Chain, IPFS and EAS reads, and `keccak256` card-address checks in this document are legacy; it needs a rewrite on the DID model (card id = hash of the DID identifier, content key sealed to the notary, status lookups) before notaries return.
+
+**Version:** 0.2 (draft)  
+**Date:** 2026-11-11 (amended 2026-12-31)  
 **Status:** Draft. Implemented (`notary/runtime`, 2026-11) against the simulated attestation backend; the AWS Nitro Enclaves backend and the enclave image are Phase 8.  
 **Architecture:** `ARCHITECTURE.md` ADR-013 · **Processes:** `process_specs/notary_lifecycle.md`, `notary_replication_and_recovery.md`, `derived_card_revocation_propagation.md` · **Objects:** `protocol-objects.md` §20–§34 · **Design record:** `plans/notary-design-decisions.md` §2.3, §2.4
 **Amended 2026-11-12:** §9 `create_job` reads the policy with algorithm R through `fetch`; `genesis_ready` adds `request` and `notary_card`. §12 pins list-card public keys and reads list history through `fetch`. §16 adds `CLOSE_NOT_DUE`. Source: `plans/notary-spec-wording-e31.md`, approved by David 2026-11-12.
+
+> **Revised 2026-12-31 (Phase 4.1, version 0.2; was 0.1).** Notaries marked not in alpha; chain and IPFS parts legacy.
 
 **Amended 2026-11-19 (6.5), for David's review** (`plans/notary-questions-6.5.md`): §9 `policy_snapshot` and `policy_updates` also drive the `sealed_link` watch loop; `chain_submit` op `batch_update_card_heads` with `calldata.updates` and a `propagation_batch` (protocol-objects §32); `publish` with `pin: false` for state blobs; a derived-card job is refused with `NH_NOT_IDENTITY_LEADER` while another live holder of the card serves one, or before this enclave has loaded the card's state; §16 `NH_NOT_IDENTITY_LEADER`. *E4 (2026-11-19, decided by David):* the watch loop acts on a linked source entry only if a certified press of the source policy signed it (propagation §6 step 2); the certified presses are read per source policy at most every 10 minutes, and a refusal raises the alert `SOURCE_UPDATE_UNCERTIFIED`.
 

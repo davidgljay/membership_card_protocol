@@ -1,8 +1,14 @@
 # Off-Chain Registry Migration — Design Spec
 
-**Version:** 0.1 (draft)
-**Date:** 2026-09-07
+> **Superseded 2026-12-31:** the off-chain registry, hash-only entries, press certificates and independent log holder are now specified in `press_registry.md` (0.8) and `private_card_format.md` (0.8), and there is no chain in alpha. This document is kept as history; where it differs, those win.
+
+**Version:** 0.2 (draft)
+**Date:** 2026-09-07 (amended 2026-12-31)
 **Status:** Draft — pre-implementation, exploratory (§11 added 2026-12-28 as a possible future addition, not to implement now)
+
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (the public key derives the address or decrypts the card; `ancestry_pubkeys`; `PressIssuanceRecord`). Authoritative: `private_card_format.md` (the public key only verifies; the content key is separate and sealed).
+
+> **Revised 2026-12-31 (Phase 4.1, version 0.2; was 0.1).** Marked superseded by `press_registry.md` and `private_card_format.md`: random per-entry body keys and hash-only entries are now the base design, not a migration; no `keccak256(recipient_pubkey)` content key.
 
 **Relationship to existing specs:** This spec assumes the current Arbitrum One registry contract (`object_specs/registry_contract.md`) as the system of record for the foreseeable future. It defines (a) the target-state design for a press-operated gossip network that could eventually replace the registry's authoritative role, and (b) the migration path from one to the other, so that today's registry contract can be built without foreclosing this option. Nothing in this spec requires code changes now. It is a design reference for a future ADR, not itself an ADR.
 
@@ -228,6 +234,8 @@ A press refusing to ever *issue* a revocation in the first place — as opposed 
 **Status:** Possible future addition, recorded 2026-12-28. **Not to be implemented now** (owner's decision); this section keeps the design thinking so it isn't lost. Added after the owner asked whether a press-hosted store could support two things the registry contract cannot: (1) deleting old versions of a card, and (2) gating a card so it is readable only by someone who holds another kind of card. Both are about who can read or keep card *content*, which lives on IPFS today, not about the head pointer the registry stores. They share one structural change, so they are specified together.
 
 ### 11.1 Why the registry alone cannot do this
+
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (address `keccak256(pubkey)`, content key from the public key, chain registry). Authoritative: `private_card_format.md` (card id from the DID identifier; the public key only verifies).
 
 - **Deletion.** IPFS gives no deletion guarantee. Unpinning stops only the original publisher from serving a CID, and any node that cached it can keep it (`ARCHITECTURE.md`, ADR-009-AMEND). The registry also leaves a permanent record on chain: every `CardHeadUpdated` event and transaction carries the CID it wrote.
 - **Gating.** Today a card's content key is `HKDF-SHA3-256(recipient_pubkey, "card-content-v1")` (`object_specs/ipfs_card.md §3`). The public key is the input, so anyone who has seen it can decrypt the card. That scheme obscures content; it does not control access. IPFS also serves any CID to anyone.

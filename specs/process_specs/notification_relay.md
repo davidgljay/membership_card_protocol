@@ -1,8 +1,10 @@
 # Notification Relay — Process Spec
 
-**Version:** 0.10 (draft)
-**Date:** 2026-07-04
+**Version:** 0.11 (draft)
+**Date:** 2026-07-04 (amended 2026-12-31)
 **Status:** Draft
+
+> **Revised 2026-12-31 (Phase 4.1, version 0.11; was 0.10).** `subcard_hash` becomes `route_id` and the registration proof no longer uses `keccak256(subcard_pubkey)` or an on-chain registration (design A2).
 
 **Changelog (spec-consistency Phase 1):** Fix #16 — corrected stale `wallet_ws_url` field name to `wallet_base_url`; Fix #17 — corrected Privacy Properties table and Process 2's lookup key from `push_token` to `device_credential`, matching `relay_data_model.md`'s isolation guarantee; Decision B — clarified that `ObliviousProtocolTransport` alone satisfies the anonymizing-transport requirement for `registerCardUuids`. See `plans/spec-consistency/inconsistencies/phase-1-consolidated-fixes.md`.
 
@@ -17,6 +19,10 @@
 ---
 
 ## Overview
+
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (address `keccak256(pubkey)`, content key from the public key, chain registry). Authoritative: `private_card_format.md` (card id from the DID identifier; the public key only verifies).
+
+> **Changed 2026-12-31 (design §1.2, A2):** `subcard_hash = keccak256(subcard_pubkey)` is replaced by `route_id = H("mcp/subcard/v1/route", sub.pubkey)`; the wallet service resolves the sub-card from the delivery manifest and registry entry, not from an on-chain registration.
 
 Card holders need to receive timely notifications when messages arrive for their cards. This creates a privacy challenge: a wallet service must be able to reach a specific device without knowing which cards that device holds.
 
@@ -81,6 +87,8 @@ card_hash → {
 }
 ```
 
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (address `keccak256(pubkey)`, content key from the public key, chain registry). Authoritative: `private_card_format.md` (card id from the DID identifier; the public key only verifies).
+
 where `subcard_hash = keccak256(subcard_pubkey)`. The sender encrypts independently to each registered subcard's public key before the message reaches the wallet service (`process_specs/message_routing.md §Sender-Side Fan-out` — no UMBRAL re-encryption at the wallet, as of v0.4). Each arriving routing envelope already carries one subcard's ciphertext; the wallet calls `POST /deliver/{uuid}` once per arriving envelope, drawing one UUID from that envelope's target subcard's pool. Each device independently receives and decrypts its own blob.
 
 An app instance on two physical devices requires two subcards — one per device. The wallet treats them identically: separate UUID pools, separate delivery. There are no per-subcard re-encryption keys to manage.
@@ -117,6 +125,8 @@ Body:
 
 Verification mirrors §Process 1 step 7 exactly:
 
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (address `keccak256(pubkey)`, content key from the public key, chain registry). Authoritative: `private_card_format.md` (card id from the DID identifier; the public key only verifies).
+
 1. `payload.card_hash` and `payload.subcard_hash` must match the request path parameters.
 2. `payload.timestamp` must be within 5 minutes of the wallet service's current time (same window as UUID registration).
 3. The wallet service resolves `subcard_hash`'s registered public key from the subcard's on-chain registration (registry contract read → `sub_card_doc_cid` → IPFS fetch → `SubCardDocument.recipient_pubkey`, per `specs/subcards.md` §Step 5) — **without regard to `SubCardEntry.active`**.
@@ -152,6 +162,8 @@ This flow runs when the device needs to replenish its UUID supply for a card.
 **Wallet registration:**
 
 6. For **each card separately** — in its own session, staggered in time from any other card's registration (§Registration Privacy) — the device registers that card's allocated UUIDs with its wallet service. The registration is a signed envelope proving control of the subcard the UUIDs are being registered for, not a bare list:
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (address `keccak256(pubkey)`, content key from the public key, chain registry). Authoritative: `private_card_format.md` (card id from the DID identifier; the public key only verifies).
+
    ```
    POST /cards/{card_hash}/subcards/{subcard_hash}/uuids
    Body:

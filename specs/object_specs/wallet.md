@@ -1,9 +1,11 @@
 # Wallet Service — Service Spec
 
-**Version:** 0.1 (draft)
-**Date:** 2026-07-04
+**Version:** 0.2 (draft)
+**Date:** 2026-07-04 (amended 2026-12-31)
 **Status:** Draft — describes the wallet service as implemented (`wallet-service/`, all six build phases complete). Production deployment remains blocked on an independent security review (`wallet-service/docs/security-review-cp3.md`); this spec describes current code behavior regardless of that gate.
 **Source of truth:** Every claim in this document traces to `wallet-service/server/` or `wallet-service/src/` as of the review underlying `plans/wallet-service/spec-phase1-*.md`, cross-checked against the process specs it implements (`plans/wallet-service/spec-discrepancies.md`). Where the build plans (`plans/wallet-service/strategic-plan.md`, `implementation-plan.md`) described an earlier design the code has since moved past, this spec describes the current behavior only.
+
+> **Revised 2026-12-31 (Phase 4.1, version 0.2; was 0.1).** Wallet account id is a random `wallet_id`, separate from any card; sub-card, keyring and open-offer sections point to the new design; card hash is the hash of the DID identifier.
 
 **Changelog (1.10 seventh security review, 2026-12-14, approved by David):** A reviewer showed that two synced passkeys a thief holds could each cancel the other's `backup_removal`: the service refused only the asserting backup's *own* removal, nothing made a `cancel_credential` unique per account, and the lookup by credential took the oldest match. §7.12: `POST /security-actions/{id}/cancel` on a `backup_removal` is accepted **only** with the primary card key signature together with the session of an active device of the account; any backup-factor assertion is `403` (message prefix `backup_removal_needs_primary_key`), checked right after the assertion is verified and before the action's status is answered. The other kinds are unchanged. §7.4: `POST /accounts/{card_hash}/backups` with a `cancel_credential` whose `webauthn_credential_id` is already on a live backup registration of the account, or on its pending `backup_add`, is `409` (message prefix `cancel_credential_taken`), on the immediate and the delayed path, under a lock per (account, credential); an identical retry under a chosen `backup_id` still gets its original success first. A `backup_add` whose credential became a live registration's before it falls due is marked `failed` (`failure_reason` prefix `cancel_credential_taken`) and registers nothing. Data model: migration `1772402300000_cancel-credential-unique` flags newer live registrations that share a credential with an older one of the same account (`cancel_credential` cleared, `needs_reregistration`), cancels duplicate pending adds (`cancelled_by: duplicate_cancel_credential`), and adds partial unique indexes `backup_registrations_cancel_credential_key` (`holder_id`, credential id; live rows) and `pending_security_actions_backup_add_cancel_credential_key` (`holder_id`, credential id; pending `backup_add`s). Implemented in `wallet-service/` and `wallet-sdk/`.
 
@@ -162,6 +164,8 @@ PostgreSQL, schema managed via `node-pg-migrate` (`server/db/migrations/`, 10 mi
 
 ### `holder_accounts`
 
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (address `keccak256(pubkey)`, content key from the public key, chain registry). Authoritative: `private_card_format.md` (card id from the DID identifier; the public key only verifies).
+
 | Column | Type | Notes |
 |---|---|---|
 | `id` | uuid PK | |
@@ -211,6 +215,8 @@ PostgreSQL, schema managed via `node-pg-migrate` (`server/db/migrations/`, 10 mi
 Indexes: `(card_hash, cleared)`, `(card_hash, subcard_hash, cleared)`, `delivery_uuid`.
 
 ### `uuid_pools`
+
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (address `keccak256(pubkey)`, content key from the public key, chain registry). Authoritative: `private_card_format.md` (card id from the DID identifier; the public key only verifies).
 
 `uuid` (PK), `card_hash`, `subcard_hash` (opaque, `keccak256(subcard_pubkey)`), `consumed` (bool), `registered_at`, `expires_at` (= `registered_at` + 30 days). Index: `(card_hash, subcard_hash, consumed)`.
 
@@ -294,6 +300,10 @@ Used by: `POST /auth/passkey/login`.
 
 ### 6.4 Sub-card signed envelope (registration and deregistration)
 
+> **Changed 2026-12-31:** registration and deregistration follow design §1.4-§1.7: three signatures, hash-only entry, permanent deregistration. Gas and chain fields are removed.
+
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (address `keccak256(pubkey)`, content key from the public key, chain registry). Authoritative: `private_card_format.md` (card id from the DID identifier; the public key only verifies).
+
 Proves control of a sub-card's private key without authenticating device identity. The wallet service resolves the sub-card's public key via the on-chain registry (`getSubCardEntry`) → IPFS fetch (`sub_card_doc_cid` → `SubCardDocument.recipient_pubkey`) — `specs/subcards.md §Step 5` — confirms `keccak256(pubkey) == subcard_hash`, then verifies an ML-DSA-44 signature over `canonicalize(payload)`. Deliberately does **not** check `SubCardEntry.active`: on-chain revocation (`subcard_creation_policy.md`'s 8xx/9xx flow) and this service's local UUID-pool bookkeeping are independent by design, so a merely-deregistered (e.g., reinstalled-app) sub-card can always resume receiving messages by re-registering, without being conflated with a genuinely revoked one.
 
 Additional replay protection layered on top (checked in the route logic, not the signature-verification functions themselves): a ±5-minute timestamp window, a nonce scoped to `(subcard_hash, action)`, and a path/payload param match (the envelope's `card_hash`/`subcard_hash` must match the URL).
@@ -324,6 +334,10 @@ Unless noted, request/response bodies are JSON.
 
 ### 7.2 Account Creation and Login
 
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (address `keccak256(pubkey)`, content key from the public key, chain registry). Authoritative: `private_card_format.md` (card id from the DID identifier; the public key only verifies).
+
+> **Changed 2026-12-31:** the account is keyed by a random 32-byte `wallet_id` bound to a replaceable `account_pubkey`; it is not a card, never a holder and never registered. This replaces the statement that the account equals the card id. Endpoint parameters written `{card_hash}` identify a card in card-scoped calls only; account-scoped calls take `wallet_id` (``plans/private-card-format/design-subcards-open-offers.md` §1.2, §1.8`). `card_hash` is a hash of the DID identifier, not `keccak256(card_pubkey)`.
+
 **`POST /accounts/challenge`** — No auth. Rate limit: 5 per hashed IP per hour (configuration `ACCOUNT_CREATION_RATE_LIMIT`, default 5; production keeps the default, and only the integration test stack raises it, because there every client reaches the service from the same address). Issues a random challenge for account creation. Response: `{ challenge, expires_at }`.
 
 **`POST /accounts`** — Authenticated by the freshly generated primary card key signing the challenge from the call above (proves control of the key being registered — there is no separate registration token; the wallet service is the sole driver of the new-wallet acceptance flow, per `open_offer_acceptance_new_wallet.md`). Shares the same rate limit bucket as the challenge call.
@@ -337,6 +351,8 @@ Response: `{ service_secret, account_id, keyring_id, session_token, expires_at }
 **`POST /auth/passkey/login`** — Verifies a WebAuthn assertion against the registered credential (§6.3). Request: `{ card_hash, challenge, assertion }`. Response: `{ session_token, expires_at, keyring_id }`. `keyring_id` is the account's current keyring, which a following keyring `PUT` names as `expected_keyring_id` (§7.3). Also reachable through oblivious transport (§7.9).
 
 ### 7.3 Keyring and Service Secret
+
+> **Changed 2026-12-31:** the keyring and its backup hold each card's content key, DID and recovery material, and the sub-card list (`private_card_format.md §5`; design §1.8).
 
 **`GET /accounts/{card_hash}/service-secret`** — Session token, must match the path's `card_hash` (`403` otherwise). Rate limit: 10 calls per session token lifetime. Also reachable through oblivious transport (§7.9), sharing the same per-token counter. Decrypts and returns `service_secret`. Response: `{ service_secret, keyring_id }` (plus the session device's `device_wrapper`, §7.12). `keyring_id` is the account's current keyring.
 
@@ -414,6 +430,8 @@ No proof, a bad proof, or a challenge that is spent, expired, or issued for anot
 **`DELETE /messages/{uuid}`** — No auth (called by the relay after confirmed device pickup, 0–6 hours staggered). Looks up the message queue row by `delivery_uuid` and marks it cleared. `200` on success, `404` if the UUID is unknown or the message was already cleared. The wallet service never clears a message based solely on a successful relay delivery response — only this explicit call does.
 
 ### 7.7 Sub-card and UUID Lifecycle
+
+> **Changed 2026-12-31:** one device binding per (device, card), created on first use, each countersigned by that card's key; the service holds the delivery manifest behind a token derived from the card's content key (design §1.8, §1.12). `subcard_hash` becomes `route_id`.
 
 **`POST /cards/{card_hash}/subcards/{subcard_hash}/uuids`** — Sub-card signed envelope (§6.4). Request: `{ payload: { card_hash, subcard_hash, uuids: [1-100 UUID v4s], timestamp, nonce }, signature }`. On success, stores the UUIDs in the sub-card's pool and immediately redelivers any uncleared messages queued for that sub-card to the newly registered UUIDs (no re-encryption needed — the payload was never transformed at the wallet in the first place). Returns `204`.
 

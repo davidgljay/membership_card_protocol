@@ -1,8 +1,10 @@
 # Card Protocol — `@membership-card-protocol/verifier` npm Package Spec
 
-**Version:** 0.1 (draft)  
-**Date:** 2026-06-20  
+**Version:** 0.2 (draft)  
+**Date:** 2026-06-20 (amended 2026-12-31)  
 **Status:** Draft
+
+> **Revised 2026-12-31 (Phase 4.1, version 0.2; was 0.1).** Provider interfaces replaced by `RegistryReader`, `BlobReader`, `ContentKeySource` and `PressClient`; Stage 2 (sub-card), Stage 3 (chain walk) and Stage 4 (revocation) point to `private_card_format.md` and the sub-card design; EAS stage not in alpha; result names follow `private_card_format.md §7.1`. Key-derivation text labelled legacy.
 
 **Changelog (2026-12-07, wallet v1 D22):** `master` identifiers renamed to `primary` (for example `master_card_address` → `primary_card_address`). See `plans/wallet-site/spec-change-primary-rename.md`.
 
@@ -113,6 +115,8 @@ No bundled RPC client or IPFS client is included. Callers install and configure 
 ## 4. Provider Interfaces
 
 ### 4.1 RpcProvider
+
+> **Replaced 2026-12-31:** there is no chain provider. The verifier reads through `RegistryReader` (hash-only registry entries, head lookup with fetch proof, `press_registry.md §7`), `BlobReader` (DID log and blob from any press or from the holder), and `ContentKeySource` (the sealed content key from the presentation, unsealed with the verifier's key), and writes through a `PressClient`. All return structured results and reason codes (for example `CARD_UNREADABLE`, `KEY_STALE`, `CERT_STALE`, `RECERTIFICATION_PENDING`) and no UX text.
 
 The `RpcProvider` interface abstracts all Arbitrum One registry reads.
 
@@ -255,6 +259,8 @@ interface CardChainEvent {
 
 ### 4.2 IpfsProvider
 
+> **Replaced 2026-12-31:** IPFS is not used; see `BlobReader` above.
+
 The `IpfsProvider` interface abstracts all IPFS content fetches.
 
 ```typescript
@@ -271,6 +277,8 @@ interface IpfsProvider {
 ---
 
 ## 5. Configuration
+
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (address `keccak256(pubkey)`, content key from the public key, chain registry). Authoritative: `private_card_format.md` (card id from the DID identifier; the public key only verifies).
 
 ```typescript
 interface VerifierConfig {
@@ -659,6 +667,10 @@ A `signature_valid: false` result does not abort subsequent stages. The chain wa
 
 ### 7.2 Stage 2 — Sub-Card to Primary Card Link
 
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (the public key derives the address or decrypts the card; `ancestry_pubkeys`; `PressIssuanceRecord`). Authoritative: `private_card_format.md` (the public key only verifies; the content key is separate and sealed).
+
+> **Replaced 2026-12-31:** a sub-card has no address derived from its public key, no `active_subcards` directory and no chain keys. Use checks V1-V10 and V3b of `plans/private-card-format/design-subcards-open-offers.md` §1.9: the document hash matches the registry entry `doc`, the entry is `active` with a head attestation within `max_age`, the three signatures verify, the primary opens, is not revoked and has the right `subcard_epoch`, and the app card chain reaches a root through the committee-signed app list in the governance record.
+
 **Input:** `public_key` from `SignatureEntry`  
 **Network:** Arbitrum One (`getCardEntry`, `getSubCardEntry`), IPFS (sub-card doc, primary card doc).
 
@@ -694,6 +706,10 @@ A `signature_valid: false` result does not abort subsequent stages. The chain wa
 
 ### 7.3 Stage 3 — Chain Walk
 
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (the public key derives the address or decrypts the card; `ancestry_pubkeys`; `PressIssuanceRecord`). Authoritative: `private_card_format.md` (the public key only verifies; the content key is separate and sealed).
+
+> **Replaced 2026-12-31:** the chain walk follows the ancestor list in the proof part of the card (with each ancestor's content key) and the inner version rule; it does not derive keys from `ancestry_pubkeys`. A card whose latest version will not open returns `unreadable` and must not be relied on (`private_card_format.md §2.3`, §7.1).
+
 *(2026-11-10)* A card that is itself a trusted root reaches a trusted root at once, whatever its own `ancestry_pubkeys` say (a root minted by an issuer still has ancestry). Card heads that are `LogEntry` objects are read as the genesis document overlaid with the entry's `card_state` (`protocol-objects.md §3`), here and in Stage 2.
 
 **Input:** Decrypted primary card from Stage 2 (if successful); falls back to the signer's card if Stage 2 was skipped (e.g., in `verifyCard`).  
@@ -714,6 +730,10 @@ A `signature_valid: false` result does not abort subsequent stages. The chain wa
 **Cached chain array (optimization, not a caller-visible input).** `card_validation.md` step 15 describes resolving the chain using both `ancestry_pubkeys` (for pubkey/content-key derivation) and a "cached chain array" of version CIDs, so that IPFS fetches for the whole chain can be issued in parallel rather than strictly sequentially. This package does not expose an equivalent caller-visible parameter — `IpfsProvider` (§4.2) is a single `fetch(cid)` method, and any batching or pre-fetch caching of chain CIDs is an implementation detail left entirely to the `IpfsProvider` the caller supplies (consistent with §13 Decision 4, "Caching"). If such a cache is used and its entries diverge from the per-link on-chain addresses resolved during the walk above, **the per-link on-chain addresses are authoritative** — use those and flag the discrepancy in `errors`, matching `card_validation.md`'s discrepancy-resolution rule exactly.
 
 ### 7.4 Stage 4 — Revocation Check
+
+> **Changed 2026-12-31:** Stage 4 follows `process_specs/card_validation.md` (0.4) and `private_card_format.md §7.1`, §10.2. The sentence "the earliest `effective_date` across the whole chain governs" is replaced: an ancestor's revocation affects only cards whose version 0 was certified on or after its effective date; the earliest date governs but only the card above (or the next card up that is not revoked) may backdate; a frozen issuer shows `revocation_pending` only for cards certified after the freeze began. The on-chain event log is not used.
+
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (the public key derives the address or decrypts the card; `ancestry_pubkeys`; `PressIssuanceRecord`). Authoritative: `private_card_format.md` (the public key only verifies; the content key is separate and sealed).
 
 **Input:** Stage 3's `chain` (`ChainLink[]` — each already-fetched-and-decrypted card's on-chain address, public key, and IPFS head content; see §7.3, §8).  
 **Network:** Arbitrum One (`getCardEntry`, `getCardEventLog`) — resolved in parallel for every chain member; no second IPFS fetch pass (Stage 3's decrypted content is reused).
@@ -743,6 +763,8 @@ The head content tells us *what* the current state is (revoked or not, which fie
    - Always record the staleness in the result (error code `STALE_REVOCATION_DATA`).
    - If `config.rejectStaleRevocation == true`, set `is_currently_valid: false`.
 
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (address `keccak256(pubkey)`, content key from the public key, chain registry). Authoritative: `private_card_format.md` (card id from the DID identifier; the public key only verifies).
+
 **`verifyCard` limitation.** `verifyCard(cardAddress)` has no recipient public key and therefore cannot decrypt any card content — its `chain` has exactly one `ChainLink` with an empty `card_content`. In this path, no chain member's revocation status can be determined from content, so Stage 4 returns `revocation.status: "unknown"`, `was_valid_at_signing_time: "skipped"`, and `is_currently_valid: "skipped"` (the on-chain event log is still fetched, but only for provenance bookkeeping, not a status determination).
 
 ### 7.5 Stage 5 — Policy Compliance
@@ -769,10 +791,14 @@ The head content tells us *what* the current state is (revoked or not, which fie
 
 ### 7.6 Stage 6 — EAS Annotation Lookup
 
+> **Not in alpha (2026-12-31):** EAS annotations on a chain are deferred.
+
 **Input:** All card addresses resolved during Stage 3.  
 **Network:** Arbitrum One (`getEasAnnotations`), IPFS (annotation content documents), HTTP (`RECOMMENDED_ANNOTATORS_ENDPOINT_PLACEHOLDER`).
 
 Stage 6 is opt-in. If `config.fetchAnnotations` is `false` (the default), this stage is skipped and `annotations` is `[]` in the result.
+
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (the public key derives the address or decrypts the card; `ancestry_pubkeys`; `PressIssuanceRecord`). Authoritative: `private_card_format.md` (the public key only verifies; the content key is separate and sealed).
 
 1. Fetch the governing body's recommended annotator list from `RECOMMENDED_ANNOTATORS_ENDPOINT_PLACEHOLDER`. This is a GET request returning a JSON array of annotator card addresses (bytes32 hex strings). If the fetch fails, record the error and proceed with an empty recommended list.
 2. Merge the recommended list with `config.additionalAnnotators` (deduplicating by address). This is the **active annotator set** for this verification.
@@ -844,6 +870,10 @@ interface FailedCheck {
 ---
 
 ## 8. Result Types
+
+> **Changed 2026-12-31:** the result names and priority are in `private_card_format.md §7.1` (`invalid`, `revoked`, `governance_expired`, `governance_unwitnessed`, `unavailable`, `not_latest`, `unreadable`, `content_missing`, `chain_unconfirmed`, `revocation_pending`, `issuance_policy_unavailable`, `valid`). `card_address` is the card id (a hash of the DID identifier).
+
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (address `keccak256(pubkey)`, content key from the public key, chain registry). Authoritative: `private_card_format.md` (card id from the DID identifier; the public key only verifies).
 
 ```typescript
 interface EnvelopeVerificationResult {
@@ -985,6 +1015,8 @@ The package distinguishes three classes of error:
 
 **Error codes (non-exhaustive):**
 
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (address `keccak256(pubkey)`, content key from the public key, chain registry). Authoritative: `private_card_format.md` (card id from the DID identifier; the public key only verifies).
+
 | Code | Stage | Meaning |
 |---|---|---|
 | `INVALID_PUBLIC_KEY_LENGTH` | 1 | `public_key` is not 1,312 bytes after base64url decode |
@@ -1039,6 +1071,8 @@ Conformance is verified against the test vectors in `specs/serialization-conform
 ---
 
 ## 11. Cryptographic Primitives
+
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (address `keccak256(pubkey)`, content key from the public key, chain registry). Authoritative: `private_card_format.md` (card id from the DID identifier; the public key only verifies).
 
 | Primitive | Purpose | Note |
 |---|---|---|

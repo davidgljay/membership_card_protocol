@@ -1,9 +1,11 @@
 # Matrix Room — Object Spec
 
-**Version:** 0.1 (draft, amended 2026-07-11)
-**Date:** 2026-07-10 (amended 2026-07-11)
+**Version:** 0.2 (draft, amended 2026-07-11)
+**Date:** 2026-07-10 (amended 2026-12-31)
 **Status:** Draft
 **Companion documents:** `plans/matrix-strategic-plan.md`, `plans/matrix-implementation-plan.md`, `specs/process_specs/matrix_room_membership.md`, `specs/object_specs/matrix_synapse_module.md`, `specs/object_specs/matrix_encryption.md`, `specs/process_specs/matrix_join_attestation_and_revocation.md`, `specs/process_specs/room_discovery.md`
+
+> **Revised 2026-12-31 (Phase 4.1, version 0.2; was 0.1).** Card ids follow the DID model (no `keccak256(pubkey)`); membership re-check per the changed join attestation.
 
 **Amended 2026-07-11:** incorporates the join-attestation redesign (`matrix_join_attestation_and_revocation.md` replacing the wallet-service resolver call referenced in earlier drafts) and adds the `room_discovery.md` cross-reference for room-index discoverability (§Room Creation).
 
@@ -14,6 +16,8 @@
 ---
 
 ## Overview
+
+> **Changed 2026-12-31:** card ids are hashes of the DID identifier; see `process_specs/matrix_join_attestation_and_revocation.md`.
 
 A **Matrix room** is a card-gated group chat surface, additive to the protocol's existing 1:1/small-group messaging path (`process_specs/message_routing.md`). Access to a room — who may join it and who may continue posting to it — is governed by the same predicate system already specified in `card_protocol_spec.md §The Predicate System`, not by a new grammar. This document defines the room-level policy object, the room creation API shape, and what a Synapse operator can and cannot observe about a card-gated room.
 

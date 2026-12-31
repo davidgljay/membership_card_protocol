@@ -1,14 +1,18 @@
 # Card Signing — Process Spec
 
-**Version:** 0.2 (draft)  
-**Date:** 2026-06-09  
+**Version:** 0.3 (draft)  
+**Date:** 2026-06-09 (amended 2026-12-31)  
 **Status:** Draft  
+
+> **Revised 2026-12-31 (Phase 4.1, version 0.3; was 0.2).** Signatures carry the sub-card document or hash inside the encrypted part; `senders` lists the primary card ids (design A4, A5).
 
 > **Terminology note.** This spec now uses "card" as the canonical term per the Naming Convention.
 
 ---
 
 ## Overview
+
+> **Changed 2026-12-31 (design A4, A5):** each signature entry gains `subcard: { document or doc_hash }` inside the encrypted part, never in routing headers; check V3b is added. Card ids are hashes of the DID identifier.
 
 Card signing is the process by which a card holder signs an arbitrary message using their card identity. The result is a `SignedMessageEnvelope` — a payload object plus one or more signature entries — that any party can verify without a network call, using the inline public key. Signatures commit to specific recipients and a timestamp, preventing misquotation and replay. Multiple signers may independently sign the same payload in parallel.
 

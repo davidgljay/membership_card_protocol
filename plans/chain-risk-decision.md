@@ -15,6 +15,8 @@ How should the registry reduce its dependence on Arbitrum's ability to change wh
 
 **Preferred direction (owner, 2026-11-30; not yet a decision):** option C, designed so that logic updates are not gated, verification has a backup that keeps governance working, and a post-quantum signature scheme can still be added. See [Preferred design](#preferred-design).
 
+**Update (owner, 2026-12-30):** the Solidity work (items 2 and 3, option C) is **paused** while the owner reviews option H. Item 1, renewing the deployed contracts, is not affected: they still expire in 2027.
+
 Mainnet has no recorded activity, and the owner confirmed (2026-11-30) that no one else currently relies on it. Moving to a new storage address is about as cheap now as it will ever be.
 
 ## What happened
@@ -70,6 +72,8 @@ cast send 0x0000000000000000000000000000000000000071 'codehashKeepalive(bytes32)
 | **D. C on another EVM chain** | Arbitrum-specific risk | That chain's admin risk | C plus deployment and client changes |
 | **E. Non-EVM chain** | Not assessed | Not assessed | Largest rewrite; P-256 and attestation support unchecked |
 | **F. Hybrid: presses certify card updates, chain keeps governance** (to explore, after C) | Chain dependence for most writes; most per-write gas | Chain for governance, press list and periodic anchors | A distributed protocol to design and audit; enough independent press operators |
+| **G. No chain: governance-signed rules, press-run logic** (to explore, after C; owner's proposal 2026-12-29) | All chain dependence, all gas, Stylus | Optional hash anchors for timing | F's distributed protocol, plus governance, press list and rules all off chain; a bootstrap and freshness story |
+| **H. Press network with private cards** (G worked out in detail; discussed with the owner 2026-12-30; specs drafted) | All chain dependence, all gas, Stylus | Nothing on chain | Building and proving a voting protocol; at least five, preferably six, independent press operators |
 
 ### F in detail
 
@@ -154,7 +158,133 @@ No design prevents refusal to record. It shrinks only with more honest paths for
 
 These stack. A strong version of F would combine per-card hash chains (already in place), key-transparency-style snapshots of all card heads published by presses, independent witnesses co-signing snapshots, and hash-based anchoring of snapshots to one or more public chains. The anchoring protects history even if P-256 or the quorum later fails. Not designed or tested.
 
-**Requirement on C now.** The Solidity storage design should not assume each card head is written on chain one at a time, so moving card heads to certified roots later is a logic upgrade, not a new storage address.
+**Requirement on C now (also serves G).** The Solidity storage design should not assume each card head is written on chain one at a time, so moving card heads to certified roots later is a logic upgrade, not a new storage address.
+
+### G in detail
+
+Added 2026-12-29 from the owner's proposal. Explore only; it is not part of the 2027-01-31 decision. It is F with the remaining chain functions moved off chain. The owner's reasons: some communities resist anything on a chain, and presses would never need to hold gas.
+
+**How it would work**
+
+1. **Governance as signed records.** Governance keyset rotations, the approved-press list, and the hash of each approved logic version are hash-chained statements signed by the governance quorum (today's `PressRegistryBody`, `RootPolicyBody` and related bodies in `registry_contract.md §3.6, §6.2`). Presses and verifiers check them from a genesis hash built into released software. The closest existing design is TUF (The Update Framework): threshold-signed roles, version numbers, expiry and a freshness statement.
+2. **Rules as a deterministic program.** The registry logic becomes a function from current state and a proposed update to accept or reject. Governance signs the hash of each approved version. Every press runs the same version. The program need not be Solidity. The current logic is Rust compiled to wasm, so most of it could run natively or in a wasm runtime with local storage in place of chain storage. The P-256 verifier needs no precompile off chain. Reusing it keeps one codebase and avoids the Solidity port, at the price of a determinism review (no clocks, no floating point, no unordered iteration).
+3. **Certified updates.** As in F, a card update counts only with a quorum certificate from the listed presses. Each press runs the rules before signing. Verifiers check the certificate, the press-list version and the governance chain. They do not re-run the logic.
+4. **Timing anchors.** Presses periodically co-sign a Merkle root of all card heads and the governance chain head. That root is published for timing (see below). It gives "this state existed before time T" and bounds how far back a rollback or backdated update could reach.
+5. **No gas.** Nothing is paid per write or per operator. Anchoring is the only outward publication.
+
+**Anchoring without holding gas**
+
+The owner wants hashes of the registry posted so state can be dated. Options, none tested, and none requires a press to hold funds:
+
+| Anchor | What it proves | Notes |
+|---|---|---|
+| OpenTimestamps | The root existed before a Bitcoin block | Free; calendar servers aggregate; uses a chain, but the protocol holds no coins and does not depend on it for correctness. May still meet the cultural objection. |
+| RFC 3161 timestamp authorities | A named third party saw the root at time T | Several independent authorities can be used; each is a trusted party |
+| Transparency log with witnesses (Sigstore Rekor style, or Sigsum) | The root is in a public append-only log that independent witnesses co-sign | No chain; needs witnesses to exist |
+| Roughtime and witness co-signing | Press clocks agree with several external clocks | Checks time, not history |
+| Many public mirrors (git hosts, archives) | Weak: a copy existed publicly | Cheap extra evidence only |
+
+The anchor is for timing and rollback evidence, so a protocol that finds all of these objectionable can use only the log and witness option.
+
+**What this removes and what it adds**
+
+| Concern | On chain today | Under G |
+|---|---|---|
+| Stylus activation pause; contract expiry | Blocks upgrades; deadline 2027 | Gone |
+| Gas | Press pays per write | None |
+| Governance upgrades | 7-day on-chain timelock | Presses honor a governance-signed delay against their own clocks, backed by anchors |
+| Press list | `PressAuthorizations` | Governance-signed list, versioned |
+| Ordering of contended rules (domains, open-offer counters, policy registration) | Chain order | Governance signers act as sequencer for the rare ones; open offers remain the hard case (see F) |
+| Time | Block time | Quorum timestamps bracketed by anchors (see "Trusted time") |
+| Uptime floor | Arbitrum | Whatever the press operators provide |
+
+**New risks specific to G**
+
+1. **Governance freshness (the main gap).** A new press or an offline verifier can be shown an old but validly signed press list or keyset. Mitigations: version numbers, short expiry (`valid_until` is already in the payload format), a governance-signed "current as of T" statement renewed often, and verifier rules that reject statements past expiry. A fresh verifier still depends on whoever gives it the first copy, as with any root of trust.
+2. **Governance equivocation.** Two conflicting signed press lists are provable afterwards, not prevented. A public, witnessed log of governance statements limits the window.
+3. **Governance key capture.** With no outside timelock observer, capture is visible only to those watching the log. This raises the bar on keeping governance keys with several independent holders. Mainnet governance already needs 3 or more keys (memory note; `contract_audit_decisions`).
+4. **Determinism.** Every press must compute the same accept or reject. A divergence stalls certification for the affected updates.
+5. **Notary.** The notary anchors `epoch_started` and close records to chain (EAS) and binds notarizations to `chain_state` (`protocol-objects.md §27`). Under G these bind to co-signed roots, and the N13 anchor-first rule needs an equivalent.
+6. **All of F's open problems still apply:** liveness above one third offline, independent operators, contended objects, membership changes and the attack of registering many bad-faith presses.
+
+**Phasing that keeps the option open**
+
+- Do C as recommended. Keep the storage design free of per-write chain assumptions (the "Requirement on C now" below).
+- Treat the governance statement format, the rules-as-program interface and the root format as the things to design early. They are the same shape whether the substrate is a chain or a press quorum.
+- A first G deployment could run a small set of presses under one organization, with the governance chain and anchors in place. That trusts the operator, and says so openly, but does not change the data model when more operators join.
+- Mainnet has no recorded activity, so there is no migration to carry. This is cheapest to adopt before real users.
+
+**Open questions for the owner**
+
+1. Is any chain-based anchor acceptable (OpenTimestamps), or must anchors be non-chain (witnessed log, timestamp authorities)?
+2. Is a single-organization first deployment acceptable as a stepping stone, given the independence caveat?
+3. Who holds governance keys, and how many independent holders are realistic in year one?
+4. Should the rules program stay Rust and wasm for consistency, or be a separately specified language?
+5. How long a governance expiry window is tolerable, given the cost of renewing it often?
+
+### H in detail
+
+Added 2026-12-30 from discussions with the owner, and updated the same day to include the private card format. Explore only: it does not change the recommendation above. It takes G's no-chain direction and settles most of what G left open.
+
+Full design, in two parts:
+
+- `specs/press_registry.md`: the press network, voting and governance
+- `specs/private_card_format.md`: DIDs, content keys, sharing, deletion and the chain of trust
+
+**How it would work**
+
+1. **Create or update.** The person's device builds the card, encrypts it with the card's content key and signs a short header.
+2. **Submit.** The wallet sends it to a random press on one network-wide list. If that press does not answer, it tries another.
+3. **Check.** Two presses get the content key, read the card and check it against policy: the one that received it, and one assigned by a rule the wallet does not control. The others check signatures, hashes and versions without reading the card.
+4. **Vote.** Presses vote twice on each version: first to back an entry, then to lock it in. With six presses, four must agree each time. No leader, and no global order of updates.
+5. **Record.** Each press stores the encrypted card, and a registry entry holding only hashes, listed under a hash of the card's DID. Each keeps its own public append-only log, which the others audit.
+6. **Show.** The holder sends a signed statement, the DID and the sealed content key. The verifier gets the public key and encrypted card from the DID, checks the registry for the latest version, then opens the card and checks it up to a trusted root.
+7. **Govern.** A committee, which need not be the presses, signs a chained governance record holding the press list, trusted root policies, committee keys and rules version. Presses record it and cannot block it.
+
+**How it differs from G**
+
+| Question | G | H |
+|---|---|---|
+| Who may write for a community | Not settled | Any press on one shared list. Per-community press choice is dropped; it existed because presses paid gas |
+| Votes needed | More than two thirds | Four of six, which still holds against one dishonest press |
+| Two updates at once | Open problem; a card could get stuck | A second round of voting resolves it, revocations first |
+| Who reads card contents | Every voting press | Two presses per update |
+| What the registry reveals | Card addresses and links to IPFS | Hashes only |
+| Where cards are kept | IPFS, cannot be deleted | Presses, and old versions can be deleted when the policy allows |
+| What opens a card | Its public key | A separate content key |
+| Card identifier | Hash of its public key | A DID, proposed as `did:webvh` |
+| Revocation | In the encrypted log, readable with the public key | In the encrypted card. Anyone who cannot open the latest version is told not to rely on it |
+| Root anchors for timing | Optional | Optional, undecided |
+| First deployment | Not settled | One trusted press for alpha, growing to the network for beta |
+
+**What it covers**
+
+- **In the first version:** cards, sub-cards, open offers and governance, plus the permanent rules the storage contract enforces today (registry history cannot be deleted or shortened, sub-card deregistration cannot be erased).
+- **To add back later: domains (DNS).** The eight domain operations are left out for now and must return before H could replace the contract. Tracked in `plans/TODO.md`.
+- **Dropped:** gas, address forwards, press sequence numbers, per-policy press authorization and separate verifier upgrades.
+
+**Alpha with one press, then beta (owner, 2026-12-30)**
+
+The alpha test has a few initial communities, and they can trust one press run by the owner. So H starts as **one press** and grows into the network above. It is the same protocol set to one press and no dishonest ones tolerated (`n = 1`, `f = 0`): certificates carry one signature, there is no voting, and the one press is both readers. Cards, DIDs, content keys, the governance record format and verifiers do not change between alpha and beta.
+
+- **Alpha gives up** protection from the operator. The press can read every card, refuse or censor, go offline (stopping revocations too), or certify a card that breaks policy. Communities must be told this. It also needs an off-site backup of the press store, since there are no other copies.
+- **To reach beta,** governance records add one press at a time, each copying all certificates first. While there are few presses the record uses `f = 0` (availability only), and once there are six independent operators it sets `f = 1` and turns on the second reader and two-pass vote. Details in `specs/press_registry.md` §1.3.
+- **Effect on the C-versus-H question.** A working registry no longer needs five or six operators, which was C's main advantage over H. A single press needs no Solidity port, no gas and no Stylus activation, so it avoids the chain problem during alpha.
+- **Cost of this path:** the single press and its governance record must still be built, and the alpha communities depend on one operator until the network exists. Cards issued then keep single-signature certificates unless re-certified.
+
+**Main risks**
+
+1. **Operators.** It needs five or six independent ones; the owner expects that many in year one. If more than two of six are offline, nothing can be certified, revocations included. Two dishonest presses out of six can break it.
+2. **Unproven protocol.** A simulation of the voting rules found no conflicts in 60,000 runs with one dishonest press of six. That is evidence, not proof.
+3. **No ready-made component.** The voting layer must be written. Presses run on Cloudflare, whose KV store is not safe for votes (Durable Objects are the likely replacement), and the maintained log library, Tessera, has no Cloudflare storage driver.
+4. **Two dishonest readers** can certify a card that breaks policy. Verifiers who can read the card would detect it.
+5. **Presses build up access.** One key opens every version of a card, and after about ten updates nearly every press will have held it. Presses cannot prove they discarded it.
+6. **Policies are not hidden from verifiers.** Anyone shown a member's card can read the community's policy and issuer cards.
+7. **Much of the existing design changes.** Encryption, key rotation, messaging and login all assume the public key opens the card. Sub-cards and open offers still need designs for the new format.
+8. **The DID method depends on a draft.** `did:webvh` fits, but its post-quantum version is not final, and it has not been shown working here yet.
+9. G's risks about stale governance records and committee capture still apply.
+
+**Effect on the recommendation, for the owner to decide.** C and H are alternatives for the same job. With no mainnet activity to migrate, porting to Solidity first may be work that H replaces. C still makes sense if a working registry is needed before five or six operators are ready, or as a fallback if H does not hold up in testing.
 
 ### Trusted time without per-write chain anchoring
 
@@ -330,6 +460,7 @@ The daily scheduled check `stylus-activation-pause-check` watches the activation
 3. Is cost or independence from administrators more important if the chain is reconsidered?
 4. Should governance be able to pause press writes at once if a verifier fails?
 5. For option F: how many independent press operators are realistic in the first year, and is a stuck revocation (too many presses offline) acceptable?
+6. For option H: should the Solidity prototype (option C) go ahead in parallel, wait for a test of H, or be dropped? *Paused 2026-12-30 while the owner reviews H.*
 
 ## Sources
 

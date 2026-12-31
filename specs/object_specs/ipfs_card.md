@@ -1,8 +1,10 @@
 # Card Protocol — IPFS Card Spec
 
-**Version:** 0.1 (draft)
-**Date:** 2026-07-16
+**Version:** 0.2 (draft)
+**Date:** 2026-07-16 (amended 2026-12-31)
 **Status:** Draft — drafted as Phase 0 of the spec-consistency initiative (`plans/spec-consistency/`)
+
+> **Revised 2026-12-31 (Phase 4.1, version 0.2; was 0.1).** Content encryption (§3) and address derivation (§2) are replaced by pointers to `private_card_format.md`: the public key only verifies, the content key is separate and sealed in the blob header, the card is a two-part blob hosted by presses. IPFS pinning and the on-chain anchor (§4-§6) are marked legacy: alpha has no chain (one press as a Durable Object), beta a press network, registry entries are hashes only. Key rotation text now points to `private_card_format.md §3.5`, §10.2; sub-cards and open offers to the design document.
 
 > **Provenance note.** Unlike this repo's other `object_specs/` entries, no dedicated object spec previously existed for "the card as stored on IPFS" — `specs/protocol-objects.md` defines `CardDocument` (§1) and `LogEntry` (§3) as generic object templates shared across every object type in the protocol, and `press.md`/`registry_contract.md` each describe fragments of card lifecycle (encryption, pinning, on-chain anchoring) from their own service's point of view. This document consolidates those fragments into one authoritative reference for the card as a first-class IPFS object: its structure, its content-addressing and pinning scheme, its relationship to the on-chain registry, and its versioning model. It does not introduce new protocol behavior — every claim here is sourced from `protocol-objects.md §1/§3/§14`, `press.md §3.4/§5.1`, and `registry_contract.md §3.1/§4.1-4.2`, which remain authoritative for implementation-level detail (function signatures, error codes, endpoint contracts). Where this document and one of those specs conflict, treat the conflict as a spec-consistency finding, not as this document silently overriding the other.
 
@@ -47,7 +49,7 @@ The genesis document of every card is a `CardDocument`, fully specified in `prot
 - `active_subcards` — a protocol-reserved field (`protocol-objects.md §1.1`), **not present at genesis** on any card. Added only by a post-genesis code-510 `LogEntry` on the card's own log. Its presence is unrelated to card *type* — any card that has ever added a sub-card carries it, genesis documents never do.
 - Policy-defined fields — whatever `field_definitions` the governing `PolicyCardDocument` (`protocol-objects.md §2`) requires or permits for cards issued under it.
 
-**Address derivation.** A card's on-chain registry address is always `keccak256(recipient_pubkey)` — a single public, client-side derivation with no private/secret-derived addresses (`ARCHITECTURE.md` ADR-006; `protocol-objects.md §14`). This address is what the registry contract keys `CardEntries` by (`registry_contract.md §3.1`), and it is the value every `ancestry_pubkeys` / `issuer_card` / `app_card` pointer resolves to before a verifier trusts the corresponding pubkey hint.
+**Address derivation.** *(Replaced 2026-12-31.)* A card's id is a hash of its `did:webvh` DID identifier, not of a public key; the registry entry is hash-only and holds no link to the card (`private_card_format.md §4.0`, §4.1; `press_registry.md §3`). The public key only checks signatures.
 
 **Signing sequence.** Three parties sign a card in a fixed order — offerer (`issuer_signature`), holder (`holder_signature`, a countersignature adding `recipient_pubkey`), press (`press_signature`, applied last after policy-compliance validation and after adding `protocol_version`). The full sequence, including which fields each signature covers and excludes, is specified in `protocol-objects.md §1` ("Signing sequence" subsection) and is not repeated here to avoid the two documents drifting on the exact exclusion lists.
 
@@ -57,16 +59,11 @@ The genesis document of every card is a `CardDocument`, fully specified in `prot
 
 ## 3. Content Encryption
 
-Registered cards are encrypted at rest on IPFS under **ADR-006 content encryption**:
+*Replaced 2026-12-31.* The public key never derives a content key. Each card is a **two-part blob** (proof part and content part) encrypted under one random **content key**, with key envelopes sealed to the holder, the issuer and anyone the card is shown to in the blob header. Fresh nonce per version, key-committing AEAD. See `private_card_format.md §4.2` and §4.3 for the format, §6 for keeping and deleting, §10 for how ancestors' keys are shared. Key change: `private_card_format.md §10.2`; recovery: §3.5.
 
-```
-content_key = HKDF-SHA3-256(recipient_pubkey, info="card-content-v1")
-ciphertext  = AES-256-GCM(content_key, canonical_RFC8785_JSON(signed_card_document), random 96-bit nonce)
-```
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (the public key derives the address or decrypts the card; `ancestry_pubkeys`; `PressIssuanceRecord`). Authoritative: `private_card_format.md` (the public key only verifies; the content key is separate and sealed).
 
-- The content key is derived from the card's own `recipient_pubkey` — a public value — not from any private key. Confidentiality against outside observers comes from the encryption; a holder of the corresponding private key can always re-derive `content_key` themselves to decrypt their own card, and so can anyone else who already knows `recipient_pubkey` (e.g. a verifier that resolved it via a trusted `ancestry_pubkeys` hint). This is a content-obfuscation scheme, not an access-control scheme keyed to key possession.
-- Content encryption applies **only** to the registered document (post step-5 of the signing sequence, §2 above). The offer-phase document has no `recipient_pubkey` yet, so `content_key` is undefined for it and it is never content-encrypted under this scheme — see `protocol-objects.md §1` ("Content encryption and the offer phase").
-- Key rotation: when a holder's `recipient_pubkey` changes (a new card supersedes an old one via `past_keys`, §7), each card version has its own `recipient_pubkey` and therefore its own `content_key`. A holder or verifier who needs to decrypt content produced under a prior key derives `content_key` from the relevant `past_keys` entry's `pubkey`, not the current `recipient_pubkey`.
+The earlier scheme (`HKDF-SHA3-256(recipient_pubkey, "card-content-v1")`, AES-256-GCM, a content-obfuscation scheme that anyone knowing the public key could open) is removed. Offer-phase documents and open offers: `plans/private-card-format/design-subcards-open-offers.md` Part 2.
 
 ---
 
@@ -99,6 +96,8 @@ Every state change to a card after genesis — field updates, revocations, proto
 
 ## 6. Relationship to the On-Chain Anchor
 
+> **Legacy (superseded 2026-12-31):** sections 4 to 6 (IPFS pinning, the on-chain `CardEntry`, `forward_to`) describe the chain design that alpha and beta do not use. Cards are blobs hosted by presses (`private_card_format.md §4`) with hash-only registry entries (`press_registry.md §3`); the card id is a hash of the DID identifier.
+
 Every card has exactly one on-chain counterpart: a `CardEntry` in the registry contract's `CardEntries` mapping, keyed by the card's address (`keccak256(recipient_pubkey)`). `registry_contract.md §3.1` is the authoritative schema for `CardEntry`; `protocol-objects.md §14` gives the same structure as a summary and explicitly defers to `registry_contract.md` for implementation detail. This spec adds no new fields to `CardEntry` — it only clarifies the IPFS-side half of the relationship:
 
 | On-chain (`CardEntry`) | IPFS-side meaning |
@@ -122,6 +121,8 @@ Two distinct kinds of "versioning" apply to a card, and they must not be conflat
 **Log versioning (`LogEntry.version`).** Each `LogEntry` carries a `version` integer, monotonically increasing from `1` for the first post-genesis entry (`protocol-objects.md §3`). This numbers a single card's own history — it has nothing to do with holder key rotation and does not reset or change when the holder's key rotates (a rotation is expressed via `successor`/`past_keys`, not via the log versioning scheme).
 
 **Protocol versioning (`CardDocument.protocol_version`).** Each card's genesis document carries a `protocol_version` string set by the press at issuance time, read from the logic contract's `getProtocolVersion()` (`protocol-objects.md §1`). This records which protocol version was in force when the card was issued; verifiers reject cards whose `protocol_version` is not in their own known-versions list. This is a protocol-level compatibility marker, not a per-card revision counter.
+
+> **Legacy (superseded 2026-12-31):** sections 4 to 6 (IPFS pinning, the on-chain `CardEntry`, `forward_to`) describe the chain design that alpha and beta do not use. Cards are blobs hosted by presses (`private_card_format.md §4`) with hash-only registry entries (`press_registry.md §3`); the card id is a hash of the DID identifier.
 
 **Holder key rotation (`past_keys` / `successor`).** A holder's cryptographic identity can change without changing which "card" they hold, via the primary-card-key-rotation mechanism:
 - A card produced by rotating a holder's key carries `past_keys` — an oldest-first array of every prior public key the same holder controlled, each with `valid_from`/`rotated_at` (`protocol-objects.md §1`). The **holder** is the authority on their own key history; although `past_keys` appears in the `issuer_signature` payload (present in the offer the offerer signs), the authoritative attestation that this history is genuinely the holder's own is the `holder_signature` countersignature.

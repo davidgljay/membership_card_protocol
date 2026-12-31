@@ -1,9 +1,13 @@
 # Card Protocol — Object Reference
 
-**Version:** 0.2 (draft)  
-**Date:** 2026-06-14  
+**Version:** 0.3 (draft)  
+**Date:** 2026-06-14 (amended 2026-12-31)  
 **Status:** In Review  
 **Amended 2026-11-12 (notaries):** §34 `list_approval` gains `single_operator_quorums` (program allowlist only), and rule E keeps it unchanged in emergency updates. Source: `plans/notary-spec-wording-e31.md`, approved by David 2026-11-12.
+
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (the public key derives the address or decrypts the card; `ancestry_pubkeys`; `PressIssuanceRecord`). Authoritative: `private_card_format.md` (the public key only verifies; the content key is separate and sealed).
+
+> **Revised 2026-12-31 (Phase 4.1, version 0.3; was 0.2).** Objects revised to the private card format. §1 (CardDocument), §1.1 (`active_subcards` out, `subcard_epoch` in), §2 (policy lists issuers, revokers, updaters; new open-offer and sub-card limits), §3, §6, §7, §10, §11, §14, §15, §16 and §17 each carry a pointer to `private_card_format.md` or the sub-card and open-offer design; statements that a public key derives the address or decrypts a card are labelled legacy. Notary objects marked not in alpha.
 
 **Changelog (2026-12-11, wallet v1 D24, card signatures):** `CardDocument` gains `press_pubkey`; open-offer cards carry `open_offer` and `claim_signature` in place of `issuer_signature` and `holder_signature`; §1 states which fields each signature excludes, and how a verifier checks each one. See `plans/wallet-site/spec-change-card-signatures.md`.
 
@@ -83,6 +87,8 @@ This document is the canonical reference for every structured object in the Card
 
 ### SignatureEntry
 
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (the public key derives the address or decrypts the card; `ancestry_pubkeys`; `PressIssuanceRecord`). Authoritative: `private_card_format.md` (the public key only verifies; the content key is separate and sealed).
+
 Appears inside several objects wherever a single party's ML-DSA-44 signature is recorded. A SignatureEntry carries only the public key and the signature; the signer's registry address is derived as `keccak256(public_key)` and is never stored in the entry. (All cards use public-key-derived addresses — see §1 *Address derivation* and `ARCHITECTURE.md` ADR-006.)
 
 ```json
@@ -100,6 +106,8 @@ Appears inside several objects wherever a single party's ML-DSA-44 signature is 
 ---
 
 ## 1. CardDocument
+
+> **Superseded in part (2026-12-31):** a card is now a two-part encrypted blob (a proof part and a content part) named by a `did:webvh` DID, not a JSON document pinned to IPFS (`private_card_format.md §4.2`, §4.8). The card id is a hash of the DID identifier; the public key is in the DID log and only checks signatures. `recipient_pubkey` as an address, `ancestry_pubkeys` (now the ancestor list in the proof part, §10), `press_signature` and `press_pubkey` (now the press certificate, §4.5) and `protocol_version` placement follow those sections. Cards are never transferable and hold no personal details (§1.2).
 
 **Stored on:** IPFS  
 **Signed by:** Issuer/offerer (`issuer_signature`), then Holder (`holder_signature` countersignature), then Press (`press_signature`, applied last after validation)  
@@ -145,6 +153,8 @@ The genesis document of a card. Every card — including policy cards, press sub
 
 > **RFC 8785 field ordering note:** The JSON example above lists fields in their RFC 8785 canonical order (lexicographic by Unicode code point). The `protocol_version` field sorts between `press_signature` (`press_s` < `proto`) and `recipient_pubkey` (`proto` < `r`). The `active_subcards` field, when present, sorts before `ancestry_pubkeys` (`active_s` < `ancest`). Signing tools that construct the object and then canonicalize it do not need to insert fields in this order — RFC 8785 re-sorts regardless of construction order.
 
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (the public key derives the address or decrypts the card; `ancestry_pubkeys`; `PressIssuanceRecord`). Authoritative: `private_card_format.md` (the public key only verifies; the content key is separate and sealed).
+
 | Field | Type | Required | Mutable | Notes |
 |---|---|---|---|---|
 | `active_subcards` | `array of base64url` | No | Yes — codes 510, 511, 512 only | Flat array of ML-DSA-44 public keys (1312 bytes each, base64url) of the holder's currently-active sub-cards. **Not present at genesis** (see §1.1 for the protocol-reserved-field definition); absence means no active sub-cards, not an empty array — though once the field has been added by a code-510 entry, it is legal for it to be `[]` after all sub-cards are removed (the field itself is not deleted by removal, only its entries). Added, modified, and removed only via codes 510 (addition), 511 (removal), 512 (key rotation), each hardcoded to holder-only authorization (`{ "is_holder": true }`), not overridable by any policy's `field_definitions` or `update_policy`. See §1.1. |
@@ -172,6 +182,8 @@ The genesis document of a card. Every card — including policy cards, press sub
 3. The offer is presented to the recipient, who reviews, generates a fresh ML-DSA-44 keypair, adds `recipient_pubkey`, and signs canonical RFC 8785 JSON of the offer-plus-pubkey → `holder_signature`. `ancestry_pubkeys` and `past_keys` (if present) are covered by this signature. `protocol_version` is excluded (not yet present).
 4. The offerer validates the countersigned result (confirms the recipient countersigned the intended offer).
 5. The countersigned card is sent to the **press**, which calls `getProtocolVersion()` on the logic contract to obtain the current protocol version string, adds `protocol_version` to the document, validates policy compliance, signs canonical RFC 8785 JSON of the complete document (including `protocol_version`) with its press sub-card key → `press_signature`, posts it to IPFS encrypted under the ADR-006 content key, and registers it on-chain. `ancestry_pubkeys`, `past_keys` (if present), and `protocol_version` are all covered by `press_signature`.
+
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (the public key derives the address or decrypts the card; `ancestry_pubkeys`; `PressIssuanceRecord`). Authoritative: `private_card_format.md` (the public key only verifies; the content key is separate and sealed).
 
 **Content encryption and the offer phase.** ADR-006 content encryption (`content_key = HKDF-SHA3-256(recipient_pubkey, info="card-content-v1")`, AES-256-GCM) applies only to the **registered** card document the press posts in step 5. The offer-phase document assembled in steps 1–2 (without `recipient_pubkey`, `holder_signature`, or `press_signature`) has no `recipient_pubkey` yet, so the content key is undefined for it. Offer-phase `CardDocument`s are **not** content-encrypted under this scheme. They are conveyed to the prospective recipient either in the clear within the invite payload (e.g. a `mcard://invite` URL) or protected only by the transport / E2E message encryption used to deliver the `card_offer` message (ML-KEM per ADR-007). The distinction is important: the ADR-007 E2E transport encryption that protects the `card_offer` message in transit is separate from the ADR-006 at-rest content encryption that protects the registered card on IPFS. Content encryption begins only at step 5.
 
@@ -202,6 +214,8 @@ A card claimed from an `OpenCardOffer` (§6) is assembled by the press from the 
 
 ### 1.1 Protocol-Reserved Updatable Fields
 
+> **Changed (2026-12-31):** `active_subcards` is removed; the primary card holds `subcard_epoch` (u32, holder-only, never decreases) instead (`plans/private-card-format/design-subcards-open-offers.md §1.8`). `successor` follows `private_card_format.md §7.3` (only an issuer-signed link moves an identity). Revocation fields follow `private_card_format.md §7.1`: a revoked card never becomes active again.
+
 These fields are NOT present at genesis. They are added to an existing card via a 1xx `LogEntry` and are enforced by the press and verifiers regardless of the card's policy `field_definitions`. They may not be redefined or overridden by any policy.
 
 | Field | Type | Authorization | Codes | Meaning |
@@ -225,10 +239,14 @@ In all three cases, the press and every verifier reject the entry unless it is s
 
 ## 2. PolicyCardDocument
 
+> **Changed (2026-12-31):** the policy adds `open_offer_limits`, `subcard_max_validity_days`, `max_active_subcards`, `allow_open_offers`, and lists of issuers, revokers and updaters (several, or the rule "all cards under this policy may revoke"; no single card); `approved_presses` is retired (the governance record lists presses, `press_registry.md §8.1`). A policy may name a range of cards that can update it. See `private_card_format.md §4.3`, §4.8, §7.3; `plans/private-card-format/design-subcards-open-offers.md §3.2`. No policy field may carry personal details (`private_card_format.md §1.2`).
+
 **Stored on:** IPFS  
 **Is a:** CardDocument (same protocol-required fields plus the policy fields below)
 
 A policy card is a CardDocument whose content defines the rules for a class of cards. All the protocol-required fields of CardDocument apply, including `ancestry_pubkeys`. The additional fields below are the policy's own field values (analogous to the policy-defined fields of any card, but standardised across all policies).
+
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (the public key derives the address or decrypts the card; `ancestry_pubkeys`; `PressIssuanceRecord`). Authoritative: `private_card_format.md` (the public key only verifies; the content key is separate and sealed).
 
 **`ancestry_pubkeys` on policy cards:** Policy cards have ancestry chains (the authorizer's card chain, and for press-issued policies, the press chain as well). The `ancestry_pubkeys` array is required on policy cards and follows the same convention as for ordinary cards: ordered from the immediate parent (the authorizer/issuer card's public key) up toward the root of the trust chain. A verifier walking the policy creation chain to evaluate `policy_creation` constraints uses the same `ancestry_pubkeys` hint and the same binding check (`keccak256(entry_pubkey)` must equal the on-chain address being resolved). **Root base case for policy cards:** a self-rooted trusted-root policy card — one whose own address is registered in `PolicyAuthorizerKeys` — carries `ancestry_pubkeys: []`. The empty array `[]` is the valid, signed value for this case; the field is still REQUIRED and MUST be present (not omitted).
 
@@ -478,6 +496,8 @@ Every derived card also carries `expires_at` (§1), the end of its period.
 
 ## 3. LogEntry
 
+> **Superseded in part (2026-12-31):** updates use the update header and the DID log (`private_card_format.md §3`, §4.4); the press certificate replaces the press signature on the log head. Codes in `update_codes.md` still name the kind of change.
+
 **Changelog:** Fix #7 (`plans/spec-consistency/inconsistencies/phase-1-consolidated-fixes.md`) — corrected the worked example's `"version"` value below to match this section's own rule that version 1 is the first post-genesis entry.
 
 **Stored on:** IPFS (chained via `prev_log_root`; also self-describing via `history`)  
@@ -674,6 +694,8 @@ The forwarder's signature commits only to the fact of forwarding and the new rec
 
 ## 6. OpenCardOffer
 
+> **Superseded (2026-12-31):** replaced by the offer core, details and package in `plans/private-card-format/design-subcards-open-offers.md §2.5`. No on-chain counter, no `PressAuthorizations`, no IPFS pin, no claim code.
+
 **Stored on:** Wallet service (HTTPS); may also be pinned to IPFS  
 **Signed by:** Issuer  
 **Serialized for signing:** Canonical RFC 8785 JSON of all fields except `issuer_signature` (i.e. `display_message`, `expires_at`, `issuer_card`, `issuer_pubkey`, `max_acceptances`, `offer_type`, `policy_id`, `press_card`, `proposed_fields`, `redirect_url` — in Unicode code-point key order)
@@ -715,6 +737,8 @@ When a recipient accepts, their wallet wraps this document in an `OpenOfferClaim
 | `proposed_fields` | object | Yes | Issuer-populated field values for issued cards |
 | `issuer_signature` | `base64url` | Yes | Covers canonical RFC 8785 JSON of all fields except itself, including `issuer_pubkey` |
 
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (the public key derives the address or decrypts the card; `ancestry_pubkeys`; `PressIssuanceRecord`). Authoritative: `private_card_format.md` (the public key only verifies; the content key is separate and sealed).
+
 **Binding check (recipient wallet and press):** `issuer_pubkey` is an untrusted hint. Any verifier MUST confirm `keccak256(issuer_pubkey)` equals the `issuer_card` pointer address before using it to verify `issuer_signature` or to derive the issuer card's content key. A mismatch — or an AES-GCM authentication failure when decrypting the issuer card — is a hard rejection.
 
 **Verifier usage:** verify `issuer_signature` with `issuer_pubkey`, then derive the issuer card's content key as `HKDF-SHA3-256(issuer_pubkey, info="card-content-v1")`, decrypt the issuer card, and walk the rest of the chain via that card's `ancestry_pubkeys`.
@@ -724,6 +748,8 @@ The **offer ID** used for on-chain counter tracking is `hash(canonical RFC 8785 
 ---
 
 ## 7. OpenOfferClaimSubmission
+
+> **Superseded (2026-12-31):** replaced by `plans/private-card-format/design-subcards-open-offers.md §2.12`. A claim writes only the new card's entry; counters are private to the press.
 
 **Transmitted to:** Press (via HTTPS POST from wallet service)  
 **Signed by:** Recipient  
@@ -748,6 +774,8 @@ The object the wallet service POSTs to the press when a recipient accepts an ope
 | `recipient_signature` | `base64url` | Yes | Sig over canonical RFC 8785 JSON of the entire `claim_payload` object (offer + recipient_pubkey); press verifies before proceeding |
 
 **Press validation on receipt:**
+
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (the public key derives the address or decrypts the card; `ancestry_pubkeys`; `PressIssuanceRecord`). Authoritative: `private_card_format.md` (the public key only verifies; the content key is separate and sealed).
 
 1. Confirm `keccak256(claim_payload.offer.issuer_pubkey)` equals the `claim_payload.offer.issuer_card` pointer address. A mismatch is a hard rejection (E-14, press-side). Re-verify `claim_payload.offer.issuer_signature` over the canonical RFC 8785 JSON of all offer fields except `issuer_signature`, using `issuer_pubkey`. An AES-GCM failure when subsequently decrypting the issuer card is also a hard rejection.
 2. Verify `recipient_signature` over canonical RFC 8785 JSON of `claim_payload`.
@@ -822,6 +850,8 @@ The object a site creates when it wants a user to log in with a card. The site h
 | `statement` | `text` | Yes | Echoed verbatim in the signed response. Sites with nothing specific to say use `card_login.md`'s default login statement. |
 | `version` | `text` | Yes | `"2"`. Wallets reject other values. |
 | `wallet_nonce` | `base64url` | No | Copied from the `wallet_nonce` query parameter of the site's start URL on a wallet-initiated login (`card_login.md` Phase 6). The wallet skips its approval prompt only when this matches a pending login it created. |
+
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (the public key derives the address or decrypts the card; `ancestry_pubkeys`; `PressIssuanceRecord`). Authoritative: `private_card_format.md` (the public key only verifies; the content key is separate and sealed).
 
 **Binding check (wallet):** `requester_pubkey` is an untrusted hint. The wallet MUST confirm `keccak256(requester_pubkey)` equals the `requester_card` pointer address before using it to verify `request_signature` or to derive the server card's content key. A mismatch — or an AES-GCM authentication failure when decrypting the server card's `SubCardDocument` — is a hard rejection.
 
@@ -902,6 +932,8 @@ The site re-runs the same three checks on the presented card when verifying the 
 
 ## 10. SCIP
 
+> **Superseded (2026-12-31):** replaced by the press certificate (`private_card_format.md §4.5`; `press_registry.md §5`).
+
 **Signed Card Inclusion Proof**  
 **Produced by:** Press  
 **Delivered to:** Recipient, via HTTPS to their wallet service endpoint. The issuer, the policy card's holder, and auditors learn of the issuance from the `PressIssuanceRecord` (§11), which carries `scip_cid`.  
@@ -934,6 +966,8 @@ A small signed object that binds a newly-issued card's CID to its position in th
 
 ## 11. PressIssuanceRecord
 
+> **Superseded (2026-12-31):** replaced by key envelopes in the blob header and a `card_issued` notice carrying the sealed envelope (`private_card_format.md §4.3`; `plans/private-card-format/design-subcards-open-offers.md §1.11`). The record's `recipient_pubkey` no longer gives message or read access.
+
 **Delivered by:** Press, via E2E-encrypted message (normal message routing layer) immediately after assembling and signing the `CardDocument`
 **Delivered to:** Every active auditor in `policy.auditors`, the issuing card (`issuer_card`), and the policy card (the card at `policy_id`, whose messaging address reaches the policy card's holder). Duplicates are removed: a card that fills more than one of these roles receives one record.
 
@@ -942,6 +976,8 @@ The record of a single issuance. Each recipient receives its own independently e
 - **Auditors** use the list to inspect issuances for policy compliance (`log_auditing.md`).
 - **The issuer** gets records only for cards it issued, and uses the list to see and message those cards.
 - **The policy card's holder** gets records for every card issued under the policy, including cards issued by delegated issuers.
+
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (the public key derives the address or decrypts the card; `ancestry_pubkeys`; `PressIssuanceRecord`). Authoritative: `private_card_format.md` (the public key only verifies; the content key is separate and sealed).
 
 `recipient_pubkey` is the issued card's messaging address (`keccak256(recipient_pubkey)`) and the key to its content, so holding the record is enough to message the card individually or as part of a collective `announcement`. The list is visible only to the parties that receive these records. It is never posted to IPFS or on-chain.
 
@@ -969,6 +1005,8 @@ The record of a single issuance. Each recipient receives its own independently e
 | `offer_type` | `text` | Yes | `"targeted"` or `"open"` |
 | `offer_id` | `text` | Open offers only | The open offer's `offer_id`, letting the issuer see which invite link a card was claimed through. Omitted for targeted issuance. |
 
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (the public key derives the address or decrypts the card; `ancestry_pubkeys`; `PressIssuanceRecord`). Authoritative: `private_card_format.md` (the public key only verifies; the content key is separate and sealed).
+
 **Binding and consistency check.** After decrypting the issued card at `card_cid`, a recipient SHOULD confirm `keccak256(recipient_pubkey)` equals the card's on-chain registry address, and that `issuer_card` and `policy_id` match the decrypted card. A mismatch indicates a malformed or forged record; an auditor MUST flag it in the audit findings, and an issuer or policy holder MUST NOT add the card to their list.
 
 **Exception: notary-issued cards (added 2026-11-11).** No `PressIssuanceRecord` is sent for a card whose `press_card` is a notary card (§20), that is, a derived card under a template policy (§2.2). A record carries `recipient_pubkey`, which unlocks the card's messaging address and content. Sending one to the template's holder would give governance a decryptable directory of every derived card and its projected values, which derived cards exist to prevent. The notary's public job log records only the number of cards in each issuance batch (§28, `kind: "issued"`). Template policies declare no `auditors`.
@@ -978,6 +1016,8 @@ The record of a single issuance. Each recipient receives its own independently e
 ---
 
 ## 12. AuditEpochEntry
+
+> **Legacy (2026-12-31):** not part of the new format.
 
 **Removed.** Audit epoch key distribution via ML-KEM is replaced by direct auditor messaging. See press spec §5.6 for the current auditor notification model.
 
@@ -990,6 +1030,10 @@ The record of a single issuance. Each recipient receives its own independently e
 ---
 
 ## 14. CardEntry (on-chain)
+
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (the public key derives the address or decrypts the card; `ancestry_pubkeys`; `PressIssuanceRecord`). Authoritative: `private_card_format.md` (the public key only verifies; the content key is separate and sealed).
+
+> **Superseded (2026-12-31):** there is no on-chain entry. The registry entry is hash-only (`private_card_format.md §4.1`) and kept by presses (`press_registry.md §3`). The address is not `keccak256(recipient_pubkey)`.
 
 **Changelog:** Fix #1 (`plans/spec-consistency/inconsistencies/phase-1-consolidated-fixes.md`) — added the `forward_to` field below, bringing this struct in line with `registry_contract.md §3.1`'s 5-field version.
 
@@ -1025,6 +1069,8 @@ CardEntry {
 }
 ```
 
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (the public key derives the address or decrypts the card; `ancestry_pubkeys`; `PressIssuanceRecord`). Authoritative: `private_card_format.md` (the public key only verifies; the content key is separate and sealed).
+
 **Address derivation** (client-side; not enforced by the contract): a card's address is always `keccak256(recipient_pubkey)`. There is a single public derivation — no private/secret-derived addresses (see `ARCHITECTURE.md` ADR-006).
 
 **Write authorization:** A write to `log_head_cid` requires a valid secp256r1 signature (r||s, 64 bytes) from a press whose key is registered in the on-chain `PressAuthorizations` table for the card's `policy_address`. The contract verifies this signature via the RIP-7212 precompile before accepting the write. The press also registers an `mldsa44_key_hash` at authorization time to support the future on-chain key scheme upgrade to ML-DSA-44 (see ADR-012 in `ARCHITECTURE.md`). Note: the `recipient_pubkey` in the IPFS-stored `CardDocument` is always ML-DSA-44 (IPFS identity key) — the secp256r1 key is a separate on-chain-only authorization key. (Note: the IPFS-stored `approved_presses` field in the policy card is an audit surface kept in sync with on-chain state; in the event of a discrepancy, on-chain state is authoritative — see ADR-011 in `ARCHITECTURE.md`.)
@@ -1047,6 +1093,8 @@ For the full storage layout, write operations, read operations, governance table
 
 ## 15. SubCardRegistration
 
+> **Superseded (2026-12-31):** replaced by `plans/private-card-format/design-subcards-open-offers.md §1.3` (hash-only entry, `active` then `deregistered`, permanent).
+
 **Stored on:** Arbitrum One (on-chain)  
 **Written by:** Press (authorized for the card's policy), on behalf of the holder — see `registry_contract.md §4.3` for the authoritative on-chain schema, preconditions, and state changes. §15 here is a high-level summary only.  
 **IPFS document:** See §16 (SubCardDocument) for the full off-chain record; §15 describes only the on-chain registration entry.
@@ -1054,6 +1102,8 @@ For the full storage layout, write operations, read operations, governance table
 Maps a sub-card's registry address to the holder's primary card address, a CID pointer to the IPFS SubCardDocument, and a snapshot of the primary card's log head at registration time (for scope-attenuation checks). The on-chain entry does **not** store the app card address — that lives in the IPFS `SubCardDocument` (§16) along with the app's signature and public key.
 
 **App-chain verification is press-side, not on-chain.** Before submitting `RegisterSubCard`, the press fetches the `SubCardDocument` from IPFS, verifies `app_signature`, and walks the `app_card` chain to confirm it reaches the governance authority's app-certification policy root. The contract stores only the `sub_card_doc_cid` pointer to that document; no app-chain check runs on-chain. Runtime verifiers rely on the press having completed this check at registration time and do not re-walk the app-certification chain independently (see §16 Verifier chain walk for runtime verifier responsibilities).
+
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (the public key derives the address or decrypts the card; `ancestry_pubkeys`; `PressIssuanceRecord`). Authoritative: `private_card_format.md` (the public key only verifies; the content key is separate and sealed).
 
 **Note on parent public keys:** The on-chain entry stores only the *address* (`primary_card_address`) of the holder's primary card — not its public key. The ML-DSA-44 public keys needed to decrypt the primary card and app cards and walk their chains are carried in the IPFS `SubCardDocument` (§16) as `holder_primary_card_pubkey` and `app_card_pubkey`. Verifiers read those fields from the decrypted sub-card document and apply the keccak256 binding check before using them.
 
@@ -1084,6 +1134,8 @@ SubCardEntry (on-chain) {
 ---
 
 ## 16. SubCardDocument
+
+> **Superseded (2026-12-31):** replaced by `SubCardDocument` v2, `plans/private-card-format/design-subcards-open-offers.md §1.10` (three signatures, `subcard_epoch`, no chain keys, no pubkey fields).
 
 **Stored on:** IPFS  
 **Signed by:** App card key (first), then Holder primary card key (countersignature)  
@@ -1118,6 +1170,8 @@ The genesis document for a sub-card — a device-bound, app-specific credential 
 }
 ```
 
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (the public key derives the address or decrypts the card; `ancestry_pubkeys`; `PressIssuanceRecord`). Authoritative: `private_card_format.md` (the public key only verifies; the content key is separate and sealed).
+
 | Field | Type | Required | Notes |
 |---|---|---|---|
 | `holder_primary_card` | `card-pointer` | Yes | Mutable pointer of the card this sub-card delegates from; establishes the chain-of-trust link on verification |
@@ -1151,6 +1205,8 @@ The genesis document for a sub-card — a device-bound, app-specific credential 
 9. Completed SubCardDocument is posted to IPFS.
 10. Sub-card is registered on Arbitrum One via `RegisterSubCard` (see §15).
 
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (the public key derives the address or decrypts the card; `ancestry_pubkeys`; `PressIssuanceRecord`). Authoritative: `private_card_format.md` (the public key only verifies; the content key is separate and sealed).
+
 **Verifier chain walk (runtime).** A verifier encountering a signature from a sub-card must: (1) confirm the message type appears in the sub-card's `capabilities`; (2) confirm `valid_until` has not passed; (3) verify `app_signature` is valid; (4) verify `holder_signature` is valid; (5) read `holder_primary_card_pubkey` from the decrypted sub-card document; (6) confirm `keccak256(holder_primary_card_pubkey)` equals the `holder_primary_card` pointer address — if the addresses do not match, reject; (7) derive the primary card's content key as `HKDF-SHA3-256(holder_primary_card_pubkey, info="card-content-v1")` and decrypt the primary card from IPFS — if AES-GCM authentication fails, reject; (8) read `active_subcards` from the now-decrypted primary card (§1.1) and, for each entry, derive `keccak256(entry_pubkey)`; confirm one of these matches the sub-card's own registry address (`keccak256` of the `SignatureEntry`'s `public_key`) — **hard-reject if absent, independent of the on-chain `SubCardRegistrations[sub_card_address].active` flag checked in step 10** (the on-chain flag and the IPFS directory are two independent sources that could in principle desync; absence from `active_subcards` is a hard rejection on its own regardless of the on-chain flag's value); if `active_subcards` is absent from the primary card entirely, treat it as an empty directory and reject; (9) walk the holder's primary card chain to a trusted root using the primary card's `ancestry_pubkeys` (Stage 3 of `card_validation.md`); (10) confirm the sub-card is not revoked in the on-chain registry (check `SubCardRegistrations[sub_card_address].active`); (10a) **scope attenuation (D25):** if the policy snapshot at the primary card's `policy_id` carries `subcard_capabilities`, every entry of the sub-card's `capabilities` must be in it — else hard-reject with `SUBCARD_SCOPE_EXCEEDED` and `scope_clean: false`; (11) confirm `attestation_level` is `"T2"` unless the governing policy explicitly accepts `"T1"`, or is `"S1"` on a server card (step 13); (12) walk the `app_card` chain: derive `app_card` content key via `HKDF-SHA3-256(app_card_pubkey_bytes, "card-content-v1")`; fetch and decrypt the app card document from IPFS; walk `ancestry_pubkeys` hop by hop until the chain reaches `VerifierConfig.appCertificationRoot`. Hard-reject with `APP_CARD_CHAIN_NOT_TRUSTED` and `scope_clean: false` if the chain exhausts without reaching the configured root or exceeds `maxChainDepth`. (13) **Login service scope rule:** if the step-12 walk passed through `loginServiceCertificationRoot`, confirm `app_card` equals `holder_primary_card`; otherwise hard-reject with `LOGIN_SERVICE_SCOPE` and `scope_clean: false`. A sub-card with `attestation_level: "S1"` that does not satisfy this rule is rejected with `ATTESTATION_LEVEL_INSUFFICIENT`.
 
 **Server cards (2026-11-08).** A server card is a sub-card with `holder_primary_card == app_card ==` a login-service-branch card and `attestation_level: "S1"`. Its signing sequence collapses: the site operator's wallet signs steps 4 and 8 with the same login service card key, and step 7 (user consent) is skipped. See `subcards.md §Server Cards`.
@@ -1160,6 +1216,8 @@ The genesis document for a sub-card — a device-bound, app-specific credential 
 ---
 
 ## 17. DomainBindingAttestation
+
+> **Changed for alpha (2026-12-31):** login uses a committee-signed list of login sites in the governance record (`login_sites`, `press_registry.md §8.1`); no DNS registry port in alpha.
 
 **Stored in:** the login service card's `domain_binding` protocol-reserved field (§1.1), set once by a code-520 `LogEntry`  
 **Signed by:** The domain's **full-domain DNS admin card** (ML-DSA-44 holder key — the same key that signs `SetPolicyAddressIntent`s, `dns_resolution.md §6.2`)  
@@ -1178,6 +1236,8 @@ Binds a login service card to a DNS domain, so that a wallet can check that the 
   "issued_at":             "<ISO 8601>"
 }
 ```
+
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (the public key derives the address or decrypts the card; `ancestry_pubkeys`; `PressIssuanceRecord`). Authoritative: `private_card_format.md` (the public key only verifies; the content key is separate and sealed).
 
 | Field | Type | Required | Notes |
 |---|---|---|---|
@@ -1280,12 +1340,16 @@ Proves to the login router that a wallet asking to be registered is a certified 
 
 ## Notary Objects — Conventions (§20–§34)
 
+> **Not in alpha (2026-12-31):** notaries are frozen for alpha unless a community needs derived cards (Phase 0 decision 1). Chain and IPFS reads in §20-§34 are legacy; card ids here follow the DID model when notaries are revived.
+
 *Added 2026-11-11 (ADR-013).* §20–§34 define the objects used by notaries.
 - Processes: `process_specs/notary_lifecycle.md`, `process_specs/notary_replication_and_recovery.md`, `process_specs/derived_card_revocation_propagation.md`.
 - Enclave and host behaviour: `object_specs/notary_runtime.md` and `object_specs/notary_host.md`.
 - **Terminology:** "the enclave" means an AWS Nitro Enclaves enclave, and "enclave attestation" means the AWS Nitro Enclaves attestation document (`ARCHITECTURE.md`, terminology note).
 
 Rules that apply to every notary object:
+
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (the public key derives the address or decrypts the card; `ancestry_pubkeys`; `PressIssuanceRecord`). Authoritative: `private_card_format.md` (the public key only verifies; the content key is separate and sealed).
 
 - **Serialization.** Canonical RFC 8785 JSON. Absent optional fields are omitted, never `null`.
 - **Unknown fields.** A reader rejects a notary object (§21–§34) that has a field its `type` version doesn't define. A new field means a new `type` version. Card documents, including the notary card (§20), follow the CardDocument rules instead.
@@ -1392,6 +1456,8 @@ Every notary card has `policy_id` = **`NotaryCardPolicy`**, a single governance-
 }
 ```
 
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (the public key derives the address or decrypts the card; `ancestry_pubkeys`; `PressIssuanceRecord`). Authoritative: `private_card_format.md` (the public key only verifies; the content key is separate and sealed).
+
 | Field | Type | Required | Notes |
 |---|---|---|---|
 | `type` | `text` | Yes | `"notary.job.v1"` |
@@ -1475,6 +1541,8 @@ The signature covers `job_hash`, not the epoch. After a new epoch the wallet re-
   "type":                    "notary.input.v1"
 }
 ```
+
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (the public key derives the address or decrypts the card; `ancestry_pubkeys`; `PressIssuanceRecord`). Authoritative: `private_card_format.md` (the public key only verifies; the content key is separate and sealed).
 
 | Field | Type | Required | Notes |
 |---|---|---|---|

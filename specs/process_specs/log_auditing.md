@@ -1,8 +1,10 @@
 # Log Auditing — Process Spec
 
-**Version:** 0.2 (draft)  
-**Date:** 2026-05-25  
+**Version:** 0.3 (draft)  
+**Date:** 2026-05-25 (amended 2026-12-31)  
 **Status:** Draft  
+
+> **Revised 2026-12-31 (Phase 4.1, version 0.3; was 0.2).** `PressIssuanceRecord` replaced by header envelopes and a `card_issued` notice; auditors are listed in the governance record and an independent holder keeps the press log (`press_registry.md §8.1`).
 
 > **Terminology note.** This spec now uses "card" as the canonical term per the Naming Convention.
 
@@ -40,6 +42,8 @@ This spec covers two processes: the press delivering a `PressIssuanceRecord` and
 ---
 
 ## Process 1: Issuance Notification, Delivery, and Confirmation
+
+> **Replaced 2026-12-31:** the issuer and policy holder receive a `card_issued` notice with the sealed key envelope (design §1.11); the record's `recipient_pubkey` no longer opens the card. The independent holder of the hourly press log checkpoints and governance records acts as press auditor (`press_registry.md §8.1`, §10).
 
 This process runs once per card issuance under a policy with a non-empty `auditors` array — for both targeted issuance (`card_offering_and_acceptance.md` steps 20–22) and open-offer issuance (`open_offer_creation.md`/`open_offer_acceptance_*.md`).
 
@@ -81,6 +85,10 @@ This process runs once per card issuance under a policy with a non-empty `audito
 
 ## Process 2: Inspecting an Issued Card for Compliance
 
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (the public key derives the address or decrypts the card; `ancestry_pubkeys`; `PressIssuanceRecord`). Authoritative: `private_card_format.md` (the public key only verifies; the content key is separate and sealed).
+
+> **Replaced 2026-12-31:** inspecting a card means opening it with the sealed content key and applying `private_card_format.md §2.3`; there is no decryption from `recipient_pubkey` and no `keccak256` binding check.
+
 An auditor may inspect any `PressIssuanceRecord` they have recorded — immediately upon receipt, or at any later time — to verify the referenced card complies with the policy. This is the same card-inspection logic the prior epoch-based model used at epoch close; under the direct-messaging model it runs per-record, whenever the auditor chooses to review it, with no epoch boundary gating access.
 
 ### Steps
@@ -102,6 +110,8 @@ An auditor may inspect any `PressIssuanceRecord` they have recorded — immediat
 ---
 
 ## Postconditions
+
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (address `keccak256(pubkey)`, content key from the public key, chain registry). Authoritative: `private_card_format.md` (card id from the DID identifier; the public key only verifies).
 
 - Every active auditor listed in `policy.auditors` at issuance time has received (or, for a timed-out auditor, has been attempted delivery of) a `PressIssuanceRecord` for the issuance, encrypted to their own card's public key.
 - Each confirming auditor holds a local record of the `PressIssuanceRecord`, independent of any press-hosted or IPFS-hosted artifact.
