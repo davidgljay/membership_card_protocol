@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Matrix rows (package ver): 106, 136, 137, 204 (the successor link, PCF 7.3). Rows 139 and 184 are deferred (see README).
+// Matrix rows (package ver): 106, 136, 137, 204 (the successor link, PCF 7.3). Row 184 (verifier half) is here; row 139 is deferred (see README).
 import { describe, it, expect } from 'vitest';
 import { randomBytes } from '../../press-core/src/index.js';
 import { scene, subIssuer, type CardCtx, type Scene } from './harness.js';
@@ -70,5 +70,28 @@ describe('successor links (PCF 7.3)', () => {
     expect(withoutKey).toMatchObject({ status: 'claimed_by_holder', reason: 'OLD_UNREADABLE' });       // the site has no key for the old card
     const withKey = await s.verifier.verifyLink(old0.p.card, nw.p.card, { oldKey: old0.K });          // sent by the new card's holder
     expect(withKey.status).toBe('moved');
+  });
+
+  it('184 (verifier half): a link is followed one step at a time; changing the successor with the issuer\'s current key is read as the new target, the old target is only claimed', async () => {
+    const s = await scene();
+    const old = await s.member('Old', 61); const a = await s.member('A', 62, { name: 'A' }, { replaces: old.p.card });
+    const b = await s.member('B', 63, { name: 'B' }, { replaces: a.p.card }); const x = await s.member('X', 64, { name: 'X' }, { replaces: old.p.card });
+    for (const c of [old, a, b, x]) s.keys.set(c, c.K);
+    const link = async (from: CardCtx, to: CardCtx) => {
+      await s.w.advance(2000); expect((await s.w.submit(from, { updater: s.w.issuer.p, revoke: {} })).ok).toBe(true);
+      await s.w.advance(2000); expect((await s.w.submit(from, { updater: s.w.issuer.p, keepRevoked: true, successor: s.w.link(from, s.w.issuer, to.p.card) })).ok).toBe(true);
+    };
+    await link(old, a);
+    const l1 = await s.verifier.verifyLink(old.p.card, a.p.card); expect([l1.status, l1.reason]).toEqual(['moved', undefined]);
+    await link(a, b);                                                 // `a` is revoked in turn and points on to `b`
+    // the site follows one step: old -> a is no longer a landing (a is revoked), a -> b is the next step, and old -> b is never jumped
+    expect(await s.verifier.verifyLink(old.p.card, a.p.card)).toMatchObject({ status: 'claimed_by_holder', reason: 'NEW_REVOKED' });
+    const l2 = await s.verifier.verifyLink(a.p.card, b.p.card); expect([l2.status, l2.reason]).toEqual(['moved', undefined]);
+    expect(await s.verifier.verifyLink(old.p.card, b.p.card)).toMatchObject({ status: 'claimed_by_holder', reason: 'LINK_NAMES_OTHER_CARD' });
+    // the issuer changes the successor of `old` with its current key
+    await s.w.advance(2000); expect((await s.w.rotateKeys(s.w.issuer)).ok).toBe(true); s.keys.set(s.w.issuer, s.w.issuer.K);
+    await s.w.advance(2000); expect((await s.w.submit(old, { updater: s.w.issuer.p, keepRevoked: true, successor: s.w.link(old, s.w.issuer, x.p.card) })).ok).toBe(true);
+    const l3 = await s.verifier.verifyLink(old.p.card, x.p.card); expect([l3.status, l3.reason]).toEqual(['moved', undefined]);
+    expect(await s.verifier.verifyLink(old.p.card, a.p.card)).toMatchObject({ status: 'claimed_by_holder', reason: 'LINK_NAMES_OTHER_CARD' });
   });
 });
