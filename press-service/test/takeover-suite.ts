@@ -43,7 +43,7 @@ export function defineTakeoverSuite(name: string, make: () => Promise<Press>) {
       const backup = new Backup(press as never, off, KEY, NET, PRESS_ID, certSecret); await backup.ship(w.now);
       const S = await make(); await S.reseed(SEEDS2); await S.setGenesis(G1); await S.setClock(w.now);
       const k = await press.publicKeys();
-      const res = await S.restoreFromFiles([...off.files.entries()] as never, hexOf(KEY), final, { press: PRESS_ID, certPublicKey: unb64u(k.cert) });
+      const res = await S.restoreFromFiles([...off.files.entries()] as never, hexOf(KEY), final, { press: PRESS_ID, certPublicKey: unb64u(k.cert) }, (await press.journalHeadNote()).head);
       const wS = new World(S, unb64u(sealingKeyOf(await S.getSealingKeys()))); wS.now = w.now; wS.issuer = w.issuer; wS.moderator = w.moderator; wS.pk = w.pk; await wS.setPolicies();
       return { S, wS, res };
     }

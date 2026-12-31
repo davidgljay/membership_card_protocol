@@ -99,6 +99,14 @@ export class PressService {
     return { ...body, signature: b64u(signObject(CTX_JOURNAL_HEAD, body, this.cfg.certKey.secretKey)) };
   }
 
+  /** Record an operator alarm (backup or holder link failed). Not journaled. */
+  async raiseAlarm(kind: string, now: number): Promise<void> {
+    await this.store.transaction(async (tx) => {
+      const n = ((await tx.get<number>('meta/alarm_seq')) ?? 0) + 1;
+      await tx.put('meta/alarm_seq', n); await tx.put(`alarm/${pad10(n)}`, { kind, time: iso(now) });
+    });
+  }
+
   /** C5: an address is counted under a keyed hash whose key changes every day, so the store never holds the address itself */
   /** @internal */ addrKey(c: Ctx, client?: string): string {
     return hex(H('mcp/addr/v1', this.cfg.storageKey, new TextEncoder().encode(String(Math.floor(c.now / DAY))), new TextEncoder().encode(client ?? ''))).slice(0, 32);

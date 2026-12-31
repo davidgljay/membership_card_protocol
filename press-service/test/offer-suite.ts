@@ -363,7 +363,7 @@ export function defineOfferSuite(name: string, make: () => Promise<Press>) {
       expect(holder.submit(PID, pk, cp, log.map(leafHashOf), log.map((x) => x.entry.obj)).ok).toBe(true);
       const second = await make(); await second.setClock(w.now);
       const w2 = new World(second, unb64u(sealingKeyOf(await second.getSealingKeys()))); w2.now = w.now; w2.issuer = w.issuer; w2.moderator = w.moderator; w2.pk = w.pk; w2.extra = w.extra; await w2.setPolicies();
-      const res = await second.restoreFromFiles([...offsite.files.entries()] as [string, Uint8Array][], hexOf(KEY), cp);
+      const res = await second.restoreFromFiles([...offsite.files.entries()] as [string, Uint8Array][], hexOf(KEY), cp, undefined, (await press.journalHeadNote()).head);
       expect(res.closed).toBe(true);
       expect((await second.rawGet(`of/${off.obj}/priv`) as { claims: number }).claims).toBe(1);   // the counter is in the journal
       const { cards, leaves } = gapCards(holder, PID, res.treeSize, cp.tree_size);

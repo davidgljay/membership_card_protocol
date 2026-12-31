@@ -7,6 +7,7 @@ import { PressService } from '../src/press.js';
 import { handleHttp, type PressApi } from '../src/http.js';
 import { assertNoPublicSeeds, configFromSeeds, genesisFromSeeds, type Seeds } from '../src/config.js';
 import type { Storage, Tx } from '../src/storage.js';
+import { wireProduction, type OutsideClock, type ProductionEnv, type Shipper } from '../src/production.js';
 import type { Hooks, PolicyProvider } from '../src/types.js';
 
 type DoTx = { get(k: string): Promise<unknown>; put(k: string, v: unknown): Promise<void>; delete(k: string): Promise<unknown>; list(o: { prefix: string }): Promise<Map<string, unknown>> };
@@ -27,7 +28,7 @@ export class DOStorage implements Storage {
   transaction<T>(fn: (tx: Tx) => Promise<T>): Promise<T> { return this.st.transaction((t) => fn(wrap(t as unknown as DoTx))); }
 }
 
-export interface Env extends Seeds { PRESS: DurableObjectNamespace }
+export interface Env extends Seeds, ProductionEnv { PRESS: DurableObjectNamespace }
 
 /** Production policy source: none injected, so the press reads each policy from the ancestor list of the proof part that names it
  *  (PCF 10.1, `src/policy.ts`). A policy it cannot read gives POLICY_UNKNOWN (fail closed). */
@@ -37,10 +38,10 @@ export class PressDO extends DurableObject<Env> {
   protected hooks: Hooks = { now: () => Date.now(), outside: () => [] };
   protected store: DOStorage;
   protected svc: PressService;
-  /** the off-site shipper; set by the deployment with the bucket credentials and the backup key (not in this repository's config) */
-  protected backup?: { ship(now: number): Promise<boolean> };
-  /** times from sources outside this machine (the deployment supplies them); without it the clock-skew rule cannot fire and the press does not serve (C8) */
-  protected outsideTimes?: () => number[];
+  /** C8, C9: built from the environment (`OUTSIDE_TIME_URLS`, `BACKUP_*`, `HOLDER_*`); a part that is not fully configured keeps the press closed */
+  protected shipper?: Shipper;
+  protected clock?: OutsideClock;
+  protected missing: string[] = [];
   private timerStarted = false;
   constructor(ctx: DurableObjectState, env: Env, policies: PolicyProvider = noInjectedPolicies, debug = false) {
     super(ctx, env);
@@ -50,12 +51,15 @@ export class PressDO extends DurableObject<Env> {
     if (debug) return;
     // C8: production wiring. The cadence starts here, the built-in governance record comes from the environment, and nothing is served until all four are in place.
     const genesis = genesisFromSeeds(env); if (genesis) this.svc.cfg.genesis = genesis;
-    this.hooks.outside = () => this.outsideTimes?.() ?? [];
-    this.hooks.onTrustReducing = async () => { await this.backup?.ship(Date.now()); };   // C9: ship at once after a trust-reducing action
+    const w = wireProduction(env, this.svc, { net: env.NET, press: env.PRESS_ID, certSecret: this.svc.cfg.certKey.secretKey }, ((u: string, i?: RequestInit) => fetch(u, i)) as never, () => Date.now());
+    this.shipper = w.shipper; this.clock = w.clock; this.missing = w.missing;
+    this.hooks.outside = () => this.clock?.times() ?? [];
+    this.hooks.onTrustReducing = async () => { await this.shipper?.ship(Date.now()); };   // C9: ship and hand the holder the head at once after a trust-reducing action
     ctx.blockConcurrencyWhile(() => this.startCadence());
     this.timerStarted = true;
     this.svc.cfg.requireControls = () => [
-      ...(this.svc.cfg.genesis ? [] : ['genesis']), ...(this.outsideTimes ? [] : ['outside_clock']), ...(this.backup ? [] : ['backup']), ...(this.timerStarted ? [] : ['timer']),
+      ...(this.svc.cfg.genesis ? [] : ['genesis']), ...this.missing.filter((m) => m !== 'outside_clock' || !this.clock), ...(this.clock && this.clock.times().length === 0 ? ['outside_clock'] : []),
+      ...(this.timerStarted ? [] : ['timer']),
     ];
   }
   publicKeys() { return this.svc.publicKeys(); }
@@ -106,11 +110,12 @@ export class PressDO extends DurableObject<Env> {
   getRecertifiedLists() { return this.svc.getRecertifiedLists(); }
   backupState() { return this.svc.backupState(); }
   journalHeadNote() { return this.svc.journalHeadNote(); }
+  raiseAlarm(kind: string, now: number) { return this.svc.raiseAlarm(kind, now); }
   backupRecord(...a: Parameters<PressService['backupRecord']>) { return this.svc.backupRecord(...a); }
   applyGap(...a: Parameters<PressService['applyGap']>) { return this.svc.applyGap(...a); }
   /** The cadence: every 60 seconds, whatever was logged (PR 3.2). */
-  async alarm() { await this.svc.tick(); await this.backup?.ship(Date.now()); await this.ctx.storage.setAlarm(Date.now() + 60_000); }
-  async startCadence() { if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now() + 60_000); }
+  async alarm() { await this.clock?.refresh(); await this.svc.tick(); await this.shipper?.ship(Date.now()); await this.ctx.storage.setAlarm(Date.now() + 60_000); }
+  async startCadence() { await this.clock?.refresh(); if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now() + 60_000); }
 }
 
 // Worker front door: all traffic for the alpha press goes to ONE named DO, and `handleHttp` maps the routes of `src/routes.ts` to its RPC methods.

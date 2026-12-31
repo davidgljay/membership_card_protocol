@@ -75,6 +75,8 @@ export async function restoreFromOffsite(
 ): Promise<RestoreResult> {
   // C9: nothing is opened without a checkpoint to compare with: an old copy would bring back a revoked card or lose a freeze
   if (!latest) return { rows: 0, head: 0, treeSize: 0, closed: true, reason: 'CHECKPOINT_REQUIRED' };
+  // security-review-code-2 (C9): nor without the journal head the holder was given, or a freeze made after the last shipment is lost without a word
+  if (typeof witnessedHead !== 'number' || !Number.isInteger(witnessedHead) || witnessedHead < 0) return { rows: 0, head: 0, treeSize: 0, closed: true, reason: 'HOLDER_HEAD_REQUIRED' };
   const mraw = await offsite.get('manifest');
   if (!mraw) throw new Error('NO_MANIFEST');
   const man = JSON.parse(new TextDecoder().decode(mraw)) as Manifest;
@@ -97,7 +99,7 @@ export async function restoreFromOffsite(
   const f = (await store.get<{ size: number }>('meta/frontier')) ?? { size: 0 };
   let closed = false, reason: string | undefined;
   // C9: a freeze or hold is in no public log, so the tree size cannot show it was lost; the head the holder was given can
-  if (witnessedHead !== undefined && witnessedHead !== null && man.head < witnessedHead) { closed = true; reason = 'JOURNAL_BEHIND_HOLDER'; }
+  if (man.head < witnessedHead) { closed = true; reason = 'JOURNAL_BEHIND_HOLDER'; }
   else if (latest && f.size < latest.tree_size) { closed = true; reason = 'JOURNAL_SHORTER_THAN_CHECKPOINT'; }
   else if (latest) {
     // M11: the log may be longer than the checkpoint; the root of its first `tree_size` leaves must still equal the checkpoint root

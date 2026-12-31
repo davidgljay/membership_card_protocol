@@ -87,9 +87,21 @@ it('C8 (DO): a production press built with real keys but no governance, outside 
   await runInDurableObject(stub, async (_inst, state) => {
     const p = new PressDO(state, real) as unknown as { getStatus(r: unknown): Promise<{ ok: boolean; code?: string }>; svc: { configGaps(): string[] } };
     expect(await p.getStatus({ cards: [] })).toMatchObject({ ok: false, code: 'PRESS_NOT_CONFIGURED' });
-    expect(p.svc.configGaps().sort()).toEqual(['backup', 'genesis', 'outside_clock']);   // the timer is running
+    expect(p.svc.configGaps().sort()).toEqual(['backup', 'genesis', 'holder_link', 'outside_clock']);   // the timer is running
     await new Promise((r) => setTimeout(r, 20));
     expect(await state.storage.getAlarm()).not.toBeNull();
+  });
+});
+
+it('C8, C9 (DO): configured endpoints are wired from the environment, but the press stays closed until the outside clock has really answered', async () => {
+  const ns = (env as unknown as { PRESS: DurableObjectNamespace }).PRESS;
+  const stub = ns.get(ns.idFromName('c8b-' + Math.random()));
+  const hex32 = (n: number) => Array.from({ length: 32 }, (_, i) => ((i * 7 + n) & 255).toString(16).padStart(2, '0')).join('');
+  const wired = { ...(env as object), PRESS_CERT_SEED: hex32(1), PRESS_ATTEST_SEED: hex32(2), PRESS_SEAL_SEED: hex32(3), PRESS_STORAGE_KEY: hex32(4),
+    OUTSIDE_TIME_URLS: 'https://invalid.example/now', BACKUP_URL: 'https://invalid.example/bk', BACKUP_TOKEN: 't', BACKUP_KEY_SEED: hex32(5), HOLDER_URL: 'https://invalid.example/h', HOLDER_PUBLIC_KEY: 'AAAA' } as never;
+  await runInDurableObject(stub, async (_inst, state) => {
+    const p = new PressDO(state, wired) as unknown as { svc: { configGaps(): string[] } };
+    expect(p.svc.configGaps().sort()).toEqual(['genesis', 'outside_clock']);   // backup and holder link wired; the clock has no answer
   });
 });
 

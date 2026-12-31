@@ -8,6 +8,8 @@ import { POLICY_FIELD, randomBytes, sigKeygen, unhex, type Checkpoint } from '..
 import { NET, PRESS_ID, SEEDS } from './world.js';
 import { Backup, MemoryOffsite, backupKeyFrom } from '../src/backup.js';
 import { IndependentHolder } from '../src/holder.js';
+import { Shipper, HolderLink, CTX_HEAD_ACK } from '../src/production.js';
+import { signObject, b64u } from '../../press-core/src/index.js';
 import { genesis, nextRecord, pressEntry } from './govworld.js';
 import { unb64u, recordHash } from '../../press-core/src/index.js';
 import { iso } from '../src/util.js';
@@ -117,6 +119,41 @@ export function defineReviewSuite(name: string, make: () => Promise<Press>) {
       });
     });
 
+    describe('C9 (code review 2): a restore does not open without the holder head, and the holder link sends it', () => {
+      it('a freeze made while the off-site store is down reaches the holder through the shipper; a restore without the head is closed, with it the lost freeze is caught', async () => {
+        const a = w.member('A', 10); await ok(w.submit(a)); await w.advance(1000);
+        const off = new MemoryOffsite(), backup = new Backup(press as never, off, KEY, NET, PRESS_ID, certSecret);
+        await w.advance(61_000); await press.tick();
+        const cp = (await press.getCheckpoints()).at(-1) as Checkpoint;
+        const holder = new IndependentHolder(NET, undefined, () => w.now); const pk = Buffer.from((await press.publicKeys()).cert, 'base64url');
+        const link = { send: async (n: never) => holder.recordJournalHead(PRESS_ID, pk, n) };
+        const shipper = new Shipper(press as never, backup, link);
+        expect(await shipper.ship(w.now)).toBe(true);
+        off.down = true;
+        await ok(press.revocationOrder(w.freezeOrder(a, w.issuer)));
+        expect(await shipper.ship(w.now)).toBe(false);                                 // the copy is old, the holder knows the head
+        off.down = false;
+        const files = () => [...off.files.entries()] as [string, Uint8Array][];
+        const fresh = async () => { const p = await make(); await p.setClock(w.now); return p; };
+        const none = await (await fresh()).restoreFromFiles(files(), hexOf(KEY), cp);
+        expect([none.closed, none.reason]).toEqual([true, 'HOLDER_HEAD_REQUIRED']);
+        const lost = await (await fresh()).restoreFromFiles(files(), hexOf(KEY), cp, undefined, holder.journalHead(PRESS_ID));
+        expect([lost.closed, lost.reason]).toEqual([true, 'JOURNAL_BEHIND_HOLDER']);
+        const alarms = (await press.getAlarms()) as unknown as { kind?: string }[];
+        expect(JSON.stringify(alarms)).toContain('backup_failed');
+      });
+      it('the holder link accepts only an acknowledgement signed by the holder for this head', async () => {
+        const holder = new IndependentHolder(NET, undefined, () => w.now); const pk = Buffer.from((await press.publicKeys()).cert, 'base64url');
+        const note = await press.journalHeadNote();
+        const mk = (ackHead: number, key = holder.key.secretKey) => async () => ({ ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(0), json: async () => ({ head: ackHead, signature: b64u(signObject(CTX_HEAD_ACK, { net: NET, press: PRESS_ID, head: ackHead }, key)) }) });
+        expect(await new HolderLink('https://h.example/', holder.publicKey, NET, mk(note.head) as never).send(note)).toBe(true);
+        expect(await new HolderLink('https://h.example/', holder.publicKey, NET, mk(note.head, sigKeygen().secretKey) as never).send(note)).toBe(false);
+        expect(await new HolderLink('https://h.example/', holder.publicKey, NET, mk(note.head + 1) as never).send(note)).toBe(false);
+        expect(await new HolderLink('https://h.example/', holder.publicKey, NET, (async () => { throw new Error('down'); }) as never).send(note)).toBe(false);
+        void pk;
+      });
+    });
+
     describe('M11: a restored log longer than the checkpoint must still agree with the checkpoint root', () => {
       it('a different history of the same prefix closes the press', async () => {
         const a = w.member('A', 10); await ok(w.submit(a)); await w.advance(61_000); await press.tick();
@@ -126,9 +163,9 @@ export function defineReviewSuite(name: string, make: () => Promise<Press>) {
         expect(await backup.ship(w.now)).toBe(true);
         const files = () => [...off.files.entries()] as [string, Uint8Array][];
         const fresh = async () => { const p = await make(); await p.setClock(w.now); return p; };
-        const good = await (await fresh()).restoreFromFiles(files(), hexOf(KEY), cp);
+        const good = await (await fresh()).restoreFromFiles(files(), hexOf(KEY), cp, undefined, (await press.journalHeadNote()).head);
         expect(good.treeSize).toBeGreaterThan(cp.tree_size); expect(good.closed).toBe(false);
-        const bad = await (await fresh()).restoreFromFiles(files(), hexOf(KEY), { ...cp, root: cp.root.replace(/^./, (x) => (x === '0' ? '1' : '0')) });
+        const bad = await (await fresh()).restoreFromFiles(files(), hexOf(KEY), { ...cp, root: cp.root.replace(/^./, (x) => (x === '0' ? '1' : '0')) }, undefined, (await press.journalHeadNote()).head);
         expect([bad.closed, bad.reason]).toEqual([true, 'ROOT_DIFFERS_FROM_CHECKPOINT']);
       });
     });

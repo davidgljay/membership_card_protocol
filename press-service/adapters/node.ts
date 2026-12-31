@@ -6,6 +6,7 @@ import { PressService } from '../src/press.js';
 import { assertNoPublicSeeds, configFromSeeds, genesisFromSeeds, type Seeds } from '../src/config.js';
 import type { GovRecord } from '../../press-core/src/index.js';
 import type { Storage, Tx } from '../src/storage.js';
+import { Shipper, type HolderEndpoint } from '../src/production.js';
 import type { Hooks, PolicyProvider, PolicyView } from '../src/types.js';
 
 /** better-sqlite3 is synchronous, so a promise-chain mutex serialises whole transactions (the core's closures are async). Values are JSON text. */
@@ -48,6 +49,8 @@ export interface ProductionControls {
   outside?: () => number[];
   /** the off-site shipper; also run after every trust-reducing action (C9) */
   backup?: { ship(now: number): Promise<boolean> };
+  /** the link that hands the independent holder the journal head after every shipment and every trust-reducing action (C9) */
+  holder?: HolderEndpoint;
   /** the cadence in milliseconds (checkpoints, sealing-key rotation, shipping); started in the constructor. 0 = no timer, and the press does not serve */
   tickMs?: number;
 }
@@ -57,8 +60,15 @@ export class NodePress extends PressService {
   constructor(seeds: Seeds, path = ':memory:', hooks: Hooks = { now: () => Date.now(), outside: () => [] }, policies: PolicyProvider = noInjectedPolicies, protected sqlite = new SqliteStorage(path), debug = false, ctl: ProductionControls = {}) {
     if (!debug) assertNoPublicSeeds(seeds);
     if (!debug && ctl.outside) hooks = { ...hooks, outside: ctl.outside };
-    if (!debug && ctl.backup) hooks = { ...hooks, onTrustReducing: () => { void ctl.backup!.ship(hooks.now()); } };
+    let shipper: { ship(now: number): Promise<boolean> } | undefined; let self: NodePress | undefined;
+    if (!debug && ctl.backup && ctl.holder) {
+      const inner = ctl.backup, holder = ctl.holder;
+      const run = (now: number) => (shipper ??= new Shipper(self!, inner, holder)).ship(now);
+      hooks = { ...hooks, onTrustReducing: () => { void run(hooks.now()); } };
+      ctl = { ...ctl, backup: { ship: run } };
+    }
     super(configFromSeeds(seeds, hooks, policies, debug), sqlite);
+    self = this;
     if (debug) return;
     const genesis = ctl.genesis ?? genesisFromSeeds(seeds);
     if (genesis) this.cfg.genesis = genesis;
@@ -68,7 +78,7 @@ export class NodePress extends PressService {
       (this.timer as { unref?: () => void }).unref?.();
     }
     this.cfg.requireControls = () => [
-      ...(this.cfg.genesis ? [] : ['genesis']), ...(ctl.outside ? [] : ['outside_clock']), ...(ctl.backup ? [] : ['backup']), ...(this.timer ? [] : ['timer']),
+      ...(this.cfg.genesis ? [] : ['genesis']), ...(ctl.outside && ctl.outside().length > 0 ? [] : ['outside_clock']), ...(ctl.backup ? [] : ['backup']), ...(ctl.holder ? [] : ['holder_link']), ...(this.timer ? [] : ['timer']),
     ];
   }
   /** stop the timer (tests, shutdown) */

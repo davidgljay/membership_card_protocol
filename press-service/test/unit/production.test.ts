@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // C7, C8 (code review): the production press refuses the public test keys and refuses to serve without governance, an outside clock, a backup and a timer.
 import { describe, it, expect } from 'vitest';
-import { randomBytes, hex, sigKeygen } from '../../../press-core/src/index.js';
+import { randomBytes, hex, sigKeygen, b64u } from '../../../press-core/src/index.js';
 import { NodePress } from '../../adapters/node.js';
 import { SEEDS } from '../world.js';
 import { genesis } from '../govworld.js';
@@ -11,6 +11,7 @@ const real = () => ({ ...SEEDS, PRESS_ID: 'press-real', NET: 'mcp-net', PRESS_CE
 const code = (r: unknown) => (r as { ok: boolean; code?: string }).ok ? 'OK' : (r as { code: string }).code;
 const G = () => genesis({ presses: [], holderPk: sigKeygen().publicKey });
 const shipper = { ship: async () => true };
+const holder = { send: async () => true };
 
 describe('C7: no public test keys outside tests', () => {
   it('a production press built from the repeated-byte test seeds throws, for each seed', () => {
@@ -24,9 +25,9 @@ describe('C7: no public test keys outside tests', () => {
 });
 
 describe('C8: a production press serves only with its safety controls', () => {
-  const all = () => ({ genesis: G(), outside: () => [Date.now()], backup: shipper, tickMs: 3_600_000 });
+  const all = () => ({ genesis: G(), outside: () => [Date.now()], backup: shipper, holder, tickMs: 3_600_000 });
   it('without genesis, an outside clock, a backup or a timer every call except the public keys answers PRESS_NOT_CONFIGURED', async () => {
-    for (const drop of ['genesis', 'outside', 'backup', 'tickMs'] as const) {
+    for (const drop of ['genesis', 'outside', 'backup', 'holder', 'tickMs'] as const) {
       const ctl = all(); delete (ctl as Record<string, unknown>)[drop]; if (drop === 'tickMs') (ctl as Record<string, unknown>).tickMs = 0;
       const p = new NodePress(real(), ':memory:', undefined, undefined, undefined, false, ctl);
       try {
@@ -37,8 +38,34 @@ describe('C8: a production press serves only with its safety controls', () => {
       } finally { p.stop(); }
     }
   });
+  it('an outside clock that returns nothing does not count as a working clock', async () => {
+    const p = new NodePress(real(), ':memory:', undefined, undefined, undefined, false, { ...all(), outside: () => [] });
+    try { expect(p.configGaps()).toEqual(['outside_clock']); expect(code(await p.getStatus({ cards: [] }))).toBe('PRESS_NOT_CONFIGURED'); } finally { p.stop(); }
+  });
   it('with all four it serves, and the timer is running', async () => {
     const p = new NodePress(real(), ':memory:', undefined, undefined, undefined, false, all());
     try { expect(code(await p.getStatus({ cards: [] }))).toBe('OK'); expect(p.configGaps()).toEqual([]); } finally { p.stop(); }
+  });
+});
+
+import { wireProduction, type Fetch } from '../../src/production.js';
+describe('C8, C9 (code review 2): the environment wires the clock, the backup and the holder link, and only a complete set starts the press', () => {
+  const svc = { journalHeadNote: async () => ({}) as never, raiseAlarm: async () => undefined };
+  const id = { net: 'mcp-net', press: 'press-real', certSecret: randomBytes(32) };
+  const fetchFn: Fetch = async () => ({ ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(0), json: async () => ({ now: 1_000 }) });
+  const full = { OUTSIDE_TIME_URLS: 'https://t1.example/now, https://t2.example/now', BACKUP_URL: 'https://bk.example/press/', BACKUP_TOKEN: 'tok', BACKUP_KEY_SEED: hex(randomBytes(32)), HOLDER_URL: 'https://holder.example/head', HOLDER_PUBLIC_KEY: b64u(sigKeygen().publicKey) };
+  it('a complete environment wires all three; each missing or malformed part is named and nothing is wired for it', () => {
+    expect(wireProduction(full, svc, id, fetchFn, () => 0).missing).toEqual([]);
+    const w = wireProduction(full, svc, id, fetchFn, () => 0); expect(w.clock && w.shipper).toBeTruthy();
+    expect(wireProduction({}, svc, id, fetchFn, () => 0).missing.sort()).toEqual(['backup', 'holder_link', 'outside_clock']);
+    expect(wireProduction({ ...full, OUTSIDE_TIME_URLS: 'http://t.example/' }, svc, id, fetchFn, () => 0).missing).toEqual(['outside_clock']);
+    expect(wireProduction({ ...full, BACKUP_KEY_SEED: 'zz' }, svc, id, fetchFn, () => 0).missing).toEqual(['backup']);
+    expect(wireProduction({ ...full, HOLDER_PUBLIC_KEY: undefined }, svc, id, fetchFn, () => 0).shipper).toBeUndefined();
+  });
+  it('the clock gives nothing until a source has answered, then the fresh answers, and nothing again when they are old', async () => {
+    let t = 5_000; const w = wireProduction(full, svc, id, fetchFn, () => t);
+    expect(w.clock!.times()).toEqual([]);
+    await w.clock!.refresh(); expect(w.clock!.times()).toEqual([1_000, 1_000]);
+    t += 10 * 60_000; expect(w.clock!.times()).toEqual([]);
   });
 });

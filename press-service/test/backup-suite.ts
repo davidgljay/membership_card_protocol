@@ -24,10 +24,10 @@ export function defineBackupSuite(name: string, make: () => Promise<Press>) {
     const ok = async <T extends { ok: boolean }>(p: Promise<T>) => { const r = await p; if (!r.ok) throw new Error('expected ok, got ' + JSON.stringify(r)); return r as Extract<T, { ok: true }>; };
     const files = () => [...off.files.entries()] as [string, Uint8Array][];
     const checkpoint = async (): Promise<Checkpoint> => { await w.advance(61_000); await press.tick(); return (await press.getCheckpoints()).at(-1) as Checkpoint; };
-    const restoreInto = async (latest: Checkpoint | null) => {
+    const restoreInto = async (latest: Checkpoint | null, head?: number) => {
       const second = await make(); await second.setClock(w.now);
       const w2 = new World(second, unb64u(sealingKeyOf(await second.getSealingKeys()))); w2.now = w.now; w2.issuer = w.issuer; w2.moderator = w.moderator; w2.pk = w.pk; await w2.setPolicies();
-      return { second, w2, res: await second.restoreFromFiles(files(), b64u(KEY).length ? hexOf(KEY) : '', latest) };
+      return { second, w2, res: await second.restoreFromFiles(files(), b64u(KEY).length ? hexOf(KEY) : '', latest, undefined, head ?? (await press.journalHeadNote()).head) };
     };
     const hexOf = (b: Uint8Array) => [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
 
@@ -53,7 +53,7 @@ export function defineBackupSuite(name: string, make: () => Promise<Press>) {
       const { restoreFromOffsite } = await import('../src/backup.js');
       void restoreFromOffsite;
       const bad = await make();
-      expect((await bad.restoreFromFiles(files(), hexOf(backupKeyFrom(randomBytes(32))), cp)).error).toMatch(/KEY_COMMITMENT|AEAD/);
+      expect((await bad.restoreFromFiles(files(), hexOf(backupKeyFrom(randomBytes(32))), cp, undefined, 0)).error).toMatch(/KEY_COMMITMENT|AEAD/);
     });
 
     it('118, 201, drill: a press rebuilt from the off-site copy has the same state, keeps deleted content deleted and keeps every freeze, hold and counter', async () => {
@@ -119,9 +119,9 @@ export function defineBackupSuite(name: string, make: () => Promise<Press>) {
       const seg = [...off.files.keys()].find((k) => k.startsWith('seg-'))!;
       const orig = off.files.get(seg)!;
       const tampered = orig.slice(); tampered[tampered.length - 5] ^= 1; off.files.set(seg, tampered);
-      expect((await (await make()).restoreFromFiles(files(), hexOf(KEY), cp)).error).toMatch(/SEGMENT_HASH/);
+      expect((await (await make()).restoreFromFiles(files(), hexOf(KEY), cp, undefined, 0)).error).toMatch(/SEGMENT_HASH/);
       off.files.delete(seg);
-      expect((await (await make()).restoreFromFiles(files(), hexOf(KEY), cp)).error).toMatch(/SEGMENT_MISSING/);
+      expect((await (await make()).restoreFromFiles(files(), hexOf(KEY), cp, undefined, 0)).error).toMatch(/SEGMENT_MISSING/);
       off.files.set(seg, orig);
       const other = new Backup(press as never, new MemoryOffsite(), KEY, NET, PRESS_ID, sigKeygen().secretKey);
       void other;
@@ -130,7 +130,7 @@ export function defineBackupSuite(name: string, make: () => Promise<Press>) {
       // a manifest signed with the wrong key is rejected
       const st0 = await press.backupState(); void st0;
       await b2.ship(w.now);
-      expect((await (await make()).restoreFromFiles([...forged.files.entries()] as never, hexOf(KEY), cp)).error).toMatch(/MANIFEST_SIGNATURE/);
+      expect((await (await make()).restoreFromFiles([...forged.files.entries()] as never, hexOf(KEY), cp, undefined, 0)).error).toMatch(/MANIFEST_SIGNATURE/);
     });
 
     it('149, 194: a journal shorter than the checkpoint closes the press; the committee gap record names the exact cards from the holder copy, and reopens it', async () => {
@@ -144,7 +144,7 @@ export function defineBackupSuite(name: string, make: () => Promise<Press>) {
       const log = await press.getPublicLog();
       expect(holder.submit(PRESS_ID, pk, cp, log.map(leafHashOf), log.map((x) => x.entry.obj)).ok).toBe(true);
       // the store is lost; the press is restored from the older shipment
-      const { second, w2, res } = await restoreInto(cp);
+      const { second, w2, res } = await restoreInto(cp, 0);   // the holder has the checkpoint, no later head: the checkpoint rule decides
       expect(res.closed).toBe(true); expect(res.reason).toBe('JOURNAL_SHORTER_THAN_CHECKPOINT');
       expect(code(await w2.submit(w2.member('Z', 20)))).toBe('PRESS_CLOSED');
       expect(code(await second.getStatus({ cards: [] }))).toBe('PRESS_CLOSED');
