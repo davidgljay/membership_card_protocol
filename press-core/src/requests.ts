@@ -32,11 +32,11 @@ export const fetchPubHash = (pk: Uint8Array) => H(L.fetchPub, pk);
 export const fetchKeyDerivesFrom = (K: Uint8Array, registeredPk: Uint8Array) => ctEq(fetchKeyFor(K).publicKey, registeredPk);
 
 export interface FetchProof { v: 1; kind: 'fetch'; net: string; press: string; card: string; purpose: 'blob' | 'status'; time: string; nonce: string | null }
-export function signFetchProof(p: Omit<FetchProof, 'v' | 'kind'>, K: Uint8Array): { proof: FetchProof; signature: string } {
+export function signFetchProof(p: Omit<FetchProof, 'v' | 'kind'>, K: Uint8Array, deterministic = false): { proof: FetchProof; signature: string } {
   const proof: FetchProof = { v: 1, kind: 'fetch', ...p };
   validate(fetchProofSchema, proof);
   if ((proof.purpose === 'blob') !== (proof.nonce !== null)) throw new FormatError('BAD_FETCH_NONCE');
-  return { proof, signature: b64u(signObject(CTX.fetch, proof, fetchKeyFor(K).secretKey)) };
+  return { proof, signature: b64u(signObject(CTX.fetch, proof, fetchKeyFor(K).secretKey, deterministic)) };
 }
 export interface FetchCheck { net: string; press: string; card: string; purpose: 'blob' | 'status'; now: number; windowSeconds?: number; publicKey: Uint8Array }
 /** Pure checks of a fetch proof. Replay detection (nonce memory) belongs to the storage layer (step 5.2). */
@@ -57,9 +57,9 @@ export function checkFetchProof(p: unknown, signature: string, c: FetchCheck): F
 export const urlCarriesFetchProof = (url: string) => /[?&;](proof|fetch|fetch_proof)=/i.test(url) || /\/v1\/card\/[^/?#]+\/(proof|fetch)\//.test(url);
 
 // ---- key possession (PCF 4.0) ----------------------------------------------------------------------
-export function signKeyPossession(net: string, card: string, version: number, role: 'sig' | 'update', newKey: { publicKey: Uint8Array; secretKey: Uint8Array }) {
+export function signKeyPossession(net: string, card: string, version: number, role: 'sig' | 'update', newKey: { publicKey: Uint8Array; secretKey: Uint8Array }, deterministic = false) {
   const obj = { v: 1 as const, kind: 'key-possession' as const, net, card, version, role, key_hash: hex(keyHash(newKey.publicKey)) };
-  return { role, key_hash: obj.key_hash, signature: b64u(signObject(CTX.possession, obj, newKey.secretKey)) };
+  return { role, key_hash: obj.key_hash, signature: b64u(signObject(CTX.possession, obj, newKey.secretKey, deterministic)) };
 }
 export function verifyKeyPossession(net: string, card: string, version: number, kp: { role: 'sig' | 'update'; key_hash: string; signature: string }, newPublicKey: Uint8Array): boolean {
   const obj = { v: 1, kind: 'key-possession', net, card, version, role: kp.role, key_hash: kp.key_hash };
@@ -79,9 +79,9 @@ export interface UpdateHeader {
 export const PUBLIC_UPDATE_KIND = 500;
 export const publicUpdateKind = (_realCode: number): number => PUBLIC_UPDATE_KIND;
 
-export function signUpdateHeader(h: UpdateHeader, sk: Uint8Array): { header: UpdateHeader; signature: string } {
+export function signUpdateHeader(h: UpdateHeader, sk: Uint8Array, deterministic = false): { header: UpdateHeader; signature: string } {
   validate(updateHeaderSchema, h);
-  return { header: h, signature: b64u(signObject(CTX.update, h, sk)) };
+  return { header: h, signature: b64u(signObject(CTX.update, h, sk, deterministic)) };
 }
 
 /** What a press that is NOT a reader can check: it never holds the content key. */

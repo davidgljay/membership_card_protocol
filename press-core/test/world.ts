@@ -42,7 +42,7 @@ export function bodyFor(c: Cast, version: number, prev: string, over: Partial<Pr
   } as Omit<ProofBody, 'content_commit'>;
 }
 
-export const fields0 = { name: 'Alice' };
+export const fields0: Record<string, string> = { name: 'Alice' };
 export function contentOf(fields: Record<string, string> = fields0, holder?: Actor) {
   return { salt: b64u(new Uint8Array(16).fill(7)), fields, authors: holder ? Object.fromEntries(Object.keys(fields).map((k) => [k, holder.card])) : {}, notes: [] };
 }
