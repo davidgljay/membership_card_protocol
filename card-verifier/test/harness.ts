@@ -69,7 +69,7 @@ export interface Scene {
   press: TestNodePress; w: World; registry: PressRegistry; blobs: PressBlobs; keys: Keys; reports: Reports; cfg: VerifierConfig; verifier: CardVerifier;
   policyCard: CardCtx; issuerAnc: unknown; policyAnc: unknown;
   /** a new member card under the policy card, registered */
-  member(name: string, seq: number, fields?: Record<string, string>, o?: { replaces?: string }): Promise<CardCtx>;
+  member(name: string, seq: number, fields?: Record<string, string>, o?: { replaces?: string; validUntil?: number }): Promise<CardCtx>;
   /** a verifier with its own config over the same press */
   verifierWith(over?: Partial<VerifierConfig>): CardVerifier;
   /** a verifier over the same press with other blob reads */
@@ -113,7 +113,7 @@ export async function scene(opts: SceneOptions = {}): Promise<Scene> {
       const m = w.member(name, seq, fields);
       m.policy = { scid: pp.scid, version: 0 };
       m.ancestors = [issuerAnc, policyAnc] as never;
-      const r = await w.submit(m, o.replaces ? { replaces: o.replaces } : {});
+      const r = await w.submit(m, { ...(o.replaces ? { replaces: o.replaces } : {}), ...(o.validUntil !== undefined ? { validUntil: o.validUntil } : {}) });
       if (!r.ok) throw new Error('member refused: ' + JSON.stringify(r));
       return m;
     },

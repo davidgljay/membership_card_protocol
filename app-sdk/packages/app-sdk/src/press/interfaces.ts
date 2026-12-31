@@ -48,7 +48,7 @@ export interface PressClient { reportNonCompliance(report: NonComplianceReport):
 
 /** The verifier results an SDK reads (`private_card_format.md` 7.1). */
 export const CARD_RESULTS = [
-  'invalid', 'revoked', 'governance_expired', 'governance_unwitnessed', 'unavailable', 'not_latest', 'unreadable',
+  'invalid', 'revoked', 'governance_expired', 'governance_unwitnessed', 'expired', 'unavailable', 'not_latest', 'unreadable',
   'content_missing', 'chain_unconfirmed', 'revocation_pending', 'issuance_policy_unavailable', 'valid',
 ] as const;
 export type CardResultName = (typeof CARD_RESULTS)[number];

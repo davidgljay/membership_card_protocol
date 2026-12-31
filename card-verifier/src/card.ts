@@ -209,7 +209,10 @@ export class CardVerifier {
         out.revoked = { at: main.revoked_at!, code: main.revocation_code! };
         if (revokedAt <= now) add('revoked', 'REVOKED'); else notes.push('REVOCATION_DATE_FUTURE');
       }
-      if (opts.statementTime !== undefined) out.was_valid_at = revokedAt === null || revokedAt > opts.statementTime;
+      // M2 (provisional owner-delegate decision 2): a card past its `valid_until` is `expired`, not `valid`; what was signed before the date stays good
+      const validUntil = main.valid_until ? Date.parse(main.valid_until) : null;
+      if (validUntil !== null && validUntil <= now) add('expired', 'CARD_EXPIRED');
+      if (opts.statementTime !== undefined) out.was_valid_at = (revokedAt === null || revokedAt > opts.statementTime) && (validUntil === null || validUntil > opts.statementTime);
       if (st.pending.pending) { add('revocation_pending', 'REVOCATION_PENDING'); }
 
       // ---- the chain: the ancestor list names every card needed to reach the root (PCF 10.1)

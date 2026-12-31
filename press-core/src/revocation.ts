@@ -6,7 +6,7 @@ import { type ProofPart } from './version.js';
 
 // ---- the twelve results and their priority (7.1) -----------------------------------------------------------
 export const RESULTS = [
-  'invalid', 'revoked', 'governance_expired', 'governance_unwitnessed', 'unavailable', 'not_latest', 'unreadable',
+  'invalid', 'revoked', 'governance_expired', 'governance_unwitnessed', 'expired', 'unavailable', 'not_latest', 'unreadable',
   'content_missing', 'chain_unconfirmed', 'revocation_pending', 'issuance_policy_unavailable', 'valid',
 ] as const;
 export type Result = (typeof RESULTS)[number];

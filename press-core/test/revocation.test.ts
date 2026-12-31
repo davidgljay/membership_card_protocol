@@ -11,7 +11,8 @@ const base = { certTime: cert, cardIssuedOthers: false, isRoot: false };
 
 describe('twelve results, priority (7.1; rows 107 and 146 library part)', () => {
   it('there are exactly twelve and the first applicable wins; a revocation is never hidden behind a weaker result', () => {
-    expect(RESULTS.length).toBe(12);
+    expect(RESULTS.length).toBe(13);
+    expect(pickResult(['valid', 'expired'])).toBe('expired'); expect(pickResult(['expired', 'revoked'])).toBe('revoked'); expect(pickResult(['expired', 'chain_unconfirmed'])).toBe('expired');
     expect(pickResult(['valid', 'revoked', 'unreadable'])).toBe('revoked');
     expect(pickResult(['valid', 'unreadable', 'content_missing'])).toBe('unreadable');
     expect(pickResult(['valid'])).toBe('valid');

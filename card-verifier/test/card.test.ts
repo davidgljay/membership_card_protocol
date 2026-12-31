@@ -5,6 +5,22 @@ import { b64u, randomBytes, POLICY_FIELD } from '../../press-core/src/index.js';
 import { scene, policyDoc } from './harness.js';
 import { MemorySeen } from '../src/index.js';
 
+describe('M2 (provisional owner-delegate decision 2): a card past its valid_until is `expired`, never `valid`', () => {
+  it('valid before the date, `expired` after it with reason CARD_EXPIRED; a statement made before the date was still good', async () => {
+    const s = await scene(); const m = await s.member('Alice', 61, { name: 'Alice' }, { validUntil: s.w.now + 3_600_000 }); s.keys.set(m, m.K);
+    expect((await s.verifier.verifyCard(m.p.card)).result).toBe('valid');
+    const before = s.w.now + 1000;
+    await s.w.advance(2 * 3_600_000);
+    const r = await s.verifier.verifyCard(m.p.card, { statementTime: before });
+    expect([r.result, r.reason, r.was_valid_at]).toEqual(['expired', 'CARD_EXPIRED', true]);
+    expect((await s.verifier.verifyCard(m.p.card, { statementTime: s.w.now })).was_valid_at).toBe(false);
+    // a revocation still wins over the date
+    const rv = await s.w.submit(m, { updater: s.w.issuer.p, revoke: {}, validUntil: s.w.now - 3_600_000 }); expect(rv.ok).toBe(true);
+    s.keys.set(m, m.K);
+    expect((await s.verifier.verifyCard(m.p.card)).result).toBe('revoked');
+  });
+});
+
 describe('card check (PCF 2.3, 10.1): one content key checks a card to the root', () => {
   it('10: a verifier holding only the member key reaches the root, reads the policy from the ancestor list, and is told valid', async () => {
     const s = await scene(); const m = await s.member('Alice', 61);

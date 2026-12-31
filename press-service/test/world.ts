@@ -128,7 +128,7 @@ export interface BuildOpts {
   updater?: Person; updaterKeyRef?: string; fields?: Record<string, string>; authors?: Record<string, string>; newK?: Uint8Array; revoke?: { at?: number; code?: number };
   log?: DidLog; keyPossession?: unknown[]; updateCode?: number; extraRecipients?: Person[]; dropRecipients?: Person[]; dropAllow?: string[]; prevK?: Uint8Array;
   recoverySigner?: Uint8Array; revokedAt?: number; rotationKind?: 'routine' | 'compromised' | 'recovery'; compromisedSince?: string; epochBump?: number; successor?: unknown; replaces?: string; noRecoveryEnvelopes?: boolean;
-  signSecret?: Uint8Array; time?: number; keepRevoked?: boolean; versionOverride?: number; prevOverride?: string; notes?: { id: string; author: string; text: string }[];
+  validUntil?: number; signSecret?: Uint8Array; time?: number; keepRevoked?: boolean; versionOverride?: number; prevOverride?: string; notes?: { id: string; author: string; text: string }[];
 }
 
 export class World {
@@ -191,7 +191,7 @@ export class World {
     const needV0cc = c.block === null;
     const mk = (cc: string, block: IssuanceBlock) => {
       const body: Omit<ProofBody, 'content_commit'> = {
-        v: 1, net: NET, scid: c.p.scid, version, prev: o.prevOverride ?? c.digest, policy: c.policy, issuer: { scid: c.issuer.scid }, valid_until: null,
+        v: 1, net: NET, scid: c.p.scid, version, prev: o.prevOverride ?? c.digest, policy: c.policy, issuer: { scid: c.issuer.scid }, valid_until: o.validUntil !== undefined ? iso(o.validUntil) : null,
         revoked: !!o.revoke || (!!o.keepRevoked), revoked_at: o.revoke ? iso(o.revoke.at ?? this.now) : (o.keepRevoked ? (o.revokedAt !== undefined ? iso(o.revokedAt) : c.head!.proof.revoked_at) : null),
         revoked_at_original: o.keepRevoked ? (o.revokedAt !== undefined ? (c.head!.proof.revoked_at_original ?? c.head!.proof.revoked_at) : c.head!.proof.revoked_at_original) : null, revocation_code: o.revoke ? (o.revoke.code ?? 801) : (o.keepRevoked ? c.head!.proof.revocation_code : null),
         subcard_epoch: c.epoch + (o.epochBump ?? 0), recovery_commitment: log[log.length - 1]!.parameters.nextKeyHashes ? (log[log.length - 1]!.parameters.nextKeyHashes as string[])[0]! : c.p.recoveryCommitment,
