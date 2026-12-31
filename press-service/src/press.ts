@@ -422,7 +422,7 @@ export class PressService {
       void keyChange;
       if (st.revoked && !proof.revoked) c.fail('REVOKED_FINAL');
       // Q2 (provisional owner-delegate decision, W79): a holder may not extend or remove her own valid_until; only the issuer or an updater the policy names may
-      if (head && isHolder && !isIssuer && !named && st.valid_until) {
+      if (head && isHolder && !isIssuer && !named && st.valid_until && !proof.revoked) {   // R3: a revocation is never refused for this
         const was = Date.parse(st.valid_until), now_ = proof.valid_until ? Date.parse(proof.valid_until) : Infinity;
         if (now_ > was) c.fail('VALID_UNTIL_EXTENDED');
       }

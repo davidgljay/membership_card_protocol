@@ -83,6 +83,11 @@ export function defineReviewSuite(name: string, make: () => Promise<Press>) {
     });
 
     describe('Q2, Q3 (provisional owner-delegate decisions): valid_until', () => {
+      it('R3 (code review 4): a holder may revoke her own card without repeating valid_until', async () => {
+        const a = memberOf(w.issuer, 'A'); await ok(w.submit(a, { validUntil: w.now + 10 * DAY }));
+        await w.advance(1000);
+        await ok(w.submit(a, { updater: a.p, revoke: {} }));
+      });
       it('Q2: a holder may shorten or keep her own valid_until but not extend or remove it; the issuer may extend', async () => {
         const a = memberOf(w.issuer, 'A'); await ok(w.submit(a, { validUntil: w.now + 10 * DAY }));
         await w.advance(1000);
