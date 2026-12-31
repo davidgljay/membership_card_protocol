@@ -124,12 +124,20 @@ run_unit_tests() {
   # press-service's node_modules through a committed symlink, so press-service installs first). None of these ran in CI before.
   # The legacy suites in suites/ still run against the old press (docker stack) until each is replaced; see
   # plans/private-card-format/legacy-integration-migration.md.
+  # press-core is its own package (package-lock.json): press-service, card-verifier and private-card typecheck and run
+  # press-core's *source* (../press-core/src), and node resolves its imports (@noble/*, @scure/base) from
+  # press-core/node_modules, so it must be installed first (confirmed live in CI: TS2307 on @noble/ciphers/chacha.js).
+  # card-verifier has no lockfile of its own and reuses press-service/node_modules (same toolchain and test deps) through a
+  # symlink that is gitignored there (integration_tests/private-card/node_modules is a committed one), so it is created
+  # after press-service installs; do not run npm in either.
+  # workerd (the Durable Object project) runs on the ubuntu-24.04 runner as installed by npm ci (workerd ships a linux-64
+  # binary), so `npm test` runs both the node and the do projects.
+  step "press-core: npm test" \
+    bash -c "cd '$ROOT/press-core' && npm ci --no-audit --no-fund && npm run typecheck && npm test"
   step "press-service: npm test (node + workerd)" \
-    bash -c "cd '$ROOT/press-service' && npm ci && npm run typecheck && npm test"
+    bash -c "cd '$ROOT/press-service' && npm ci --no-audit --no-fund && npm run typecheck && npm test"
   step "card-verifier: npm test" \
-    bash -c "cd '$ROOT/card-verifier' && npm install --no-audit --no-fund && npm run typecheck && npm test"
-  step "private-card end-to-end: npm test (node + workerd)" \
-    bash -c "cd '$INTEGRATION_DIR/private-card' && npm run typecheck && npm test"
+    bash -c "cd '$ROOT/card-verifier' && ln -sfn ../press-service/node_modules node_modules && npm run typecheck && npm test"
 
   # Notary (code-plan §3.5, §7.4, §7.5): the Rust workspace, the AWS-format isolation check (G5), and the card
   # conformance vectors (regenerated from the TypeScript verifier; notary-cards must agree with every case).
@@ -251,6 +259,12 @@ run_unit_tests() {
     bash -c "cd '$ROOT/notary' && pnpm install --frozen-lockfile --filter '@membership-card-protocol/notary-attestation...' && \
       pnpm --filter @membership-card-protocol/notary-attestation run build && \
       cd '$ROOT/wallet-sdk' && pnpm install --frozen-lockfile && pnpm run build && pnpm run typecheck && pnpm run test"
+
+  # private-card end-to-end: its tests also import wallet-service's press readers and wallet-sdk's readCard from source, so
+  # it must run after the wallet-sdk step above (app-sdk built and installed under wallet-sdk) and needs wallet-service's own
+  # pnpm install (its step above only installs inside a Docker-dependent chain). Install here is idempotent.
+  step "private-card end-to-end: npm test (node + workerd)" \
+    bash -c "cd '$ROOT/wallet-service' && pnpm install --frozen-lockfile && cd '$INTEGRATION_DIR/private-card' && npm run typecheck && npm test"
 
   step "login-router: npm test" \
     bash -c "cd '$ROOT/login-router' && npm ci && npm run typecheck && npm test"
