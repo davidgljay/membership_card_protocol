@@ -24,6 +24,14 @@
  *   - Routing table updates after successful migration
  *   - 410 Gone with redirect hint when sending to a migrated card
  *
+ * **Step 6.2 (N2) resolution note:** a card_migration is only accepted when the announcement carries a signed
+ * `scid` that hashes to `card_hash` and a card key resolver (card-verifier, reading the card's DID log from a
+ * press-service) is wired into the wallet service. This stack runs the legacy press and wires no resolver, so
+ * the wallet service must fail closed on every migration here. The tests below assert exactly that, and that
+ * a refused migration changes nothing (routing table, messages). The accepting path (real press over HTTP,
+ * real `CardKeyResolver`, scid binding, wrong-key and wrong-scid refusals, conflict resolution, `scid` kept
+ * in the served routing row) is `integration_tests/private-card/test/node.test.ts`.
+ *
  * Requires the `integration_tests` stack up (`docker compose up -d --wait
  * press wallet-service redis ipfs`) and `contracts/deployments/local.json`
  * to exist.
@@ -39,7 +47,31 @@ import {
   base64UrlToBytes,
   canonicalize,
 } from '@membership-card-protocol/app-sdk';
-import { mintLiveCard, type LiveIdentity, PRESS_BASE_URL } from '../support/liveCard.js';
+import { createHash } from 'node:crypto';
+
+/** A card of the private card format, as far as an announcement needs it: scid, the card id it hashes to, and the signing key. */
+interface LiveIdentity {
+  address: string;
+  scid: string;
+  publicKey: Uint8Array;
+  secretKey: Uint8Array;
+}
+
+/** `cardIdFromScid` (wallet-service/src/press/ids.ts): H('mcp/card/v1/id', scid) with u32be length prefixes, SHA3-256, lowercase hex. */
+function cardIdFromScid(scid: string): string {
+  const enc = new TextEncoder();
+  const u32 = (n: number) => new Uint8Array([(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255]);
+  const label = enc.encode('mcp/card/v1/id');
+  const body = enc.encode(scid);
+  const out = Uint8Array.from([...u32(label.length), ...label, ...u32(body.length), ...body]);
+  return createHash('sha3-256').update(out).digest('hex');
+}
+
+function newCardIdentity(): LiveIdentity {
+  const kp = mlDsa44GenerateKeypair();
+  const scid = 'Scid' + Buffer.from(crypto.getRandomValues(new Uint8Array(12))).toString('hex');
+  return { address: cardIdFromScid(scid), scid, publicKey: kp.publicKey, secretKey: kp.secretKey };
+}
 
 const WALLET_SERVICE_BASE_URL = (process.env.SUITE_WALLET_SERVICE_URL ?? 'http://localhost:3002').replace(/\/$/, '');
 
@@ -50,6 +82,7 @@ const WALLET_SERVICE_BASE_URL = (process.env.SUITE_WALLET_SERVICE_URL ?? 'http:/
 interface CardBindingAnnouncementPayload {
   type: 'card_registration' | 'card_migration';
   card_hash: string;
+  scid?: string;
   wallet_service_id: string;
   endpoint: string;
   timestamp: string;
@@ -81,6 +114,7 @@ function buildMigrationAnnouncement(
   const payload: CardBindingAnnouncementPayload = {
     type: 'card_migration',
     card_hash: cardholderCard.address,
+    scid: cardholderCard.scid,
     wallet_service_id: newWalletServiceId,
     endpoint: newWalletServiceEndpoint,
     timestamp: new Date().toISOString(),
@@ -167,10 +201,8 @@ describe('card_migration.md (live stack)', () => {
   let newWalletServiceIdentity: { id: string; publicKey: Uint8Array; secretKey: Uint8Array };
 
   beforeAll(async () => {
-    // Mint a real card to represent the cardholder's existing card
-    cardholderCard = await mintLiveCard('card-migration-cardholder', {
-      display_name: 'Card Migration Suite — Cardholder',
-    });
+    // A card of the new format: its scid hashes to its card id, as the wallet service now requires of a migration.
+    cardholderCard = newCardIdentity();
 
     // Generate a synthetic wallet service identity (not a real card, just keypair
     // material for signing). In a real deployment, this would be the new wallet
@@ -181,141 +213,82 @@ describe('card_migration.md (live stack)', () => {
       publicKey: keypair.publicKey,
       secretKey: keypair.secretKey,
     };
-  }, 60_000);
+  });
+
+  const post = (body: unknown) =>
+    fetch(`${WALLET_SERVICE_BASE_URL}/bindings/announce`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  const build = (card: LiveIdentity = cardholderCard, endpoint = WALLET_SERVICE_BASE_URL) =>
+    buildMigrationAnnouncement(card, newWalletServiceIdentity.id, endpoint, newWalletServiceIdentity.secretKey);
+  const routingEntry = async (cardHash: string) => {
+    const res = await fetch(`${WALLET_SERVICE_BASE_URL}/bindings`);
+    expect(res.status).toBe(200);
+    const table = (await res.json()) as { bindings?: AnnouncementEnvelope[] };
+    return table.bindings?.find((b) => b.payload.card_hash === cardHash);
+  };
+  /** What a migration the wallet service cannot verify gets: 401, naming the missing card key resolver. */
+  const expectFailsClosed = async (res: Response) => {
+    expect(res.status).toBe(401);
+    expect(((await res.json()) as { message?: string }).message).toMatch(/card key resolver/i);
+  };
 
   describe('§Announcement Construction and Verification', () => {
-    it('Step 1-3: posts a dual-signed card_migration announcement and receives 200 OK', async () => {
-      const announcement = buildMigrationAnnouncement(
-        cardholderCard,
-        newWalletServiceIdentity.id,
-        WALLET_SERVICE_BASE_URL,
-        newWalletServiceIdentity.secretKey
-      );
-
-      const response = await fetch(`${WALLET_SERVICE_BASE_URL}/bindings/announce`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(announcement),
-      });
-
-      expect(response.status).toBe(200);
-      const body = (await response.json()) as { applied?: boolean };
-      expect(body.applied).toBe(true);
+    it('Step 1-3: a dual-signed card_migration with a signed scid is refused (401), not accepted, while no card key resolver is wired', async () => {
+      await expectFailsClosed(await post(build()));
+      expect(await routingEntry(cardholderCard.address)).toBeUndefined();
     });
 
     it('Error path: rejects a card_migration with missing wallet_service signature', async () => {
-      const announcement = buildMigrationAnnouncement(
-        cardholderCard,
-        newWalletServiceIdentity.id,
-        WALLET_SERVICE_BASE_URL,
-        newWalletServiceIdentity.secretKey
-      );
-
-      // Tamper: remove the wallet_service signature, keep cardholder
-      const tampered = {
-        ...announcement,
-        signatures: announcement.signatures.filter((s) => s.role === 'cardholder'),
-      };
-
-      const response = await fetch(`${WALLET_SERVICE_BASE_URL}/bindings/announce`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(tampered),
-      });
-
+      const announcement = build();
+      const tampered = { ...announcement, signatures: announcement.signatures.filter((s) => s.role === 'cardholder') };
+      const response = await post(tampered);
       expect(response.status).toBe(401);
       const body = (await response.json()) as { message?: string };
       expect(body.message).toMatch(/wallet_service|signature/i);
     });
 
     it('Error path: rejects a card_migration with missing cardholder signature', async () => {
-      const announcement = buildMigrationAnnouncement(
-        cardholderCard,
-        newWalletServiceIdentity.id,
-        WALLET_SERVICE_BASE_URL,
-        newWalletServiceIdentity.secretKey
-      );
-
-      // Tamper: remove the cardholder signature
-      const tampered = {
-        ...announcement,
-        signatures: announcement.signatures.filter((s) => s.role === 'wallet_service'),
-      };
-
-      const response = await fetch(`${WALLET_SERVICE_BASE_URL}/bindings/announce`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(tampered),
-      });
-
+      const announcement = build();
+      const tampered = { ...announcement, signatures: announcement.signatures.filter((s) => s.role === 'wallet_service') };
+      const response = await post(tampered);
       expect(response.status).toBe(401);
       const body = (await response.json()) as { message?: string };
       expect(body.message).toMatch(/cardholder|signature|card_migration/i);
     });
 
     it('Error path: rejects a card_migration with invalid wallet_service signature', async () => {
-      const announcement = buildMigrationAnnouncement(
-        cardholderCard,
-        newWalletServiceIdentity.id,
-        WALLET_SERVICE_BASE_URL,
-        newWalletServiceIdentity.secretKey
-      );
-
-      // Tamper: corrupt the wallet_service signature
+      const announcement = build();
       const tampered = {
         ...announcement,
         signatures: announcement.signatures.map((s) =>
           s.role === 'wallet_service' ? { ...s, signature: 'aW52YWxpZFNpZ25hdHVyZQ==' } : s
         ),
       };
-
-      const response = await fetch(`${WALLET_SERVICE_BASE_URL}/bindings/announce`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(tampered),
-      });
-
+      const response = await post(tampered);
       expect(response.status).toBe(401);
       const body = (await response.json()) as { message?: string };
       expect(body.message).toMatch(/wallet_service|signature/i);
     });
 
-    it('Error path: rejects a card_migration with invalid cardholder signature', async () => {
-      const announcement = buildMigrationAnnouncement(
-        cardholderCard,
-        newWalletServiceIdentity.id,
-        WALLET_SERVICE_BASE_URL,
-        newWalletServiceIdentity.secretKey
-      );
-
-      // Tamper: corrupt the cardholder signature
+    // The cardholder checks (signature, key against the DID log, scid against card_hash) come after the key
+    // lookup, which cannot happen without a resolver: here they fail closed at the lookup. Their own outcomes
+    // are asserted in integration_tests/private-card/test/node.test.ts against a real press and resolver.
+    it('Error path: a card_migration with an invalid cardholder signature is refused (fails closed without a resolver)', async () => {
+      const announcement = build();
       const tampered = {
         ...announcement,
         signatures: announcement.signatures.map((s) =>
           s.role === 'cardholder' ? { ...s, signature: 'aW52YWxpZFNpZ25hdHVyZQ==' } : s
         ),
       };
-
-      const response = await fetch(`${WALLET_SERVICE_BASE_URL}/bindings/announce`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(tampered),
-      });
-
-      expect(response.status).toBe(401);
-      const body = (await response.json()) as { message?: string };
-      expect(body.message).toMatch(/cardholder|signature/i);
+      await expectFailsClosed(await post(tampered));
     });
 
-    it('Error path: rejects a card_migration where cardholder public key does not match card_hash', async () => {
-      const announcement = buildMigrationAnnouncement(
-        cardholderCard,
-        newWalletServiceIdentity.id,
-        WALLET_SERVICE_BASE_URL,
-        newWalletServiceIdentity.secretKey
-      );
-
-      // Tamper: replace the cardholder public key with a different one
+    it('Error path: a card_migration whose cardholder public key is not the card key is refused (fails closed without a resolver)', async () => {
+      const announcement = build();
       const wrongKeypair = mlDsa44GenerateKeypair();
       const tampered = {
         ...announcement,
@@ -323,27 +296,30 @@ describe('card_migration.md (live stack)', () => {
           s.role === 'cardholder' ? { ...s, public_key: bytesToBase64Url(wrongKeypair.publicKey) } : s
         ),
       };
+      await expectFailsClosed(await post(tampered));
+    });
 
-      const response = await fetch(`${WALLET_SERVICE_BASE_URL}/bindings/announce`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(tampered),
-      });
-
-      expect(response.status).toBe(401);
-      const body = (await response.json()) as { message?: string };
-      expect(body.message).toMatch(/cardholder|public key|card_hash/i);
+    it('Error path: a card_migration without the scid, or with one that does not hash to card_hash, is refused', async () => {
+      const kp = mlDsa44GenerateKeypair();
+      const wsSign = (payload: CardBindingAnnouncementPayload): AnnouncementEnvelope => {
+        const m = canonicalize(payload);
+        return {
+          payload,
+          signatures: [
+            { public_key: bytesToBase64Url(newWalletServiceIdentity.publicKey), role: 'wallet_service', signature: Buffer.from(mlDsa44Sign(newWalletServiceIdentity.secretKey, m)).toString('base64url') },
+            { public_key: bytesToBase64Url(kp.publicKey), role: 'cardholder', signature: Buffer.from(mlDsa44Sign(kp.secretKey, m)).toString('base64url') },
+          ],
+        };
+      };
+      const base = build().payload;
+      const { scid: _omit, ...noScid } = base;
+      expect((await post(wsSign({ ...noScid, nonce: bytesToBase64Url(crypto.getRandomValues(new Uint8Array(32))) }))).status).toBe(401);
+      expect((await post(wsSign({ ...base, scid: 'SomeOtherCard', nonce: bytesToBase64Url(crypto.getRandomValues(new Uint8Array(32))) }))).status).toBe(401);
+      expect(await routingEntry(base.card_hash)).toBeUndefined();
     });
 
     it('Error path: rejects a card_migration where wallet_service public key does not match wallet_service_id', async () => {
-      const announcement = buildMigrationAnnouncement(
-        cardholderCard,
-        newWalletServiceIdentity.id,
-        WALLET_SERVICE_BASE_URL,
-        newWalletServiceIdentity.secretKey
-      );
-
-      // Tamper: replace the wallet_service public key
+      const announcement = build();
       const wrongKeypair = mlDsa44GenerateKeypair();
       const tampered = {
         ...announcement,
@@ -351,13 +327,7 @@ describe('card_migration.md (live stack)', () => {
           s.role === 'wallet_service' ? { ...s, public_key: bytesToBase64Url(wrongKeypair.publicKey) } : s
         ),
       };
-
-      const response = await fetch(`${WALLET_SERVICE_BASE_URL}/bindings/announce`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(tampered),
-      });
-
+      const response = await post(tampered);
       expect(response.status).toBe(401);
       const body = (await response.json()) as { message?: string };
       expect(body.message).toMatch(/wallet_service|public key|wallet_service_id/i);
@@ -365,225 +335,54 @@ describe('card_migration.md (live stack)', () => {
   });
 
   describe('§Nonce Replay Detection', () => {
-    it('Error path: rejects a replay of the same nonce', async () => {
-      // Post an announcement once
-      const announcement = buildMigrationAnnouncement(
-        cardholderCard,
-        newWalletServiceIdentity.id,
-        WALLET_SERVICE_BASE_URL,
-        newWalletServiceIdentity.secretKey
-      );
-
-      const firstResponse = await fetch(`${WALLET_SERVICE_BASE_URL}/bindings/announce`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(announcement),
-      });
-      expect(firstResponse.status).toBe(200);
-
-      // Attempt the same announcement again (same nonce)
-      const secondResponse = await fetch(`${WALLET_SERVICE_BASE_URL}/bindings/announce`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(announcement),
-      });
-
-      expect(secondResponse.status).toBe(409);
-      const body = (await secondResponse.json()) as { message?: string };
-      expect(body.message).toMatch(/nonce|replay/i);
+    it('A refused migration does not consume its nonce: the same announcement is refused the same way, not as a replay', async () => {
+      const announcement = build();
+      await expectFailsClosed(await post(announcement));
+      await expectFailsClosed(await post(announcement));
     });
   });
 
   describe('§Conflict Resolution', () => {
-    it('Step 5: card_migration supersedes card_registration for the same card_hash', async () => {
-      // Use a fresh card for conflict resolution testing to avoid state pollution
-      // from other tests that use the same cardholderCard
-      const conflictTestCard = await mintLiveCard('card-migration-conflict-test-1', {
-        display_name: 'Conflict Test Card 1',
-      });
-
-      // First, post a card_registration for this card
+    it('Step 5: a refused card_migration does not supersede a card_registration for the same card_hash', async () => {
+      const card = newCardIdentity();
       const oldWalletKeypair = mlDsa44GenerateKeypair();
-      const registrationAnnouncement = buildRegistrationAnnouncement(
-        conflictTestCard.address,
+      const registration = buildRegistrationAnnouncement(
+        card.address,
         '0x' + keccak256(oldWalletKeypair.publicKey),
         'https://old-wallet.example.com',
         oldWalletKeypair.secretKey
       );
-
-      const regResponse = await fetch(`${WALLET_SERVICE_BASE_URL}/bindings/announce`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(registrationAnnouncement),
-      });
+      const regResponse = await post(registration);
       expect(regResponse.status).toBe(200);
-      const regBody = (await regResponse.json()) as { applied?: boolean };
-      expect(regBody.applied).toBe(true);
+      expect(((await regResponse.json()) as { applied?: boolean }).applied).toBe(true);
+      expect((await routingEntry(card.address))?.payload.type).toBe('card_registration');
 
-      // Fetch the routing table and confirm the card_registration is there
-      let tableResponse = await fetch(`${WALLET_SERVICE_BASE_URL}/bindings`);
-      let table = (await tableResponse.json()) as { bindings?: AnnouncementEnvelope[] };
-      let entry = table.bindings?.find((b) => b.payload.card_hash === conflictTestCard.address);
+      await expectFailsClosed(await post(build(card)));
+
+      const entry = await routingEntry(card.address);
       expect(entry?.payload.type).toBe('card_registration');
-
-      // Now post a card_migration (with later timestamp) for the same card
-      const migrationAnnouncement = buildMigrationAnnouncement(
-        conflictTestCard,
-        newWalletServiceIdentity.id,
-        WALLET_SERVICE_BASE_URL,
-        newWalletServiceIdentity.secretKey
-      );
-
-      const migResponse = await fetch(`${WALLET_SERVICE_BASE_URL}/bindings/announce`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(migrationAnnouncement),
-      });
-      expect(migResponse.status).toBe(200);
-      const migBody = (await migResponse.json()) as { applied?: boolean };
-      expect(migBody.applied).toBe(true);
-
-      // Fetch the routing table again and confirm the card_migration replaced it
-      tableResponse = await fetch(`${WALLET_SERVICE_BASE_URL}/bindings`);
-      table = (await tableResponse.json()) as { bindings?: AnnouncementEnvelope[] };
-      entry = table.bindings?.find((b) => b.payload.card_hash === conflictTestCard.address);
-      expect(entry?.payload.type).toBe('card_migration');
-      expect(entry?.payload.endpoint).toBe(WALLET_SERVICE_BASE_URL);
-    }, 60_000);
-
-    it('Step 5: card_registration does NOT supersede card_migration for the same card_hash', async () => {
-      // Use a fresh card for conflict resolution testing to avoid state pollution
-      const conflictTestCard2 = await mintLiveCard('card-migration-conflict-test-2', {
-        display_name: 'Conflict Test Card 2',
-      });
-
-      // First, post a card_migration
-      const migrationAnnouncement = buildMigrationAnnouncement(
-        conflictTestCard2,
-        newWalletServiceIdentity.id,
-        WALLET_SERVICE_BASE_URL,
-        newWalletServiceIdentity.secretKey
-      );
-
-      const migResponse = await fetch(`${WALLET_SERVICE_BASE_URL}/bindings/announce`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(migrationAnnouncement),
-      });
-      expect(migResponse.status).toBe(200);
-      const migBody = (await migResponse.json()) as { applied?: boolean };
-      expect(migBody.applied).toBe(true);
-
-      // Fetch the routing table and confirm the card_migration is there
-      let tableResponse = await fetch(`${WALLET_SERVICE_BASE_URL}/bindings`);
-      let table = (await tableResponse.json()) as { bindings?: AnnouncementEnvelope[] };
-      let entry = table.bindings?.find((b) => b.payload.card_hash === conflictTestCard2.address);
-      expect(entry?.payload.type).toBe('card_migration');
-
-      // Now try to post a card_registration (even with a later timestamp) for the same card
-      const newWalletKeypair = mlDsa44GenerateKeypair();
-      const registrationAnnouncement = buildRegistrationAnnouncement(
-        conflictTestCard2.address,
-        '0x' + keccak256(newWalletKeypair.publicKey),
-        'https://new-wallet.example.com',
-        newWalletKeypair.secretKey
-      );
-
-      const regResponse = await fetch(`${WALLET_SERVICE_BASE_URL}/bindings/announce`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(registrationAnnouncement),
-      });
-      expect(regResponse.status).toBe(200);
-      const regBody = (await regResponse.json()) as { applied?: boolean };
-      // Should NOT be applied because card_migration takes precedence
-      expect(regBody.applied).toBe(false);
-
-      // Fetch the routing table again and confirm the card_migration is still there
-      tableResponse = await fetch(`${WALLET_SERVICE_BASE_URL}/bindings`);
-      table = (await tableResponse.json()) as { bindings?: AnnouncementEnvelope[] };
-      entry = table.bindings?.find((b) => b.payload.card_hash === conflictTestCard2.address);
-      expect(entry?.payload.type).toBe('card_migration');
-      expect(entry?.payload.endpoint).toBe(WALLET_SERVICE_BASE_URL);
+      expect(entry?.payload.endpoint).toBe('https://old-wallet.example.com');
     }, 60_000);
   });
 
   describe('§Routing Table Updates', () => {
-    it('Step 5: updates routing table to reflect new wallet_service_id', async () => {
-      const announcement = buildMigrationAnnouncement(
-        cardholderCard,
-        newWalletServiceIdentity.id,
-        WALLET_SERVICE_BASE_URL,
-        newWalletServiceIdentity.secretKey
-      );
-
-      const response = await fetch(`${WALLET_SERVICE_BASE_URL}/bindings/announce`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(announcement),
-      });
-
-      expect(response.status).toBe(200);
-
-      // Fetch the routing table
-      const tableResponse = await fetch(`${WALLET_SERVICE_BASE_URL}/bindings`);
-      expect(tableResponse.status).toBe(200);
-
-      const table = (await tableResponse.json()) as { bindings?: AnnouncementEnvelope[] };
-      expect(Array.isArray(table.bindings)).toBe(true);
-
-      // Find the migrated card's entry
-      const entry = table.bindings?.find((b) => b.payload.card_hash === cardholderCard.address);
-      expect(entry).toBeDefined();
-      expect(entry?.payload.type).toBe('card_migration');
-      expect(entry?.payload.wallet_service_id).toBe(newWalletServiceIdentity.id);
-      expect(entry?.payload.endpoint).toBe(WALLET_SERVICE_BASE_URL);
-      expect(entry?.signatures).toHaveLength(2);
-      expect(entry?.signatures?.find((s) => s.role === 'wallet_service')).toBeDefined();
-      expect(entry?.signatures?.find((s) => s.role === 'cardholder')).toBeDefined();
+    it('Step 5: a refused migration leaves no routing entry for the card', async () => {
+      await expectFailsClosed(await post(build()));
+      expect(await routingEntry(cardholderCard.address)).toBeUndefined();
     });
   });
 
   describe('§Message Delivery After Migration', () => {
-    it('Step 6 (self-routing): returns 410 when sending to a migrated card held by a different wallet service', async () => {
-      // Post a migration announcement for this card
-      const migrationAnnouncement = buildMigrationAnnouncement(
-        cardholderCard,
-        newWalletServiceIdentity.id,
-        'https://new-wallet-endpoint.example.com',
-        newWalletServiceIdentity.secretKey
-      );
-
-      const migResponse = await fetch(`${WALLET_SERVICE_BASE_URL}/bindings/announce`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(migrationAnnouncement),
-      });
-      expect(migResponse.status).toBe(200);
-
-      // Now try to send a message to this card
-      // The wallet service doesn't hold it (wallet_service_id in routing table
-      // doesn't match its own id), so it should return 410 with redirect info
+    it('Step 6: a card with a refused migration does not answer 410 card_migrated', async () => {
+      await expectFailsClosed(await post(build(cardholderCard, 'https://new-wallet-endpoint.example.com')));
       const subcardHash = '0x' + keccak256(mlDsa44GenerateKeypair().publicKey);
-      const mockEncryptedPayload = Buffer.from('mock-message').toString('base64url');
-
-      const envelope = buildRoutingEnvelope(cardholderCard.address, subcardHash, mockEncryptedPayload);
-
+      const envelope = buildRoutingEnvelope(cardholderCard.address, subcardHash, Buffer.from('mock-message').toString('base64url'));
       const response = await fetch(`${WALLET_SERVICE_BASE_URL}/messages`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(envelope),
       });
-
-      expect(response.status).toBe(410);
-      const body = (await response.json()) as {
-        error?: string;
-        wallet_service_id?: string;
-        endpoint?: string;
-      };
-      expect(body.error).toBe('card_migrated');
-      expect(body.wallet_service_id).toBe(newWalletServiceIdentity.id);
-      expect(body.endpoint).toBe('https://new-wallet-endpoint.example.com');
+      expect(response.status).not.toBe(410);
     });
   });
 
