@@ -4,3 +4,6 @@ export * from './types.js';
 export * from './memory.js';
 export { CardVerifier, iso } from './card.js';
 export type { Deps, VerifyOptions } from './card.js';
+export * from './presentation.js';
+export { checkFieldDefinitions } from './policy.js';
+export type { SubcardInput } from './subcard.js';

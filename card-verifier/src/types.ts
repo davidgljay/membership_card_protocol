@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Configuration, memory and result types. Results carry names and codes only: no sentence meant for a person (plan 6.2, rule of 2026-12-16).
-import type { AppList, Result, SubCardDocument } from '../../press-core/src/index.js';
+import type { AppList, Recipient, Result, SubCardDocument } from '../../press-core/src/index.js';
 
 export type { Result };
 
@@ -54,6 +54,8 @@ export interface VerifierConfig {
   /** a DID path segment must match this (no names in the path, PCF 3.3). Default: opaque segments `c`, or up to 64 hex digits with one letter prefix */
   didPathSegment?: RegExp;
   freshnessWindowMs?: number;
+  /** the verifier's own key pair: opens the content keys sealed to it in presentations */
+  recipient?: Recipient;
   governance?: GovernanceState | (() => GovernanceState);
   memory?: SeenStore;
   nonces?: NonceStore;
@@ -96,3 +98,4 @@ export interface SubcardResult {
   checks: Check[]; primary?: CardResult; notes: string[];
 }
 export interface PresentationResult { ok: boolean; code?: string; checks: Check[]; card: string; card_result?: CardResult }
+export interface StatementInput { presentation: Presentation; statement: unknown; /** the DID identifier of the card */ scid: string; sealed: import('./presentation.js').SealedKey[]; maxAgeMs?: number }

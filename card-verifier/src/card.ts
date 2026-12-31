@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Checking a card (PCF 2.3, 7.1, 10.1, 10.2; process_specs/card_validation.md 0.6 Stages 3 to 5). Structured results only.
 import {
-  FormatError, RESULTS, b64u, cardIdHex, checkContent, decodeEnvelope, findPolicyAncestor, hex, mayIssue, parsePolicyDocument, policyFromContent, randomBytes,
+  FormatError, RESULTS, cardId, b64u, cardIdHex, checkContent, decodeEnvelope, findPolicyAncestor, hex, mayIssue, parsePolicyDocument, policyFromContent, randomBytes,
   signFetchProof, unb64u, unhex, verifyProofPart, openBlob, proofPartSchema, schema, pickResult,
   type ContentPart, type PolicyDocument, type ProofPart, type Result,
 } from '../../press-core/src/index.js';
 import type { BlobReader, CardEntry, Certificate, ContentKeySource, EntryRecord, HeadAttestation, HeadRecord, PendingAnswer, PressClient, RegistryReader, StatusResult, WireBlob } from './interfaces.js';
-import { MemorySeen } from './memory.js';
-import { checkAttestation, checkCertificate, checkDidLog, checkPending, committers, govState, keyAt, keyValidAt, type CardLog } from './trust.js';
+import { MemoryNonces, MemorySeen } from './memory.js';
+import { keyHashOf, openSealedKey, statementHashOf, verifyPresentationSignature } from './presentation.js';
+import { checkAttestation, checkCertificate, checkDidLog, checkPending, committers, currentKey, govState, keyAt, keyValidAt, type CardLog } from './trust.js';
 import { checkFieldDefinitions } from './policy.js';
-import type { Check, CardResult, ChainNode, SeenStore, VerifierConfig } from './types.js';
+import { verifySubcard, type SubcardInput } from './subcard.js';
+import type { Check, CardResult, ChainNode, NonceStore, PresentationResult, SeenStore, StatementInput, SubcardResult, VerifierConfig } from './types.js';
 
 export interface Deps { registry: RegistryReader; blobs: BlobReader; keys: ContentKeySource; press?: PressClient }
 export interface VerifyOptions {
@@ -47,8 +49,8 @@ interface Node {
 }
 
 export class CardVerifier {
-  readonly seen: SeenStore;
-  constructor(readonly deps: Deps, readonly cfg: VerifierConfig) { this.seen = cfg.memory ?? new MemorySeen(); }
+  readonly seen: SeenStore; readonly nonces: NonceStore;
+  constructor(readonly deps: Deps, readonly cfg: VerifierConfig) { this.seen = cfg.memory ?? new MemorySeen(); this.nonces = cfg.nonces ?? new MemoryNonces(); }
 
   // ---- low-level reads ------------------------------------------------------------------------------------------------------
   private proofFor(card: string, purpose: 'blob' | 'status', K: Uint8Array) {
@@ -336,6 +338,51 @@ export class CardVerifier {
       if (!cleared) return true;
     }
     return false;
+  }
+
+  /** A sub-card statement (V0 to V10, V3b). */
+  verifySubcardStatement(inp: SubcardInput): Promise<SubcardResult> { return verifySubcard(this, inp); }
+  /** A DID log checked against the card's registry head. */
+  async didLogOf(card: string) { return this.logOf(new Run(), card); }
+
+  // ---- V0 and the statement of a primary card (PCF 2.2, 2.3 steps 1 and 2) ------------------------------------------------------------
+  /** Check a presentation of a primary card: V0, open the card with the sealed key, check the signature with the card's current key. */
+  async verifyStatement(inp: StatementInput): Promise<PresentationResult> {
+    const cfg = this.cfg, p = inp.presentation; const checks: Check[] = [];
+    const card = hex(cardId(inp.scid));
+    const res = (ok: boolean, code?: string, card_result?: CardResult): PresentationResult => ({ ok, ...(code ? { code } : {}), checks, card, ...(card_result ? { card_result } : {}) });
+    const v0 = this.checkV0(p, inp, card);
+    checks.push({ id: 'V0', ok: !v0, ...(v0 ? { code: v0 } : {}) });
+    if (v0) return res(false, v0);
+    if (!this.nonces.consume(p.nonce)) { checks[0] = { id: 'V0', ok: false, code: 'NONCE_UNKNOWN' }; return res(false, 'NONCE_UNKNOWN'); }
+    const { extraKeys, primary } = this.openKeys(inp.sealed, card);
+    const sink: NonNullable<VerifyOptions['sink']> = {};
+    const cr = await this.verifyCard(card, { ...(primary ? { key: primary } : {}), extraKeys, sink, ...(inp.maxAgeMs !== undefined ? { maxHeadAgeMs: inp.maxAgeMs } : {}) });
+    if (!sink.main) return res(false, 'CARD_UNREADABLE', cr);
+    // a statement made now must be signed with the card's CURRENT key (PCF 2.3 step 2, 4.0)
+    const ok = verifyPresentationSignature(p, currentKey(sink.main.log.log));
+    checks.push({ id: 'SIGNATURE', ok, ...(ok ? {} : { code: 'SIGNATURE_INVALID' }) });
+    return ok ? res(true, undefined, cr) : res(false, 'SIGNATURE_INVALID', cr);
+  }
+  /** V0 field checks, without consuming the nonce. Returns a code or null. */
+  checkV0(p: import('./types.js').Presentation, inp: { statement: unknown; sealed: import('./presentation.js').SealedKey[] }, holderCard: string): string | null {
+    const cfg = this.cfg;
+    if (p.v !== 1 || p.net !== cfg.net || p.holder !== holderCard) return 'PRESENTATION_INVALID';
+    if (p.verifier.startsWith('multi:') || p.verifier !== (cfg.verifierId ?? '')) return 'PRESENTATION_INVALID';
+    const primary = inp.sealed.find((s) => s.card === p.holder) ?? inp.sealed[0];
+    if (!primary || keyHashOf(primary) !== p.key_hash) return 'PRESENTATION_INVALID';
+    if (p.statement_hash !== statementHashOf(inp.statement)) return 'PRESENTATION_INVALID';
+    const at = Date.parse(p.issued_at); if (Number.isNaN(at) || Math.abs(cfg.now() - at) > (cfg.freshnessWindowMs ?? 300_000)) return 'PRESENTATION_INVALID';
+    return null;
+  }
+  /** Open every key sealed to this verifier: the first for `holderCard` is the primary's key; the rest are current keys of cards above it. */
+  openKeys(sealed: import('./presentation.js').SealedKey[], holderCard: string): { extraKeys: Map<string, Uint8Array>; primary: Uint8Array | undefined } {
+    const extraKeys = new Map<string, Uint8Array>(); let primary: Uint8Array | undefined;
+    if (this.cfg.recipient) for (const s of sealed) {
+      const k = openSealedKey(this.cfg.recipient, this.cfg.net, s); if (!k) continue;
+      if (s.card === holderCard && !primary) primary = k; else extraKeys.set(s.card, k);
+    }
+    return { extraKeys, primary };
   }
 }
 void RESULTS; void hex; void parsePolicyDocument;
