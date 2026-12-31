@@ -3,7 +3,7 @@
 import {
   CTX, NONE_RECOVERY_COMMITMENT, allowEntry, allowListHash, b64u, buildVersion, cardIdHex, createDidLog, fetchKeyFor, fetchPubHash, genRecipient, hex, newDidKeys,
   nextKeyHash, randomBytes, sealEnvelope, sigKeygen, signFetchProof, signIssuanceDirect, signKeyPossession, signObject, signUpdateHeader, toMultikey, unhex, updateDidLog,
-  ZERO_PREV, recoveryKemHash, type BuiltVersion, type DidKeys, type DidLog, type IssuanceBlock, type RecoveryKeys, type SigKey, type Recipient, type ProofBody,
+  ZERO_PREV, recoveryKemHash, H, canonBytes, type BuiltVersion, type DidKeys, type DidLog, type IssuanceBlock, type RecoveryKeys, type SigKey, type Recipient, type ProofBody,
 } from '../../press-core/src/index.js';
 import type { PolicyView, RegistryEntry, UpdateRequest, WireBlob, Res, Certificate, HeadAttestation, FetchProofWire } from '../src/types.js';
 import { signDeletionOrder, signEnvelopeDeletion, signFreezeCancel, signRevocationOrder, signAgreement } from '../src/orders.js';
@@ -45,6 +45,13 @@ export interface Press {
   registerSubcard(r: import('../../press-core/src/index.js').SubCardRegisterRequest): Promise<Res<{ certificate: Certificate; attestation: HeadAttestation }>>;
   deregisterSubcard(o: import('../../press-core/src/index.js').DeregistrationOrder): Promise<Res<{ certificate: Certificate; attestation: HeadAttestation }>>;
   adoptAppList(l: import('../../press-core/src/index.js').AppList): Promise<Res<{ list_version: number }>>;
+  publishOffer(r: import('../src/offers.js').OfferPublishRequest): Promise<Res<{ certificate: Certificate; attestation: HeadAttestation }>>;
+  updateOffer(r: import('../src/offers.js').OfferUpdateRequest): Promise<Res<{ certificate: Certificate; attestation: HeadAttestation }>>;
+  claimOffer(r: import('../../press-core/src/index.js').ClaimRequest): Promise<Res<import('../src/offers.js').ClaimResult>>;
+  getOffer(r: { obj: string; token: string }): Promise<Res<{ entry: any; certificate: Certificate; package: import('../src/offers.js').OfferPackageWire; frozen: boolean }>>;
+  getOfferHeader(r: { obj: string; challenge: { challenge: unknown; signature: string } }): Promise<Res<{ version: number; header: string; envelopes: any[] }>>;
+  listOffers(issuerCard: string): Promise<string[]>;
+  deleteOfferPackages(r: import('../src/offers.js').OfferDeleteRequest): Promise<Res<{ deleted: number[] }>>;
   getObjHead(obj: string): Promise<{ entry: any; certificate: Certificate } | null>;
   getObjEntries(obj: string): Promise<{ entry: any; certificate: Certificate }[]>;
   adoptRecord(p: any): Promise<Res<{ version: number }>>;
@@ -57,6 +64,7 @@ export interface Press {
   setClock(ms: number | null): Promise<void>;
   setOutside(list: number[]): Promise<void>;
   setLimits(l: Record<string, number>): Promise<void>;
+  setRace(req: UpdateRequest | null): Promise<void>;
   setPolicy(scid: string, version: number, view: PolicyView): Promise<void>;
   rawGet(k: string): Promise<unknown>;
   rawPut(k: string, v: unknown): Promise<void>;
@@ -107,6 +115,8 @@ export class Person {
 }
 
 export interface CardCtx {
+  /** a card issued by an open offer carries the offer-form issuance block */
+  offerCore?: import('../../press-core/src/index.js').OfferCore;
   p: Person; issuer: Person; policy: { scid: string; version: number }; K: Uint8Array; version: number; digest: string; block: IssuanceBlock | null;
   recipients: Person[]; fields: Record<string, string>; authors: Record<string, string>; ancestors: unknown[]; epoch: number; revoked: boolean; head: BuiltVersion | null;
   lastWire?: UpdateRequest;
@@ -199,9 +209,17 @@ export class World {
     const sk = o.signSecret ?? updater.sig.secretKey;
     let block = c.block;
     if (needV0cc) {
-      const pass1 = buildVersion({ K, body: mk('00'.repeat(32), signIssuanceDirect({ net: NET, scid: c.p.scid, policy: c.policy, issuer: { scid: c.issuer.scid }, subcard_epoch: 0, content_commit: '00'.repeat(32) }, c.issuer.sig.secretKey, c.issuer.keyRef, c.p.sig.secretKey, c.p.keyRef, true)),
+      const mkBlock = (cc: string): IssuanceBlock => {
+        const terms = { net: NET, scid: c.p.scid, policy: c.policy, issuer: { scid: c.issuer.scid }, subcard_epoch: 0, content_commit: cc };
+        if (c.offerCore) {
+          const t = { ...terms, offer_id: hex(H('mcp/offer/v1/id', canonBytes(c.offerCore))) };
+          return { form: 'offer', terms: t, offer_core: c.offerCore as never, holder_signature: { key_ref: c.p.keyRef, sig: b64u(signObject(CTX.holderApprove, t, c.p.sig.secretKey, true)) } };
+        }
+        return signIssuanceDirect(terms, c.issuer.sig.secretKey, c.issuer.keyRef, c.p.sig.secretKey, c.p.keyRef, true);
+      };
+      const pass1 = buildVersion({ K, body: mk('00'.repeat(32), mkBlock('00'.repeat(32))),
         content, recipients: recs.map((x) => x.kem.publicKey), updaterSk: sk, deterministicSignatures: true }, log[log.length - 1]!.versionId);
-      block = signIssuanceDirect({ net: NET, scid: c.p.scid, policy: c.policy, issuer: { scid: c.issuer.scid }, subcard_epoch: 0, content_commit: pass1.proof.content_commit }, c.issuer.sig.secretKey, c.issuer.keyRef, c.p.sig.secretKey, c.p.keyRef, true);
+      block = mkBlock(pass1.proof.content_commit);
     }
     const built = buildVersion({ K, body: mk('', block!), content, recipients: recKeys, updaterSk: sk, deterministicSignatures: true }, log[log.length - 1]!.versionId);
     const e = built.entry as RegistryEntry;

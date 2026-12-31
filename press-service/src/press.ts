@@ -12,6 +12,7 @@ import {
   verifyGapRecord, verifyRecertifiedList, type Checkpoint, type DidLog, type EntryInfo, type Envelope, type ProofPart, type UpdateHeader,
 } from '../../press-core/src/index.js';
 import type { BackupMeta } from './types.js';
+import { claimOffer, deleteOfferPackages, freezeCountedOffers, freezeOffersOf, getOffer, getOfferHeader, listOffers, publishOffer, updateOffer, type OfferHook } from './offers.js';
 import { aeadSeal, randomBytes, sealEnvelope } from '../../press-core/src/index.js';
 import { leafHashOf } from './verify.js';
 import { ensureSealing, latestSet, rotateSealing } from './sealing.js';
@@ -168,7 +169,11 @@ export class PressService {
   // Update (also a revocation: a revoked version is an ordinary update by a permitted party)
   // =====================================================================================================================
   async submitUpdate(req: UpdateRequest): Promise<Res<{ certificate: Certificate; attestation: HeadAttestation }>> {
-    return this.exec(async (c) => {
+    return this.exec((c) => this.updateBody(c, req));
+  }
+  /** @internal The body of an update, run inside the caller's transaction (a claim of an open offer runs it with its counter, 2.7). */
+  async updateBody(c: Ctx, req: UpdateRequest, offer?: OfferHook): Promise<{ certificate: Certificate; attestation: HeadAttestation }> {
+    {
       const cfg = this.cfg, e = req.entry, header = req.header as UpdateHeader;
       schema.validate(registryEntrySchema, e); schema.validate(updateHeaderSchema, header);
       if (e.kind !== 'card') c.fail('BAD_KIND');
@@ -212,9 +217,12 @@ export class PressService {
       let plain: ProofPart;
       try { plain = schema.parseObject<ProofPart>(proofPartSchema, openBlob(K!, ids, proofW)); } catch { return c.fail('PROOF_OPEN_FAILED'); }
       const issuerCard = cardIdHex(plain.issuer.scid);
+      if (offer) c.authed = true;
       if (!logs.has(issuerCard)) { const l = await this.logOf(c, issuerCard); if (l) logs.set(issuerCard, l); }
       const proof = verifyProofPart({ K: K!, net, card: ids.card, version: e.version, proofBlob: proofW, expectedBlobHash: unhex(e.blob, 32), keys: this.keysFrom(logs) });
       if (proof.updater_ref.card !== updaterCard) c.fail('UPDATER_MISMATCH');
+      if (!offer && !head && proof.issuance_block.form === 'offer') c.fail('OFFER_CLAIM_REQUIRED');   // a card issued by an open offer enters through a claim only
+      if (offer) await offer.check(c, { proof, e, issuerCard, updaterCard, card });
       const selfRecov = recov && updaterCard === card, otherRecov = recov && !selfRecov;
       if (otherRecov && !(st.revoked && updaterCard === issuerCard)) c.fail('NOT_PERMITTED');
       if ((proof.updater_ref.signer === 'recovery') !== recov || proof.updater_ref.recovery_public_key !== header.recovery_public_key) c.fail('UPDATER_MISMATCH');
@@ -427,6 +435,7 @@ export class PressService {
       await c.tx.put(`c/${card}/head`, nh);
       if (proof.revoked) { st.revoked = true; if (st.freeze) await endFreeze(c, card, st, time, false); }
       if (keyChange && proof.rotation_kind !== 'routine') {
+        await freezeOffersOf(c, card, 'compromised_rotation');   // open offers of this issuer wait for its confirmation (2.6)
         // a rotation declared compromised or by the recovery key ends every freeze this card's older keys made (PCF 7.2 item 8, test 150)
         for (const [k] of await c.tx.list<unknown>(`fz/${card}/`)) {
           const target = k.split('/')[2]!; const tst = target === card ? st : ((await c.tx.get<CardState>(`c/${target}/st`)) ?? freshState());
@@ -453,7 +462,7 @@ export class PressService {
       if (issuerCard !== card) await c.tx.put(`c/${issuerCard}/st`, ist);
       await c.tx.put(`c/${card}/st`, st);
       return { certificate: cert, attestation: await attestation(c, e, c.now) };
-    });
+    }
   }
 
 
@@ -888,6 +897,13 @@ export class PressService {
   registerSubcard(req: import('../../press-core/src/index.js').SubCardRegisterRequest) { return registerSubcard(this, req); }
   deregisterSubcard(o: import('../../press-core/src/index.js').DeregistrationOrder) { return deregisterSubcard(this, o); }
   adoptAppList(l: import('../../press-core/src/index.js').AppList) { return adoptAppList(this, l); }
+  publishOffer(r: import('./offers.js').OfferPublishRequest) { return publishOffer(this, r); }
+  updateOffer(r: import('./offers.js').OfferUpdateRequest) { return updateOffer(this, r); }
+  claimOffer(r: import('../../press-core/src/index.js').ClaimRequest) { return claimOffer(this, r); }
+  getOffer(r: { obj: string; token: string }) { return getOffer(this, r); }
+  getOfferHeader(r: { obj: string; challenge: { challenge: unknown; signature: string } }) { return getOfferHeader(this, r); }
+  listOffers(issuerCard: string) { return listOffers(this, issuerCard); }
+  deleteOfferPackages(r: import('./offers.js').OfferDeleteRequest) { return deleteOfferPackages(this, r); }
   getObjHead(obj: string) { return subcardReads(this).getObjHead(obj); }
   getObjEntries(obj: string) { return subcardReads(this).getObjEntries(obj); }
   /** GET /v1/press/sealing-keys: the press's published sealing keys, signed by its certificate key (PR 8.1, R4-H4). */
@@ -929,6 +945,7 @@ export class PressService {
         const iss = await c.tx.get<string>(`c/${card}/issuer`);
         if (iss && iss !== card) { const ist = await loadState(c, iss); await notice(c, iss, ist, 'gap_unconfirmed', { card, from: g.from_position, to: g.to_position }); await c.tx.put(`c/${iss}/st`, ist); }
       }
+      await freezeCountedOffers(c);   // the true counts of counted offers are unknown after a restore (2.9)
       await c.tx.delete('meta/closed');
       await c.alarm('gap_record_applied', { from: g.from_position, to: g.to_position, cards: g.cards.length });
       return { cards: g.cards.length };

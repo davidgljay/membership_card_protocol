@@ -149,7 +149,8 @@ export async function adoptAppList(svc: PressService, list: AppList): Promise<Re
 }
 
 export const subcardReads = (svc: PressService) => ({
-  async getObjHead(obj: string) { const h = await svc.store.get<Head>(`sc/${obj}/head`); const e = h ? await svc.store.get<StoredEntry>(`sc/${obj}/e/${pad10(h.version)}`) : undefined; return e ? { entry: e.entry, certificate: e.cert } : null; },
-  async getObjEntries(obj: string) { return (await svc.store.list<StoredEntry>(`sc/${obj}/e/`)).map(([, v]) => ({ entry: v.entry, certificate: v.cert })); },
+  async getObjHead(obj: string) { const pre = (await svc.store.get<Head>(`sc/${obj}/head`)) ? 'sc' : 'of'; const h = await svc.store.get<Head>(`${pre}/${obj}/head`); const e = h ? await svc.store.get<StoredEntry>(`${pre}/${obj}/e/${pad10(h.version)}`) : undefined; return e ? { entry: e.entry, certificate: e.cert } : null; },
+  async getObjEntries(obj: string) { const pre = (await svc.store.get<Head>(`sc/${obj}/head`)) ? 'sc' : 'of';
+    return (await svc.store.list<StoredEntry>(`${pre}/${obj}/e/`)).map(([, v]) => ({ entry: v.entry, certificate: v.cert })); },
 });
 void FormatError; void unhex;
