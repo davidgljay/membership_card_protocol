@@ -36,3 +36,10 @@ Source: plans/private-card-format/security-review-2.md §10.
 5. Changing an existing successor link does NOT need the issuer's recovery key (overkill).
 6. Independent holder keeps a full copy of the public log (hashes only). YES.
 Not answered; applying my suggestion unless David objects: header-only fetch stays; stapled certificates are cut from alpha (deferred).
+
+## Fourth security review answers (David, 2026-12-30 late), source plans/private-card-format/security-review-4.md §10
+1. Backdating the revocation of a card that has issued others: only the card above it may backdate, and it may correct a mistake with its recovery key. YES.
+2. After an issuer is revoked, another party named in the policy can revoke her members, move them to new cards, and stop her receiving new versions. Refinement from David: policies list MULTIPLE issuers and revokers (or the rule 'all cards under this policy can revoke'), not individual cards, so there are always several people who can revoke; policies are updatable to add new people with revocation rights, to avoid lockout. Existing revocation_permissions are card-holding rules, consistent with this.
+3. If the press key is lost while the independent holder is unreachable, all three committee keys may activate the standby press without the 21-day wait. YES.
+4. Press key stolen: committee may choose an earlier checkpoint as last trusted; the standby re-certifies honest entries after it. YES.
+5. While an issuer's card is frozen, existing members still show valid; only cards issued after the freeze began show 'revocation pending'. YES.
