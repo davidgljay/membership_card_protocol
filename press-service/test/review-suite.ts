@@ -82,6 +82,30 @@ export function defineReviewSuite(name: string, make: () => Promise<Press>) {
       });
     });
 
+    describe('Q2, Q3 (provisional owner-delegate decisions): valid_until', () => {
+      it('Q2: a holder may shorten or keep her own valid_until but not extend or remove it; the issuer may extend', async () => {
+        const a = memberOf(w.issuer, 'A'); await ok(w.submit(a, { validUntil: w.now + 10 * DAY }));
+        await w.advance(1000);
+        expect(real(await w.submit(a, { updater: a.p, validUntil: w.now + 20 * DAY, newK: randomBytes(32) }))).toBe('VALID_UNTIL_EXTENDED');
+        expect(real(await w.submit(a, { updater: a.p, newK: randomBytes(32) }))).toBe('VALID_UNTIL_EXTENDED');                     // removing it is extending it
+        const five = w.now + 5 * DAY;
+        expect(real(await w.submit(a, { updater: a.p, validUntil: five, newK: randomBytes(32) }))).toBe('OK');                     // shortening
+        await w.advance(1000);
+        expect(real(await w.submit(a, { updater: a.p, validUntil: five, newK: randomBytes(32) }))).toBe('OK');                     // unchanged
+        await w.advance(1000);
+        expect(real(await w.submit(a, { updater: w.issuer.p, validUntil: w.now + 30 * DAY, newK: randomBytes(32) }))).toBe('OK');  // the issuer may extend
+      });
+      it('Q3: a card certified before its issuer\'s valid_until stays untouched, a new card after it is refused', async () => {
+        const S = await subIssuer();
+        const early = memberOf(S, 'Early'); await ok(w.submit(early));
+        await w.advance(1000); await ok(w.submit(S, { updater: w.issuer.p, validUntil: w.now + HOUR }));
+        const mid = memberOf(S, 'Mid'); await ok(w.submit(mid));
+        await w.advance(2 * HOUR);
+        expect(real(await w.submit(memberOf(S, 'Late')))).toBe('ISSUER_EXPIRED');
+        expect(real(await w.submit(early, { updater: S.p, fields: { name: 'edited' }, authors: { name: S.p.card } }))).not.toBe('ISSUER_EXPIRED');   // existing cards are not blocked by it
+      });
+    });
+
     describe('C6: a policy with a pattern a backtracking engine could not finish is refused at the press', () => {
       it('a policy card whose field_definitions carry (a+)+ is refused; a plain pattern is accepted', async () => {
         const ref = (c: CardCtx) => ({ card: c.p.card, scid: c.p.scid }), revokers = [ref(w.issuer), ref(w.moderator)];

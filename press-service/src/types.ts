@@ -48,6 +48,8 @@ export interface CardState {
   cooldown_card: number; cooldown_by: Record<string, number>; notice_seq: number; deletions: number[];
   /** a recovery hold: until this time every other key change and ordinary update is refused (PCF 3.2) */
   hold?: { until: number; version: number; order_id: string; at: number } | null;
+  /** the `valid_until` of the newest version, kept so a holder cannot extend it (Q2) and a new card is not certified under an expired issuer (Q3) */
+  valid_until?: string | null;
   /** number of DID log entries signed by the recovery key */
   recoveries?: number;
   /** versions and dates used after the first revocation (PCF 4.6) */

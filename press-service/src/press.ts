@@ -283,6 +283,8 @@ export class PressService {
         catch { c.fail('NOT_PERMITTED'); }
       }
       if (!head && chainAbove[0]?.revoked && issuerCard !== card) c.fail('ISSUER_REVOKED');
+      // Q3 (provisional owner-delegate decision, W79): a card is certified only while its issuer's own valid_until has not passed; cards certified before stay as they are
+      if (!head && issuerCard !== card) { const iv = (await c.tx.get<CardState>(`c/${issuerCard}/st`))?.valid_until; if (iv && Date.parse(iv) <= c.now) c.fail('ISSUER_EXPIRED'); }
       if ((proof.updater_ref.signer === 'recovery') !== recov || proof.updater_ref.recovery_public_key !== header.recovery_public_key) c.fail('UPDATER_MISMATCH');
 
       // 3. permission: only now may the requester learn why a request is refused
@@ -406,6 +408,11 @@ export class PressService {
       if (selfRecov) { st.recoveries = (st.recoveries ?? 0) + 1; st.hold = null; }
       void keyChange;
       if (st.revoked && !proof.revoked) c.fail('REVOKED_FINAL');
+      // Q2 (provisional owner-delegate decision, W79): a holder may not extend or remove her own valid_until; only the issuer or an updater the policy names may
+      if (head && isHolder && !isIssuer && !named && st.valid_until) {
+        const was = Date.parse(st.valid_until), now_ = proof.valid_until ? Date.parse(proof.valid_until) : Infinity;
+        if (now_ > was) c.fail('VALID_UNTIL_EXTENDED');
+      }
 
       // envelopes and allowed-recipient list: recomputed by the reader (R3-H1, R3-H4)
       const revokedOf = async (x: string) => (x === card ? st.revoked : ((await c.tx.get<CardState>(`c/${x}/st`))?.revoked ?? false));
@@ -527,6 +534,7 @@ export class PressService {
       }
       ist.issuing = true;
       if (issuerCard !== card) await c.tx.put(`c/${issuerCard}/st`, ist);
+      st.valid_until = proof.valid_until ?? null;
       await c.tx.put(`c/${card}/st`, st);
       return { certificate: cert, attestation: await attestation(c, e, c.now) };
     }
