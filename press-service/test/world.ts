@@ -67,6 +67,7 @@ export interface Press {
   // test hooks
   setClock(ms: number | null): Promise<void>;
   setOutside(list: number[]): Promise<void>;
+  setOutsideRequired(on: boolean): Promise<void>;
   setLimits(l: Record<string, number>): Promise<void>;
   setGateways(list: string[]): Promise<void>;
   setRace(req: UpdateRequest | null): Promise<void>;

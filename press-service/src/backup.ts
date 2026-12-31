@@ -73,10 +73,18 @@ export async function restoreFromOffsite(
   store: Storage, offsite: OffsiteStore, key: Uint8Array, id: { net: string; press: string; certPublicKey: Uint8Array },
   latest: Checkpoint | null, witnessedHead?: number | null,
 ): Promise<RestoreResult> {
+  // security-review-code-3 (C9): every refusal, including an error, leaves the store marked closed first; it opens only by a restore that succeeds
+  const refuse = async (reason: string): Promise<RestoreResult> => { await store.put('meta/closed', { reason, restored_size: 0, need: latest?.tree_size ?? 0, checkpoint: latest }); return { rows: 0, head: 0, treeSize: 0, closed: true, reason }; };
   // C9: nothing is opened without a checkpoint to compare with: an old copy would bring back a revoked card or lose a freeze
-  if (!latest) return { rows: 0, head: 0, treeSize: 0, closed: true, reason: 'CHECKPOINT_REQUIRED' };
+  if (!latest) return refuse('CHECKPOINT_REQUIRED');
   // security-review-code-2 (C9): nor without the journal head the holder was given, or a freeze made after the last shipment is lost without a word
-  if (typeof witnessedHead !== 'number' || !Number.isInteger(witnessedHead) || witnessedHead < 0) return { rows: 0, head: 0, treeSize: 0, closed: true, reason: 'HOLDER_HEAD_REQUIRED' };
+  // (a head of 0 is no acknowledgement: a press that ever shipped has a head above 0)
+  if (typeof witnessedHead !== 'number' || !Number.isInteger(witnessedHead) || witnessedHead < 1) return refuse('HOLDER_HEAD_REQUIRED');
+  try { return await restoreBody(store, offsite, key, id, latest, witnessedHead); }
+  catch (e) { await refuse(String((e as Error).message ?? e)); throw e; }
+}
+
+async function restoreBody(store: Storage, offsite: OffsiteStore, key: Uint8Array, id: { net: string; press: string; certPublicKey: Uint8Array }, latest: Checkpoint, witnessedHead: number): Promise<RestoreResult> {
   const mraw = await offsite.get('manifest');
   if (!mraw) throw new Error('NO_MANIFEST');
   const man = JSON.parse(new TextDecoder().decode(mraw)) as Manifest;
@@ -93,6 +101,7 @@ export async function restoreFromOffsite(
     rows.push(...seg.rows); expect = s.to + 1;
   }
   await store.transaction(async (tx) => {
+    await tx.delete('meta/closed');          // a retry after a refusal starts open to the checks below, which close it again if it fails
     await applyJournal(tx, rows);
     await tx.put('meta/backup', { shipped: man.head, manifest: man, failing: null });
   });

@@ -43,6 +43,8 @@ export class PressDO extends DurableObject<Env> {
   protected clock?: OutsideClock;
   protected missing: string[] = [];
   private timerStarted = false;
+  /** C8 (code review 3): true once one shipment and one holder acknowledgement have worked since this instance started */
+  private startupOk = false;
   constructor(ctx: DurableObjectState, env: Env, policies: PolicyProvider = noInjectedPolicies, debug = false) {
     super(ctx, env);
     if (!debug) assertNoPublicSeeds(env);       // C7
@@ -54,12 +56,13 @@ export class PressDO extends DurableObject<Env> {
     const w = wireProduction(env, this.svc, { net: env.NET, press: env.PRESS_ID, certSecret: this.svc.cfg.certKey.secretKey }, ((u: string, i?: RequestInit) => fetch(u, i)) as never, () => Date.now());
     this.shipper = w.shipper; this.clock = w.clock; this.missing = w.missing;
     this.hooks.outside = () => this.clock?.times() ?? [];
-    this.hooks.onTrustReducing = async () => { await this.shipper?.ship(Date.now()); };   // C9: ship and hand the holder the head at once after a trust-reducing action
+    this.hooks.onTrustReducing = async () => { await this.shipper?.ship(Date.now()); };   // bounded: every outside call and the shipper have a time limit (R2)
+    this.svc.cfg.outsideRequired = !!this.clock;   // C9: ship and hand the holder the head at once after a trust-reducing action
     ctx.blockConcurrencyWhile(() => this.startCadence());
     this.timerStarted = true;
     this.svc.cfg.requireControls = () => [
-      ...(this.svc.cfg.genesis ? [] : ['genesis']), ...this.missing.filter((m) => m !== 'outside_clock' || !this.clock), ...(this.clock && this.clock.times().length === 0 ? ['outside_clock'] : []),
-      ...(this.timerStarted ? [] : ['timer']),
+      ...(this.svc.cfg.genesis ? [] : ['genesis']), ...this.missing,
+      ...(this.timerStarted ? [] : ['timer']), ...(this.startupOk || !this.shipper ? [] : ['startup_check']),
     ];
   }
   publicKeys() { return this.svc.publicKeys(); }
@@ -114,8 +117,17 @@ export class PressDO extends DurableObject<Env> {
   backupRecord(...a: Parameters<PressService['backupRecord']>) { return this.svc.backupRecord(...a); }
   applyGap(...a: Parameters<PressService['applyGap']>) { return this.svc.applyGap(...a); }
   /** The cadence: every 60 seconds, whatever was logged (PR 3.2). */
-  async alarm() { await this.clock?.refresh(); await this.svc.tick(); await this.shipper?.ship(Date.now()); await this.ctx.storage.setAlarm(Date.now() + 60_000); }
-  async startCadence() { await this.clock?.refresh(); if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now() + 60_000); }
+  async alarm() {
+    // R2: the clock refresh, the tick and the shipment do not wait for one another and none can stop the next alarm
+    try { await Promise.allSettled([this.clock?.refresh(), this.svc.tick(), this.confirmOrShip()]); }
+    finally { await this.ctx.storage.setAlarm(Date.now() + 60_000); }
+  }
+  private async confirmOrShip() { const ok = (await this.shipper?.ship(Date.now())) ?? false; if (ok) this.startupOk = true; }
+  async startCadence() {
+    // the first refresh and the startup check are bounded by the call limits; the timer is set whatever they do
+    await Promise.allSettled([this.clock?.refresh(), this.confirmOrShip()]);
+    if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now() + 60_000);
+  }
 }
 
 // Worker front door: all traffic for the alpha press goes to ONE named DO, and `handleHttp` maps the routes of `src/routes.ts` to its RPC methods.

@@ -162,6 +162,10 @@ export class PressService {
   }
   /** Trust-reducing writes clamp to the last certified time and raise an alarm instead of refusing. */
   /** @internal */ async timeFor(c: Ctx, trustReducing: boolean): Promise<number> {
+    if (this.cfg.outsideRequired && this.cfg.hooks.outside().length === 0) {
+      if (!trustReducing) c.failPublic('CLOCK_UNVERIFIED');
+      await c.alarm('clock_unverified_clamped'); return (await c.tx.get<number>('meta/last_time')) ?? c.now;
+    }
     const skew = this.skewed(c);
     if (skew && !trustReducing) c.failPublic('CLOCK_SKEW');
     if (skew) { await c.alarm('clock_skew_clamped'); const last = (await c.tx.get<number>('meta/last_time')) ?? c.now; return last; }

@@ -160,6 +160,42 @@ export function defineReviewSuite(name: string, make: () => Promise<Press>) {
         const none = await (await fresh()).restoreFromFiles(files(), hexOf(KEY), null, undefined, holder.journalHead(PRESS_ID));
         expect([none.closed, none.reason]).toEqual([true, 'CHECKPOINT_REQUIRED']);
       });
+      it('C9 (code review 3): a refused restore leaves the store closed, whatever the refusal', async () => {
+        const a = w.member('A', 10); await ok(w.submit(a)); await w.advance(1000);
+        const off = new MemoryOffsite(), backup = new Backup(press as never, off, KEY, NET, PRESS_ID, certSecret);
+        await w.advance(61_000); await press.tick();
+        const cp = (await press.getCheckpoints()).at(-1) as Checkpoint;
+        expect(await backup.ship(w.now)).toBe(true);
+        const files = () => [...off.files.entries()] as [string, Uint8Array][];
+        const fresh = async () => { const p = await make(); await p.setClock(w.now); return p; };
+        const status = async (p: Press) => (await p.getStatus({ cards: [] })) as unknown as { ok: boolean; code?: string };
+        for (const [label, run] of [
+          ['no checkpoint', (p: Press) => p.restoreFromFiles(files(), hexOf(KEY), null, undefined, 1)],
+          ['no head', (p: Press) => p.restoreFromFiles(files(), hexOf(KEY), cp)],
+          ['a head of 0 is no acknowledgement', (p: Press) => p.restoreFromFiles(files(), hexOf(KEY), cp, undefined, 0)],
+          ['no manifest', (p: Press) => p.restoreFromFiles([], hexOf(KEY), cp, undefined, 1)],
+          ['wrong key', (p: Press) => p.restoreFromFiles(files(), hexOf(backupKeyFrom(randomBytes(32))), cp, undefined, 1)],
+        ] as const) {
+          const p = await fresh(); const r = await run(p);
+          expect(r.closed, label).toBe(true);
+          expect((await status(p)).code, label).toBe('PRESS_CLOSED');
+        }
+      });
+    });
+
+    describe('R2 (code review 3): a silent outside clock blocks ordinary writes, never a freeze', () => {
+      it('with the outside clock required and silent, a new card is refused with CLOCK_UNVERIFIED and a freeze still commits (clamped, with an alarm)', async () => {
+        const a = w.member('A', 10); await ok(w.submit(a)); await w.advance(1000);
+        await press.setOutsideRequired(true); await press.setOutside([]);
+        expect(real(await w.submit(w.member('B', 11)))).toBe('CLOCK_UNVERIFIED');
+        await ok(press.revocationOrder(w.freezeOrder(a, w.issuer)));
+        const b = w.member('B2', 13); await press.setOutsideRequired(false); await ok(w.submit(b)); await press.setOutsideRequired(true); await w.advance(1000);
+        await ok(w.submit(b, { updater: w.issuer.p, revoke: {} } as never));              // a revocation is trust-reducing: it clamps
+        const alarms = (await press.getAlarms()) as unknown as { kind?: string }[];
+        expect(alarms.some((x) => x.kind === 'clock_unverified_clamped')).toBe(true);
+        await press.setOutside([w.now]);                                              // the clock answers again: ordinary writes work
+        await ok(w.submit(w.member('C', 12)));
+      });
     });
 
     describe('C9 (code review 2): a restore does not open without the holder head, and the holder link sends it', () => {

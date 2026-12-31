@@ -57,6 +57,12 @@ export interface ProductionControls {
 /** The production Node press: no test hooks. With `debug` false it refuses the public test keys (C7) and serves only when `ctl` is complete (C8). */
 export class NodePress extends PressService {
   private timer: ReturnType<typeof setInterval> | null = null;
+  /** C8 (code review 3): resolves once the startup check (one shipment, one holder acknowledgement) has been tried; `true` when it worked */
+  ready: Promise<boolean> = Promise.resolve(true);
+  private startupOk = true;
+  private shipNow: (now: number) => Promise<boolean> = async () => true;
+  /** run the startup check again (the timer does this until it works) */
+  async confirmStartup(): Promise<boolean> { try { this.startupOk = this.startupOk || (await this.shipNow(this.cfg.hooks.now())); } catch { /* stays closed */ } return this.startupOk; }
   constructor(seeds: Seeds, path = ':memory:', hooks: Hooks = { now: () => Date.now(), outside: () => [] }, policies: PolicyProvider = noInjectedPolicies, protected sqlite = new SqliteStorage(path), debug = false, ctl: ProductionControls = {}) {
     if (!debug) assertNoPublicSeeds(seeds);
     if (!debug && ctl.outside) hooks = { ...hooks, outside: ctl.outside };
@@ -74,11 +80,18 @@ export class NodePress extends PressService {
     if (genesis) this.cfg.genesis = genesis;
     const tickMs = ctl.tickMs ?? 60_000;
     if (tickMs > 0) {
-      this.timer = setInterval(() => { void this.tick().then(() => ctl.backup?.ship(hooks.now())).catch(() => undefined); }, tickMs);
+      this.timer = setInterval(() => { void this.tick().then(() => (this.startupOk ? ctl.backup?.ship(hooks.now()) : this.confirmStartup())).catch(() => undefined); }, tickMs);
       (this.timer as { unref?: () => void }).unref?.();
     }
+    // R2: a silent outside clock does not close the press; it refuses ordinary writes and lets trust-reducing ones clamp (`outsideRequired`)
+    this.cfg.outsideRequired = !!ctl.outside;
+    if (ctl.backup && ctl.holder) {
+      this.shipNow = (now) => ctl.backup!.ship(now); this.startupOk = false;
+      this.ready = this.confirmStartup();
+    }
     this.cfg.requireControls = () => [
-      ...(this.cfg.genesis ? [] : ['genesis']), ...(ctl.outside && ctl.outside().length > 0 ? [] : ['outside_clock']), ...(ctl.backup ? [] : ['backup']), ...(ctl.holder ? [] : ['holder_link']), ...(this.timer ? [] : ['timer']),
+      ...(this.cfg.genesis ? [] : ['genesis']), ...(ctl.outside ? [] : ['outside_clock']), ...(ctl.backup ? [] : ['backup']), ...(ctl.holder ? [] : ['holder_link']), ...(this.timer ? [] : ['timer']),
+      ...(this.startupOk ? [] : ['startup_check']),
     ];
   }
   /** stop the timer (tests, shutdown) */
@@ -95,6 +108,7 @@ export class TestNodePress extends NodePress {
   }
   async setClock(ms: number | null) { this.offset = ms; }
   async setOutside(list: number[]) { this.outsideList = list; }
+  async setOutsideRequired(on: boolean) { this.cfg.outsideRequired = on; }
   async setGenesis(r: import('../../press-core/src/index.js').GovRecord | null) { this.cfg.genesis = r ?? undefined; }
   async setLimits(l: Partial<import('../src/types.js').Limits>) { this.cfg.limits = l; }
   async setGateways(list: string[]) { this.cfg.gatewayAddrs = list; }

@@ -137,6 +137,8 @@ export interface PressConfig {
   gatewayAddrs?: string[];
   /** production only (C8): returns what is not wired (governance, outside clock, backup, timer); while it is not empty every call but the public keys and the timer is refused */
   requireControls?: () => string[];
+  /** R2 (code review 3), production: the outside clock is wired. While it has no fresh answer ordinary writes are refused (CLOCK_UNVERIFIED) and trust-reducing ones clamp to the last certified time */
+  outsideRequired?: boolean;
   /** tests only: refusals carry the real reason in `debug_real` (production: never) */
   debug?: boolean;
 }
