@@ -1,58 +1,54 @@
 import { describe, it, expect } from 'vitest';
-import type { IpfsProvider, RpcProvider } from '@membership-card-protocol/verifier';
-import { readCard } from '../../src/cards/readCard.js';
-import {
-  encryptForCard,
-  generateKeypair,
-} from '../../../../../membership_card_verifier/packages/verifier/test/fixtures.js';
+import { cardIdFromScid, type CardOpener } from '@membership-card-protocol/app-sdk';
+import { readCard, type ReadCardDeps } from '../../src/cards/readCard.js';
 
-const b64url = (b: Uint8Array) => Buffer.from(b).toString('base64url');
+const HOLDER = cardIdFromScid('QmHolderScid');
+const POLICY = cardIdFromScid('QmPolicyScid');
+const never = async (): Promise<never> => { throw new Error('the face reader must not touch the registry or blobs itself'); };
 
-function world(opts: { policy?: unknown; registered?: boolean } = {}) {
-  const holder = generateKeypair();
-  const issuer = generateKeypair();
-  const doc = {
-    policy_id: 'QmPolicy',
-    recipient_pubkey: b64url(holder.publicKey),
-    ancestry_pubkeys: [b64url(issuer.publicKey)],
-    display_name: 'Ada',
-  };
-  const ipfsDocs: Record<string, Uint8Array> = { QmHead: encryptForCard(holder.publicKey, Buffer.from(JSON.stringify(doc))) };
-  if (opts.policy !== undefined) ipfsDocs['QmPolicy'] = new TextEncoder().encode(JSON.stringify(opts.policy));
-  const rpc = {
-    getCardEntry: async (addr: string) =>
-      addr === holder.address && opts.registered !== false
-        ? { log_head_cid: 'QmHead', policy_address: '0x', last_press_address: '0x', forward_to: null, exists: true }
-        : null,
-  } as unknown as RpcProvider;
-  const ipfs: IpfsProvider = {
-    async fetch(cid) {
-      const d = ipfsDocs[cid];
-      if (!d) throw new Error(`CID not found: ${cid}`);
-      return d;
+function world(opts: { policyKey?: boolean; holderKey?: boolean; unreadable?: boolean } = {}) {
+  const asked: string[] = [];
+  const keys = {
+    keyFor: async (card: string) => {
+      asked.push('key:' + card);
+      if (card === HOLDER) return opts.holderKey === false ? null : new Uint8Array(32).fill(1);
+      if (card === POLICY) return opts.policyKey === false ? null : new Uint8Array(32).fill(2);
+      return null;
     },
   };
-  return { holder, issuer, ctx: { rpc, ipfs } };
+  const opener: CardOpener = {
+    open: async ({ card }) => {
+      asked.push('open:' + card);
+      if (opts.unreadable) return { code: 'KEY_COMMITMENT_MISMATCH' };
+      if (card === HOLDER) return { fields: { display_name: 'Ada' }, policy: { scid: 'QmPolicyScid', version: 1 }, issuer: { scid: 'QmIssuerScid' } };
+      return { fields: { title: 'Members' }, policy: null, issuer: null };
+    },
+  };
+  const deps: ReadCardDeps = { registry: { status: never, entry: never, entries: never, subHead: never, appList: never }, blobs: { getBlob: never, getDidLog: never }, keys, opener };
+  return { deps, asked };
 }
 
 describe('readCard', () => {
-  it('returns the face: fields, policy snapshot and issuer key', async () => {
-    const { holder, issuer, ctx } = world({ policy: { title: 'Members' } });
-    const face = await readCard(b64url(holder.publicKey), ctx);
-    expect(face).not.toBeNull();
-    expect(face!.address).toBe(holder.address);
-    expect(face!.fields['display_name']).toBe('Ada');
-    expect(face!.policy).toEqual({ title: 'Members' });
-    expect(face!.issuerPubkey).toBe(b64url(issuer.publicKey));
+  it('returns the face: fields, policy and issuer card id, all read through the interfaces', async () => {
+    const { deps, asked } = world();
+    const r = await readCard(HOLDER, deps);
+    expect(r).toEqual({ ok: true, face: { card: HOLDER, fields: { display_name: 'Ada' }, policy: { title: 'Members' }, issuerCard: cardIdFromScid('QmIssuerScid') } });
+    expect(asked).toEqual(['key:' + HOLDER, 'open:' + HOLDER, 'key:' + POLICY, 'open:' + POLICY]);
   });
 
-  it('a missing policy gives policy: null, not a failure', async () => {
-    const { holder, ctx } = world();
-    expect((await readCard(b64url(holder.publicKey), ctx))!.policy).toBeNull();
+  it('a policy whose key is not held gives policy: null, not a failure', async () => {
+    const { deps } = world({ policyKey: false });
+    const r = await readCard(HOLDER, deps);
+    expect(r.ok && r.face.policy).toBeNull();
   });
 
-  it('an unregistered card gives null', async () => {
-    const { holder, ctx } = world({ registered: false });
-    expect(await readCard(b64url(holder.publicKey), ctx)).toBeNull();
+  it('no key held is a code, KEY_MISSING', async () => {
+    const { deps } = world({ holderKey: false });
+    expect(await readCard(HOLDER, deps)).toEqual({ ok: false, code: 'KEY_MISSING' });
+  });
+
+  it('a card that will not open is CARD_UNREADABLE with the opener code (spec 7.1: do not rely on it)', async () => {
+    const { deps } = world({ unreadable: true });
+    expect(await readCard(HOLDER, deps)).toEqual({ ok: false, code: 'CARD_UNREADABLE', detail: 'KEY_COMMITMENT_MISMATCH' });
   });
 });

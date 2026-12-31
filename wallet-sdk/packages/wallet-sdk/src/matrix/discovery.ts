@@ -5,7 +5,10 @@ import {
   mlDsa44GetPublicKey,
   mlDsa44Sign,
   bytesToBase64Url,
+  cardIdFromScid,
   evaluateRoomPredicate,
+  type CardOpener,
+  type PressDeps,
   type CardChainVerifier,
   type RoomIndexResponse,
   type RoomPredicateDocument,
@@ -23,7 +26,7 @@ import {
  * imported from there.
  *
  * ```
- * discoverRooms(cardSecretKey, roomIndexUrl, ipfsGatewayUrl, cardVerifier) -> [room_id, ...]
+ * discoverRooms(cardSecretKey, roomIndexUrl, readPolicyPredicate, cardVerifier) -> [room_id, ...]
  * ```
  *
  * **Corrected 2026-07-12 — a real, shipped bug, not a style fix.** The
@@ -77,9 +80,11 @@ import {
  * - The room index fetch (`roomIndexUrl`) is a plain, anonymous GET —
  *   identical for every requester, no card-identifying data in the URL,
  *   query string, headers, or body.
- * - Each predicate-document fetch is a plain GET by CID against
- *   `ipfsGatewayUrl` — again, no card-identifying data anywhere in the
- *   request.
+ * - Step 6.2: each predicate document is read through `readPolicyPredicate`
+ *   (see {@link createPolicyPredicateReader}), which reads the policy card
+ *   through `BlobReader` with a key from `ContentKeySource`. There is no IPFS
+ *   gateway fetch here any more. The request carries a fetch proof for the
+ *   policy card, never anything identifying the discovering card.
  * - The chain-walk (`cardVerifier.verifyEnvelope`) is expected to resolve
  *   from the verifier's own already-configured RPC/IPFS providers, not by
  *   sending anything identity-bound to a third party over the network on
@@ -98,22 +103,37 @@ export interface DiscoverRoomsOptions {
   now?: () => string;
 }
 
-function joinUrl(base: string, cid: string): string {
-  return `${base.replace(/\/+$/, '')}/${cid}`;
-}
+/**
+ * Reads the room predicate document of a room's policy. `null` means it could
+ * not be read (no key held, unreadable, not found, not a predicate document):
+ * the room is skipped, not a failure of the whole discovery call.
+ */
+export type PolicyPredicateReader = (policyId: string) => Promise<RoomPredicateDocument | null>;
 
-async function fetchPredicateDocument(
-  policyId: string,
-  ipfsGatewayUrl: string,
-  fetchImpl: typeof fetch
-): Promise<RoomPredicateDocument | null> {
-  try {
-    const response = await fetchImpl(joinUrl(ipfsGatewayUrl, policyId), { method: 'GET' });
-    if (!response.ok) return null;
-    return (await response.json()) as RoomPredicateDocument;
-  } catch {
-    return null;
-  }
+/**
+ * Builds a {@link PolicyPredicateReader} on the press and verifier client
+ * interfaces. `policy_id` in the room index is the policy's DID identifier;
+ * its card id is the labelled hash of it. The policy card is opened by
+ * `opener` (supplied by the card-verifier) with the content key the caller
+ * holds for it. Policy cards are private like any card, so a policy whose key
+ * the caller does not hold reads as `null`.
+ */
+export function createPolicyPredicateReader(
+  deps: Pick<PressDeps, 'registry' | 'blobs' | 'keys'> & { opener: CardOpener }
+): PolicyPredicateReader {
+  return async (policyId) => {
+    try {
+      const card = cardIdFromScid(policyId);
+      const key = await deps.keys.keyFor(card);
+      if (!key) return null;
+      const opened = await deps.opener.open({ card, key, deps: { registry: deps.registry, blobs: deps.blobs } });
+      if ('code' in opened) return null;
+      const policies = (opened.fields as { policies?: unknown }).policies;
+      return Array.isArray(policies) ? (opened.fields as unknown as RoomPredicateDocument) : null;
+    } catch {
+      return null;
+    }
+  };
 }
 
 /**
@@ -163,8 +183,8 @@ export function buildRoomDiscoveryEnvelope(
  *    `cardVerifier.verifyEnvelope` — this is what actually populates a real
  *    chain (see this module's header comment for why `verifyCard` cannot).
  * 2. Fetch the anonymous, unauthenticated room index.
- * 3. For each `{room_id, policy_id}` entry, fetch its predicate document
- *    from IPFS and evaluate it against the chain via `evaluateRoomPredicate`.
+ * 3. For each `{room_id, policy_id}` entry, read its predicate document
+ *    through `readPolicyPredicate` and evaluate it against the chain via `evaluateRoomPredicate`.
  * 4. Return the eligible `room_id`s.
  *
  * A predicate document that fails to fetch or parse is treated as
@@ -175,7 +195,7 @@ export function buildRoomDiscoveryEnvelope(
 export async function discoverRooms(
   cardSecretKey: Uint8Array,
   roomIndexUrl: string,
-  ipfsGatewayUrl: string,
+  readPolicyPredicate: PolicyPredicateReader,
   cardVerifier: CardChainVerifier,
   options: DiscoverRoomsOptions = {}
 ): Promise<string[]> {
@@ -194,7 +214,7 @@ export async function discoverRooms(
 
   const eligibleRoomIds: string[] = [];
   for (const entry of index.rooms) {
-    const predicateDocument = await fetchPredicateDocument(entry.policy_id, ipfsGatewayUrl, fetchImpl);
+    const predicateDocument = await readPolicyPredicate(entry.policy_id);
     if (predicateDocument === null) continue;
     if (evaluateRoomPredicate(predicateDocument, chain)) {
       eligibleRoomIds.push(entry.room_id);

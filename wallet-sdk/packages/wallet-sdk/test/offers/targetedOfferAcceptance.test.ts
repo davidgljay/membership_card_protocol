@@ -10,6 +10,7 @@ import {
   keccak256,
 } from '@membership-card-protocol/app-sdk';
 import { bytesToBase64Url, base64UrlToBytes } from '@membership-card-protocol/app-sdk';
+import { ISSUER_CARD, WRONG_ISSUER_CARD, bundleFor, reviewOptions } from '../helpers/offerReview.js';
 import { acceptTargetedOffer } from '../../src/offers/targetedOfferAcceptance.js';
 import { decryptKeyring } from '../../src/wallet/keyring.js';
 import { seedWalletOnFakeService } from '../helpers/fakeWalletService.js';
@@ -67,27 +68,11 @@ const fakeIpfs: IpfsProvider = {
   },
 };
 
-function makeHappyPathRpc(issuerAddress: string): RpcProvider {
-  return {
-    getCardEntry: async (address) =>
-      address === issuerAddress
-        ? { log_head_cid: 'cid', policy_address: POLICY_ADDRESS, last_press_address: PRESS_CARD, forward_to: null, exists: true }
-        : null,
-    isPolicyAuthorizer: async (address) => address === issuerAddress,
-    getPressAuthorization: async (policyAddress, pressAddress) =>
-      policyAddress === POLICY_ADDRESS && pressAddress === PRESS_CARD
-        ? { press_public_key: 'x', mldsa44_key_hash: 'y', active: true, authorized_at: '2026-01-01T00:00:00.000Z', revoked_at: null }
-        : null,
-    getSubCardEntry: async () => null,
-    getCardEventLog: async () => [],
-    getEasAnnotations: async () => [],
-  };
-}
 
 describe('targeted offer acceptance and press finalization', () => {
   it('end-to-end: offerer creates + forwards, recipient reviews + countersigns, press finalizes — completed card carries all three signatures, recipient holds the SCIP', async () => {
     const issuer = mlDsa44GenerateKeypair();
-    const issuerAddress = keccak256(issuer.publicKey);
+    const issuerAddress = ISSUER_CARD;
     const press = mlDsa44GenerateKeypair();
 
     // --- Offerer creates the offer (App SDK). ---
@@ -97,7 +82,7 @@ describe('targeted offer acceptance and press finalization', () => {
       policyId: 'policy-cid',
       issuerCard: issuerAddress,
       pressCard: PRESS_CARD,
-      ancestryPubkeys: [issuer.publicKey],
+      bundle: bundleFor(),
       fieldValues: { tier: 'platinum' },
     });
 
@@ -105,12 +90,10 @@ describe('targeted offer acceptance and press finalization', () => {
     // own existing keyring. ---
     const recipient = await seedWalletOnFakeService(RECIPIENT_DECRYPTION_KEY);
     const storageProvider = makeFakeStorageProvider(recipient.blob);
-    const rpc = makeHappyPathRpc(issuerAddress);
-    const cardVerifier = createCardVerifier({ rpc, ipfs: fakeIpfs, appCertificationRoot: issuerAddress, loginServiceCertificationRoot: '5e'.repeat(32), trustedRoots: [issuerAddress] });
 
     const acceptResult = await acceptTargetedOffer({
       offer,
-      chainVerification: { cardVerifier, rpc, policyAddress: POLICY_ADDRESS, pressAddress: PRESS_CARD },
+      chainVerification: reviewOptions(issuer.publicKey),
       storageProvider,
       decryptionKey: RECIPIENT_DECRYPTION_KEY,
       transport: recipient.svc.transport,
@@ -200,14 +183,14 @@ describe('targeted offer acceptance and press finalization', () => {
 
   it('refuses to forward when holder_signature does not verify, without ever calling the press', async () => {
     const issuer = mlDsa44GenerateKeypair();
-    const issuerAddress = keccak256(issuer.publicKey);
+    const issuerAddress = ISSUER_CARD;
     const offer = await assembleAndSignTargetedOffer({
       secureKeyProvider: makeIssuerSigner(issuer),
       issuerSigningKeyId: 'issuer-key',
       policyId: 'policy-cid',
       issuerCard: issuerAddress,
       pressCard: PRESS_CARD,
-      ancestryPubkeys: [issuer.publicKey],
+      bundle: bundleFor(),
       fieldValues: {},
     });
 
@@ -238,21 +221,19 @@ describe('targeted offer acceptance and press finalization', () => {
       secureKeyProvider: makeIssuerSigner(issuer),
       issuerSigningKeyId: 'issuer-key',
       policyId: 'policy-cid',
-      issuerCard: keccak256(wrongIssuer.publicKey), // binding mismatch
+      issuerCard: WRONG_ISSUER_CARD,
       pressCard: PRESS_CARD,
-      ancestryPubkeys: [issuer.publicKey],
+      bundle: bundleFor(),
       fieldValues: {},
     });
 
-    const issuerAddress = keccak256(issuer.publicKey);
-    const rpc = makeHappyPathRpc(issuerAddress);
-    const cardVerifier = createCardVerifier({ rpc, ipfs: fakeIpfs, appCertificationRoot: issuerAddress, loginServiceCertificationRoot: '5e'.repeat(32), trustedRoots: [issuerAddress] });
+    const issuerAddress = ISSUER_CARD;
     const recipient = await seedWalletOnFakeService(RECIPIENT_DECRYPTION_KEY);
     const storageProvider = makeFakeStorageProvider(recipient.blob);
 
     const result = await acceptTargetedOffer({
       offer,
-      chainVerification: { cardVerifier, rpc, policyAddress: POLICY_ADDRESS, pressAddress: PRESS_CARD },
+      chainVerification: reviewOptions(issuer.publicKey),
       storageProvider,
       decryptionKey: RECIPIENT_DECRYPTION_KEY,
       transport: recipient.svc.transport,
