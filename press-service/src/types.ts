@@ -88,7 +88,7 @@ export type PolicyProvider = (policy: { scid: string; version: number }) => Poli
 
 export interface Limits {
   max_freezes_per_signer: number; orders_per_signer_per_hour: number; header_per_card_per_hour: number; header_per_addr_per_hour: number;
-  status_per_addr_per_hour: number; freeze_days: number; freeze_max_days: number; cooldown_days: number;
+  status_per_addr_per_hour: number; /** M8: a gateway address (OHTTP) is every caller behind it, so it gets this multiple of the per-address limits */ gateway_multiplier: number; freeze_days: number; freeze_max_days: number; cooldown_days: number;
   header_recovery_per_card_per_hour: number; holds_per_card_per_hour: number; hold_minutes: number;
   // PR 10.2, PCF 4.6 (the limit table; the record may set stricter values)
   proof_blob_bytes: number; proof_reserve_bytes: number; content_blob_bytes: number; content_reserve_bytes: number;
@@ -102,7 +102,7 @@ export interface Limits {
 }
 export const DEFAULT_LIMITS: Limits = {
   max_freezes_per_signer: 20, orders_per_signer_per_hour: 100, header_per_card_per_hour: 60, header_per_addr_per_hour: 600,
-  status_per_addr_per_hour: 600, freeze_days: 7, freeze_max_days: 14, cooldown_days: 30,
+  status_per_addr_per_hour: 600, gateway_multiplier: 100, freeze_days: 7, freeze_max_days: 14, cooldown_days: 30,
   header_recovery_per_card_per_hour: 10, holds_per_card_per_hour: 1, hold_minutes: 10,
   proof_blob_bytes: 128 * 1024, proof_reserve_bytes: 16 * 1024, content_blob_bytes: 256 * 1024, content_reserve_bytes: 32 * 1024,
   versions_per_card: 1000, versions_reserved: 50, post_revocation_versions: 50, post_revocation_per_day: 5, date_corrections: 10,
@@ -131,6 +131,8 @@ export interface PressConfig {
   attestVerify?: (doc: import('../../press-core/src/index.js').SubCardDocument) => boolean;
   /** tests only: called after the stateless checks of a claim and before its transaction (test 71) */
   afterPrecheck?: () => Promise<void>;
+  /** M8: addresses of the OHTTP gateway (or any relay) in front of the press; each is allowed `gateway_multiplier` times the per-address limits */
+  gatewayAddrs?: string[];
   /** production only (C8): returns what is not wired (governance, outside clock, backup, timer); while it is not empty every call but the public keys and the timer is refused */
   requireControls?: () => string[];
   /** tests only: refusals carry the real reason in `debug_real` (production: never) */

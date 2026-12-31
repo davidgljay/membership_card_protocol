@@ -66,6 +66,7 @@ export interface Press {
   setClock(ms: number | null): Promise<void>;
   setOutside(list: number[]): Promise<void>;
   setLimits(l: Record<string, number>): Promise<void>;
+  setGateways(list: string[]): Promise<void>;
   setRace(req: UpdateRequest | null): Promise<void>;
   setPolicy(scid: string, version: number, view: PolicyView): Promise<void>;
   rawGet(k: string): Promise<unknown>;

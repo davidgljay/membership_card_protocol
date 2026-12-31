@@ -22,6 +22,7 @@ export class TestPressDO extends PressDO {
   async setOutside(list: number[]) { this.outsideList = list; }
   async setGenesis(r: import('../../press-core/src/index.js').GovRecord | null) { this.svc.cfg.genesis = r ?? undefined; }
   async setLimits(l: Partial<import('../src/types.js').Limits>) { this.svc.cfg.limits = l; }
+  async setGateways(list: string[]) { this.svc.cfg.gatewayAddrs = list; }
   async setRace(req: import('../src/types.js').UpdateRequest | null) { this.svc.cfg.afterPrecheck = req ? async () => { this.svc.cfg.afterPrecheck = undefined; await this.svc.submitUpdate(req); } : undefined; }
   async setPolicy(scid: string, version: number, view: PolicyView) { registry.get(this.ctx.id.toString())!.set(`${scid}/${version}`, view); }
   async rawGet(k: string) { return this.store.get(k); }

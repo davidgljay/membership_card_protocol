@@ -103,6 +103,10 @@ export class PressService {
   /** @internal */ addrKey(c: Ctx, client?: string): string {
     return hex(H('mcp/addr/v1', this.cfg.storageKey, new TextEncoder().encode(String(Math.floor(c.now / DAY))), new TextEncoder().encode(client ?? ''))).slice(0, 32);
   }
+  /** M8: the limit for one address; a gateway in front of the press stands for many callers */
+  /** @internal */ addrLimit(c: Ctx, client: string | undefined, base: number): number {
+    return client && this.cfg.gatewayAddrs?.includes(client) ? base * c.limits().gateway_multiplier : base;
+  }
   /** The journal: every state change in order, as the ordered write set of the transaction (PR 10.1). Replayable by `applyJournal`. */
   private async commit(tx: Tx, ops: Array<{ k: string; v?: unknown; del?: true }>, now: number): Promise<boolean> {
     // C5: counters per network address and fetch-proof nonces are working memory, not state: they are never journaled, so never backed up
@@ -827,7 +831,7 @@ export class PressService {
     return this.exec(async (c) => {
       const lim = c.limits();
       const n = await c.bump(`lim/addr/${this.addrKey(c, req.client)}/status/${Math.floor(c.now / HOUR)}`, HOUR);
-      if (n > lim.status_per_addr_per_hour) throw new Refuse('RATE_LIMITED');
+      if (n > this.addrLimit(c, req.client, lim.status_per_addr_per_hour)) throw new Refuse('RATE_LIMITED');
       const out: { card: string; chain_unconfirmed?: string; head: { entry: RegistryEntry; certificate: Certificate; attestation: HeadAttestation } | null; pending: PendingAnswer | 'unavailable' }[] = [];
       for (const r of req.cards.slice(0, 16)) {
         if (!HEX64.test(r.card)) continue;
@@ -855,7 +859,7 @@ export class PressService {
       if (req.url && urlCarriesFetchProof(req.url)) throw new Refuse('PROOF_IN_URL');
       if (!HEX64.test(req.card)) throw new Refuse('REFUSED');
       const n = await c.bump(`lim/addr/${this.addrKey(c, req.client)}/blob/${Math.floor(c.now / HOUR)}`, HOUR);
-      if (n > c.limits().status_per_addr_per_hour) throw new Refuse('RATE_LIMITED');
+      if (n > this.addrLimit(c, req.client, c.limits().status_per_addr_per_hour)) throw new Refuse('RATE_LIMITED');
       await this.checkProof(c, req.card, req.proof, 'blob');
       const head = (await c.tx.get<Head>(`c/${req.card}/head`))!;
       const v = req.version ?? head.version;
@@ -931,7 +935,8 @@ export class PressService {
         allowed = recov || (!!list && (list.entries.includes(want) || st.freeze?.signer_card === ch.requester));
       }
       if (!allowed) {   // a refused request uses no allowance of the card; only the address counter moves
-        const n = await c.bump(`lim/addr/${this.addrKey(c, req.client)}/hdr/${hour}`, HOUR); void n;
+        const n = await c.bump(`lim/addr/${this.addrKey(c, req.client)}/hdr/${hour}`, HOUR);
+        if (n > this.addrLimit(c, req.client, lim.header_per_addr_per_hour)) throw new Refuse('RATE_LIMITED');   // L3: counted and enforced
         generic();
       }
       const n = await c.bump(`lim/card/${req.card}/${recov ? 'rhdr' : 'hdr'}/${hour}`, HOUR);
@@ -1002,7 +1007,7 @@ export class PressService {
       const r = req.report as { v?: unknown; net?: unknown; entry?: unknown; certificate?: unknown; failed?: unknown } | null;
       if (!r || typeof r !== 'object' || r.v !== 1 || r.net !== this.cfg.net || !r.entry || !r.certificate || !Array.isArray(r.failed)) throw new Refuse('REFUSED');
       if (JSON.stringify(r).length > 64 * 1024) throw new Refuse('REFUSED');
-      if ((await c.bump(`lim/addr/${this.addrKey(c, req.client)}/report/${Math.floor(c.now / HOUR)}`, HOUR)) > c.limits().status_per_addr_per_hour) throw new Refuse('RATE_LIMITED');
+      if ((await c.bump(`lim/addr/${this.addrKey(c, req.client)}/report/${Math.floor(c.now / HOUR)}`, HOUR)) > this.addrLimit(c, req.client, c.limits().status_per_addr_per_hour)) throw new Refuse('RATE_LIMITED');
       const seq = ((await c.tx.get<number>('meta/report_seq')) ?? 0) + 1;
       await c.tx.put('meta/report_seq', seq); await c.tx.put(`report/${pad10(seq % 1000)}`, { seq, at: iso(c.now), report: r });
       return { received: seq };

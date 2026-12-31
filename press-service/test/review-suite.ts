@@ -173,5 +173,27 @@ export function defineReviewSuite(name: string, make: () => Promise<Press>) {
         expect((await ok(w.submit(m, { fields: { name: 'C' }, authors: { name: m.p.card } }))).certificate.gov_version).toBe(2);
       });
     });
+
+    describe('M8 and L3: the gateway has its own allowance; the header limit per address is enforced', () => {
+      it('behind a gateway one caller cannot use up the limit of every other caller', async () => {
+        const GW = '198.51.100.1';
+        await press.setLimits({ status_per_addr_per_hour: 3, gateway_multiplier: 10 }); await press.setGateways([GW]);
+        const call = async (client: string) => ((await press.getStatus({ cards: [], client })) as { ok: boolean; code?: string }).code ?? 'OK';
+        const stranger: string[] = []; for (let i = 0; i < 5; i++) stranger.push(await call('203.0.113.9'));
+        expect(stranger).toEqual(['OK', 'OK', 'OK', 'RATE_LIMITED', 'RATE_LIMITED']);             // an ordinary address is limited as before
+        const gw: string[] = []; for (let i = 0; i < 31; i++) gw.push(await call(GW));
+        expect(gw.slice(0, 30).every((x) => x === 'OK')).toBe(true);                                // the gateway has ten times the allowance
+        expect(gw[30]).toBe('RATE_LIMITED');                                                        // and it is not unlimited
+      });
+      it('L3: refused header requests from one address are limited, not only counted', async () => {
+        const m = w.member('A', 10); await ok(w.submit(m));
+        await press.setLimits({ header_per_addr_per_hour: 3 });
+        const stranger = w.member('S', 11);
+        const codes: string[] = [];
+        for (let i = 0; i < 5; i++) codes.push(((await press.getHeader({ card: m.p.card, challenge: w.challenge(stranger.p, m.p.card), client: '203.0.113.50' })) as { code?: string; ok: boolean }).code ?? 'OK');
+        expect(codes.slice(0, 3)).toEqual(['REFUSED', 'REFUSED', 'REFUSED']);
+        expect(codes.slice(3)).toEqual(['RATE_LIMITED', 'RATE_LIMITED']);
+      });
+    });
   });
 }

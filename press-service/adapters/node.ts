@@ -87,6 +87,7 @@ export class TestNodePress extends NodePress {
   async setOutside(list: number[]) { this.outsideList = list; }
   async setGenesis(r: import('../../press-core/src/index.js').GovRecord | null) { this.cfg.genesis = r ?? undefined; }
   async setLimits(l: Partial<import('../src/types.js').Limits>) { this.cfg.limits = l; }
+  async setGateways(list: string[]) { this.cfg.gatewayAddrs = list; }
   /** test 71: an update runs between the stateless check of a claim and its transaction */
   async setRace(req: import('../src/types.js').UpdateRequest | null) { this.cfg.afterPrecheck = req ? async () => { this.cfg.afterPrecheck = undefined; const r = await this.submitUpdate(req); if (!r.ok) throw new Error('race update failed ' + JSON.stringify(r)); } : undefined; }
   async setPolicy(scid: string, version: number, view: PolicyView) { this.policies.set(`${scid}/${version}`, view); }
