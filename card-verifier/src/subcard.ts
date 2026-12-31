@@ -12,6 +12,8 @@ import type { SealedKey } from './presentation.js';
 import { verifyPresentationSignature } from './presentation.js';
 import { checkAttestation, checkCertificate, keyAt } from './trust.js';
 import { iso } from './card.js';
+import { safeRegexTest } from '../../press-core/src/index.js';
+const safeMatch = (re: string, v: string): boolean => { try { return safeRegexTest(re, v); } catch { return false; } };
 
 export interface SubcardInput {
   presentation: Presentation; statement: Record<string, unknown>; document: SubCardDocument; sealed: SealedKey[];
@@ -47,7 +49,7 @@ export async function verifySubcard(vf: CardVerifier, inp: SubcardInput): Promis
   if (!d.capabilities.includes(type)) return fail('V1', 'CAPABILITY_NOT_GRANTED');
   for (const l of d.limitations) {
     if (!l.applies_to.includes(type) && !l.applies_to.includes('*')) continue;
-    for (const r of l.field_requirements) { const v = st[r.field]; if (typeof v !== 'string' || !new RegExp(r.regex).test(v)) return fail('V1', 'LIMITATION_VIOLATED'); }
+    for (const r of l.field_requirements) { const v = st[r.field]; if (typeof v !== 'string' || !safeMatch(r.regex, v)) return fail('V1', 'LIMITATION_VIOLATED'); }
   }
   pass('V1');
   // V2: expiry and freshness (the relying party's own receipt replaces the statement time, M3)

@@ -8,6 +8,7 @@ import { canonBytes } from './jcs.js';
 import { signObject, verifyObject } from './sig.js';
 import * as S from './schema.js';
 import type { AppEntry } from './governance.js';
+import { compileRegex } from './safe-regex.js';
 
 export const SUB_LABEL = {
   regKey: 'mcp/subcard/v1/reg-key', route: 'mcp/subcard/v1/route', doc: 'mcp/subcard/v1/doc', dereg: 'mcp/subcard/v1/dereg', attest: 'mcp/subcard/v1/attest',
@@ -108,7 +109,7 @@ export const resolveSubcardLimits = (p?: SubcardPolicy) => ({
  */
 export function isLinearTimeRegex(src: string): boolean {
   if (src.length > MAX_REGEX_LENGTH) return false;
-  try { new RegExp(src); } catch { return false; }
+  try { new RegExp(src); compileRegex(src); } catch { return false; }
   type G = { quant: boolean; alt: boolean };
   const stack: G[] = []; let cur: G = { quant: false, alt: false };
   const quantAt = (i: number): { q: boolean; unbounded: boolean; len: number } => {

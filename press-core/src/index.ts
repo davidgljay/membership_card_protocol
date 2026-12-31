@@ -20,5 +20,6 @@ export * from './revocation.js';
 export * from './deletion.js';
 export * from './governance.js';
 export * from './subcard.js';
+export * from './safe-regex.js';
 export * from './offer.js';
 export * from './sealing.js';

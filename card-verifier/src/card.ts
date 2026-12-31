@@ -321,7 +321,7 @@ export class CardVerifier {
         else {
           const failed: string[] = [];
           if (!mayIssue({ key_recipients: pol.doc.key_recipients, parties: pol.doc.parties }, cardIdHex(main.issuer.scid))) failed.push('NOT_AN_ISSUER');
-          if (lv.content && !chainUntrusted) failed.push(...checkFieldDefinitions(pol.doc.field_definitions, lv.content.fields as Record<string, unknown>));
+          if (lv.content && !chainUntrusted && !unreadAncestor) failed.push(...checkFieldDefinitions(pol.doc.field_definitions, lv.content.fields as Record<string, unknown>));
           // cards issued under a policy that broke the creation rules above it inherit the flag (Stage 5a)
           failed.push(...(await this.policyCreationFailures(run, pol.node, all)));
           out.policy_compliant = failed.length === 0;

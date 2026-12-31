@@ -38,3 +38,15 @@ describe('C6: policy patterns', () => {
     expect([rb.result, rb.reason]).toEqual(['invalid', 'POLICY_VIOLATION']);
   }, 200_000);
 });
+
+describe('C6 (code review 2): several repetitions in a row cannot slow the check', () => {
+  it('`^.*.*.*!$` on a value at the length cap is decided in well under a second, and the six-part pattern too', () => {
+    for (const regex of ['^.*.*.*!$', '^.*.*.*.*.*.*!$']) {
+      const t = Date.now();
+      const f = checkFieldDefinitions([{ name: 'role', type: 'text', regex }], { role: 'a'.repeat(4096) });
+      expect(Date.now() - t, regex).toBeLessThan(500);
+      expect(f).toEqual(['FIELD_INVALID:role']);
+    }
+    expect(checkFieldDefinitions([{ name: 'role', type: 'text', regex: '^.*.*.*!$' }], { role: 'ab!' })).toEqual([]);
+  });
+});
