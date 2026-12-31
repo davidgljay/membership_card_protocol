@@ -1,6 +1,6 @@
 # How close is the private card format to existing identity standards?
 
-**Status: written from general knowledge on 2026-12-30, not verified against current spec texts.** Phase 1.5 (below) verifies it. Treat spec status claims as likely, not certain.
+**Status: first draft from general knowledge. Verified against current texts in [standards-matrix.md](standards-matrix.md) (2026-12-30); where they differ, the matrix wins.**
 
 ## Short answer
 
