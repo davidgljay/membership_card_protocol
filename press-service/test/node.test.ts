@@ -26,3 +26,17 @@ defineOfferSuite('open offers on the node adapter', async () => new TestNodePres
 import { definePolicySuite } from './policy-suite.js';
 definePolicySuite('policy reader on the node adapter', async () => new TestNodePress(SEEDS) as never);
 defineSealingSuite('sealing keys on the node adapter', async () => new TestNodePress(SEEDS) as never);
+
+import { defineHttpSuite } from './http-suite.js';
+import { handleHttp } from '../src/http.js';
+import { servePress } from '../adapters/node-http.js';
+const rigFor = (press: TestNodePress) => ({ send: (r: Request) => handleHttp(press as never, r, { clientAddr: (q) => q.headers.get('x-test-client') ?? undefined }), hooks: press, base: 'http://press.test' });
+defineHttpSuite('HTTP layer on the node adapter (handler)', async () => rigFor(new TestNodePress(SEEDS)));
+const servers: { close(): Promise<void> }[] = [];
+import { afterAll } from 'vitest';
+afterAll(async () => { for (const s of servers) await s.close(); });
+defineHttpSuite('HTTP layer on the node adapter (real HTTP server)', async () => {
+  const press = new TestNodePress(SEEDS);
+  const srv = await servePress(press as never, { clientAddr: (q) => q.headers.get('x-test-client') ?? undefined }); servers.push(srv);
+  return { send: async (r: Request) => fetch(r.url.replace('http://press.test', srv.url), { method: r.method, headers: r.headers, body: r.method === 'GET' ? undefined : await r.text() }), hooks: press, base: 'http://press.test' };
+});

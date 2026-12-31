@@ -53,7 +53,9 @@ export interface Press {
   listOffers(issuerCard: string): Promise<string[]>;
   deleteOfferPackages(r: import('../src/offers.js').OfferDeleteRequest): Promise<Res<{ deleted: number[] }>>;
   getObjHead(obj: string): Promise<{ entry: any; certificate: Certificate } | null>;
-  getObjEntries(obj: string): Promise<{ entry: any; certificate: Certificate }[]>;
+  getSubHead(obj: string): Promise<Res<{ entry: any; certificate: Certificate; attestation: HeadAttestation }>>;
+  getAppList(): Promise<Res<{ list: any | null }>>;
+  getObjEntries(obj: string, from?: number): Promise<{ entry: any; certificate: Certificate }[]>;
   adoptRecord(p: any): Promise<Res<{ version: number }>>;
   getGovernance(): Promise<Res<{ chain: any[]; adopted: number }>>;
   acceptWitness(w: any): Promise<Res<{}>>;

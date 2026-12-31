@@ -7,6 +7,7 @@ import {
 } from '../../press-core/src/index.js';
 import { NET, POLICY, PRESS_ID, World, type CardCtx, type Press } from './world.js';
 import { iso } from '../src/util.js';
+import { verifyAttestation } from '../src/verify.js';
 
 const code = (r: { ok: boolean }) => (r.ok ? 'OK' : (r as unknown as { code: string }).code);
 const real = (r: { ok: boolean }) => (r.ok ? 'OK' : ((r as unknown as { debug_real?: string }).debug_real ?? '').split(':')[0]!);
@@ -58,6 +59,22 @@ export function defineSubcardSuite(name: string, make: () => Promise<Press>) {
       expect(e.doc).toBe(docHash(d)); expect(e.state).toBe('active');
       const pub = JSON.stringify([r.certificate, r.attestation, (await press.getPublicLog()).filter((x) => x.kind === 'subcard')]);
       for (const secret of [holder.p.scid, holder.p.card, app.p.scid, app.p.card, d.sub.pubkey, holder.p.keyRef]) expect(pub).not.toContain(secret);
+    });
+
+    it('6.3: the sub-card head is read with a signed attestation (verifier row 20 read); the entries list starts at `from`; the app list is read', async () => {
+      const { d, sub } = doc(); const r = await ok(press.registerSubcard(request(d)));
+      const obj = subObj(holder.p.scid, sub.publicKey);
+      const h = await ok(press.getSubHead(obj));
+      expect(h.entry).toMatchObject({ kind: 'subcard', state: 'active', doc: docHash(d) });
+      expect(h.certificate.entry_digest).toBe(r.certificate.entry_digest);
+      expect(h.attestation).toMatchObject({ kind: 'subcard', obj, version: 0, entry_digest: h.certificate.entry_digest, press: PRESS_ID });
+      expect(verifyAttestation(h.attestation, w.pk.attest)).toBe(true);
+      await w.advance(1000); await ok(press.deregisterSubcard(dereg(d, sub)));
+      const h2 = await ok(press.getSubHead(obj));
+      expect(h2.entry.state).toBe('deregistered'); expect(h2.attestation.version).toBe(1);
+      expect((await press.getObjEntries(obj, 1)).map((x) => x.entry.state)).toEqual(['deregistered']);
+      expect(code(await press.getSubHead('ab'.repeat(32)))).toBe('NOT_FOUND');
+      expect((await ok(press.getAppList())).list.apps[0].scid).toBe(app.p.scid);
     });
 
     it('29: deregistration is permanent: SUBCARD_TERMINAL for a second entry, same order is idempotent, the certificate is conclusive', async () => {

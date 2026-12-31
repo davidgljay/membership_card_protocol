@@ -1,4 +1,4 @@
-import { env } from 'cloudflare:workers';
+import { env, exports } from 'cloudflare:workers';
 import { it, expect } from 'vitest';
 import { defineSuite } from './suite.js';
 import { PressDO } from '../adapters/do.js';
@@ -73,4 +73,13 @@ it('DO: really workerd, state is durable across stubs, test hooks are not on the
   expect(typeof (globalThis as unknown as { WebSocketPair: unknown }).WebSocketPair).toBe('function');
   for (const hook of ['setClock', 'setOutside', 'setPolicy', 'rawGet', 'rawPut', 'rawList', 'wipe', 'rawJournalReplay']) expect(Object.getOwnPropertyNames(PressDO.prototype)).not.toContain(hook);
   expect(Object.getOwnPropertyNames(PressDO.prototype)).toContain('submitUpdate');
+});
+
+import { defineHttpSuite } from './http-suite.js';
+defineHttpSuite('HTTP layer on the Durable Object adapter (workerd, through the Worker)', async () => {
+  const ns = (env as unknown as { PRESS: DurableObjectNamespace }).PRESS;
+  const name = 'h-' + ++n + '-' + Math.random();
+  const stub = ns.get(ns.idFromName(name));
+  const front = (exports as unknown as { default: { fetch(r: Request): Promise<Response> } }).default;
+  return { send: (r: Request) => { const h = new Headers(r.headers); h.set('x-press', name); return front.fetch(new Request(r, { headers: h })); }, hooks: stub as never, base: 'http://press.test' };
 });

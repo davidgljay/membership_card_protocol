@@ -2,6 +2,7 @@
 // Test entry for the DO project: the production class plus a subclass with test hooks (clock, outside time, policies, raw access, wipe).
 // Spec item 13-11 / test 125: these hooks are NOT on the production class (test/suite.ts checks it).
 import { PressDO } from '../adapters/do.js';
+import { handleHttp } from '../src/http.js';
 import { unhex } from '../../press-core/src/index.js';
 import type { PolicyView } from '../src/types.js';
 
@@ -36,4 +37,10 @@ export class TestPressDO extends PressDO {
   async wipe() { await this.ctx.storage.deleteAll(); }
   async hasHook(name: string) { return name in this; }
 }
-export default { async fetch() { return new Response('test worker'); } };
+/** The HTTP front door of the test worker: the named Durable Object (header `x-press`) behind `handleHttp`, the address from `x-test-client`. */
+export default {
+  async fetch(req: Request, env: { PRESS: DurableObjectNamespace }) {
+    const stub = env.PRESS.get(env.PRESS.idFromName(req.headers.get('x-press') ?? 'default'));
+    return handleHttp(stub as never, req, { clientAddr: (r) => r.headers.get('x-test-client') ?? undefined });
+  },
+};

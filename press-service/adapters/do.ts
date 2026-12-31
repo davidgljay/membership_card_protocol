@@ -4,6 +4,7 @@
 // storage.transaction() give the atomic read-check-write the core relies on. No outbound call inside a transaction.
 import { DurableObject } from 'cloudflare:workers';
 import { PressService } from '../src/press.js';
+import { handleHttp, type PressApi } from '../src/http.js';
 import { configFromSeeds, type Seeds } from '../src/config.js';
 import type { Storage, Tx } from '../src/storage.js';
 import type { Hooks, PolicyProvider } from '../src/types.js';
@@ -75,7 +76,10 @@ export class PressDO extends DurableObject<Env> {
   listOffers(issuerCard: string) { return this.svc.listOffers(issuerCard); }
   deleteOfferPackages(...a: Parameters<PressService['deleteOfferPackages']>) { return this.svc.deleteOfferPackages(...a); }
   getObjHead(obj: string) { return this.svc.getObjHead(obj); }
-  getObjEntries(obj: string) { return this.svc.getObjEntries(obj); }
+  getObjEntries(obj: string, from?: number) { return this.svc.getObjEntries(obj, from); }
+  getCardEntries(card: string, from?: number) { return this.svc.getCardEntries(card, from); }
+  getSubHead(obj: string) { return this.svc.getSubHead(obj); }
+  getAppList() { return this.svc.getAppList(); }
   adoptRecord(...a: Parameters<PressService['adoptRecord']>) { return this.svc.adoptRecord(...a); }
   getGovernance() { return this.svc.getGovernance(); }
   acceptWitness(...a: Parameters<PressService['acceptWitness']>) { return this.svc.acceptWitness(...a); }
@@ -93,13 +97,13 @@ export class PressDO extends DurableObject<Env> {
   async startCadence() { if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now() + 60_000); }
 }
 
-// Minimal Worker front door: all traffic for the alpha press goes to ONE named DO. HTTP routing of the methods above is the
-// wallet-service/relay adapter's job (phase 6); only the public key route is here.
+// Worker front door: all traffic for the alpha press goes to ONE named DO, and `handleHttp` maps the routes of `src/routes.ts` to its RPC methods.
+// Operator actions (tick, takeover, backup, gap, journal) are RPC-only and have no route. The address a request is counted against is
+// the one Cloudflare reports; a deployment that sits behind the OHTTP gateway sees the gateway's address (PR 10.2 limits are then per gateway).
+export const clientAddrOf = (req: Request) => req.headers.get('cf-connecting-ip') ?? undefined;
 export default {
   async fetch(req: Request, env: Env) {
     const stub = env.PRESS.get(env.PRESS.idFromName('alpha-press')) as unknown as PressDO;
-    const u = new URL(req.url);
-    if (u.pathname === '/v1/press') return Response.json(await stub.publicKeys());
-    return new Response('not found', { status: 404 });
+    return handleHttp(stub as unknown as PressApi, req, { clientAddr: clientAddrOf });
   },
 };

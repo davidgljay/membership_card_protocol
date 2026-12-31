@@ -910,7 +910,30 @@ export class PressService {
   listOffers(issuerCard: string) { return listOffers(this, issuerCard); }
   deleteOfferPackages(r: import('./offers.js').OfferDeleteRequest) { return deleteOfferPackages(this, r); }
   getObjHead(obj: string) { return subcardReads(this).getObjHead(obj); }
-  getObjEntries(obj: string) { return subcardReads(this).getObjEntries(obj); }
+  /** The latest entry of a sub-card or an open offer with its certificate and a signed head attestation (the 6.1 verifier read). */
+  getSubHead(obj: string) {
+    return this.exec(async (c) => {
+      if (!HEX64.test(obj)) throw new Refuse('NOT_FOUND');
+      const pre = (await c.tx.get<Head>(`sc/${obj}/head`)) ? 'sc' : 'of';
+      const h = await c.tx.get<Head>(`${pre}/${obj}/head`);
+      const e = h ? await c.tx.get<{ entry: import('./types.js').SubcardEntryT | import('./types.js').OfferEntryT; cert: Certificate }>(`${pre}/${obj}/e/${pad10(h.version)}`) : undefined;
+      if (!e) throw new Refuse('NOT_FOUND');
+      return { entry: e.entry, certificate: e.cert, attestation: await attestation(c, e.entry, c.now) };
+    });
+  }
+  /** The certified entries of a card in order from version `from` (`GET /v1/obj/{id}/entries`, PCF 7.1 dating of keys). Public. */
+  async getCardEntries(card: string, from = 0): Promise<{ entry: RegistryEntry; certificate: Certificate }[]> {
+    if (!HEX64.test(card)) return [];
+    return (await this.store.list<{ entry: RegistryEntry; cert: Certificate }>(`c/${card}/e/`)).filter(([, v]) => v.entry.version >= from).map(([, v]) => ({ entry: v.entry, certificate: v.cert }));
+  }
+  /** The entries of any object kind: a card, a sub-card or an offer. */
+  async getObjEntries(obj: string, from = 0) {
+    const cards = await this.getCardEntries(obj, from);
+    if (cards.length) return cards;
+    return (await subcardReads(this).getObjEntries(obj)).filter((e) => (e.entry as { version: number }).version >= from);
+  }
+  /** The adopted app list (`press_registry.md` 8.1), or null. */
+  async getAppList() { return this.exec(async (c) => ({ list: (await c.tx.get<import('../../press-core/src/index.js').AppList>('gov/applist')) ?? null })); }
   /** GET /v1/press/sealing-keys: the press's published sealing keys, signed by its certificate key (PR 8.1, R4-H4). */
   async getSealingKeys() { return this.exec(async (c) => ({ set: (await latestSet(c.tx.inner))! })); }
   /** What the off-site shipper needs: the journal head, what is shipped, rows whose shipped copy is stale. Read outside any transaction. */

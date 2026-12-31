@@ -6,3 +6,5 @@ export * from './orders.js';
 export * from './verify.js';
 export * from './merkle.js';
 export { configFromSeeds, type Seeds } from './config.js';
+export * from './routes.js';
+export { handleHttp, type PressApi, type HttpOptions } from './http.js';
