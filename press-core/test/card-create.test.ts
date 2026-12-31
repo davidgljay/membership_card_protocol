@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   FormatError, b64u, buildCardCreation, cardIdHex, cardSecretsFromJson, cardSecretsToJson, checkCardDraft, draftCard, findAndOpen, genRecipient, newCardSecrets, openBlob, parseHeaderCore,
-  proofPartSchema, schema, buildSubcardRegistration, registerRequestSchema, verifyDocumentSignatures, verifyRegisterRequest, CTX, TARGETED_OFFER_CTX, targetedOfferSigningBytes, termsSigningBytes, verify as verifyCtx, sigKeygen, signCardTerms, signTargetedOffer, targetedOfferId, unb64u, unhex, verifyDidLog, verifyIssuanceBlock, verifyTargetedOffer, createDidLog,
+  proofPartSchema, schema, signSealingKeys, sealingPublicKeyFrom, buildSubcardRegistration, registerRequestSchema, verifyDocumentSignatures, verifyRegisterRequest, CTX, TARGETED_OFFER_CTX, targetedOfferSigningBytes, termsSigningBytes, verify as verifyCtx, sigKeygen, signCardTerms, signTargetedOffer, targetedOfferId, unb64u, unhex, verifyDidLog, verifyIssuanceBlock, verifyTargetedOffer, createDidLog,
   type CardCreation, type CardDraft, type CardSecrets, type ProofPart, type TargetedOffer,
 } from '../src/index.js';
 
@@ -143,5 +143,16 @@ describe('sub-card registration request', () => {
     expect(verifyRegisterRequest(req, app.keys.card.publicKey)).toBe(false);
     expect(req.sealed_keys[0]!.press).toBe('press-1');
     expect(JSON.stringify(req)).not.toContain(b64u(h.K));
+  });
+});
+
+describe('the press sealing key', () => {
+  const certKey = sigKeygen(), at = T0;
+  const set = (over: Record<string, unknown> = {}, sk = certKey.secretKey) => signSealingKeys({ v: 1, kind: 'press-sealing-keys', net: NET, press: 'press-1', seq: 1, keys: [{ alg: 'X-Wing', key: b64u(sealing.publicKey), valid_from: iso(at - DAY), valid_until: iso(at + 7 * DAY) }], issued_at: iso(at), ...over } as never, sk);
+  it('is read from a set the press signed, and only a live key', () => {
+    expect(sealingPublicKeyFrom(set(), certKey.publicKey, at)).toEqual(sealing.publicKey);
+    throwsCode(() => sealingPublicKeyFrom(set({}, sigKeygen().secretKey), certKey.publicKey, at), 'SEALING_KEYS_INVALID');
+    throwsCode(() => sealingPublicKeyFrom(set(), certKey.publicKey, at + 30 * DAY), 'SEALING_KEY_UNAVAILABLE');
+    throwsCode(() => sealingPublicKeyFrom(set({ keys: [] }), certKey.publicKey, at), 'SEALING_KEYS_INVALID');
   });
 });

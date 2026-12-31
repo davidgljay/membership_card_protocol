@@ -42,3 +42,16 @@ export {
 export * from './loginRouterHook.js';
 export * from './openOfferSlots.js';
 export * from './fetchOpenOffer.js';
+export {
+  reviewTargetedCardOffer,
+  createCardFromTargetedOffer,
+  type HolderCardKit,
+  type CardOfferRejection,
+  type CardOfferRejectionCode,
+  type ApprovedTargetedCardOffer,
+  type ReviewTargetedCardOfferOptions,
+  type CardSecretStore,
+  type IssuerApproval,
+  type CreateCardFromTargetedOfferOptions,
+  type CreateCardResult,
+} from './cardCreation.js';

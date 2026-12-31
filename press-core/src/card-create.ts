@@ -19,6 +19,7 @@ import { createDidLog, newDidKeys, type DidKeys, type RecoveryKeys } from './did
 import { verifyDidLog, type DidLog } from './did.js';
 import { buildVersion, contentCommitOf, padContent, ZERO_PREV, type Ancestor, type IssuanceBlock, type ProofBody, type Terms } from './version.js';
 import type { OfferBundle } from './offer.js';
+import { checkSealingKeySet, selectSealingKey, verifySealingKeys, type SealingKeySet } from './sealing.js';
 
 export const TARGETED_OFFER_CTX = 'mcp/offer/v1/targeted';
 const SCID = S.re(/^[A-Za-z0-9]{1,128}$/, 128), KEYREF = S.re(/^[0-9]{1,6}-[A-Za-z0-9]{1,128}$/), NET = S.re(/^[A-Za-z0-9._-]{1,64}$/, 64);
@@ -194,4 +195,18 @@ export function buildCardCreation(i: CreationInput & { issuerPublicKey: Uint8Arr
     did_log: log, fetch_public_key: b64u(fetchPk), allow_list: { nonce: b64u(allowNonce), entries: entries.map((x) => b64u(x)) }, sealed_key: { tag: b64u(sealed.tag), sealed: b64u(sealed.sealed) },
   };
   return { request, scid: d.scid, card, version: 0, entryDigest: hex(built.entryDigestBytes), proofBlobHash: hex(built.proofBlob.hash), proofNonce: nonce };
+}
+
+// ---- the press's sealing key -----------------------------------------------------------------------------------------------------------------------
+/**
+ * The key a version is sealed to, from the press's signed sealing key set (`GET /v1/press/sealing-keys`): the set must verify under the press's
+ * certificate key (pinned by the caller), be well formed, and hold a key valid at `now`. Throws FormatError: SEALING_KEYS_INVALID, SEALING_KEY_TOO_LONG,
+ * SEALING_KEY_UNAVAILABLE.
+ */
+export function sealingPublicKeyFrom(set: SealingKeySet, pressCertPublicKey: Uint8Array, now: number): Uint8Array {
+  if (!verifySealingKeys(set, pressCertPublicKey)) throw new FormatError('SEALING_KEYS_INVALID', 'the sealing key set is not signed by the press certificate key');
+  checkSealingKeySet(set);
+  const k = selectSealingKey(set, now, false);
+  if (!k) throw new FormatError('SEALING_KEY_UNAVAILABLE');
+  return unb64u(k.key);
 }
