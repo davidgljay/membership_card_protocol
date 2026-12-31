@@ -21,6 +21,18 @@ describe('M2 (provisional owner-delegate decision 2): a card past its valid_unti
   });
 });
 
+describe('M2 ancestors: 0.11 checks only the card shown (PCF intro, W68; SPEC-QUESTIONS Q-expired-ancestor)', () => {
+  it('a card whose issuer is past its valid_until stays `valid`; the issuer itself, shown, is `expired`', async () => {
+    const s = await scene(); const m = await s.member('Alice', 61); s.keys.set(m, m.K);
+    const ex = await s.w.submit(s.w.issuer, { updater: s.w.issuer.p, validUntil: s.w.now + 3_600_000 }); expect(ex.ok).toBe(true);
+    s.keys.set(s.w.issuer, s.w.issuer.K);
+    await s.w.advance(2 * 3_600_000);
+    expect((await s.verifier.verifyCard(s.w.issuer.p.card)).result).toBe('expired');
+    const r = await s.verifier.verifyCard(m.p.card);
+    expect([r.result, r.reason]).toEqual(['valid', undefined]);
+  });
+});
+
 describe('card check (PCF 2.3, 10.1): one content key checks a card to the root', () => {
   it('10: a verifier holding only the member key reaches the root, reads the policy from the ancestor list, and is told valid', async () => {
     const s = await scene(); const m = await s.member('Alice', 61);
