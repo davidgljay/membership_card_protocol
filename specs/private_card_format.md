@@ -1,8 +1,19 @@
 # Private Card Format — Exploratory Proposal
 
-**Version:** 0.4 (draft)
+**Version:** 0.5 (draft)
 **Date:** 2026-12-31
 **Status:** Exploratory. For review. Nothing here is built.
+
+**Changes in 0.5 (second security review fixes; details in `plans/private-card-format/security-fix-log.md`, second table)**
+
+- Every key change must carry the recovery commitment forward; only the recovery key can change or remove it, and presses and verifiers check the whole log (§3.2, §3.5). The recovery key also restores the ability to open cards: a recovery receiving key and recovery-sealed envelopes (§3.5, §4.3).
+- Every version carries the issuance block, so the latest version proves the issuer approved the card (§4.2, §2.3). The key commitment now covers the AAD (§4.0, L1).
+- Current-key rule for every signed request (§4.0, §4.4). Self-revocation of policy, root and issuing cards needs the recovery key or the card above (§7.1). Successor links must appear in both cards, with a daily limit (§7.3).
+- Freeze rules: 7 days, one renewal, cooldown, recovery-key key change allowed, cancel, expiring orders, limits, a signed `revocation_pending` flag (§7.2). People named by the policy may freeze (§4.3, §7.2).
+- Results table completed: `invalid`, `chain_unconfirmed`, `revocation_pending`, `governance_unwitnessed`, with a fixed priority order (§7.1).
+- Hash table completed; deletion entry format; envelope deletion order; allowed-recipient lists for header fetch (§4.0, §4.3, §6.1).
+- **New section §4.7 lists every byte and schema change of 0.5.** Test vectors must be generated after it is frozen. Tests 130 onward are new in §12. Risks 15 to 22 are new in §14.
+- Q2 (2-of-3 committee) and Q6 (freeze length) are answered and no longer pending. Only the names of the second committee member and the independent holder remain open, marked `[pending owner: Q8]`.
 
 **Changes in 0.4 (Phase 3 security review fixes; details in `plans/private-card-format/security-fix-log.md`)**
 
@@ -12,12 +23,12 @@
 - Presentations are bound to the verifier (§2.2). Verifier result codes are fixed (§7.1).
 - Cards are non-transferable and hold no personal details. There is no role-card type (§1.2).
 - New sections: §13 Implementation requirements, §14 Risks accepted for alpha. New tests 85 onward in §12.
-- Pending owner answers are marked `[pending owner: Q2]` and `[pending owner: Q6]` and are not final.
+- Pending owner answers were marked `[pending owner: Q2]` and `[pending owner: Q6]`; both are now answered (0.5).
 
 **Relationship to other documents**
 
-- The companion to `press_registry.md` (0.4). This one covers the card; that one covers the press network. Together they are option H in `plans/chain-risk-decision.md`.
-- Sub-cards and open offers: `plans/private-card-format/design-subcards-open-offers.md` (revision 3) is authoritative; §9 summarizes it.
+- The companion to `press_registry.md` (0.5). This one covers the card; that one covers the press network. Together they are option H in `plans/chain-risk-decision.md`.
+- Sub-cards and open offers: `plans/private-card-format/design-subcards-open-offers.md` (revision 4) is authoritative; §9 summarizes it.
 - Would replace ADR-006 in `ARCHITECTURE.md`, which derives a card's encryption key from its public key.
 - Replaces the hash-only DID idea in the 2026-12-29 interop notes: here the DID gives out the public key. It also reopens `did:webvh`, which those notes ruled out (§3).
 - An alternative to `off_chain_registry_migration.md §11`, which gives every version its own key, held by the notary. This uses one key per card and no notary.
@@ -35,7 +46,7 @@ This proposal separates the jobs:
 | **DID** | Names the card. Used to look up the public key and the encrypted card | Can be public |
 | **Public key** | Checks signatures. Nothing else | Can be public |
 | **Private key** | Signs, and proves ownership | Holder's devices and encrypted backup only |
-| **Recovery key** | Takes over the DID if the private key is lost or stolen (§3.5) | Offline: a hardware key or paper. Never in the wallet keyring |
+| **Recovery key** | Takes over the DID if the private key is lost or stolen, and restores the ability to open cards through a recovery receiving key (§3.5) | Offline: paper or an offline device (§3.5, L8). Never in the wallet keyring |
 | **Content key** | Encrypts and decrypts the card | Holder, issuer, people shown the card, and the reader presses (§8). Always sent encrypted |
 | **Registry entry** | Shows the hash of the latest version | Public, listed under the card key (§4.0), a hash of the DID's identifier |
 
@@ -68,7 +79,10 @@ This proposal separates the jobs:
 | A community key change does not reliably cut anyone off from community cards. Say so and avoid such changes in alpha (§10.2) | Decided (Phase 3 Q5) |
 | No special redaction power. A revoked card stays updatable (staying revoked) by the parties its policy allows, never the holder; harmful content is removed by a clean update then deletion of older versions. The remaining gap is an accepted risk (§14, risk 14) | Decided (Phase 3 Q7 and follow-up) |
 | An independent holder keeps the hourly press log checkpoints and the governance records (`press_registry.md §8.1`, §10) | Decided (Phase 3 Q9) |
-| Two-part blobs (§4), fetch tokens (§6.3), the freeze flow (§7.2), everything else | Proposed |
+| Freeze: 7 days, one renewal (14 at most), 30-day cooldown, the recovery key can still change keys, people the policy names may freeze, holders of the card are told a revocation is pending (§7.2) | Decided (Phase 3 Q6, Phase 3.5 answers 3 to 5) |
+| Policy and root cards are revocable by the card above them by default, not by their own daily key; the recovery key may also do it. By function, not by a type field (§7.1) | Decided (Phase 3.5 answer 2) |
+| An issuer-signed link needs no extra co-signature; above a per-issuer daily limit the issuer's recovery key is required (§7.3) | Decided (Phase 3.5 answer 1) |
+| Two-part blobs (§4), fetch proofs (§6.3), everything else | Proposed |
 
 ### 1.2 What a card is and is not
 
@@ -82,7 +96,7 @@ This proposal separates the jobs:
 
 ### 2.1 Creating a card
 
-1. The issuer and holder agree and sign, as today. Both sign the card's **version 0 terms**: DID identifier, policy and issuer references, `subcard_epoch`, and `content_commit` (§4.2). That value exists before anything is encrypted, so the order is possible. The holder's device makes the card's key pair, its DID and a recovery key commitment (§3.5).
+1. The issuer and holder agree and sign, as today. Both sign the card's **version 0 terms**: DID identifier, policy and issuer references, `subcard_epoch`, and `content_commit` (§4.2). That value exists before anything is encrypted, so the order is possible. The signed terms and both signatures become the **issuance block**, which every later version carries unchanged (§4.2, H2). The holder's device makes the card's key pair, its DID and a recovery key commitment (§3.5).
 2. The holder's device makes a content key: 32 bytes from a secure random generator (§13). It encrypts the proof and content parts (§4.2), builds the blob header with the key envelopes for the issuer and for every party the policy names (§4.3), and hashes the blob.
 3. It **writes the new keys, the content key and the DID log to the keyring and waits for the wallet service to confirm** (§13), then sends a random press the blob, the DID log, a signed update header (§4.4) and the content key sealed to the reader presses.
 4. The reader presses decrypt the card and check it against policy (`press_registry.md §6`). **In alpha there is one press, and it is both readers** (`press_registry.md §6.2`). The others, in beta, check signatures and hashes only.
@@ -109,6 +123,8 @@ Showing a card means sending one signed **presentation**. It is bound to the per
 }
 ```
 
+- **Where `verifier` comes from (M9).** The wallet takes `verifier` only from an authenticated source: the origin of the connection it is in, or a request signed by the verifier's card. Never from unsigned text in a request. It shows the verifier's name to the user before signing. A relay that asks Alice to sign for Bob's name and nonce therefore fails at the wallet.
+- **One-way messages with several recipients.** The `verifier` field then holds `multi:` followed by `H("mcp/pres/v1/recipients", sorted recipient card ids)`, and the message lists the recipients inside its signed body. Such a message is never accepted as live proof (below).
 - The holder sends the presentation, the signed statement, the DID identifier, and the content key sealed to the verifier's encryption key (randomised sealing, §13). If a card above it has changed its key, the wallet adds that card's current key too (§10.2). If the verifier has no key on file, their request must include one.
 - **Verifiers reject** a presentation with the wrong `verifier`, an unknown or reused `nonce`, a wrong `net`, a `key_hash` that does not match the key they received, or an `issued_at` outside their freshness window.
 - **A one-way message with no verifier nonce** signs its recipients. It is never accepted as live proof of identity.
@@ -118,12 +134,12 @@ Showing a card means sending one signed **presentation**. It is bound to the per
 ### 2.3 Checking a card
 
 1. Look up the DID log at any press. Get the public key and the encrypted card. The presentation's `holder` must equal the card id computed from the DID identifier.
-2. Check the presentation (§2.2) and the statement's signature with the public key from the DID log.
+2. Check the presentation (§2.2) and the statement's signature with the public key from the DID log. For statements made now, the key must be the card's **current** key (§4.0).
 3. Compute the **card id** from the DID's identifier (§4.0) and look it up in the registry, following the read rule in `press_registry.md §7`. After a DID move the DID text differs from the one given, so compare the identifier, never the full DID text. Accept only DID hosts listed in the governance record, and reject a name in the path.
 4. Hash the blob and check the registry entry's `blob`, and check the DID log's latest `versionId` against the entry's `did_log` value (§4.1). This shows they are the current versions.
-5. Unseal the content key and decrypt the proof part. **Inner version rule:** the inner DID identifier, version and `prev` must equal the entry's. A mismatch is a failure. If the latest version's content part is missing, that is a failure too (§6.1).
+5. Unseal the content key and decrypt the proof part. **Inner version rule:** the inner DID identifier, version and `prev` must equal the entry's. A mismatch is a failure. If the latest version's content part is missing, that is a failure too (§6.1). **Issuance block (H2):** check that the block is present, that the issuer's and holder's signatures verify over the version 0 terms, that the block's DID identifier equals the card's, that its issuer and policy equal the ones this version names, and that the issuer's key at `key_ref` was valid when the version 0 entry was certified. A card whose latest version has no valid issuance block is `invalid`.
 6. **If the latest version will not open, stop: the card cannot be relied on** (§7.1). Use the ancestor list inside the proof part (§10) to open the policy and issuer cards, applying the inner version rule to each, and check signatures and policy up to a trusted root.
-7. Confirm that the card is not marked revoked. Return one of the result codes in §7.1.
+7. Confirm that the card is not marked revoked, and that this verifier has not seen it revoked before (it remembers "seen revoked" per card, M3). Return one of the results in §7.1.
 
 The holder may send the encrypted card directly. The verifier then needs only the registry lookup, and no press learns which card was fetched. A card or blob offered by a holder is accepted only after the head check in step 4 against a fresh head (§7.1, `unavailable`).
 
@@ -151,7 +167,8 @@ This format removes a third obstacle: publishing the public key no longer expose
 - **The identifier** (the SCID) is a hash of the DID's first log entry, so nobody can swap in a different first key. It never changes, even if the DID moves to another host. **The registry lists cards by the card id (§4.0), a labelled hash of this identifier only,** so moving a DID does not break the link. Everywhere this document says "the DID's identifier" it means the SCID string as it appears in the DID, as UTF-8 text.
 - **The log** lists every key the card has had, each change signed under webvh's rules. Old statements can still be checked against the key in use at the time.
 - **Next-key commitments.** Each entry commits to the hash of one or more next keys. A thief with the current signing key alone cannot take over the DID. This closes a gap noted in `key_rotation.md §2.3`. **It does not stop a thief who unlocks a wallet**, because the daily next key is normally kept in the same keyring: he gets the current and the next key together and can rotate first. The protection against that is the recovery key (§3.5), which is kept outside the keyring, and the notice rule below.
-- **Key change authority (H7).** A DID log entry that changes any of the card's keys needs two things: a signature by the **previous ML-DSA card key** (or by the committed ML-DSA recovery key), and proof that the new key is held (a signature by the new key). A webvh update key alone, whatever its algorithm, is not enough. Presses verify the whole log, that it extends the certified one, and that its identifier hashes to the card id (`press_registry.md §6.3`). The older wording "or by the recovery process" is withdrawn: the only alternative is the committed recovery key.
+- **The recovery commitment is carried forward (H1).** The first entry of the list of next-key hashes (position 0) is always the **recovery commitment**; later positions are daily next keys. **Every entry must repeat the same recovery hash at position 0, unless that entry is itself signed by the recovery key.** Only the recovery key can change or remove the commitment, and an entry it signs must commit a new, different one (the old key is revealed by use). Each version's proof part also carries `recovery_commitment` (the same hash, or `null` for a member who has none), signed with the rest of the proof body. **Presses and verifiers check this over the whole log**, not only the last entry, and refuse any entry that drops or changes the hash without the recovery key. A member who has no recovery key may add one with a card key signature; once there, only the recovery key can change it.
+- **Key change authority (H7).** A DID log entry that changes any of the card's keys needs two things: a signature by the **previous ML-DSA card key, the one that was current just before the change** (or by the committed ML-DSA recovery key), and proof that the new key is held (a signature by the new key). A retired key signs nothing new (§4.0, H5). A webvh update key alone, whatever its algorithm, is not enough. Presses verify the whole log, that it extends the certified one, and that its identifier hashes to the card id (`press_registry.md §6.3`). The older wording "or by the recovery process" is withdrawn: the only alternative is the committed recovery key.
 - **Notice on every key change.** Any change to the DID's keys posts a notice sealed to the **previous** receiving key, collectable with the **previous** signing key for 30 days. The wallet service also alerts the holder's other channels when a card's DID log changes. A thief who rotates therefore cannot silence the owner's warning.
 - **A key change is a new registry entry.** The entry's `did_log` field names the latest log version (§4.1), so every key change produces a new entry. A card update that changes no keys repeats the previous log version.
 - **Moving.** A DID can move only if it was marked portable when created, so every card must set that. A move has the same power as a key change and is authorised the same way. Verifiers compare by identifier and accept only hosts listed in the governance record (§2.3 step 3).
@@ -186,29 +203,34 @@ The DID document holds the card's current public key, a separate key for receivi
 
 ### 3.5 Recovery, rotation and the successor link
 
-Phase 3 decisions Q1 and Q4 apply.
+Phase 3 decisions Q1 and Q4 and the Phase 3.5 answers apply.
 
-**Same-DID recovery with a recovery key.** A did:webvh log can commit to several next keys. One of them is a **recovery key**, committed in the first log entry and in every later entry, and kept **outside the wallet keyring** (a hardware key such as a YubiKey, or paper). A rotation signed by the recovery key alone is accepted by the library and by our verifier (demonstrated in the Phase 3 review). An uncommitted key is refused.
+**Same-DID recovery with a recovery key.** A did:webvh log commits to several next keys. The one at position 0 is the **recovery key's hash**, committed in the first log entry and **carried forward in every later entry** (§3.2). The recovery key is kept **outside the wallet keyring**. A rotation signed by the recovery key alone is accepted by the library and by our verifier, and an uncommitted key is refused. The Phase 3.5 review showed that, without the carry-forward rule, a thief who rotates first could drop the commitment; §3.2 now forbids that, and only the recovery key can change or remove it.
 
 | Card | Recovery key |
 |---|---|
-| Issuer, policy, community and root cards | **Required.** A card without a committed recovery key is not accepted as an issuer, policy or root |
+| Any card **used to issue others**, any **policy** card, any **root** card, and community cards | **Required.** A card without a committed recovery key is not accepted in that function. It is checked by function, not by a type field: when a card names another as its issuer or policy, the readers check that the named card has a non-null `recovery_commitment` (`RECOVERY_KEY_MISSING`) |
 | Member cards | Optional |
 
 - The holder of the recovery key can take over the DID. **Do not give it to the issuer of a member's card.**
-- Recovery by the recovery key keeps the same DID, so every card the issuer issued, and every key envelope sealed to it, stays valid. The recovery key signs the key change, and the entry must also name the new keys (§3.2).
+- **Where the key lives (L8).** The recovery key and the committee keys are ML-DSA-44. Do not promise a hardware key (YubiKey or similar) until a device that signs ML-DSA-44 inside the device has been confirmed. If a device only unlocks a stored key, the secret is briefly on the host. Until then the key is on paper or an encrypted offline file, used on a computer that is not otherwise connected.
+- Recovery by the recovery key keeps the same DID, so every card the issuer issued stays valid. The recovery key signs the key change, and the entry must also name the new keys (§3.2) and a **new recovery commitment**.
+- **Recovery gives back the ability to open cards (H4).** The signing recovery key alone does not open envelopes. A card that must have a recovery key therefore also publishes an offline **recovery receiving key** (an X-Wing public key kept with the recovery signing key, never in the keyring), named in the proof part as `recovery_receiving_key`. Every version of such a card carries an envelope sealed to it for the card itself, and **every version of every card it issues carries an envelope sealed to the issuer's recovery receiving key** (§4.3). An issuer who lost the whole keyring and every backup can then: (1) recover the DID with the recovery key, (2) open each member card's header with the recovery receiving secret and so regain the content keys, (3) publish a new receiving key in the same recovery entry, and (4) freeze, revoke or update again. The recovery receiving key is rotated only by a recovery-key entry.
+- **Recovery after theft also cleans up (M16).** The thief may have copied the old receiving secret and every content key the card held. So after a recovery that follows theft the owner must: change the card's content key and receiving key; for an issuer, re-seal every card it issued to the new receiving key and change those cards' content keys, starting with its own card; and review the list of cards certified under the stolen key during the theft period (the issuer's list, built from claim receipts and `card_issued` notices) and revoke any that should not exist. **"Destroy old receiving keys after collection" means:** the issuer has backed up the content key of **every** card whose current head still names the old key. The recovery key may change `subcard_epoch` (design document §1.8, E2) in the same step, and the recovery entry also counts as a "compromised" rotation for open offers (design document §2.6).
 - After any recovery, bump `subcard_epoch` in the same step (design document §1.8, E4) and post the notice in §3.2.
 - **Recovery to a new DID is the last resort for a member who has no recovery key.** The new card is a new card. The old one is revoked if its issuer can, and the issuer may link the two (below). Never pass issuer authority to a new DID automatically.
 - Losing all keys with no recovery key means a new DID.
 
-**A thief with the current keys.** If a thief rotates first, the owner uses the recovery key to take the DID back. Without one, the DID is lost. This is why the recovery key must not be in the keyring.
+**A thief with the current keys.** If a thief rotates first, he cannot drop the recovery commitment (§3.2), so the owner uses the recovery key to take the DID back. Without a recovery key, the DID is lost (accepted risk 4). This is why the recovery key must not be in the keyring.
 
-**Successor link (Q4).** A revoked card may point to a new active card (§7.3). The link is advice, never proof.
+**Successor link (Q4, H3).** A revoked card may point to a new active card (§7.3). The link is advice, never proof, until both cards agree.
 
-- Only an **issuer-signed** link moves an identity (an account at a login site, for example) to the new card. No waiting period is required.
-- The new card must verify fully by itself, have the same issuer and policy, and name the old card.
-- A link signed only by the holder is shown as "claimed by the holder" and moves nothing.
-- Sub-cards, issuer rights and open offers never follow a link.
+- Only an **issuer-signed** link moves an identity (an account at a login site, for example) to the new card. No waiting period and no extra co-signature is required for a single link.
+- **The link must be in both cards (H3).** The old card's latest version is revoked and carries an issuer-signed `successor` field naming the new card, and the new card's `replaces` names the old one. A site accepts a move only when both agree. This gives one successor per card, a certified time, and lets the issuer correct a mistake.
+- **The issuer's key must be current** when the old card's entry is certified (§4.0).
+- **Limits.** A per-issuer daily link limit applies (default 20, governance `limits`). Above it, the link must be signed by the issuer's **recovery key**. A rotation of the issuer's key marked `compromised` **suspends every link made since a stated time** until the new key confirms them; sites keep the old binding so that a move can be undone.
+- **Notice.** Making the link posts a `successor_link` notice to the old card's `security` queue and alerts the holder's other channels (design document §1.11).
+- The new card must verify fully by itself, have the same issuer and policy, and name the old card. A link signed only by the holder is shown as "claimed by the holder" and moves nothing. Sub-cards, issuer rights and open offers never follow a link.
 
 ---
 
@@ -225,21 +247,38 @@ One table for every hash input. Everything in this document and in `press_regist
 | `scid` | The DID's identifier, as the text between `did:webvh:` and the host, UTF-8 | Input to the card id |
 | **card id** (also "card key") | `H("mcp/card/v1/id", scid)` | The registry object id for a card, and the "hash of the DID" wherever older text says so. One id everywhere: the wallet, keyring and Matrix account ids use it too (Phase 0 Q14). It survives a host move |
 | `content_commit` | `H("mcp/card/v1/content", salt, canonical content part)` | Signed by the updater. Lets the content be deleted later and the signatures still check |
-| `key_commitment` | `H("mcp/blob/v1/commit", K, nonce, blob label)` | Commits the blob to its key. Binds the nonce and label, so two blobs of one card cannot be grouped by it (L1) |
-| encryption key | `HKDF-SHA3-256(K, salt = nonce, info = "mcp/blob/v1/enc" ‖ H("mcp/blob/v1/aad", aad))` | The AEAD key. The AAD hash is inside the derivation, so the commitment also covers the AAD (L2) |
+| `aad_hash` | `H("mcp/blob/v1/aad", aad)` | Binds the AEAD context into the key and the commitment |
+| `key_commitment` | `H("mcp/blob/v1/commit", K, nonce, blob label, aad_hash)` | Commits the blob to its key **and its AAD** (0.5, review-2 L1: the 0.4 text said it covered the AAD but the formula did not). Binds the nonce and label, so two blobs of one card cannot be grouped by it |
+| encryption key | `HKDF-SHA3-256(K, salt = nonce, info = "mcp/blob/v1/enc" ‖ aad_hash)` | The AEAD key. The AAD hash is inside the derivation as well |
 | AEAD context (AAD) | `net`, card id, version, blob label, as length-prefixed fields | Both parts are sealed with it, so a blob cannot be moved to another card or version (crypto review H1) |
 | `envelopes_hash` | `H("mcp/blob/v1/envs", canonical envelope list)` | Covered by the blob hash. Lets old envelopes be deleted and the entry still check |
 | **`blob`** (registry field) | `H("mcp/blob/v1/proof", header core, proof ciphertext)` where the header core contains `envelopes_hash`, nonce and `key_commitment` | The hash of the **proof blob** only (§4.2). It does not cover the content part, so deleting content never breaks it |
 | `content_ct_hash` | `H("mcp/blob/v1/content", content header, content ciphertext)` | Inside the encrypted proof part. Lets a press check a content blob it holds |
 | `did_log` (registry field) | `H("mcp/registry/v1/did-log", utf8(versionId), blob)` | Names the latest DID log version without showing its counter (M5). Changes with every entry, so a key change looks like any other update. Verifiers recompute it |
 | **entry digest** | `H("mcp/registry/v1/entry", RFC 8785 JSON of the entry)` | What presses vote on and what signed headers cover |
-| recipient tag | `H("mcp/blob/v1/rcpt", nonce, ss)` where `ss` is the KEM shared secret of that envelope | Identifies an envelope to its recipient without naming it. Derived from the sealed secret, not from the public DID, so stored blobs cannot be grouped by community (M16). The recipient finds its envelope by trying each one; a header holds at most 8 |
-| fetch proof | See §6.3 | Downloading the encrypted card |
+| recipient tag | `H("mcp/blob/v1/rcpt", nonce, ss)` where `ss` is the KEM shared secret of that envelope | Identifies an envelope to its recipient without naming it. Derived from the sealed secret, not from the public DID, so stored blobs cannot be grouped by community (M16). The recipient finds its envelope by trying each one; a header holds at most 12 |
+| envelope | `sealed = X-Wing encapsulation of K to the recipient receiving key`; context `H("mcp/blob/v1/env", net, card id, version, recipient key hash)` as the KEM context; wrap key `HKDF-SHA3-256(ss, salt = nonce, info = "mcp/blob/v1/wrap" ‖ context)`; seed for certified headers `H("mcp/blob/v1/env-seed", K, recipient key hash, nonce)` | Sealing K to one recipient (§4.3). The seed is used only for the deterministic form in certified headers |
+| allowed-recipient entry | `H("mcp/blob/v1/allow", allow_nonce, recipient card id)` | The private list the press keeps for header fetch (§4.3, M13) |
+| fetch proof | `{v, kind: "fetch", net, press id, card id, time, nonce}` signed with the derived fetch key, context `mcp/fetch/v1/proof` (§6.3) | Downloading the encrypted card |
+| fetch key seed | `HKDF-SHA3-256(K, info = "mcp/fetch/v1/seed")` | Seeds the fetch ML-DSA-44 key pair (§6.3) |
+| `fetch_pub_hash` | `H("mcp/fetch/v1/pub", fetch public key)` | Covered by the update header, so the fetch key cannot be swapped (§4.4) |
+| deletion object id | `H("mcp/deletion/v1/obj", card id, order_id)` | Registry object id of a deletion order (§6.1) |
+| `order_hash` | `H("mcp/deletion/v1/order", RFC 8785 JSON of the order)` | The only part of a deletion order that is public (M14) |
+| revocation order, freeze, cancel | Signed objects with `kind: "revocation-order"`, `"freeze-cancel"`; contexts `mcp/revocation/v1/order`, `mcp/revocation/v1/cancel`; order id remembered by presses (§7.2) | Schemas in §7.2 |
+| `revocation_pending` flag | `{v, kind: "revocation-pending", net, card id, freeze_until, press id, as_of}` signed by the press attestation key, context `mcp/registry/v1/pending` | §7.2 |
+| successor link | `{v, kind: "successor", net, old card id, new card id, old version, issuer key_ref, signer: "issuer" or "issuer_recovery"}`, context `mcp/card/v1/successor` | §7.3. Carries no expiry: it is part of a certified proof part (exception to the expiry rule below) |
+| issuance block | The version 0 terms and both signatures (§4.2); contexts `mcp/card/v1/issuer-approve` and `mcp/card/v1/holder-approve` | §4.2 |
+| governance record hash | `H("mcp/gov/v1/record", RFC 8785 JSON of the record)` | `press_registry.md §8.1` |
+| list hashes | `H("mcp/gov/v1/app-list", canonical list)`, `H("mcp/gov/v1/login-list", canonical list)` | App list and login-site list (`press_registry.md §8.1`) |
+| checkpoint, witness, leaf | `H("mcp/log/v1/leaf", certificate without its `log` field)`; checkpoint signature context `mcp/log/v1/checkpoint`; holder's counter-signature context `mcp/log/v1/witness` | `press_registry.md §3.2`, §10 |
+| offer package hash and key | `H("mcp/offer/v1/pkg", header core, ciphertext)`; offer key derivation as the card's, with the same AAD hash in the commitment (design document §2.2) | Offers |
+| receipt (claim) | Context `mcp/offer/v1/receipt` (design document §2.7 step 14) | Claim receipt |
 | signature context | The FIPS 204 context string is the label: `mcp/card/v1/proof`, `mcp/card/v1/update`, `mcp/pres/v1`, and so on | A signature made for one purpose cannot be replayed for another |
 
 **Rules for every signed object.**
 
-- It carries `net` (the network id), a `kind`, and an expiry or a freshness bound. **A restarted network gets a new network id**, so nothing signed for the old one verifies.
+- It carries `net` (the network id), a `kind`, and an expiry or a freshness bound. **A restarted network gets a new network id**, so nothing signed for the old one verifies. The one stated exception is the successor link, which has no expiry because it lives inside a certified proof part.
+- **Current-key rule (H5).** Every signed request that changes state (an update, a revocation order, a freeze, a cancel, a deletion order, a successor link, an offer order, a mailbox collection) must be signed by the signer's **current key**: the key named by the head of the signer's certified DID log at the time of certification, checked inside the transaction together with "the signer's card is not revoked". For a key change, the signer is the key in the certified log just before the change (or the committed recovery key). **A retired key signs nothing new.** Verifiers of objects certified earlier accept historic keys, because the entry proves the check was made then. Where the key changed in the same period, the press rechecks inside the transaction.
 - Signed data is checked **as received**: the decrypted or received bytes must equal the canonical form (RFC 8785) of the parsed object; hex and UTF-8 are decoded strictly; unknown fields and duplicate keys are rejected (L3).
 - Where two numbers or hashes disagree between this document and the design document or the press spec, this table is the authority.
 
@@ -249,9 +288,10 @@ One table for every hash input. Everything in this document and in `press_regist
 |---|---|
 | `H("mcp/card/v1/id", "QmExampleScid0001")` | `ad48c1667073e4602f2e0dc0091e1ef19b5d75bf1c3c5df292e462dd96e55a41` |
 | `H("mcp/registry/v1/did-log", "3-QmExampleVersionId", 32 bytes of 0x11)` | `7ca49986972ccb03fd663dd05029a13bc884338e95a51afe973116aa4701b4b6` |
-| `H("mcp/blob/v1/commit", 32 bytes of 0x01, 24 bytes of 0x02, "proof")` | `5c97a91197896f8f087e90e926a7b5a2a6e05dae7911f1a4004d0bc739190567` |
+| `H("mcp/blob/v1/aad", 32 bytes of 0x03)` | `65018b314556e831852839386c0a4da9f028b4376f4fe11f6116343a85e18aa1` |
+| `H("mcp/blob/v1/commit", 32 bytes of 0x01, 24 bytes of 0x02, "proof", aad_hash from the row above as 32 bytes)` | `4995ef3cf00e0b510e57c3ca0e4648eb96907932ef2ea775061978a94b1e7dfc` |
 
-The full set of vectors, including the envelope and the AEAD, is an implementation requirement (§13).
+**Vector 3 of 0.4 is withdrawn.** It was `5c97a911...0567`, computed without the AAD hash; the commitment now includes it (review-2 L1). **The spike code (`spikes/private-card-format/crypto/src/aead.ts`) must be fixed to match:** it computes `H("mcp/pcf/v1/key-commit", K)` with no nonce, label or AAD, so it differs from this table in more than one way. The first three vectors above were checked by an independent implementation in this review. The full set of vectors, including the envelope and the AEAD, is an implementation requirement (§13) and is generated after §4.7 is frozen.
 
 ### 4.1 Registry entry
 
@@ -275,7 +315,7 @@ The full set of vectors, including the envelope and the AEAD, is an implementati
 
 Each version is stored as two blobs, both encrypted with the content key and both committing to it (§4.0):
 
-- **Proof blob.** Its encrypted body is the **proof part**: the DID identifier, version, `prev`, network id, policy and issuer references, dates, **whether the card is revoked and from when**, `subcard_epoch` (design document §1.8), an optional `successor` pointer (§7.3), an optional `replaces` link (§7.3), the update code, all signatures, the **ancestor list** (§10.1), `content_commit`, and `content_ct_hash`. It holds no free text and no personal details: a policy reference, a DID or a number, never prose. The proof blob also carries the blob header with the key envelopes (§4.3).
+- **Proof blob.** Its encrypted body is the **proof part**: the DID identifier, version, `prev`, network id, policy and issuer references, dates, **whether the card is revoked and from when**, `subcard_epoch` (design document §1.8), `recovery_commitment` (§3.2; null for a member with none), `recovery_receiving_key` (§3.5, where required), an optional `successor` link (§7.3), an optional `replaces` link (§7.3), the update code, the **issuance block** (below), the updater's signature, the **ancestor list** (§10.1), `content_commit`, and `content_ct_hash`. It holds no free text and no personal details: a policy reference, a DID or a number, never prose. The proof blob also carries the blob header with the key envelopes (§4.3).
 - **Content blob.** Its encrypted body is the **content part**: the card's fields, any notes, and the salt. It can be deleted later (§6).
 
 **Three hashes, three jobs.**
@@ -286,7 +326,9 @@ Each version is stored as two blobs, both encrypted with the content key and bot
 | `content_ct_hash` | Content blob | The encrypted proof part | A press holding the content blob |
 | `content_commit` | Plain content and salt | The encrypted proof part, **inside the signed body** | Signatures. Survives re-encryption and deletion |
 
-**What is signed.** Each version's proof body (everything above except `content_ct_hash`, which is a storage detail) is signed by the updater and, where the policy requires, by the issuer. Each signature covers the DID identifier, `net`, version and `prev`, so it is good for one place in the history only (crypto review H1). A signature is not carried forward from an earlier version. Because the signatures cover `content_commit` and not the encrypted content, **a content key change re-encrypts without invalidating anything**: only `content_ct_hash`, `blob` and the envelopes change.
+**What is signed.** Each version's proof body (everything above except `content_ct_hash`, which is a storage detail) is signed by the updater and, where the policy requires, by the issuer. Each such signature covers the DID identifier, `net`, version and `prev`, so it is good for one place in the history only (crypto review H1). Because the signatures cover `content_commit` and not the encrypted content, **a content key change re-encrypts the same body**: only `content_ct_hash`, `blob` and the envelopes change. A content key change is still a new version with a new `prev`, so **the updater signs it again**.
+
+**The issuance block (H2).** Per-version signatures are not carried forward, so a card last updated by its holder would hold only the holder's signature, and a hostile press could invent a member. So **every version carries an unchanged issuance block**: the signed version 0 terms (DID identifier, policy and issuer references, `subcard_epoch` at issuance, version 0 `content_commit`), the issuer's signature and the holder's signature over them (contexts `mcp/card/v1/issuer-approve` and `mcp/card/v1/holder-approve`), and, for an open-offer card, the issuer-signed offer core. A verifier checks the block on **every** version it opens (§2.3 step 5), so the latest version alone proves the issuer approved the card. Readers refuse any update whose block differs from version 0's. Cost: about 5 KB per version.
 
 **Why hash the encrypted form?** Encryption uses a random nonce, so nobody can guess a card's contents and test the guess against the registry. Presses can also confirm that a blob matches without being able to read it.
 
@@ -302,20 +344,21 @@ envelopes (proof blob only): [ { "tag": "<recipient tag>", "sealed": "<hybrid se
 ```
 
 - **Envelopes live here, not in the registry entry** (David, 2026-12-30). The entry stays hash-only. `blob` covers `envelopes_hash`, so envelopes are still certified. Readers check that the issuer's envelope opens to the new key and matches `key_commitment`.
-- **Who gets an envelope.** The issuer, every party the policy names for updates or deletion, and each auditor. Envelopes are sealed to the recipient's **current** receiving key, taken from the recipient's certified DID log, never from the holder's say-so. A key change seals the new key to designated parties only (§5).
+- **Who gets an envelope.** The issuer; **the issuer's recovery receiving key** (H4, §3.5); the card's own recovery receiving key where it has one; every party the policy names in `key_recipients`; and each auditor. Envelopes are sealed to the recipient's **current** receiving key, taken from the recipient's certified DID log, never from the holder's say-so. A key change seals the new key to designated parties only (§5). The header limit is 12 envelopes.
+- **`key_recipients` (M2).** A policy lists up to **six** concrete recipients by card id (`key_recipients`). They get an envelope in every version of cards issued under the policy, and, **if the policy's `revocation_permissions` allow them to revoke, they may also freeze** (§7.2). A policy that names a rule such as "holds a moderator card" does not name anyone to seal to, so a rule alone gives no envelope. The same list is who can open a revoked card to clean it (§6.1).
 - **Sealing.** ML-KEM-768 with X25519 in a hybrid (X-Wing when its construction is final, with the context bound as now). **Certified envelopes in a header are deterministic**, so a reader can recompute and check them; this is safe only for a random 256-bit `K`. **Every other use is randomised** (showing a card, §2.2).
-- **Deleting envelopes.** Deleting a version's content never touches the envelopes. The envelopes of old versions may be deleted at the holder's or issuer's request once the key has changed, because `envelopes_hash` still checks. Envelopes of the latest version are never deleted.
+- **Deleting envelopes (L3).** Deleting a version's content never touches the envelopes. The envelopes of old versions may be deleted once the key has changed, because `envelopes_hash` still checks, by an **envelope deletion order** `{v, kind: "envelope-deletion", net, card, versions, order_id, requester, expires_at, issuer_agreement, signature}` (context `mcp/deletion/v1/envelope`). A holder's order needs the issuer's agreement (a signature by the issuer's current key over the order id), so a holder cannot remove the issuer's copy before the issuer has collected it. An issuer's order needs none. Envelopes of the latest version are never deleted.
 - **Rotation.** Receiving keys are rotated, and old ones destroyed after collection (§13). A leaked old receiving key plus a stored old blob should open as little as possible.
-- **Header-only fetch.** `GET /v1/card/{card id}/header` returns only the header. The tags are opaque and the envelopes are sealed, so it reveals nothing useful. It is rate limited and asks for a challenge signature by any DID key only to count requests (design document §1.11).
+- **Header-only fetch (M13).** `GET /v1/card/{card id}/header` returns only the header, and **only to an allowed recipient**. With each version the updater gives the press a **private allowed-recipient list**: entries `H("mcp/blob/v1/allow", allow_nonce, recipient card id)` with the nonce, covered by the update header (§4.4) and stored encrypted at rest with the other private records. The requester proves its card id with a challenge signed by that card's **current** key, and the press recomputes the value and compares. A scanner who only knows card ids cannot collect envelopes. The endpoint is limited by card and by network address (`press_registry.md §10.2`). An issuer who lost the notice recovers through this path.
 
 ### 4.4 The update header
 
 The person making an update signs a small header, over the canonical form of:
 
-`{ net, kind, entry_digest, updater card id, updater key versionId, update_kind, expires_at }`
+`{ net, kind, entry_digest, updater card id, updater key versionId, update_kind, expires_at, fetch_pub_hash, allow_list_hash }`
 
-- `entry_digest` already covers the card id, version, `prev`, `blob` and `did_log`, so the header cannot be applied to another card, version or network. `expires_at` stops a press from holding a lost update and publishing it later when the head has not moved.
-- `updater card id` and `updater key versionId` tell a press which DID log and which key to check. When the issuer is the updater this is the issuer's DID, not the card's. **For an update that itself changes DID keys, the previous ML-DSA card key (or the recovery key) signs** (§3.2); the header names that key.
+- `entry_digest` already covers the card id, version, `prev`, `blob` and `did_log`, so the header cannot be applied to another card, version or network. `fetch_pub_hash` and `allow_list_hash` cover the fetch public key (§6.3, L2) and the private allowed-recipient list (§4.3), so neither can be swapped. `expires_at` stops a press from holding a lost update and publishing it later when the head has not moved.
+- `updater card id` and `updater key versionId` tell a press which DID log and which key to check. **The key must be the updater's current key (§4.0, H5), and the updater's own card must not be revoked** (the rule of `card_protocol_spec.md`, update step 3). When the issuer is the updater this is the issuer's DID, not the card's. **For an update that itself changes DID keys, the key that was current just before the change (or the recovery key) signs** (§3.2); the header names that key.
 - The header has no separate time. The time is the certificate's.
 - Every press can check the header. Whether the updater is **allowed** to make the update depends on the policy, so only the reader presses check that.
 
@@ -327,19 +370,45 @@ The registry entry is certified by the presses (`press_registry.md §5.7` gives 
 
 Blob size, version count, DID log length and update rates are capped (`press_registry.md §10.2`). A cap on DID log length never blocks an emergency key change: room is reserved for it.
 
+### 4.7 Wire format changes in 0.5
+
+Every change to bytes or schemas made in 0.5, in one list. **They must be settled before any test vector is generated** (review-2 §8). Implementations built from 0.4 text must be revised.
+
+| # | Change | Where | Finding |
+|---|---|---|---|
+| W1 | `key_commitment = H("mcp/blob/v1/commit", K, nonce, label, aad_hash)`. Vector 3 replaced, new `aad_hash` vector added; the spike code must be fixed | §4.0 | L1 |
+| W2 | Position 0 of every DID log entry's next-key hashes is the recovery hash; proof part gains `recovery_commitment` (hash or null) | §3.2, §4.2 | H1 |
+| W3 | Proof part gains the **issuance block** (version 0 terms, issuer and holder signatures, offer core), identical in every version; new contexts `mcp/card/v1/issuer-approve`, `mcp/card/v1/holder-approve` | §4.2 | H2 |
+| W4 | Proof part gains `recovery_receiving_key`; every version carries an envelope to the issuer's recovery receiving key; **header limit raised from 8 to 12 envelopes** | §3.5, §4.3 | H4 |
+| W5 | Successor link gains `kind: "successor"`, `signer`, and no expiry; `successor` (old card) and `replaces` (new card) must both be present; `successor_link` notice | §3.5, §7.3 | H3 |
+| W6 | `limits` in the governance record gains successor links per day, open freezes per issuer, header fetch limits and the table of §10.2 | `press_registry.md §8.1`, §10.2 | H3, H8, M11 |
+| W7 | Governance record: `witness` receipts, `retired_presses[{press_id, key, final_checkpoint}]`, `unwitnessed_delay_days`, `net` replaces `network_id`; app and login lists carry `min_version` and `min_hash` in place of `latest_*`; per-press `attest_key` | `press_registry.md §8.1` | H7, M5, M6, M12, M15 |
+| W8 | Checkpoint, witness counter-signature and log leaf defined; certificate leaf is the certificate without `log`; head attestation gains `tree_size` and `root` and its `as_of` is the Durable Object read time | `press_registry.md §3.2`, §5.7, §7 | M6, M15 |
+| W9 | Revocation order, freeze cancel, `revocation_pending` flag, expiry of at most 10 minutes; the order carries the key reference and the order id | §7.2 | H8 |
+| W10 | Policy gains `key_recipients` (up to six card ids) | §4.3 | M2 |
+| W11 | Update header gains `fetch_pub_hash` and `allow_list_hash`; private allowed-recipient list; `ClaimRequest` gains the fetch public key | §4.4, design document §2.12 | M13, L2 |
+| W12 | Fetch proof gains `v`, `kind` and `net`, with context `mcp/fetch/v1/proof` | §6.3 | L2 |
+| W13 | Deletion registry entry is `{kind, net, obj, order_hash, prev}` only; new envelope deletion order | §4.3, §6.1 | M14, L3 |
+| W14 | Results: new `invalid` (with reason code), `chain_unconfirmed`, `revocation_pending`, `governance_unwitnessed`; lower-case names; priority order | §7.1 | M4 |
+| W15 | Mailbox recipient list signed by the primary; `OfferUpdateOrder` gains `action: "confirm"`; `OFFER_FROZEN` carries a reason; freshness stamp defined | design document §1.11, §1.12, §2.6, §2.12 | M7, M10, L5, L6 |
+| W16 | Presentation: `verifier` source rule; `multi:` form for one-way messages | §2.2 | M9 |
+| W17 | Hash table completed: envelope, fetch proof and seed, lists, checkpoint, receipts, offer package, orders (§4.0) | §4.0 | M12 |
+| W18 | Beta `reader_approval` signs `(entry digest, now)` | `press_registry.md §5.2` | L4 |
+| W19 | Revocation-time fields frozen after revocation; `revoked_at_original` kept next to a corrected date | §7.1 | M3 |
+
 ---
 
 ## 5. Updates by someone else
 
 **The holder and the issuer both keep the content key, and both include it in their encrypted backups.** If one loses it, the other can supply it.
 
-A holder must not be able to change the key and keep it from the issuer, which would block revocation. So **every version carries an envelope for the issuer in its blob header** (§4.3), built on the updater's device. The reader presses check that the issuer's envelope opens to the key that the blob's `key_commitment` commits to, and that the issuer's key used is the one in the issuer's certified DID log. A version without a valid issuer envelope is refused. **No press keeps the key or seals it later:** presses never hold a content key beyond one check. The issuer collects the key by reading the header, or from the `card_issued` and key-change notices (design document §1.11).
+A holder must not be able to change the key and keep it from the issuer, which would block revocation. So **every version carries an envelope for the issuer in its blob header** (§4.3), built on the updater's device, **and one for the issuer's offline recovery receiving key** (§3.5), so an issuer who lost its keyring can still open the card. The reader presses check that the issuer's envelope opens to the key that the blob's `key_commitment` commits to, and that the issuer's key used is the one in the issuer's certified DID log. A version without a valid issuer envelope is refused. **No press keeps the key or seals it later:** presses never hold a content key beyond one check. The issuer collects the key by reading the header, or from the `card_issued` and key-change notices (design document §1.11).
 
 An issuer who updates or annotates a card uses the same content key and signs with **their own** private key.
 
 Anyone who has the content key could encrypt a fake version. It would do nothing: without a valid signature from someone the policy allows, the readers refuse it and it never reaches the registry. Replaying an old signed proof as a new version is refused too, because the signature covers the version and `prev` and the inner version rule applies (§2.3).
 
-**A holder can still outrun an issuer by changing the key on every update.** The issuer collects key K7, but by the time it acts the card is at K8. §7.2 handles this with a freeze, so a revocation does not depend on winning a race.
+**A holder can still outrun an issuer by changing the key on every update.** The issuer collects key K7, but by the time it acts the card is at K8. §7.2 handles this with a freeze, so a revocation does not depend on winning a race. People named in the policy's `key_recipients` who may revoke have the same envelope and the same freeze right (§4.3, §7.2).
 
 **Lost ties.** An update is built and encrypted against a specific prior version. If it loses to a competing one, the updater's device must rebuild it. Revocations avoid this problem (§7.2).
 
@@ -356,7 +425,7 @@ Suppose someone adds personal information to a card to dox another person.
 3. **Every press deletes** the content part of those versions, including caches, the off-site journal and backups, by a deadline counted from the order's certificate time (proposed: 7 days for live copies, 30 for backups), and signs a receipt `{order digest, versions, deleted_at}`.
 4. **The registry keeps the hashes,** so the history still shows that those versions existed and were removed.
 
-The proof blob stays, so issuer and holder signatures still check. If harmful text is in the proof blob, for example in a DID or a policy reference, it needs a different fix. No free text is allowed there (§4.2).
+The proof blob stays, so issuer and holder signatures and the issuance block still check. If harmful text is in the proof blob, for example in a DID or a policy reference, it needs a different fix. No free text is allowed there (§4.2).
 
 **The deletion order.** A deletion order is its own object kind, certified like an update:
 
@@ -369,7 +438,8 @@ The proof blob stays, so issuer and holder signatures still check. If harmful te
 
 - The reader presses check the order against the card's **current** policy (§6.2) and refuse it if any named version is the **latest** (`DELETION_LATEST_VERSION`), if the card does not have that version, or if the requester's key is not current. Orders mixing allowed and refused versions are refused whole, and the result names the reason.
 - **Presses stop serving content only once the order is certified.** A bogus order that fails the reader check therefore cannot make any press hide real content.
-- The order is a public entry (`kind: "deletion"`, object id `H("mcp/deletion/v1/obj", card id, order_id)`). A scanner who already knows a card id can compute which orders exist for it. This is accepted.
+- **The public entry holds only `{kind: "deletion", net, obj, order_hash, prev}`** (M14), with object id `H("mcp/deletion/v1/obj", card id, order_id)` and `order_hash` as in §4.0. The order itself, with its `card`, `requester` and `reason`, is **not public**: it is served only against a valid fetch proof for the card (§6.3), so the entry does not link a member to an issuer. The object id includes the random `order_id`, so a scanner who knows a card id **cannot** compute which orders exist for it. (The 0.4 sentence saying the opposite was wrong and is removed.)
+- Envelope deletion orders (§4.3) follow the same entry shape with `kind: "envelope-deletion"`.
 - A card's **sub-card or offer object** can never be named in a deletion order (`DELETION_TARGET_INVALID`). A revoked open offer's package is the one stated exception, in the design document §2.6.
 
 **Verifier result states for content (crypto review H2).** A content part is `present`, `deleted` (only with a certified order for that version, and only when that version is not the latest), or `missing`. **On the latest version, `missing` is a failure**, never "deleted". A holder who shows a card directly cannot strip a note by leaving the content part out.
@@ -406,8 +476,8 @@ The card's policy says, in a new field, `deletion_permissions`. It works like `r
 
 To make the first case rare, **presses do not hand blobs to everyone who knows a DID.** A **fetch proof** is required (Phase 0 Q11), and blobs are served by card id only, never by blob hash, so a scanner cannot download every blob.
 
-- **Derivation.** The device derives a signing key pair from the content key: `fetch seed = HKDF-SHA3-256(K, info = "mcp/fetch/v1/seed")` seeds an ML-DSA-44 key pair. The public key is carried in the update request, and the reader presses check that it is the one derived from `K` (readers recompute what is registered). **Every press stores the public key**, so a press added later can check proofs too (M15).
-- **Use.** To fetch, the verifier's software signs `{press id, card id, time, nonce}` with the derived key and sends it in a header, never in a URL or a log. The press checks the signature, the time window and that the nonce is new. A proof for one press is useless at another, and a replayed proof expires.
+- **Derivation.** The device derives a signing key pair from the content key: `fetch seed = HKDF-SHA3-256(K, info = "mcp/fetch/v1/seed")` seeds an ML-DSA-44 key pair. The public key is carried in the update request (and in `ClaimRequest`, L2), **its hash `fetch_pub_hash` is covered by the update header** (§4.4), and the reader presses check that it is the one derived from `K` (readers recompute what is registered). **Every press stores the public key**, so a press added later can check proofs too (M15).
+- **Use.** To fetch, the verifier's software signs `{v: 1, kind: "fetch", net, press id, card id, time, nonce}` with the derived key, context `mcp/fetch/v1/proof`, and sends it in a header, never in a URL or a log. (In this document and in `press_registry.md` this is always called a **fetch proof**. Offers and delivery manifests use a different **fetch token**, a hash derived from their own key; the two are not the same thing.) The press checks the signature, the time window and that the nonce is new. A proof for one press is useless at another, and a replayed proof expires.
 - The press cannot work out the content key from the public key.
 - Someone with only the DID can still get the DID log (public keys) and check signatures. They just cannot download the encrypted card.
 - A key change sends a new public key in the same update.
@@ -443,18 +513,24 @@ Revocation and its effective date are inside the encrypted card. The registry sh
 
 ### 7.1 If you can't read it, don't trust it
 
-A verifier always checks the **latest** version. Software returns exactly one of these results (Phase 3 M9), keeps them apart, and shows them plainly:
+A verifier always checks the **latest** version. Software returns exactly one of these results (Phase 3 M9, review-2 M4), keeps them apart, and shows them plainly. **All result names are lower case.** `REVOKED_FINAL`, `PRESS_RULE_VIOLATION` and the other upper-case codes are **reason codes** carried inside `invalid`, not results.
 
 | Result | Meaning | What the person sees |
 |---|---|---|
-| `valid` | Opens, not revoked, checked against a **fresh head** | Valid |
+| `invalid` | A bad signature, broken chain, missing or bad issuance block, policy violation, bad certificate or inner version mismatch. Carries a `reason` code (`SIGNATURE_INVALID`, `CHAIN_BROKEN`, `ISSUANCE_BLOCK_INVALID`, `POLICY_VIOLATION`, `CERT_INVALID`, `REVOKED_FINAL`, `PRESS_RULE_VIOLATION`, and so on) | Not a valid card. Do not rely on it |
 | `revoked` | Opens, revoked | Revoked, from this date (and the certificate time, §7.2) |
-| `unreadable` | The latest version does not open, or access was refused and the head changed | **"You no longer have access to this card. Don't rely on it. Ask the holder to share it again."** |
-| `not_latest` | The version offered is not the head | The card was updated; ask for the current one |
+| `governance_expired` | The governing record has expired (`press_registry.md §8.5`) | Do not treat as valid; only trust-reducing results are final |
+| `governance_unwitnessed` | A record changes who is trusted but the independent holder has not seen it, and the fallback delay has not passed (`press_registry.md §8.2`) | The network's trust list is changing; the change is not yet in force |
 | `unavailable` | The registry or presses could not be reached, or no fresh head could be had | "Could not confirm. Don't rely on it yet" |
+| `not_latest` | The version offered is not the head | The card was updated; ask for the current one |
+| `unreadable` | The latest version does not open, or access was refused and the head changed | **"You no longer have access to this card. Don't rely on it. Ask the holder to share it again."** |
 | `content_missing` | The latest version's content part is missing (§6.1) | Don't rely on it |
+| `chain_unconfirmed` | The community or an issuer above the card cannot be confirmed as current (§10.2), for example the wallet has not collected a new community key | "Community status cannot be confirmed. Don't rely on it yet" |
+| `revocation_pending` | A valid fetch proof was shown and the press returned a signed pending flag: the issuer has frozen the card to revoke it (§7.2) | "A revocation is pending. Don't rely on this card" |
 | `issuance_policy_unavailable` | The policy version it was issued under was deleted (§6.1) | Valid by signatures only; weaker check |
-| `GOVERNANCE_EXPIRED` | The governing record has expired (`press_registry.md §8.5`) | Do not treat as valid; only trust-reducing results are final |
+| `valid` | Opens, not revoked, passes the issuance block and chain checks, checked against a **fresh head** | Valid |
+
+**Priority.** When several apply, the result is the first in the table above, top to bottom. A revocation is therefore never hidden behind a weaker result, and `valid` is returned only if nothing above it applies. Every result is shown with its own name; software does not merge them.
 
 So if a card's content key is changed and the card is then revoked, someone with the old key is not told about the revocation, but is told to stop relying on the card. That is the safe result. If the holder shares it again, the new key shows the revocation.
 
@@ -467,19 +543,41 @@ So if a card's content key is changed and the card is then revoked, someone with
 - A site that keeps a login session re-checks the card within the session's `max_age` and ends the session when access ends.
 - It must not guess why access ended, because a key change is not a sign of wrongdoing.
 
-**Revoked stays revoked.** Once a card is revoked, every later version stays marked revoked, and presses and verifiers refuse any update that clears it (`REVOKED_FINAL`). A revoked card stays updatable by the parties its policy allows to update it, except the holder, who can no longer update it (David, Phase 3 follow-up). Every such update must keep the card revoked, and its issuer and policy are checked as for any update. This is how harmful content is removed from a revoked card: publish a clean version that is still marked revoked, then delete older versions with deletion orders (§6.1). The latest version is never deletable. A revoked card never becomes active again; a new card is a new card (§7.3).
+**Revoked stays revoked.** Once a card is revoked, every later version stays marked revoked, and presses and verifiers refuse any update that clears it (`REVOKED_FINAL`). A revoked card stays updatable by the parties its policy allows to update it, except the holder, who can no longer update it (David, Phase 3 follow-up). Every such update must keep the card revoked, and its issuer and policy are checked as for any update.
+
+**What else is frozen once revoked (M3).** After revocation the policy, issuer, `subcard_epoch`, DID keys, revocation code and recovery commitment cannot change. The revocation **date** may be corrected only by the card's issuer, and both dates are then kept (`revoked_at` and `revoked_at_original`). **Only the issuer may set `successor`** (§7.3). Other permitted parties may only remove or replace content. Presses report `REVOKED_FINAL` as before, and **a verifier remembers "seen revoked" per card**, as it already remembers the highest version, so a later version that appears to clear the flag, or a copy of the card that does not show the earlier revoked version, is `invalid`. A verifier that reads only the latest version thus catches an un-revocation it has seen before; one that has never seen the card relies on the press rule and the issuer's own watching.
+
+**Who may self-revoke (H6, Phase 3.5 answer 2).** A holder's self-revocation by the daily card key is safe for ordinary members and stays as it is. It is **not** allowed for a card **used by function** as a policy, a root, or an issuer of other cards: there, a thief with the daily key could destroy the card, and every member's chain with it. For those cards a revocation needs **the recovery key, or the card above it (its issuer)**, and the policy's `revocation_permissions` default is set that way. This is decided by function and not by a type field: the readers keep a private flag on a card the first time another card, offer or policy names it as issuer, policy or root (alpha: the one press; the beta carrying of this flag is a Phase 4 task). A root card has no card above it: it can be revoked by the recovery key, or by a governance record that removes it from `root_policies`. The recovery key can still be stolen or misused; that is a residual risk (§14, risk 15). This is how harmful content is removed from a revoked card: publish a clean version that is still marked revoked, then delete older versions with deletion orders (§6.1). The latest version is never deletable. A revoked card never becomes active again; a new card is a new card (§7.3).
 
 ### 7.2 Getting a revocation published: the freeze flow
 
 This is about the step **before** any verifier is involved. A revocation is a new version of the card, and presses accept only one new version at a time. If the holder changes the content key in every update, the issuer's key could be one step behind forever: the issuer collects key K7 but the card is already at K8. **Presses never keep a content key**, so the press cannot build the revoked version itself (it would have to read and re-encrypt the card, and keep what it read). The fix is to stop the card moving, then let the issuer's own device finish.
 
-1. **The order.** The issuer's device signs a **revocation order** that names the card and a **certified version V that the issuer can open**, and carries the content key for V sealed to the reader presses, plus the ancestor keys needed to check policy. It also carries an order id, the network id and an expiry, bound to the card (`kind: "revocation-order"`, context `mcp/revocation/v1/order`).
-2. **Authority check.** The reader presses open version V with the sealed key and check that the signer is the card's issuer (an issuer never changes) and that the **current** policy's `revocation_permissions` allow it. They discard the key.
-3. **The freeze.** A valid order **freezes** the card in the same transaction. While frozen the press accepts **no ordinary update and no key change** (`CARD_FROZEN`). The press keeps only the freeze and the order. **It keeps no key.** Nothing is added to the registry entries, certificates or public logs; the freeze is private to the presses. The holder is told by a notice (`card_frozen`, design document §1.11).
-4. **The issuer gets the current key.** The issuer fetches the frozen head's header, opens its issuer envelope (§4.3, which every version has) and gets the current content key.
-5. **The issuer's device builds the revoked version.** It builds it on the frozen head, signs it and sends it as an ordinary update from the issuer. **The press writes nothing into the card.** When the revoked version is certified the freeze ends, because the card is revoked and final.
-6. **Length.** The freeze lasts **7 days, and can be renewed** by a new order from the issuer. It cannot be replaced or shortened by another order. `[pending owner: Q6]` The length (7 days, renewable) is the reviewer's proposal; the owner has not answered.
-7. **An offline issuer** has to come back once, to finish steps 4 and 5. A holder cannot use that gap: a person allowed to freeze is already allowed to revoke, so the freeze adds no new power.
+**A complete revocation needs no freeze.** An issuer that can open the current head builds the revoked version and sends it as an ordinary update. The freeze exists only for the case where the head moves faster than the issuer can follow. It is **not** a revocation: unlike a revocation it is silent, can be renewed, and need never end in one, so it has its own limits (review-2 H8).
+
+1. **The order.** The signer's device builds a **revocation order** and signs it with its **current** key (§4.0):
+
+```json
+{ "v": 1, "net": "<network id>", "kind": "revocation-order",
+  "card": "<card id>", "version": 7, "key_ref": "<versionId of the signer, current>",
+  "signer": "<card id of the issuer, or of a party named in key_recipients>",
+  "order_id": "<random 16 bytes>", "signed_at": "<ISO 8601>", "expires_at": "<signed_at + at most 10 minutes>",
+  "key_sealed": [ { "press": "<id>", "sealed": "<K for version 7, sealed to the readers>" } ],
+  "ancestors": "<the ancestor keys needed to check policy, sealed likewise>",
+  "signature": "<ML-DSA-44, context mcp/revocation/v1/order>" }
+```
+
+   It names a **certified version V that the signer can open**. **Orders expire within 10 minutes of signing**, and presses **remember order ids for at least 30 minutes**, so a saved order cannot freeze the card again.
+2. **Authority check.** The reader presses open version V and check that the signer is the card's issuer (an issuer never changes) **or a card the current policy names in `key_recipients` and whose `revocation_permissions` allow it** (M2, Phase 3.5 answer 4), that the signer's key is current and its card is not revoked, and that the limits below allow another freeze. They discard the key.
+3. **The freeze.** A valid order **freezes** the card in the same transaction. While frozen the press accepts **no ordinary update and no key change, except the recovery-key change in item 6** (`CARD_FROZEN`). The press keeps only the freeze and the order. **It keeps no key.** Nothing is added to the registry entries, certificates or public logs. The holder is told by a notice (`card_frozen`, design document §1.11).
+4. **The signer gets the current key.** It fetches the frozen head's header (it is an allowed recipient, §4.3), opens its envelope and gets the current content key.
+5. **The signer's device builds the revoked version** on the frozen head, signs it and sends it as an ordinary update. **The press writes nothing into the card.** When the revoked version is certified the freeze ends.
+6. **The holder is not locked out (H8).** During a freeze the only update accepted is a **key change signed by the committed recovery key**, which raises `subcard_epoch`, **keeps the same content key** (the readers check that `K` still opens the frozen head's `key_commitment`), and commits a new recovery key. It does not change the content, so the revocation race does not return; the issuer's envelope still opens. A thief of the holder's daily key therefore cannot block the owner's recovery.
+7. **Length.** The freeze lasts **7 days**. It may be renewed **once** (14 days at most) by a new order from the same signer. **After the freeze ends without a revoked version, the same signer cannot freeze that card again for 30 days.** It can still revoke directly (a complete revocation, item above), or send an order that already carries the finished revoked version. A renewal cannot shorten the freeze.
+8. **Cancel.** The signer's **current** key can cancel its freeze (`{kind: "freeze-cancel", net, card, order_id, key_ref, signed_at, expires_at, signature}`, context `mcp/revocation/v1/cancel`, same 10-minute expiry). A rotation of the issuer's key marked `compromised` **ends every freeze made with older keys** at once.
+9. **Limits.** Each issuer (and each named party) has a limit on **open freezes**, default 20 (`limits`). Capacity is **reserved for complete revocations**, which need no freeze and are never counted against it, and the revocation-order endpoint checks the signature first and then applies a per-signer allowance (`press_registry.md §10.2`, M11).
+10. **Verifiers are told (H8, Phase 3.5 answer 5).** The freeze stays private to the presses: it appears in no entry, certificate or public log. **But a press gives anyone with a valid fetch proof for the card** (§6.3), in the head response, a **signed `revocation_pending` flag** `{v, kind: "revocation-pending", net, card, freeze_until, press, as_of}` (context `mcp/registry/v1/pending`, signed by the press attestation key). Software then returns `revocation_pending` (§7.1). This resolves the earlier conflict between this document and `press_registry.md §7`: private from the registry and the logs, visible to those who can already open the card.
+11. **An offline signer** has to come back once, to finish steps 4 and 5.
 
 Presses taking part can infer that an order is a revocation. That must not appear in the certificates or public logs. In alpha, with one press, the order is checked and the freeze recorded in one transaction. In beta the order goes to every press (the key inside it is sealed to the readers only), and every press refuses ordinary updates to the card while the freeze stands (`press_registry.md §5.4`).
 
@@ -489,11 +587,12 @@ Presses taking part can infer that an order is a revocation. That must not appea
 
 ### 7.3 After revocation: the successor link
 
-A revoked card never reactivates. It may carry a **pointer** to a new active card. Rules (Phase 0 Q2, Phase 3 Q4):
+A revoked card never reactivates. It may carry a **link** to a new active card. Rules (Phase 0 Q2, Phase 3 Q4, review-2 H3):
 
-- The pointer is advice, never proof. The new card must verify fully by itself, have the **same issuer and policy**, and **name the old card** (`replaces`, in the new card's proof part).
-- **Only an issuer-signed link moves an identity.** The link is `{net, old card id, new card id, old version, issuer key_ref}` signed with the issuer's key, context `mcp/card/v1/successor`. The new card's proof part carries it, so the issuer can sign after the old card was revoked. No waiting period is required.
-- A link signed only by the holder is shown as **"claimed by the holder"** and moves nothing.
+- The link is advice until **both cards agree** (§3.5). The old card's latest version is revoked and carries the issuer-signed `successor` field; the new card's proof part carries `replaces`. The new card must verify fully by itself, have the **same issuer and policy**, and **name the old card**.
+- **Only an issuer-signed link moves an identity.** The link is `{v: 1, kind: "successor", net, old card id, new card id, old version, issuer key_ref, signer}` signed with the issuer's **current** key (context `mcp/card/v1/successor`), or with the issuer's **recovery key** (`signer: "issuer_recovery"`) when the per-issuer daily limit is exceeded. The issuer builds it into the old card's revoked version, using the update rights it keeps on a revoked card (§7.1). No waiting period is required, and no co-signature for a single link.
+- **Notice and suspension.** A `successor_link` notice goes to the old card's `security` queue and to the holder's other channels. A `compromised` rotation of the issuer's key suspends links made since the stated time until the new key confirms them; sites keep the old binding so the move can be undone.
+- A link signed only by the holder, or present in only one of the two cards, is shown as **"claimed by the holder"** and moves nothing. Two links naming the same old card cannot both count: the one in the old card's latest version wins, and the issuer may correct it later.
 - Sub-cards, issuer rights and open offers never follow a link. They are registered fresh on the new card.
 
 ---
@@ -510,9 +609,11 @@ A revoked card never reactivates. It may carry a **pointer** to a new active car
 | Relays and logs between them | A DID at most. Sizes, timing and route ids |
 | Presses that did not read it | The DID log, the public key, who signed updates, and lookups. Not its contents |
 | Presses that read it for a policy check | The card **and every ancestor card** (policy, issuer, community). See below |
-| Every press, for a freeze | That a revocation order exists for a card (§7.2). Not the content |
+| Every press, for a freeze | That a revocation order exists for a card (§7.2). Not the content. Anyone with a valid fetch proof for the card also receives the signed `revocation_pending` flag |
+| A press, for mailbox lists | The device keys of each card that registered a mailbox recipient list (M7): it knows each card's devices, not their documents |
 | The hosting provider and its account holder | Everything the press can see: it runs the code and holds the press keys |
 | The wallet service | Which cards share one wallet account, device and card links. It cannot read the keyring or forge a manifest |
+| A scanner who knows card ids | Cannot fetch headers or envelopes: header fetch needs an allowed recipient (§4.3, M13) |
 | Former viewer | Versions they had keys for; when the card changes; the device list until the key changes |
 
 **In alpha one person may run the press, wallet service, relay, DID host, off-site store and committee.** The separations in the table then do not exist. Communities must be told this as one fact (§14).
@@ -527,9 +628,9 @@ A revoked card never reactivates. It may carry a **pointer** to a new active car
 
 ## 9. Effect on the rest of the specs
 
-`press_registry.md` (version 0.4) reflects this format. Version numbers: this document and `press_registry.md` are both 0.4.
+`press_registry.md` (version 0.5) reflects this format. Version numbers: this document and `press_registry.md` are both 0.5.
 
-**Sub-cards and open offers are designed** in `plans/private-card-format/design-subcards-open-offers.md` (revision 3, authoritative for both). In short:
+**Sub-cards and open offers are designed** in `plans/private-card-format/design-subcards-open-offers.md` (revision 4, authoritative for both). In short:
 
 - A **sub-card** is a signed document plus a one-way registry entry. It has no DID, no blob, no content key and no directory in the primary card. The primary card holds only `subcard_epoch` (a number the holder can raise to invalidate all older sub-cards).
 - An **open offer** is a signed core and details inside an encrypted package opened by a link key, plus one public registry object that shows only existence, state, epoch and blob hash. Counters are private to the press. A claim writes only the new card's entry.
@@ -570,7 +671,7 @@ Two different questions need two different versions of the community's card:
 | Did this card follow the policy when it was issued? | The policy in force **at issuance** (`card_protocol_spec.md`, "Policy compliance is always anchored to `policy_id`") | In the member's card already |
 | Is the community or issuer card still good **today**? | The **latest** version | The current key |
 
-So after a community changes its key, members need the new one, or people they meet will be told the community's status cannot be confirmed.
+So after a community changes its key, members need the new one, or people they meet will get `chain_unconfirmed` (§7.1).
 
 1. The community's device seals the new key to each card it issued, as a notice in each member's mailbox (design document §1.11, queue `keys`). The copies wait with the presses until collected. Nothing is added to the registry entries.
 2. Each member's wallet collects it automatically.
@@ -598,19 +699,18 @@ This makes changing a community's key a real event for everyone below it. It sho
 
 ## 11. Open questions
 
-Most questions were answered between 2026-12-30 and 2026-12-31 (§1.1). Closed: fetch proof required (Q11); DID host for now (Q5); the update-frequency exposure is accepted (§8); a revoked card never reactivates (§7); sub-cards and open offers are designed (§9). Remaining:
+Most questions were answered between 2026-12-30 and 2026-12-31 (§1.1). Closed: fetch proof required (Q11); DID host for now (Q5); the update-frequency exposure is accepted (§8); a revoked card never reactivates (§7); sub-cards and open offers are designed (§9); **Q2** (the committee is 2-of-3 on separate keys, accepted by the owner; see `press_registry.md §8.1`); **Q6** (freeze: 7 days, one renewal, §7.2). Remaining:
 
-1. **`[pending owner: Q2]` Committee keys.** Replace the single committee key and its copy with a 2-of-3 committee on separate hardware keys, at least one held by a second person, from the first real governance record (`press_registry.md §8.1`). The reviewer recommends yes. If the owner keeps one key, each record must commit to a different offline successor key that is required for committee changes.
-2. **`[pending owner: Q6]` Freeze length.** May a valid revocation order freeze a card for 7 days, renewable, while the issuer finishes (§7.2)? The reviewer recommends yes.
-3. **DID method.** Is it acceptable to depend on a draft of `did:webvh`, and to wait for it to be final before real use? Alpha uses ML-DSA only with the Ed25519 fallback (§3.4). One library is known to read 1.1.
-4. **Header-only fetch.** The rule for serving a header to a recipient who has lost the notice is in §4.3; whether it needs a stricter check is a Phase 4 choice.
-5. **Who holds the independent copy** of the hourly checkpoints and governance records (`press_registry.md §8.1`, §10): a second trusted person or a community (Phase 3 Q9 requires one; the person is not named yet).
+1. **`[pending owner: Q8]` Names.** Who is the second committee member, and who is the independent holder of checkpoints and governance records? Two different people, neither running the press. David is talking to candidates.
+2. **DID method.** Is it acceptable to depend on a draft of `did:webvh`, and to wait for it to be final before real use? Alpha uses ML-DSA only with the Ed25519 fallback (§3.4). One library is known to read 1.1.
+3. **Beta carrying of the issuing flag** (§7.1, H6): how readers other than the alpha press learn that a card is used as an issuer, policy or root. Phase 4.
+4. **Hardware for recovery and committee keys** (§3.5, L8): confirm a device that signs ML-DSA-44 inside the device before promising a hardware key.
 
 ---
 
 ## 12. Tests to add to the prototype
 
-**Numbering.** Tests 1 to 18 are below. **Tests 19 to 84 are in `plans/private-card-format/design-subcards-open-offers.md` §3.3** (sub-cards, open offers, and the review fixes of revision 2). **Tests 85 onward are new in version 0.4** and cover the Phase 3 security review. Press-network rules have their tests here as well (marked PR) so that the numbering stays in one place; `press_registry.md §11` lists the scenario tests for voting.
+**Numbering.** Tests 1 to 18 are below. **Tests 19 to 84 are in `plans/private-card-format/design-subcards-open-offers.md` §3.3** (sub-cards, open offers, and the review fixes of revision 2). **Tests 85 to 129 are new in version 0.4** and cover the Phase 3 security review; some of their wording is amended in 0.5 where the second review changed a rule (numbers kept). **Tests 130 onward are new in 0.5** and cover the second review. Press-network rules have their tests here as well (marked PR) so that the numbering stays in one place; `press_registry.md §11` lists the scenario tests for voting.
 
 1. Scanning the full registry reveals no DID and no link to a stored card.
 2. A person with only the DID can check a signature but cannot read the card.
@@ -640,10 +740,10 @@ Most questions were answered between 2026-12-30 and 2026-12-31 (§1.1). Closed: 
 85. (§4.0) The three test vectors reproduce byte for byte; an id built with a bare `SHA3-256` instead of the labelled `H` is rejected; the card id uses the identifier only, not the DID text.
 86. (crypto H1) A signed proof moved to another card or version, or re-encrypted as a newer version, is rejected: the signature covers the version and `prev`, and the AAD binds net, card id, version and label.
 87. (crypto H2) The latest version's missing content part is a failure; `deleted` is returned only with a certified order for a non-latest version; a content part that is the text "deleted" is a different result.
-88. (crypto M1) A content key change leaves every signature valid and changes only `content_ct_hash`, `blob` and the envelopes. The issuer's creation signature is made before encryption.
+88. (crypto M1, review-2 H2) A content key change is a new version with a new `prev`: the **issuance block** stays valid and unchanged, the updater signs again, and only `content_ct_hash`, `blob`, the envelopes and the updater's signature change. The issuer's creation signature is made before encryption.
 89. (crypto M2) The ancestor list is inside the signed body: a list grafted from another card fails; an ancestor whose blob hash, key or inner DID and version does not match is rejected; no plaintext copy of the keys exists.
 90. (§4.3) The registry entry contains no envelope; the blob hash covers `envelopes_hash`; deleting an old version's envelopes keeps its entry valid; the latest version's envelopes cannot be deleted; an issuer envelope that opens to a different key than the commitment is refused.
-91. (L1, L2) The commitment differs between the proof blob and the content blob and between versions; one blob cannot open under two different AADs.
+91. (L1, L2, review-2 L1) The commitment differs between the proof blob and the content blob and between versions; one blob cannot open under two different AADs, **because the commitment itself contains `aad_hash`**: the review-2 construction (one ciphertext, one key, opened under version 3 and version 5) is refused.
 92. (M16) Two blobs for the same recipient carry different tags; the recipient finds its envelope by trial opening; a holder of stored blobs and a community's DID cannot group them.
 93. (M5) `did_log` is a hash that recomputes from the log's versionId and the blob; a scan cannot count a card's key changes; a key change looks like any other update.
 94. (M4, M15) A fetch proof works at one press for one card for a short time; a replayed proof, a proof for another press, and a proof sent in a URL are refused; a press added later can check proofs; a registered public key that does not derive from the content key is refused.
@@ -653,19 +753,19 @@ Most questions were answered between 2026-12-30 and 2026-12-31 (§1.1). Closed: 
 *DID keys, recovery and notices*
 
 97. (H7) A key change signed only by a webvh update key (Ed25519 fallback included) is refused; it needs the previous ML-DSA card key or the committed recovery key; the "recovery process" exception is absent; a log that does not extend the certified one, or whose identifier does not hash to the card id, is refused.
-98. (H1, Q1) A rotation by the committed recovery key keeps the same DID: every card the issuer issued and every envelope sealed to it stays valid; an uncommitted key is refused; an issuer, policy or root card without a committed recovery key is not accepted.
-99. (H6) A key change posts a notice sealed to the previous receiving key and collectable with the previous signing key for 30 days; when a thief rotates first, the owner sees the notice and takes the DID back with the recovery key; the recovery key is not in the keyring backup.
+98. (H1, Q1, review-2 H4) A rotation by the committed recovery key keeps the same DID: every card the issuer issued stays valid; an uncommitted key is refused; an issuer, policy or root card without a committed recovery key is not accepted. **Envelopes sealed to the lost receiving key are not opened by the recovery signing key; the issuer opens them with the recovery receiving key (test 130).**
+99. (H6, review-2 H1) A key change posts a notice sealed to the previous receiving key and collectable with the previous signing key for 30 days; when a thief rotates first **and tries to drop or replace the recovery hash, the press and the verifier refuse the entry**; when a thief rotates and keeps the hash, the owner sees the notice and takes the DID back with the recovery key; the recovery key is not in the keyring backup.
 100. (H6) The wallet writes new keys and the content key to the keyring and gets confirmation before it submits a rotation or a content key change. (Implementation test.)
-101. (H4, test 8) A revocation succeeds when the holder changes the content key in every update: the order names a certified version V; the freeze refuses ordinary updates and key changes; the press store holds no content key; the issuer opens the head's envelope, builds and sends the revoked version; the freeze ends.
-102. (H4) A second order cannot replace or shorten a freeze; a renewal by the issuer extends it; an order with zero lifetime, another network id, or another card cancels nothing; the holder gets a `card_frozen` notice. `[pending owner: Q6]` The 7-day length.
+101. (H4, test 8) A revocation succeeds when the holder changes the content key in every update: the order names a certified version V; the freeze refuses ordinary updates and ordinary key changes (the one exception is test 134); the press store holds no content key; the issuer opens the head's envelope, builds and sends the revoked version; the freeze ends.
+102. (H4) A second order cannot replace or shorten a freeze; **one renewal by the same signer extends it to 14 days at most**; an order with zero lifetime, another network id, or another card cancels nothing; the holder gets a `card_frozen` notice. The 7-day length is final (Q6).
 103. (M2, L8) A version that clears `revoked` is refused (`REVOKED_FINAL`); a revoked card can still receive an update from a party its policy allows (not the holder) as long as it stays revoked, and then older versions can be deleted; verifiers show both the stated revocation date and the certificate time.
 104. (Q7, M3) No special redaction path exists: an update by a party the policy does not allow is refused even on a revoked card; a deletion order naming the latest version is refused (`DELETION_LATEST_VERSION`).
 
 *Presentation, results and links*
 
 105. (H5) A presentation shown to one verifier and forwarded to another fails (wrong `verifier`); a reused or unknown nonce, a `key_hash` that does not match, or a stale `issued_at` is refused; a one-way message with no nonce is not accepted as live proof.
-106. (H3, Q4) An issuer-signed link moves an account to a new card with no waiting period; a holder-only link is shown as "claimed by the holder" and moves nothing; the new card must verify by itself with the same issuer and policy and name the old card; sub-cards, issuer rights and offers do not follow.
-107. (M9) Verifiers return the eight results of §7.1 and no others; a cached card is never returned as current; a refused fetch proof plus a changed head is `unreadable`; the highest version seen per card is remembered; a long login session is re-checked.
+106. (H3, Q4) An issuer-signed link moves an account to a new card with no waiting period **once both cards carry it (tests 136 to 139)**; a holder-only link is shown as "claimed by the holder" and moves nothing; the new card must verify by itself with the same issuer and policy and name the old card; sub-cards, issuer rights and offers do not follow.
+107. (M9, review-2 M4) Verifiers return the twelve results of §7.1 and no others, in the priority order given there, with `invalid` carrying a reason code; a cached card is never returned as current; a refused fetch proof plus a changed head is `unreadable`; the highest version seen per card is remembered; a long login session is re-checked.
 108. (L2) A DID that moved host verifies by identifier; a host not in the governance record is refused; a name in the path is rejected.
 109. (L3) No two cards share a receiving, update or recovery key or a recovery commitment.
 110. (§1.2) A card with a field that carries personal details, or free text in the proof part, is rejected by the readers; there is no role-card type and no transfer operation.
@@ -681,19 +781,76 @@ Most questions were answered between 2026-12-30 and 2026-12-31 (§1.1). Closed: 
 
 115. (PR §6.2) With one press the reader set is that press alone; with `n >= 2` the two-pass vote runs even when `f = 0`.
 116. (PR §5.7) A certificate verifies with the data in it and the governance chain only; an alpha certificate has the bytes of a beta `commit`; the reader class is absent from certificates and logs; certificate time is the (f+1)-th smallest clock reading.
-117. (H8) A checkpoint is published at least hourly to the independent holder; a certificate carries the log size and root; certificates of a retired press key count only with an inclusion proof in its final checkpoint.
-118. (H10) Restore from a backup older than a revocation, a key change, a deletion order and a full offer: the journal replays blobs, DID logs, freezes, deletion orders, token checks, mailbox items and the adopted governance version in order; one failed item keeps the press closed; a journal shorter than the published checkpoint refuses service; deletion orders also apply to the journal's blobs.
-119. (H2, Q3) The app-list key and the login-site key cannot change presses, roots or the committee; a record whose `not_before` is earlier than the previous one's plus the required delay is rejected; the records are published at a second place the press does not control. `[pending owner: Q2]` A record signed by fewer than 2 of 3 committee keys is rejected.
-120. (M8, Q10) After a record expires, trust-reducing actions (revoke, deregister, delete, remove a press) still work, nothing else does, and verifiers return `GOVERNANCE_EXPIRED`; alerts fire at 30, 14 and 3 days; no record lasts more than 90 days.
+117. (H8, review-2 M6) A checkpoint is published at least hourly **and with every trust-reducing action** to the independent holder, who checks it extends the last and counter-signs; a certificate carries the log size and root; certificates of a retired press key count only with an inclusion proof in its `final_checkpoint` from the governance record's `retired_presses`.
+118. (H10, review-2 M8) Restore from a backup older than a revocation, a key change, a deletion order and a full offer: the journal replays blobs, DID logs, freezes, deletion orders, token checks, mailbox items and the adopted governance version in order; **blobs deleted by an order replay as tombstones and count as success**; one failed item keeps the press closed; a journal shorter than the published checkpoint refuses service until the committee-signed gap procedure is applied (test 149).
+119. (H2, Q3, Q2) The app-list key and the login-site key cannot change presses, roots or the committee; a record signed by fewer than 2 of 3 committee keys is rejected; the records are published at a second place the press does not control. **The delay rule is now counted from the independent holder's time stamp (tests 140 to 143), not from `not_before`.**
+120. (M8, Q10, review-2 M1) After a record expires, trust-reducing actions (revoke, deregister, delete, remove a press, **recovery-key rotation**) still work and are certified validly, nothing else does, and verifiers return `governance_expired` for anything that depends on the record; alerts fire at 30, 14 and 3 days; no record lasts more than 90 days.
 121. (M11) A DID log cap leaves room for an emergency key change; a large forward clock jump is refused for ordinary writes and does not block revocations; an off-site store failure returns `committed_not_backed_up` with an alarm for trust-reducing actions; heads are served from a cache outside the Durable Object.
 122. (M14) A server signs for an app only after attestation bound to the same nonce, holder and key; a T1 app sub-card is shown as "app not verified"; an expired app list is refused.
 123. (M10) The off-site journal is encrypted before it leaves the press with a key kept elsewhere; claim detail is dropped when no longer needed for retries.
 124. (L5) The press sealing key rotates monthly, and old keys are destroyed; the governance record lists the current one.
 125. (L6, L7) CI pins the did:webvh library exactly, passes `did:webvh:1.1`, and runs our own verifier against serialised logs; `wipe`, `rawPut` and `setClock` do not exist on the production class.
-126. (M4, M7) An offer claim yields a press-signed receipt `{net, offer_id, card_obj, claim_no}` for the holder and issuer; two cards with one number, or a number above the limit, show misconduct; a rotation marked "compromised" freezes open offers signed by older keys until the new key confirms each; "list my offers" is authenticated. (Design document §2.6.)
+126. (M4, M7, review-2 M10) An offer claim yields a press-signed receipt `{net, offer_id, card_obj, claim_no}` for the holder and issuer; two cards with one number, or a number above the limit, show misconduct; a rotation marked "compromised" (**and every recovery-key rotation**) freezes open offers signed by older keys until the new key confirms each with `action: "confirm"`; "list my offers" is authenticated. (Design document §2.6.)
 127. (H9) Collection and cursor moves are signed by a device sub-card with a narrow capability; the primary signs a manifest only when devices, keys or the epoch change; there is no 24-hour refresh rule; a thief's early deletion of notices still fails. (Design document §1.11, §1.12.)
 128. (M6) `wallet_id` is random, the account key can be replaced, and every full recovery replaces it; approvals and cancellations in the recovery spec use it, not a card key.
 129. (L1) A primary's revocation does not trigger automatic bulk deregistration of its sub-cards.
+
+**New in 0.5 (second security review, Phase 3.5)**
+
+*Recovery, keys and issuance*
+
+130. (H4) An issuer who lost the whole keyring and every backup recovers the DID with the recovery key, opens every issued card's header with the recovery receiving key, publishes a new receiving key in the recovery entry and then freezes, revokes and updates again. After a theft recovery the content and receiving keys are changed, and old receiving keys are destroyed only after every card whose head names them has its key backed up.
+131. (H1) A thief who rotates first with the daily key cannot leave out, replace or move the recovery hash: presses and verifiers refuse the entry over the whole log; the owner then recovers. An entry signed by the recovery key must commit a new, different recovery hash. A member with no recovery key may add one, and then only the recovery key can change it.
+132. (H2) A latest version signed only by its holder, with no valid issuance block, is `invalid`; a block grafted from another card or with a changed issuer or policy fails; a block whose issuer key was not valid when version 0 was certified fails; every version's block equals version 0's.
+133. (H5) A retired key cannot sign a card update, a revocation order, a freeze, a cancel, a deletion order or a successor link; each is refused inside the transaction; a card update by a revoked updater card is refused; historic keys still verify objects certified earlier.
+134. (H8) During a freeze a key change signed by the recovery key, with a raised epoch and the **same** content key and a new recovery commitment, is accepted; one that changes the content key, or is signed by the daily key, is refused (`CARD_FROZEN`).
+135. (H6) A holder's daily-key self-revocation of a policy card, a root card, or a card that has issued others is refused; the recovery key, or the issuer above, may revoke; a member keeps self-revocation by the daily key; a card is treated as issuing by function, with no type field.
+
+*Links*
+
+136. (H3) A link counts only when the old card's latest version is revoked and carries the issuer-signed `successor`, and the new card's `replaces` names it; either alone is "claimed by the holder".
+137. (H3) The issuer's key must be current when the old card's entry is certified; two links naming one old card and two new cards cannot both count; the issuer can correct the pointer later.
+138. (H3) Above the per-issuer daily limit a link is refused unless signed by the issuer's recovery key; each link posts a `successor_link` notice to the old card's `security` queue and the holder's other channels.
+139. (H3) A `compromised` issuer rotation suspends links made since the stated time until the new key confirms them; sites keep the old binding and can undo.
+
+*Governance, checkpoints and results*
+
+140. (H7) A record backdated by its signer takes effect only after the independent holder's first-publication time stamp plus the delay; the holder is the one named in the **previous** record.
+141. (H7) The delay applies to a new committee, new root policies, new limited keys, new DID hosts, a new independent holder, a changed `f`, new presses and new rules; removing a press takes effect at once.
+142. (H7) A record the holder has not seen returns `governance_unwitnessed` until the longer unwitnessed delay (measured by the client from first sight) has passed; until then clients keep the previous record for trust-adding parts.
+143. (H7) If the holder is offline the network can still change governance after the fallback delay; the holder cannot block a change forever.
+144. (M1) A revocation or a recovery-key rotation certified after governance expiry is accepted and not skipped; other entries after expiry are refused; a verifier never falls back past a head whose certificate fails.
+145. (M3) After revocation the policy, issuer, epoch, DID keys, revocation code and recovery commitment cannot change; only the issuer can correct the date (both dates kept) or set `successor`; a verifier that has seen a card revoked rejects a later version or copy that does not show it.
+146. (M4) Each result of §7.1 is reachable by one test path, and the priority order is applied when several apply.
+147. (M5) The record gives a minimum list version; the current list is also published through the independent holder; an older list within 30 days than the minimum is refused; an app counts only if its card signatures chain to the root; a new login site is usable only after it has been public for 24 hours.
+148. (M6) The checkpoint, the leaf (certificate without `log`) and the holder's consistency check are defined and tested; an inconsistent checkpoint is a signed proof against the press.
+149. (M8) A committee-signed gap procedure lists a lost journal range; affected cards need their issuer's confirmation before they count again; deleted blobs replay as tombstones.
+
+*Freeze and revocation details*
+
+150. (H8) After one renewal (14 days) the same signer cannot freeze the same card for 30 days (`FREEZE_COOLDOWN`) but can still revoke directly; the issuer's current key cancels a freeze; a `compromised` rotation ends older freezes.
+151. (H8) An order older than 10 minutes, or with an expiry beyond 10 minutes from signing, is refused; a replayed order id is refused for at least 30 minutes.
+152. (H8, M11) The per-issuer limit of open freezes refuses a further freeze while complete revocations still succeed; a revocation order signature is checked before any allowance is spent.
+153. (H8, M2) A party the policy names in `key_recipients` and whose `revocation_permissions` allow it may freeze and revoke; a party named only by a rule, or not named, may not; a policy with more than six recipients is refused.
+154. (H8) A verifier presenting a valid fetch proof for a frozen card receives the signed `revocation_pending` flag and returns `revocation_pending`; a verifier with no valid proof receives none; no public entry, certificate or log shows the freeze.
+
+*Other mediums and lows*
+
+155. (M7) The press stores the primary-signed mailbox recipient list; notices are sealed to the listed device keys; the privacy table reflects it.
+156. (M9) The wallet takes `verifier` only from the connection origin or a signed request and shows it; a `multi:` one-way message lists its recipients.
+157. (M10) A routine issuer key rotation does not break open offers published under the earlier key; a `compromised` or recovery rotation freezes them until each is confirmed with `action: "confirm"`; `OFFER_FROZEN` carries a reason.
+158. (M11) The limit table has a value for every item; header fetches are limited by card and by network address; revocation orders are limited per issuer after the signature check.
+159. (M12) Every hash input of the table is covered by a vector generated after §4.7 is frozen, including the envelope, fetch proof, lists, checkpoint, offer package and orders.
+160. (M13) A scanner holding card ids but no allowed-recipient proof cannot fetch any header; an allowed recipient can; the list is stored encrypted at rest.
+161. (M14) The public deletion entry holds only `{kind, net, obj, order_hash, prev}`; the order is served against a fetch proof; a scanner cannot compute which deletion orders exist.
+162. (M15) A head attestation's `as_of` is the Durable Object read time; a commit clears the cache in the same step; an attestation older than 60 seconds is refused; the attestation key differs from the certificate key.
+163. (M16) After theft, recovery changes content and receiving keys; the issuer's list of cards certified under the stolen key and period is produced from claim receipts and notices; the recovery key may change the epoch.
+164. (L2) The fetch proof carries `net`, `kind` and the named context; the fetch public key is covered by the update header and by `ClaimRequest`; a swapped key is refused.
+165. (L3) A holder's envelope deletion order without the issuer's agreement is refused; an issuer's order is accepted; the latest version's envelopes are never deleted.
+166. (L4) A beta reader approval signs the entry digest and `now`; two readers use the same `now`.
+167. (L6) The `manifest_freshness` stamp has the format of design document §1.12 and cannot add or remove a device.
+168. (L8) The recovery and committee key procedures state that ML-DSA-44 is required and do not claim a hardware key unless the device signs inside itself.
+169. (L9) A revoked self-issued card has no permitted updater; the policy must say so (risk 14).
 
 ---
 
@@ -709,12 +866,18 @@ Findings that are rules for the code, not for the format. They are binding for t
 6. **Known-answer vectors and mutation tests.** Vectors for every derivation and for the envelope. Tests that fail when: either half of the hybrid is dropped; the salt appears in the proof part; a fixed salt is used; the salted content hash check is removed; ciphertexts and public keys are dropped from the combiner; the card id is returned unhashed. Add the attacks of crypto H1 and H2 as tests (crypto M5).
 7. **Padding.** Pad the content part to size steps (L6).
 8. **Versions.** Exact versions for crypto libraries, no `^` ranges. Pin `@interop/did-method-webvh` exactly and pass `method: 'did:webvh:1.1'`. Keep our own verifier as a second check in CI, reading serialised logs (L6, Phase 1).
-9. **Verifier results.** Implement §7.1 as eight separate results. Label cached data with its `as_of` time. Remember the highest version seen per card. Test each path: unreachable press, refused token, changed head, holder-supplied old blob, long login session (M9).
+9. **Verifier results.** Implement §7.1 as twelve separate results in the stated priority order. Label cached data with its `as_of` time. Remember the highest version seen per card. Test each path: unreachable press, refused token, changed head, holder-supplied old blob, long login session (M9).
 10. **Key hygiene.** Rotate receiving keys and destroy old ones after collection (M16). Fetch proofs never go in URLs or logs (M4).
 11. **Test hooks.** `wipe`, `rawPut` and `setClock` live in a test-only class, never the production class (L7).
 12. **Attestation.** The server that signs for an app (including the wallet vendor's) checks platform attestation bound to the same nonce, holder and key before signing (M14).
 13. **Sub-card revocation hygiene.** Do not deregister all sub-cards automatically when a primary is revoked: it creates a public burst (L1).
 14. **Per-card keys.** Generate separate receiving, update and recovery keys and a separate recovery commitment for every card (L3).
+15. **Recovery key and receiving key offline.** The recovery signing key and the recovery receiving key are never written to the keyring, the wallet backup or a log (H4, H6). The wallet checks, on every rotation, that position 0 of the next-key hashes is unchanged unless the recovery key signed (H1).
+16. **Current-key rule.** Every signed request is checked against the signer's current key and revoked state inside the transaction (H5). The test list has one test per request kind (test 133).
+17. **Fix the spike.** `spikes/private-card-format/crypto/src/aead.ts` must compute the commitment as in §4.0 (including nonce, label and `aad_hash`) before vectors are regenerated (L1).
+18. **Wallet `verifier` source.** The wallet shows the authenticated verifier before signing a presentation and refuses unsigned verifier text (M9).
+19. **Freeze handling.** Orders are rejected after 10 minutes; ids are remembered for 30 minutes; the freeze, its renewal count and its cooldown are in the journal (H8).
+20. **Results.** Implement the twelve results of §7.1 in the stated priority order and remember "seen revoked" per card (M3, M4).
 
 ---
 
@@ -737,7 +900,15 @@ These are the risks the owner accepts for the alpha test, and **that every alpha
 | 11 | The format relies on a draft DID method that one library is known to read |
 | 12 | Deleted content survives with anyone who saved it. A deleted policy version weakens checks on its cards |
 | 13 | Card activity can be linked by timing on a quiet registry |
-| 14 | **Harmful content in the latest version of a card whose policy lets only a hostile holder update it cannot be removed.** The latest version is never deletable and there is no special redaction power (Phase 3 Q7). A revoked card can be cleaned by a party its policy allows to update, which keeps it revoked |
+| 14 | **Harmful content in the latest version of a card whose policy lets only a hostile holder update it cannot be removed.** The latest version is never deletable and there is no special redaction power (Phase 3 Q7). A revoked card can be cleaned by a party its policy allows to update, which keeps it revoked. **A revoked self-issued card has no permitted updater at all**, because issuer and holder are the same person (L9) |
+| 15 | **Whoever holds a recovery key controls the card.** Nothing can reverse its theft. It can also be misused to revoke an issuer, policy or root card |
+| 16 | A stolen issuer key can always revoke members, and those revocations are final |
+| 17 | An issuer can keep a card frozen for up to two weeks without revoking it. During that time anyone with a fetch proof is told a revocation is pending; people without one are not |
+| 18 | A member with no recovery key loses the DID to a thief who moves first |
+| 19 | The independent holder becomes a point of trust and of failure. It must not be the operator, and ideally not the second committee member |
+| 20 | A hostile press can still leave out a note or a revocation if it works with the holder. Only the issuer, or a full-history check, would notice |
+| 21 | Content keys a thief copied open everything saved before the key change |
+| 22 | After governance expiry, revocations and recovery-key rotations are recognisable as such, because only they are accepted |
 
 ---
 
