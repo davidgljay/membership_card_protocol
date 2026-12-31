@@ -18,3 +18,4 @@ export * from './rotation.js';
 export * from './policy.js';
 export * from './revocation.js';
 export * from './deletion.js';
+export * from './governance.js';
