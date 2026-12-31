@@ -42,6 +42,11 @@ export interface Press {
   getHeader(r: { card: string; challenge: { challenge: unknown; signature: string }; client?: string }): Promise<Res<{ version: number; header: string; envelopes: { tag: string; sealed: string }[] }>>;
   tick(): Promise<Res<{ checkpoint: any; sealing?: any }>>;
   getSealingKeys(): Promise<Res<{ set: import('../../press-core/src/index.js').SealingKeySet }>>;
+  registerSubcard(r: import('../../press-core/src/index.js').SubCardRegisterRequest): Promise<Res<{ certificate: Certificate; attestation: HeadAttestation }>>;
+  deregisterSubcard(o: import('../../press-core/src/index.js').DeregistrationOrder): Promise<Res<{ certificate: Certificate; attestation: HeadAttestation }>>;
+  adoptAppList(l: import('../../press-core/src/index.js').AppList): Promise<Res<{ list_version: number }>>;
+  getObjHead(obj: string): Promise<{ entry: any; certificate: Certificate } | null>;
+  getObjEntries(obj: string): Promise<{ entry: any; certificate: Certificate }[]>;
   adoptRecord(p: any): Promise<Res<{ version: number }>>;
   getGovernance(): Promise<Res<{ chain: any[]; adopted: number }>>;
   acceptWitness(w: any): Promise<Res<{}>>;
@@ -131,12 +136,14 @@ export class World {
     return this;
   }
   /** (Re)install the policy views on a press: they live in the hook, not in the store, so a restored press needs them again. */
+  /** policy members of the sub-card and offer design (design 1.13, 2.10) merged into the member policy view */
+  extra: import('../src/types.js').PolicyView2 = {};
   async setPolicies() {
     const ref = (c: CardCtx) => ({ card: c.p.card, scid: c.p.scid });
     const revokers = [ref(this.issuer), ...(this.moderator ? [ref(this.moderator)] : [])];
     const view: PolicyView = {
       policy: { key_recipients: revokers, parties: { issuers: [ref(this.issuer)], revokers, updaters: null, link_signers: [ref(this.issuer)], new_cards_per_day: 200 } },
-      deletion: { holder_may: true },
+      deletion: { holder_may: true }, ...this.extra,
     };
     await this.press.setPolicy(POLICY.scid, POLICY.version, view);
     await this.press.setPolicy(ROOT_POLICY.scid, ROOT_POLICY.version, { policy: { key_recipients: [], parties: { issuers: [ref(this.issuer)], revokers: 'all_under_policy', updaters: null, link_signers: [], new_cards_per_day: 200 } } });

@@ -1,3 +1,4 @@
+import { defineSubcardSuite } from './subcard-suite.js';
 import { defineSuite } from './suite.js';
 import { TestNodePress } from '../adapters/node.js';
 import { SEEDS } from './world.js';
@@ -18,3 +19,4 @@ defineIssuedSuite('issued-card index on the node adapter', async () => new TestN
 defineBackupSuite('backup and restore on the node adapter', async () => new TestNodePress(SEEDS) as never);
 
 defineTakeoverSuite('standby takeover on the node adapter', async () => new TestNodePress(SEEDS) as never);
+defineSubcardSuite('sub-cards on the node adapter', async () => new TestNodePress(SEEDS) as never);

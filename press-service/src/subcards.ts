@@ -1,0 +1,155 @@
+// SPDX-License-Identifier: Apache-2.0
+// Step 5.4: sub-card registry entries (design rev 7, part 1). Hash-only entries, active or deregistered (permanent).
+// Registration checks R1-R14, deregistration D1-D6, entry chain N1-N4. The registry holds no document; the press keeps the keys it needs
+// to verify a later deregistration in a private record (Q-subcard-private).
+import {
+  FormatError, H, canonBytes, cardIdHex, checkAppForDocument, checkAppListUpdate, checkAttestationLevel, checkDocumentFields, checkLimitations, checkPrimaryAllowed,
+  checkRequestTimes, checkSubcardChain, checkSubcardScope, buildDeregEntry, buildSubcardEntry, deregOrderSchema, entryDigest, hex, registerRequestSchema,
+  resolveApp, resolveSubcardLimits, schema, subObj, unb64u, unhex, verifyAppList, verifyDeregOrder, verifyDocumentSignatures, verifyRegisterRequest,
+  type AppList, type SubCardDocument, type SubCardRegisterRequest, type DeregistrationOrder, type SubcardEntry,
+} from '../../press-core/src/index.js';
+import type { PressService } from './press.js';
+import { attestation, certify, currentKeyFor, freshState, loadState, notice, type Ctx } from './core.js';
+import { currentRecord } from './govstate.js';
+import type { Certificate, Env, Head, HeadAttestation, Res } from './types.js';
+import { DAY, iso, pad10 } from './util.js';
+
+interface Priv { holder: string; holder_scid: string; app: string; sub_pk: string; doc: string; purpose: string; registered_at: string }
+type StoredEntry = { entry: SubcardEntry; cert: Certificate };
+
+export async function subHead(c: Ctx, obj: string): Promise<Head | undefined> { return c.tx.get<Head>(`sc/${obj}/head`); }
+async function subEntry(c: Ctx, obj: string, v: number): Promise<StoredEntry | undefined> { return c.tx.get<StoredEntry>(`sc/${obj}/e/${pad10(v)}`); }
+
+export async function registerSubcard(svc: PressService, req: SubCardRegisterRequest): Promise<Res<{ certificate: Certificate; attestation: HeadAttestation }>> {
+  return svc.exec(async (c) => {
+    const cfg = svc.cfg;
+    schema.validate(registerRequestSchema, req);
+    const d: SubCardDocument = req.document;
+    if (req.net !== cfg.net) c.fail('WRONG_NET');
+    const holderCard = cardIdHex(d.holder.scid), appCard = cardIdHex(d.app.scid);
+    // authentication: the holder's current key signs the request and the sealed key must open the primary's proof part
+    const hlog = await svc.logOf(c, holderCard);
+    const hkey = currentKeyFor(hlog, d.holder.key_ref);
+    if (!hkey || !verifyRegisterRequest(req, hkey)) c.fail('SUBCARD_REQUEST_INVALID');
+    const head = await c.tx.get<Head>(`c/${holderCard}/head`);
+    if (!head) c.fail('SUBCARD_PRIMARY_UNKNOWN');
+    const sealed = req.sealed_keys.find((k) => k.press === cfg.pressId)?.sealed as Env | undefined;
+    const K = await svc.sealedFor(c, holderCard, head!.version, sealed);
+    const { proof } = await svc.openVersion(c, holderCard, head!.version, K);
+    c.authed = true;
+    // idempotence: the same signed request returns the same certificate (design 1.4 step 8)
+    const rd = hex(H('mcp/subcard/v1/request-digest', canonBytes(req)));
+    const done = await c.tx.get<{ obj: string }>(`sc/req/${rd}`);
+    if (done) { const e = (await subEntry(c, done.obj, 0))!; return { certificate: e.cert, attestation: await attestation(c, e.entry, c.now) }; }
+    // R1, R2: shape, times, the primary version is the current one
+    checkRequestTimes(req, c.now);
+    checkDocumentFields(d, { net: cfg.net, now: c.now });
+    if (req.primary.scid !== d.holder.scid || req.primary.version !== head!.version) c.fail('SUBCARD_PRIMARY_NOT_CURRENT');
+    // R3: the primary is not revoked (a revoked primary registers nothing; it can still deregister)
+    const st = await loadState(c, holderCard);
+    if (st.revoked) c.fail('SUBCARD_PRIMARY_REVOKED');
+    // R5: the epoch equals the primary's current subcard_epoch
+    if (d.holder.epoch !== proof.subcard_epoch) c.fail('SUBCARD_EPOCH_MISMATCH');
+    // R6: the signatures: sub-card key, app card key, holder key
+    const alog = await svc.logOf(c, appCard);
+    const akey = currentKeyFor(alog, d.app.key_ref);
+    if (!akey) c.fail('APP_CARD_UNKNOWN');
+    const subPk = unb64u(d.sub.pubkey);
+    const sig = verifyDocumentSignatures(d, { sub: subPk, app: akey!, holder: hkey! });
+    if (sig) c.fail(sig);
+    // R7, R8: policy scope
+    const pol = await svc.policyOf(c, proof.policy);
+    if (pol.dns_admin) checkPrimaryAllowed({ dns_admin: true });
+    checkSubcardScope(d, pol.subcard ?? {}, c.now);
+    // R9, R10: the app keyring of the governance record
+    const list = await c.tx.get<AppList>('gov/applist');
+    checkAppForDocument(d, list ? resolveApp(list, d.app.scid) : undefined);
+    // R11: attestation level
+    checkAttestationLevel(d, pol.subcard ?? {}, (x) => cfg.attestVerify?.(x) ?? false);
+    // R13: limitation regexes
+    checkLimitations(d);
+    // R12: counts and rates
+    const lim = c.limits(), pl = resolveSubcardLimits(pol.subcard);
+    const active = (await c.tx.get<number>(`scc/${holderCard}`)) ?? 0;
+    if (active >= Math.min(pl.max_active_subcards, lim.active_subcards_per_primary)) c.fail('SUBCARD_LIMIT');
+    if ((await c.bump(`lim/subreg/${holderCard}/${Math.floor(c.now / DAY)}`, DAY)) > lim.registrations_per_primary_per_day) c.fail('SUBCARD_RATE_LIMIT');
+    // R14, N1: the entry
+    const obj = subObj(d.holder.scid, subPk);
+    const prior = await subHead(c, obj);
+    if (prior) c.fail('SUBCARD_TERMINAL');
+    const entry = buildSubcardEntry(cfg.net, obj, d);
+    checkSubcardChain(null, entry);
+    const time = await svc.timeFor(c, false);
+    const cert = await certify(c, 'subcard', entry, 0, time);
+    await c.tx.put(`sc/${obj}/e/${pad10(0)}`, { entry, cert });
+    await c.tx.put(`sc/${obj}/head`, { version: 0, entry_digest: hex(entryDigest(entry)), blob: entry.doc, time: cert.time, updater: holderCard } satisfies Head);
+    await c.tx.put(`sc/${obj}/priv`, { holder: holderCard, holder_scid: d.holder.scid, app: appCard, sub_pk: d.sub.pubkey, doc: entry.doc, purpose: d.purpose, registered_at: iso(c.now) } satisfies Priv);
+    await c.tx.put(`scc/${holderCard}`, active + 1);
+    await c.tx.put(`sc/req/${rd}`, { obj });
+    await notice(c, holderCard, st, 'subcard_registered', { obj, purpose: d.purpose }, 'security');
+    await c.tx.put(`c/${holderCard}/st`, st);
+    return { certificate: cert, attestation: await attestation(c, entry, c.now) };
+  });
+}
+
+export async function deregisterSubcard(svc: PressService, order: DeregistrationOrder): Promise<Res<{ certificate: Certificate; attestation: HeadAttestation }>> {
+  return svc.exec(async (c) => {
+    schema.validate(deregOrderSchema, order);
+    if (order.net !== svc.cfg.net) c.fail('WRONG_NET');
+    const priv = await c.tx.get<Priv>(`sc/${order.obj}/priv`);
+    if (!priv) c.fail('SUBCARD_UNKNOWN');
+    // D1: the signer's key for the role
+    let pk: Uint8Array | null = null;
+    if (order.role === 'subcard') pk = unb64u(priv!.sub_pk);
+    else if (order.role === 'holder') pk = order.key_ref ? currentKeyFor(await svc.logOf(c, priv!.holder), order.key_ref) : null;
+    else pk = order.key_ref ? currentKeyFor(await svc.logOf(c, priv!.app), order.key_ref) : null;
+    if (!pk || !verifyDeregOrder(order, pk)) c.fail('SUBCARD_REQUEST_INVALID');
+    c.authed = true;
+    const head = (await subHead(c, order.obj))!;
+    const cur = (await subEntry(c, order.obj, head.version))!;
+    // idempotence: the same order again returns its certificate
+    const od = hex(H('mcp/subcard/v1/dereg-digest', canonBytes(order)));
+    if (cur.entry.state === 'deregistered') {
+      if ((await c.tx.get<string>(`sc/${order.obj}/dd`)) === od) return { certificate: cur.cert, attestation: await attestation(c, cur.entry, c.now) };
+      c.fail('SUBCARD_TERMINAL');
+    }
+    // D2, D3: the order names this document and version; its time is plausible
+    if (order.doc !== cur.entry.doc) c.fail('SUBCARD_DOC_MISMATCH');
+    if (order.version !== cur.entry.version) c.fail('SUBCARD_ENTRY_INVALID');
+    const at = Date.parse(order.ordered_at);
+    if (!Number.isFinite(at) || at > c.now + 120_000 || at < c.now - 10 * 60_000) c.fail('SUBCARD_STALE_REQUEST');
+    // N3: the next entry; trust reducing, so the clock rules are the lenient ones (never refused for skew)
+    const next = buildDeregEntry(cur.entry, order);
+    checkSubcardChain(cur.entry, next);
+    const time = await svc.timeFor(c, true);
+    const cert = await certify(c, 'subcard', next, 1, time);
+    await c.tx.put(`sc/${order.obj}/e/${pad10(1)}`, { entry: next, cert });
+    await c.tx.put(`sc/${order.obj}/head`, { version: 1, entry_digest: hex(entryDigest(next)), blob: next.doc, time: cert.time, updater: order.role } satisfies Head);
+    await c.tx.put(`sc/${order.obj}/dd`, od);
+    await c.tx.put(`scc/${priv!.holder}`, Math.max(0, ((await c.tx.get<number>(`scc/${priv!.holder}`)) ?? 1) - 1));
+    const st = (await c.tx.get<ReturnType<typeof freshState>>(`c/${priv!.holder}/st`)) ?? freshState();
+    await notice(c, priv!.holder, st, order.role === 'app' ? 'subcard_deregistered_by_app' : 'subcard_deregistered', { obj: order.obj, role: order.role, reason: order.reason });
+    await c.tx.put(`c/${priv!.holder}/st`, st);
+    return { certificate: cert, attestation: await attestation(c, next, c.now) };
+  });
+}
+
+/** Adopt an app list signed by the record's limited app-list key (design 1.13): chain, expiry and key rules. */
+export async function adoptAppList(svc: PressService, list: AppList): Promise<Res<{ list_version: number }>> {
+  return svc.exec(async (c) => {
+    c.authed = true;
+    const rec = await currentRecord(c);
+    if (!rec) c.fail('NOT_GOVERNED');
+    const prev = (await c.tx.get<AppList>('gov/applist')) ?? null;
+    verifyAppList(list, { now: c.now, rec: rec!, prev });
+    checkAppListUpdate(prev, list);
+    await c.tx.put('gov/applist', list);
+    return { list_version: list.list_version };
+  });
+}
+
+export const subcardReads = (svc: PressService) => ({
+  async getObjHead(obj: string) { const h = await svc.store.get<Head>(`sc/${obj}/head`); const e = h ? await svc.store.get<StoredEntry>(`sc/${obj}/e/${pad10(h.version)}`) : undefined; return e ? { entry: e.entry, certificate: e.cert } : null; },
+  async getObjEntries(obj: string) { return (await svc.store.list<StoredEntry>(`sc/${obj}/e/`)).map(([, v]) => ({ entry: v.entry, certificate: v.cert })); },
+});
+void FormatError; void unhex;

@@ -15,6 +15,7 @@ import type { BackupMeta } from './types.js';
 import { aeadSeal, randomBytes, sealEnvelope } from '../../press-core/src/index.js';
 import { leafHashOf } from './verify.js';
 import { ensureSealing, latestSet, rotateSealing } from './sealing.js';
+import { adoptAppList, deregisterSubcard, registerSubcard, subcardReads } from './subcards.js';
 import { Overlay, applyOps, type Storage, type Tx } from './storage.js';
 import { appendLeaf, currentTree, mth } from './merkle.js';
 import {
@@ -665,6 +666,7 @@ export class PressService {
       const cfg = this.cfg, o = req.order;
       if (!o || o.kind !== 'deletion' || o.net !== cfg.net || !HEX64.test(o.card) || !HEX64.test(o.requester) || !HEX32.test(o.order_id) || !Array.isArray(o.versions)
         || o.versions.length === 0 || o.versions.length > 64 || !o.versions.every((v) => Number.isInteger(v) && v >= 0) || !/^[a-z0-9_]{1,64}$/.test(o.reason)) c.fail('BAD_REQUEST');
+      if ((await c.tx.get(`sc/${o.card}/head`)) || (await c.tx.get(`of/${o.card}/head`))) c.failPublic('DELETION_TARGET_INVALID');   // a sub-card or offer object is not content (rev 7, 1.7)
       const head = await c.tx.get<Head>(`c/${o.card}/head`);
       if (!head) c.fail('NO_SUCH_CARD');
       // a revoked card's last key still signs its holder's deletion orders (PCF 6.2, R3-L4): only "current key" is required, not "not revoked"
@@ -882,6 +884,12 @@ export class PressService {
       return { checkpoint, sealing };
     });
   }
+  // ---- step 5.4: sub-card registry entries, app keyring ------------------------------------------------------------------
+  registerSubcard(req: import('../../press-core/src/index.js').SubCardRegisterRequest) { return registerSubcard(this, req); }
+  deregisterSubcard(o: import('../../press-core/src/index.js').DeregistrationOrder) { return deregisterSubcard(this, o); }
+  adoptAppList(l: import('../../press-core/src/index.js').AppList) { return adoptAppList(this, l); }
+  getObjHead(obj: string) { return subcardReads(this).getObjHead(obj); }
+  getObjEntries(obj: string) { return subcardReads(this).getObjEntries(obj); }
   /** GET /v1/press/sealing-keys: the press's published sealing keys, signed by its certificate key (PR 8.1, R4-H4). */
   async getSealingKeys() { return this.exec(async (c) => ({ set: (await latestSet(c.tx.inner))! })); }
   /** What the off-site shipper needs: the journal head, what is shipped, rows whose shipped copy is stale. Read outside any transaction. */

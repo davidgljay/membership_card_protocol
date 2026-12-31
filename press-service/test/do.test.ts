@@ -9,6 +9,7 @@ import { defineIssuedSuite } from './issued-suite.js';
 import { defineRecoverySuite } from './recovery-suite.js';
 import { defineLimitsSuite } from './limits-suite.js';
 
+import { defineSubcardSuite } from './subcard-suite.js';
 let n = 0;
 defineSuite('Durable Object adapter (workerd)', async () => {
   const ns = (env as unknown as { PRESS: DurableObjectNamespace }).PRESS;
@@ -43,6 +44,11 @@ defineTakeoverSuite('standby takeover on the Durable Object adapter (workerd)', 
 defineLimitsSuite('limits and successor links on the Durable Object adapter (workerd)', async () => {
   const ns = (env as unknown as { PRESS: DurableObjectNamespace }).PRESS;
   return ns.get(ns.idFromName('l-' + ++n + '-' + Math.random())) as never;
+});
+
+defineSubcardSuite('sub-cards on the Durable Object adapter (workerd)', async () => {
+  const ns = (env as unknown as { PRESS: DurableObjectNamespace }).PRESS;
+  return ns.get(ns.idFromName('s-' + ++n + '-' + Math.random())) as never;
 });
 
 it('DO: really workerd, state is durable across stubs, test hooks are not on the production class (test 125, half)', async () => {
