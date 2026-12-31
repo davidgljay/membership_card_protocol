@@ -26,6 +26,8 @@ export interface Press {
   revocationOrder(o: ReturnType<typeof signRevocationOrder>): Promise<Res<{ frozen_since: string; frozen_until: string; renewed: boolean }>>;
   freezeCancel(o: ReturnType<typeof signFreezeCancel>): Promise<Res<{ cooldown_until: string }>>;
   getKeyNotices(r: any): Promise<Res<{ notices: any[] }>>;
+  getIssuedIndex(r: any): Promise<Res<{ items: any[]; last_seq: number }>>;
+  ackIssued(a: any): Promise<Res<{ removed: number }>>;
   recoveryHold(h: any): Promise<Res<{ hold_until: string }>>;
   deletionOrder(r: { order: ReturnType<typeof signDeletionOrder>; sealed_key?: unknown; version_keys?: Record<string, unknown> }): Promise<Res<{ certificate: Certificate; receipt: { order_digest: string; versions: number[]; deleted_at: string; press: string; signature: string } }>>;
   envelopeDeletionOrder(r: { order: ReturnType<typeof signEnvelopeDeletion> }): Promise<Res<{ certificate: Certificate }>>;

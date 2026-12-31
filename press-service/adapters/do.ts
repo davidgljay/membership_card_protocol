@@ -46,6 +46,8 @@ export class PressDO extends DurableObject<Env> {
   revocationOrder(...a: Parameters<PressService['revocationOrder']>) { return this.svc.revocationOrder(...a); }
   freezeCancel(...a: Parameters<PressService['freezeCancel']>) { return this.svc.freezeCancel(...a); }
   getKeyNotices(...a: Parameters<PressService['getKeyNotices']>) { return this.svc.getKeyNotices(...a); }
+  getIssuedIndex(...a: Parameters<PressService['getIssuedIndex']>) { return this.svc.getIssuedIndex(...a); }
+  ackIssued(...a: Parameters<PressService['ackIssued']>) { return this.svc.ackIssued(...a); }
   recoveryHold(...a: Parameters<PressService['recoveryHold']>) { return this.svc.recoveryHold(...a); }
   deletionOrder(...a: Parameters<PressService['deletionOrder']>) { return this.svc.deletionOrder(...a); }
   envelopeDeletionOrder(...a: Parameters<PressService['envelopeDeletionOrder']>) { return this.svc.envelopeDeletionOrder(...a); }

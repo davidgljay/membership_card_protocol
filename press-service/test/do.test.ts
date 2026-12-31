@@ -3,6 +3,7 @@ import { it, expect } from 'vitest';
 import { defineSuite } from './suite.js';
 import { PressDO } from '../adapters/do.js';
 import { defineGovSuite } from './gov-suite.js';
+import { defineIssuedSuite } from './issued-suite.js';
 import { defineRecoverySuite } from './recovery-suite.js';
 import { defineLimitsSuite } from './limits-suite.js';
 
@@ -20,6 +21,11 @@ defineGovSuite('governance on the Durable Object adapter (workerd)', async () =>
 defineRecoverySuite('recovery requests on the Durable Object adapter (workerd)', async () => {
   const ns = (env as unknown as { PRESS: DurableObjectNamespace }).PRESS;
   return ns.get(ns.idFromName('r-' + ++n + '-' + Math.random())) as never;
+});
+
+defineIssuedSuite('issued-card index on the Durable Object adapter (workerd)', async () => {
+  const ns = (env as unknown as { PRESS: DurableObjectNamespace }).PRESS;
+  return ns.get(ns.idFromName('i-' + ++n + '-' + Math.random())) as never;
 });
 
 defineLimitsSuite('limits and successor links on the Durable Object adapter (workerd)', async () => {

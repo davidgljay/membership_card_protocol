@@ -94,3 +94,5 @@ export const policyPartiesSchema: S = obj({
     updaters: nullable(arr(partyRef, 64)), link_signers: arr(partyRef, 64), new_cards_per_day: int(1, 100000),
   }),
 });
+
+export interface IssuedAck { v: 1; kind: 'issued-ack'; net: string; issuer: string; up_to_seq: number; signed_at: string; signer: 'recovery'; recovery_public_key: string; signature: string }

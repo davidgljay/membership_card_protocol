@@ -8,7 +8,7 @@ import {
   checkRotationFields, checkUpdateOfRevoked, checkFetchProof, contentAuthors, didLogHash, entryDigest, fetchKeyDerivesFrom, hex, isNoneRecovery, logExtends,
   mayIssue, openBlob, openEnvelope, parseHeaderCore, permissionsOf, pressCheckUpdate, proofPartSchema, recoveryKemHash, requiredRecipientCards,
   schema, successorSchema, signedBody, unb64u, unhex, updateHeaderSchema, registryEntrySchema, urlCarriesFetchProof, verifyAncestors, verifyDidLog, verifyObject, verifyProofPart,
-  headerChallengeSchema, recoveryHoldSchema, allowEntry, signObject, ZERO_PREV, recoveryKeyMatches,
+  headerChallengeSchema, recoveryHoldSchema, issuedAckSchema, allowEntry, signObject, ZERO_PREV, recoveryKeyMatches,
   type DidLog, type EntryInfo, type Envelope, type ProofPart, type UpdateHeader,
 } from '../../press-core/src/index.js';
 import { aeadSeal, randomBytes, sealEnvelope } from '../../press-core/src/index.js';
@@ -29,6 +29,9 @@ import { DAY, HEX32, HEX64, HOUR, MIN, decEnv, encEnv, iso, pad10, secs } from '
 const fromWire = (w: WireBlob) => ({ headerBytes: unb64u(w.header), ciphertext: unb64u(w.ciphertext), envelopes: (w.envelopes ?? []).map(decEnv) });
 const OP_KEY_CONTENT = /^c\/[0-9a-f]{64}\/k\/\d{10}$/;
 const kemHashHex = (pk: Uint8Array) => hex(recoveryKemHash(pk));
+
+/** The envelope nonce of the issuer's index item `seq`: derived, so the issuer recomputes it (PCF 3.5). */
+export const issuedNonce = (issuerCard: string, seq: number): Uint8Array => H('mcp/issued/v1/nonce', unhex(issuerCard, 32), new TextEncoder().encode(String(seq))).slice(0, 24);
 
 export class PressService {
   constructor(readonly cfg: PressConfig, readonly store: Storage) {}
@@ -309,6 +312,12 @@ export class PressService {
         if (ent && w) anc.set(`${a.card}/${a.version}`, { blobHash: unhex(ent.entry.blob, 32), proofBlob: fromWire(w) });
       }
       verifyAncestors(proof, { get: (cd, v) => anc.get(`${cd}/${v}`) ?? null }, net);
+      // every version of every card an issuer issues carries an envelope sealed to the issuer's recovery receiving key; a card with one carries its own (PCF 3.5, 4.3)
+      let issuerRecKey: Uint8Array | null = null;
+      const ia = issuerCard === card ? null : proof.ancestors.find((a) => a.card === issuerCard);
+      if (ia) { const got = anc.get(`${ia.card}/${ia.version}`); if (got) { const inner = schema.parseObject<ProofPart>(proofPartSchema, openBlob(unb64u(ia.key), { net, card: unhex(ia.card, 32), version: ia.version }, got.proofBlob)); if (inner.recovery_receiving_key) issuerRecKey = unb64u(inner.recovery_receiving_key); } }
+      const recKeys = [...(proof.recovery_receiving_key ? [unb64u(proof.recovery_receiving_key)] : []), ...(issuerRecKey ? [issuerRecKey] : [])];
+      checkRequiredEnvelopes(proofW.envelopes, K!, { net, card: ids.card, version: e.version, nonce: hdr.nonce }, recKeys);
 
       // 7b. limits (PR 10.2, PCF 4.6): the first revocation of a card is accepted beyond every cap
       const lim = c.limits(), day = Math.floor(c.now / DAY);
@@ -390,6 +399,13 @@ export class PressService {
         await notice(c, card, st, 'successor_link', { old_card: card, new_card: link.new_card, version: e.version });
         const nst = await c.tx.get<CardState>(`c/${link.new_card}/st`);
         if (nst) { await notice(c, link.new_card, nst, 'successor_link', { old_card: card, new_card: link.new_card, version: e.version }); await c.tx.put(`c/${link.new_card}/st`, nst); }
+      }
+      if (!head && issuerCard !== card && issuerRecKey) {   // the issuer's issued-card index (PCF 3.5, R3-H4)
+        const seq = ((await c.tx.get<number>(`idxseq/${issuerCard}`)) ?? 0) + 1, nonce = issuedNonce(issuerCard, seq);
+        const env = sealEnvelope(unhex(card, 32), issuerRecKey, { net, card: unhex(issuerCard, 32), version: seq, nonce }, 'random');
+        await c.tx.put(`idxseq/${issuerCard}`, seq);
+        await c.tx.put(`idx/${issuerCard}/${pad10(seq)}`, { v: 1, kind: 'issued-card', net, seq, sealed: b64u(new Uint8Array([...env.tag, ...env.sealed])) });
+        await notice(c, issuerCard, ist, 'card_issued', { seq }, 'issuance');
       }
       ist.issuing = true;
       if (issuerCard !== card) await c.tx.put(`c/${issuerCard}/st`, ist);
@@ -498,6 +514,33 @@ export class PressService {
       if (mine.length === 0) c.fail('BAD_REQUEST');
       c.authed = true;
       return { notices: mine.map((n, i) => ({ seq: i + 1, time: iso(n.time), expires: iso(n.expires), version: n.version, nonce: n.nonce, key: n.key, body: n.body })) };
+    });
+  }
+
+  /** The issuer collects its issued-card index with a challenge signed by its CURRENT key (after a recovery, the new key). */
+  async getIssuedIndex(req: { card: string; challenge: HeaderChallengeWire; from_seq?: number }) {
+    return this.exec(async (c) => {
+      const ch = req.challenge.challenge as { card: string; requester: string; press: string; net: string; time: string; signer: string };
+      try { schema.validate(headerChallengeSchema, ch); } catch { c.fail('BAD_REQUEST'); }
+      const key = currentKeyOfLog(await this.logOf(c, req.card));
+      if (!key || ch.signer !== 'current' || ch.card !== req.card || ch.requester !== req.card || ch.press !== this.cfg.pressId || ch.net !== this.cfg.net || Math.abs(c.now - Date.parse(ch.time)) > 60_000
+        || !verifyObject(CTX.headerChallenge, ch, unb64u(req.challenge.signature), key)) c.fail('BAD_REQUEST');
+      c.authed = true;
+      const items = (await c.tx.list<{ seq: number }>(`idx/${req.card}/`)).map(([, v]) => v).filter((i) => i.seq > (req.from_seq ?? 0));
+      return { items, last_seq: (await c.tx.get<number>(`idxseq/${req.card}`)) ?? 0 };
+    });
+  }
+  /** Items are compacted only when the issuer signs `issued-ack` with its RECOVERY key; a daily-key ack is refused (PCF 3.5, R4-M5). */
+  async ackIssued(a: import('../../press-core/src/index.js').IssuedAck) {
+    return this.exec(async (c) => {
+      try { schema.validate(issuedAckSchema, a); } catch { c.fail('BAD_REQUEST'); }
+      const lg = await this.logOf(c, a.issuer), li = lg ? verifyDidLog(lg).entries.at(-1) : undefined, pk = unb64u(a.recovery_public_key);
+      const { signature, ...body } = a;
+      if (a.net !== this.cfg.net || !lg || !li || !recoveryKeyMatches(pk, li) || !verifyObject(CTX.issuedAck, body, unb64u(signature), pk)) c.fail('BAD_REQUEST');
+      c.authed = true;
+      let removed = 0;
+      for (const [k, v] of await c.tx.list<{ seq: number }>(`idx/${a.issuer}/`)) if (v.seq <= a.up_to_seq) { await c.tx.delete(k); removed++; }
+      return { removed };
     });
   }
 
