@@ -338,6 +338,17 @@ export function defineOfferSuite(name: string, make: () => Promise<Press>) {
       expect((await priv(off)).claims).toBe(2);
     });
 
+    it('C3 (code review 2): a revoked issuer cannot confirm a frozen offer back to life', async () => {
+      const sub = await subIssuer();
+      const off = await publish({ issuer: sub, max: 5 });
+      await w.advance(1000); await ok(w.recover(sub));
+      expect(real(await claim(newMember(undefined, off), off))).toBe('OFFER_FROZEN');
+      await w.advance(1000); await ok(w.submit(sub, { updater: w.issuer.p, revoke: {} })); await w.advance(1000);
+      const head = (await press.getObjHead(off.obj))!;
+      const order = signOfferUpdate({ v: 1, kind: 'offer-update', net: NET, obj: off.obj, action: 'confirm', version: 1, prev: hex(entryDigest(head.entry)), epoch: 0, blob: head.entry.blob, role: 'issuer', key_ref: sub.p.keyRef, ordered_at: iso(w.now) }, sub.p.sig.secretKey, true);
+      expect(real(await press.updateOffer({ order, signer: sub.p.card }))).toBe('REQUESTER_REVOKED');
+    });
+
     it('70: restoring an old backup of a counted offer freezes it (OFFER_FROZEN) until the issuer confirms; the counter was shipped with the journal', async () => {
       const KEY = backupKeyFrom(randomBytes(32)), certSecret = sigKeygen(unhex(SEEDS.PRESS_CERT_SEED, 32)).secretKey;
       const hexOf = (b: Uint8Array) => [...b].map((x) => x.toString(16).padStart(2, '0')).join('');

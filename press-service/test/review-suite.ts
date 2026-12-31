@@ -3,6 +3,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { POLICY, World, type CardCtx, type Press } from './world.js';
 import { Person, ROOT_POLICY } from './world.js';
+import { signEnvelopeDeletion, signAgreement } from '../src/orders.js';
 import { POLICY_FIELD, randomBytes, sigKeygen, unhex, type Checkpoint } from '../../press-core/src/index.js';
 import { NET, PRESS_ID, SEEDS } from './world.js';
 import { Backup, MemoryOffsite, backupKeyFrom } from '../src/backup.js';
@@ -56,6 +57,26 @@ export function defineReviewSuite(name: string, make: () => Promise<Press>) {
         await w.advance(1000);
         const rr = w.issuer.p.recovery.signing;
         expect(real(await w.submit(a, { updater: w.issuer.p, keepRevoked: true, revokedAt: Date.parse('1999-01-01T00:00:00Z'), recoverySigner: rr.publicKey, signSecret: rr.secretKey, updaterKeyRef: w.issuer.p.log[w.issuer.p.log.length - 1]!.versionId }))).toBe('BACKDATE_NOT_ALLOWED');
+      });
+    });
+
+    describe('C3 (code review 2): a revoked issuer cannot delete content or envelopes', () => {
+      it('S deletes before her revocation; after it neither order kind nor her agreement is accepted; the holder still can', async () => {
+        const S = await subIssuer();
+        const a = memberOf(S, 'A'), b = memberOf(S, 'B'); await ok(w.submit(a)); await ok(w.submit(b));
+        for (const m of [a, b]) { await w.advance(1000); await ok(w.submit(m, { newK: randomBytes(32), fields: { name: 'v1' }, authors: { name: m.p.card } })); }
+        const env = (m: CardCtx, requester: CardCtx, agreeBy: CardCtx | null) => {
+          const id = Array.from(randomBytes(16), (x) => x.toString(16).padStart(2, '0')).join('');
+          return signEnvelopeDeletion({ v: 1, kind: 'envelope-deletion', net: NET, card: m.p.card, versions: [0], order_id: id, requester: requester.p.card, key_ref: requester.p.keyRef, expires_at: iso(w.now + HOUR),
+            issuer_agreement: agreeBy ? { key_ref: agreeBy.p.keyRef, signature: signAgreement(id, agreeBy.p.sig.secretKey) } : null }, requester.p.sig.secretKey);
+        };
+        expect(real(await press.envelopeDeletionOrder({ order: env(b, S, null) }))).toBe('OK');           // control: in good standing she may
+        expect(real(await press.deletionOrder(w.deletionReq(b, S, [0])))).toBe('OK');
+        await w.advance(1000); await ok(w.submit(S, { updater: w.issuer.p, revoke: {} })); await w.advance(1000);
+        expect(real(await press.deletionOrder(w.deletionReq(a, S, [0])))).toBe('REQUESTER_REVOKED');
+        expect(real(await press.envelopeDeletionOrder({ order: env(a, S, null) }))).toBe('REQUESTER_REVOKED');
+        expect(real(await press.envelopeDeletionOrder({ order: env(a, a, S) }))).toBe('ISSUER_AGREEMENT_REQUIRED');   // her agreement counts for nothing
+        expect(real(await press.deletionOrder(w.deletionReq(a, a, [0])))).toBe('OK');                      // the holder's own order stands
       });
     });
 

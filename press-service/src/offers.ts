@@ -129,6 +129,8 @@ export async function updateOffer(svc: PressService, req: OfferUpdateRequest): P
       if (!permissionsOf(pol.policy, req.signer, true).revoke) c.fail('OFFER_REQUEST_INVALID');
     }
     c.authed = true;
+    // C3 (code review 2): a revoked signer may still end its own offer (that reduces trust) but cannot confirm or rotate one, or act for the policy
+    if (!(o.role === 'issuer' && o.action === 'revoke') && (await loadState(c, req.signer)).revoked) c.fail('REQUESTER_REVOKED');
     const at = Date.parse(o.ordered_at);
     if (!Number.isFinite(at) || at > c.now + 2 * MIN || at < c.now - 10 * MIN) c.fail('ORDER_EXPIRED');
     const head = (await offerHead(c, o.obj))!;

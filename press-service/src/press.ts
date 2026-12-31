@@ -744,6 +744,8 @@ export class PressService {
   // =====================================================================================================================
   // Deletion (PCF 6.1, 6.2, 4.3)
   // =====================================================================================================================
+  private async isRevoked(c: Ctx, card: string): Promise<boolean> { return (await c.tx.get<CardState>(`c/${card}/st`))?.revoked ?? false; }
+
   async deletionOrder(req: { order: DeletionOrder; sealed_key?: Env; version_keys?: Record<string, Env> }): Promise<Res<{ certificate: Certificate; receipt: { order_digest: string; versions: number[]; deleted_at: string; press: string; signature: string } }>> {
     return this.exec(async (c) => {
       const cfg = this.cfg, o = req.order;
@@ -762,6 +764,7 @@ export class PressService {
       const role = o.requester === o.card ? 'holder' : o.requester === issuerCard ? 'issuer' : pol.deletion?.named?.includes(o.requester) ? 'named_party' : null;
       if (!role) c.fail('NOT_PERMITTED');
       c.authed = true;
+      if (role !== 'holder' && await this.isRevoked(c, o.requester)) c.fail('REQUESTER_REVOKED');   // C3 (code review 2): only the holder's own order outlives a revocation
       const exp = await this.orderTime(c, o.order_id, null, o.expires_at, 365 * DAY);
       const st = await loadState(c, o.card);
       const vs = [...new Set(o.versions)].sort((a, b) => a - b);
@@ -809,9 +812,10 @@ export class PressService {
       const role = o.requester === o.card ? 'holder' : o.requester === issuerCard ? 'issuer' : null;
       if (!role) c.fail('NOT_PERMITTED');
       c.authed = true;
+      if (role !== 'holder' && await this.isRevoked(c, o.requester)) c.fail('REQUESTER_REVOKED');
       const exp = await this.orderTime(c, o.order_id, null, o.expires_at, 365 * DAY);
       let agreed = false;
-      if (role === 'holder' && o.issuer_agreement) {
+      if (role === 'holder' && o.issuer_agreement && !(await this.isRevoked(c, issuerCard!))) {
         const ik = currentKeyFor(await this.logOf(c, issuerCard!), o.issuer_agreement.key_ref);
         agreed = !!ik && checkAgreement(o.order_id, o.issuer_agreement.signature, ik);
       }
