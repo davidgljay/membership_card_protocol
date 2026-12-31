@@ -1,8 +1,17 @@
 # Private Card Format — Exploratory Proposal
 
-**Version:** 0.11 (draft)
+**Version:** 0.12 (draft)
 **Date:** 2026-12-31
 **Status:** Exploratory. For review. Nothing here is built.
+
+**Changes in 0.12 (second code review; wire and rule changes W79 to W84; details in `plans/private-card-format/security-fix-log.md`, table "Second code review")**
+
+- **Linear-time patterns by construction (W79, C6, §4.8).** A field or sub-card pattern is run by a linear-time matcher (NFA simulation, cost at most pattern states times value length, with a step budget) in the press and the verifier. The supported subset: literals, `.`, classes, `\d \w \s`, groups, `|`, `* + ? {n,m}`, `^`, `$`. Back-references, look-around, named groups, `\b` and `\p` are refused. A verifier runs field patterns only on a chain that is positively trusted (not when an ancestor could not be read).
+- **A restore needs the holder's head (W80, C9).** A restore without the journal head the holder was given stays closed (`HOLDER_HEAD_REQUIRED`). The press hands the holder the head in the same step as every backup shipment and after every trust-reducing write, and raises an alarm if either the shipment or the hand-over fails. The holder acknowledges with a signature (context `mcp/backup/v1/journal-head-ack`).
+- **A revoked issuer's orders (W81, C3).** A deletion order, an envelope-deletion order, an issuer agreement, and an offer confirm or rotate from a revoked card are refused (`REQUESTER_REVOKED`). The holder's own order stands.
+- **`valid_until` (W82, Q2 and Q3, owner-delegate decisions, provisional).** A holder may shorten or keep her own `valid_until` but not extend or remove it (`VALID_UNTIL_EXTENDED`); the issuer or an updater the policy names may. A new card is not certified under an issuer past its own `valid_until` (`ISSUER_EXPIRED`); cards certified before stay valid.
+- **Named parties (W83, N1).** The verifier reads the DID of a listed revoker or updater from the party lists of the policy the card names, so a revocation or edit by a named party outside the chain verifies as `revoked` or `valid`.
+- **Production wiring (W84, C8).** The press starts serving only when the outside clock has answered, the backup is reachable and the holder link is configured (`holder_link` is a fourth control). `GET /bindings` of a wallet service returns the signed `scid` of a migration (N2).
 
 **Changes in 0.11 (code review; wire and rule changes W67 to W78; details in `plans/private-card-format/security-fix-log.md`, table "Code review findings")**
 
@@ -524,7 +533,7 @@ Blob size, version count, DID log length and update rates are capped (`press_reg
 
 ### 4.7 Wire format changes in 0.5, 0.6, 0.7, 0.8, 0.9 and 0.10
 
-Every change to bytes or schemas made in 0.5 (W1 to W19), 0.6 (W20 to W34), 0.7 (W35 to W48) 0.8 (W49 to W58), 0.9 (W59), 0.10 (W60 to W66) and 0.11 (W67 to W78), in one list. **This is the one place where byte and schema changes are settled.** **They must be settled before any test vector is generated** (review-2 §8). Implementations built from 0.4 text must be revised.
+Every change to bytes or schemas made in 0.5 (W1 to W19), 0.6 (W20 to W34), 0.7 (W35 to W48) 0.8 (W49 to W58), 0.9 (W59), 0.10 (W60 to W66), 0.11 (W67 to W78) and 0.12 (W79 to W84), in one list. **This is the one place where byte and schema changes are settled.** **They must be settled before any test vector is generated** (review-2 §8). Implementations built from 0.4 text must be revised.
 
 | # | Change | Where | Finding |
 |---|---|---|---|
@@ -606,6 +615,12 @@ Every change to bytes or schemas made in 0.5 (W1 to W19), 0.6 (W20 to W34), 0.7 
 | W76 | Sealing key 1 is random; `publicKeys` has no `sealing` member | `press_registry.md §8.1` | M9 |
 | W77 | A governance record counts from its active time; a later valid witness is added to a held record | `press_registry.md §8.2` | M4 |
 | W78 | Claim rows deleted after the retry window; the gateway allowance (`gateway_multiplier`); `KEY_SHARED`; a verifier needs an id and the purpose asked for is compared | §13 item 14, `press_registry.md §10.2` | M5, M6, M8, L3, L4, L5 |
+| W79 | Field and sub-card patterns run on a linear-time matcher with a step budget; a pattern outside the supported subset is refused | §4.8 | C6 (second review) |
+| W80 | Restore needs the holder's journal head (`HOLDER_HEAD_REQUIRED`); the head is handed over with every shipment; holder acknowledgement context `mcp/backup/v1/journal-head-ack` | `press_registry.md §10.1` | C9 (second review) |
+| W81 | `REQUESTER_REVOKED` for deletion, envelope-deletion and offer orders from a revoked card; a revoked issuer's agreement counts for nothing | §6.1, §6.2 | C3 (second review) |
+| W82 | `VALID_UNTIL_EXTENDED` (holder), `ISSUER_EXPIRED` (new card under an expired issuer) | §4.8, §7.1 | Q2, Q3 |
+| W83 | The DID of a named revoker or updater comes from the policy party lists | §7.1 | N1 |
+| W84 | `holder_link` control; the outside clock must have answered; routing table keeps `scid` | `press_registry.md §10` | C8, N2 |
 
 ### 4.8 Schemas of the signed and encrypted objects (R4-M9)
 

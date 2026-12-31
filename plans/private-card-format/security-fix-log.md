@@ -485,3 +485,24 @@ Source: `plans/private-card-format/security-review-code.md`. Branch `claude/fixe
 | L7 `PRESS_URL` not checked | Fixed | `.onion` or a host in `PRESS_GATEWAY_HOSTS` | none | `wallet-service/test/press-url.test.ts` |
 
 **Surviving mutations (7):** `HEAD_BLOB_MISMATCH` and the resolver certificate check (`review.test.ts`), the checkpoint root after a restore (M11 test), the token bucket for claims (`offer-suite.ts`, more than 200 claims gives `OFFER_RATE_LIMIT`), who may revoke and the freeze-ended rule (`limits-suite.ts`), `DID_KEYS_FIXED` (asserted exactly in `recovery-suite.ts`). Each new test failed against the old code.
+
+## Second code review (round 0.12)
+
+Source: `security-review-code-2.md`. Branch `claude/fixes-6-5`, one commit per finding, test first. Specs go from 0.11 to 0.12, wire changes W79 to W84.
+
+**Owner-delegate decisions, provisional (defaults from the coordinator, not yet confirmed by the owner):**
+
+- **Q1 (peer wallet services do not learn DIDs at migration): not achievable, logged, fail-closed kept.** A DID log is read only against the DID (W67, M1), and a fetch proof needs the card's key, which a peer never has. So a peer can verify a migration only if the announcement carries the `scid`. The announcement therefore still carries it (signed, checked against `card_hash`, required for `card_migration`); one without it is refused. The owner must choose between this and dropping peer verification of migrations.
+- **Q2 (a holder may not extend her own `valid_until`): implemented** as `VALID_UNTIL_EXTENDED` (W82). Removing the date counts as extending.
+- **Q3 (cards stay valid after the issuer's `valid_until` passes, if certified before it): kept** (the verifier checks only the card shown), and the press refuses new cards under an expired issuer (`ISSUER_EXPIRED`, W82).
+
+| Finding | Status | Change | Spec | Tests |
+|---|---|---|---|---|
+| N1 named revoker or updater gave `DID_LOG_MISSING` | Fixed | `learnPartyScids` reads `{card, scid}` of the policy party lists before the updater's log is fetched. **Not done:** the rule `revokers: "all_under_policy"` names nobody, so its updater needs the DID in `updater_ref` (format change, left for a decision) | W83 | `card-verifier/test/named-party.test.ts` |
+| C6 slow patterns (`^.*.*.*!$`) | Fixed | `press-core/src/safe-regex.ts`, an NFA matcher with a step budget; verifier field checks and sub-card limitations use it; `isLinearTimeRegex` also needs the pattern to compile in it; field checks only on a positively trusted chain | W79 | `press-core/test/safe-regex.test.ts`, `policy-regex.test.ts` |
+| C9 restore without the holder head | Fixed | `HOLDER_HEAD_REQUIRED`; `Shipper` hands the holder the head with every shipment and alarms on failure; `HolderLink` checks the holder's signed acknowledgement | W80 | `review-suite.ts` (lost freeze while the off-site store is down) |
+| C3 revoked issuer's deletions | Fixed | `REQUESTER_REVOKED` for deletion, envelope deletion, agreement signed by a revoked issuer, offer confirm and rotate | W81 | `review-suite.ts`, `offer-suite.ts` |
+| C8 production wiring | Fixed | `src/production.ts` `wireProduction` builds the outside clock, HTTP backup and holder link from `OUTSIDE_TIME_URLS`, `BACKUP_*`, `HOLDER_*`; both adapters; an outside clock with no answer counts as not configured | W84 | `unit/production.test.ts`, `do.test.ts` |
+| N2 `GET /bindings` dropped `scid` | Fixed | column `scid`, `envelopeToRow`, `rowToEnvelope` | W84 | `wallet-service/test/binding.test.ts` |
+
+**Open:** the deployment of the holder (an endpoint answering with the signed acknowledgement) and of the HTTP backup store is not in this repository; the DO test for the wiring only checks that the press stays closed when the clock has not answered.
