@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Checking a card (PCF 2.3, 7.1, 10.1, 10.2; process_specs/card_validation.md 0.6 Stages 3 to 5). Structured results only.
 import {
-  FormatError, RESULTS, offerObj, cardId, b64u, cardIdHex, checkContent, decodeEnvelope, findPolicyAncestor, hex, mayIssue, parsePolicyDocument, policyFromContent, randomBytes,
+  FormatError, RESULTS, recoveryKeyMatches, verifyDidLog, offerObj, cardId, b64u, cardIdHex, checkContent, decodeEnvelope, findPolicyAncestor, hex, mayIssue, parsePolicyDocument, policyFromContent, randomBytes,
   signFetchProof, unb64u, unhex, verifyProofPart, openBlob, proofPartSchema, schema, pickResult,
   type ContentPart, type PolicyDocument, type ProofPart, type Result,
 } from '../../press-core/src/index.js';
@@ -129,7 +129,15 @@ export class CardVerifier {
         K: openKey, net: this.cfg.net, card: cardBytes, version: entry.version, proofBlob: blob, expectedBlobHash: unhex(entry.blob, 32),
         keys: (c, ref, sg) => {
           const l = logs(c); if (!l) return null;
-          if (sg?.signer === 'recovery') return sg.recovery_public_key ? unb64u(sg.recovery_public_key) : null;
+          if (sg?.signer === 'recovery') {
+            // C2: the recovery key counts only if it is the one the DID log entry `ref` commits to (position 0), never one the proof names
+            if (!sg.recovery_public_key) return null;
+            try {
+              const pk = unb64u(sg.recovery_public_key);
+              const info = verifyDidLog(l).entries.find((x) => x.versionId === ref);
+              return info && recoveryKeyMatches(pk, info) ? pk : null;
+            } catch { return null; }
+          }
           return keyAt(l, ref);
         },
         issuerKeyValidAtV0: () => issuerValid,
