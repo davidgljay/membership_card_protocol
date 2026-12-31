@@ -55,7 +55,7 @@ export function sourcesAgree(now: number, times: number[], min: number): boolean
 
 // ---- the two signed operator commands --------------------------------------------------------------------------------------
 export const CTX_OPERATOR = 'mcp/press/v1/operator-command';
-export type OperatorKind = 'init' | 'restore';
+export type OperatorKind = 'init' | 'restore' | 'gap';
 export interface OperatorCommand { v: 1; kind: OperatorKind; net: string; press: string; at: string; nonce: string; signature: string }
 export const COMMAND_WINDOW_MS = 5 * MIN;
 export function signOperatorCommand(kind: OperatorKind, net: string, press: string, at: number, secretKey: Uint8Array): OperatorCommand {

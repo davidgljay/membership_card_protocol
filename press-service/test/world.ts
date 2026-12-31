@@ -93,7 +93,7 @@ export interface Press {
   journalHeadNote(): Promise<import('../src/press.js').JournalHeadNote>;
   backupState(): Promise<{ shipped: number; head: number; dirty: number[]; failing: { since: number } | null; trust: { seq: number; at: number } | null; manifest: any }>;
   backupRecord(m: any): Promise<void>;
-  applyGap(g: any, rec: any, lost: string[]): Promise<Res<{ cards: number }>>;
+  applyGap(g: any, lost: string[], cmd: any): Promise<Res<{ cards: number }>>;
 }
 
 export class Person {

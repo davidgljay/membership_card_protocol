@@ -25,7 +25,7 @@ const METHOD_OF: Partial<Record<OpName, [string, unknown[]]>> = {
   deletion_order: ['deletionOrder', [{ order: {} }]], envelope_deletion_order: ['envelopeDeletionOrder', [{ order: {} }]],
   deregister_subcard: ['deregisterSubcard', [{}]], delete_offer_packages: ['deleteOfferPackages', [{}]], adopt_app_list: ['adoptAppList', [{}]],
   adopt_record: ['adoptRecord', [{}]], accept_witness: ['acceptWitness', [{}]], begin_takeover: ['beginTakeover', [{}]], recertify: ['recertify', [{}]],
-  accept_recertified_list: ['acceptRecertifiedList', [{}]], apply_gap: ['applyGap', [{}, {}, []]], tick: ['tick', []],
+  accept_recertified_list: ['acceptRecertifiedList', [{}]], apply_gap: ['applyGap', [{}, [], {}]], tick: ['tick', []],
   publish_offer: ['publishOffer', [{}]], update_offer: ['updateOffer', [{}]], register_subcard: ['registerSubcard', [{}]], ack_issued: ['ackIssued', [{}]], receive_report: ['receiveReport', [{}]],
   get_status: ['getStatus', [{ cards: [] }]], get_blob: ['getBlob', [{}]], get_deletion_order: ['getDeletionOrder', [{}]], get_header: ['getHeader', [{}]],
   get_key_notices: ['getKeyNotices', [{}]], get_issued_index: ['getIssuedIndex', [{}]], get_sealing_keys: ['getSealingKeys', []], get_app_list: ['getAppList', []],
@@ -57,7 +57,7 @@ export function defineStateSuite(name: string, make: () => Promise<Press>) {
       it('the table has a way to reach every operation it lists, and no more', () => { for (const o of ops) expect(METHOD_OF[o], o).toBeTruthy(); });
       it('CLOSED: every operation answers PRESS_CLOSED and the empty store stays empty', async () => {
         const p = await fresh('CLOSED');
-        for (const o of ops) expect(await call(p, o), o).toBe(o === 'apply_gap' ? 'NOT_CLOSED' : 'PRESS_CLOSED');
+        for (const o of ops) expect(await call(p, o), o).toBe(o === 'apply_gap' ? 'OPERATOR_COMMAND_INVALID' : 'PRESS_CLOSED');
         expect(await p.rawList('')).toEqual([]);
       });
       it('DEGRADED: ordinary operations answer PRESS_DEGRADED; protective operations and reads pass the gate', async () => {

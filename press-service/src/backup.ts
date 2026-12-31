@@ -206,7 +206,7 @@ async function restoreBody(store: Storage, offsite: OffsiteStore, key: Uint8Arra
       if (rootFromLeaves(leaves) !== latest.root) { closed = true; reason = 'ROOT_DIFFERS_FROM_CHECKPOINT'; }
     }
     const at = iso(Date.parse(cmd.at));
-    if (closed) await tx.put('meta/closed', { reason, restored_size: f.size, need: latest.tree_size, checkpoint: latest });
+    if (closed) await tx.put('meta/closed', { reason, restored_size: f.size, need: latest.tree_size, checkpoint: latest, restored_head: man.head, witnessed_head: witnessedHead });
     await tx.put('meta/state', (closed ? { state: 'CLOSED', since: at, reason } : { state: 'DEGRADED', since: at, reason: 'restore' }) satisfies StoredState);
     return { rows: rows.length, head: man.head, treeSize: f.size, closed, reason } as RestoreResult;
   });

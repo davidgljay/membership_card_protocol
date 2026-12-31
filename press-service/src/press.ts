@@ -1175,32 +1175,66 @@ export class PressService {
     });
   }
   /**
-   * The committee's way out when the restored journal is shorter than a checkpoint (PR 10.1, M8). The record lists the exact cards of the lost
-   * range (found by the operator by comparing the holder's full log copy with the journal); the lost leaf hashes come from the holder's copy and
-   * must rebuild the checkpointed root. Those cards are `chain_unconfirmed` until their issuer confirms them, and each issuer is told.
+   * The committee's way out of a restore that closed (PR 10.1, M8; round 6, G1). Three things are needed, none of them from the caller's say-so:
+   * the operator's signed `gap` command; a gap record signed by the committee of the press's OWN governance chain (or built-in record), not one passed in; and a record that fits what was lost.
+   * - The log is shorter than the checkpoint: the record lists the exact cards of the lost range (found by the operator by comparing the holder's full log copy with the journal); the lost leaf
+   *   hashes come from the holder's copy and must rebuild the checkpointed root. An empty range is refused. Those cards are `chain_unconfirmed` until their issuer confirms them, and each issuer is told.
+   * - The journal ends before the holder's signed head (a freeze or hold, which no public log shows, may be lost): the record must say so (`lost_private`), name the lost journal rows up to the holder's
+   *   head and the cards whose freeze may be lost (none may be known). Each such card is `chain_unconfirmed` and its issuer gets a `freeze_lost` notice in the security queue; every issuer gets a
+   *   `journal_rows_lost` notice: she sends her orders again.
+   * Provisional and unconfirmed by the owner (SPEC-QUESTIONS Q-gap-lost-freeze).
    */
-  async applyGap(g: import('../../press-core/src/index.js').GapRecord, rec: import('../../press-core/src/index.js').GovRecord, lostLeaves: string[]) {
+  async applyGap(g: import('../../press-core/src/index.js').GapRecord, lostLeaves: string[], cmd: OperatorCommand) {
     return this.exec('apply_gap', async (c) => {
       c.authed = true;
-      const closed = await c.tx.get<{ restored_size: number; need: number; checkpoint: Checkpoint | null }>('meta/closed');
+      const bad = checkOperatorCommand(cmd, 'gap', { net: this.cfg.net, press: this.cfg.pressId }, this.cfg.operatorKey, c.now);
+      if (bad) c.fail(bad);
+      const closed = await c.tx.get<{ reason?: string; restored_size: number; need: number; checkpoint: Checkpoint | null; restored_head?: number; witnessed_head?: number }>('meta/closed');
       if (!closed) c.fail('NOT_CLOSED');
-      if (!verifyGapRecord(g, rec) || g.press !== this.cfg.pressId) c.fail('GAP_RECORD_INVALID');
-      if (g.from_position !== closed!.restored_size || g.to_position !== closed!.need || !closed!.checkpoint || g.to_checkpoint.root !== closed!.checkpoint.root || g.to_checkpoint.tree_size !== closed!.need) c.fail('GAP_RANGE_MISMATCH');
-      if (lostLeaves.length !== g.to_position - g.from_position) c.fail('GAP_LEAVES_MISMATCH');
+      const rec = await currentRecord(c);
+      if (!rec) c.fail('NOT_GOVERNED');
+      if (!g || !Array.isArray(g.signatures) || !verifyGapRecord(g, rec!) || g.press !== this.cfg.pressId) c.fail('GAP_RECORD_INVALID');
+      const behind = closed!.reason === 'JOURNAL_BEHIND_HOLDER';
+      if (!behind && closed!.reason !== 'JOURNAL_SHORTER_THAN_CHECKPOINT') c.fail('GAP_NOT_APPLICABLE');
+      const cp = closed!.checkpoint;
+      if (!cp || g.to_checkpoint.root !== cp.root || g.to_checkpoint.tree_size !== closed!.need) c.fail('GAP_RANGE_MISMATCH');
+      if (!Array.isArray(g.cards) || !g.cards.every((x) => HEX64.test(x))) c.fail('GAP_RECORD_INVALID');
+      const lp = g.lost_private;
+      if (behind) {
+        if (!lp || !Array.isArray(lp.freezes)) c.fail('GAP_LOST_PRIVATE_REQUIRED');
+        if (!lp!.freezes.every((x) => x && typeof x.card === 'string' && HEX64.test(x.card))) c.fail('GAP_RECORD_INVALID');
+        if (!(lp!.from_row <= lp!.to_row) || lp!.from_row !== (closed!.restored_head ?? -1) + 1 || lp!.to_row !== closed!.witnessed_head) c.fail('GAP_RANGE_MISMATCH');
+      } else if (lp) c.fail('GAP_RECORD_INVALID');   // nothing private was lost: the record may not say so
+      // the public log: the range between what was restored and the checkpoint (empty only when the log is complete, which is the behind-the-holder case)
+      if (g.from_position !== closed!.restored_size || (closed!.restored_size < closed!.need ? g.to_position !== closed!.need : g.to_position !== g.from_position)) c.fail('GAP_RANGE_MISMATCH');
+      if (!behind && !(g.to_position > g.from_position)) c.fail('GAP_RANGE_MISMATCH');   // an empty range hides nothing and opens nothing
+      if (lostLeaves.length !== (closed!.restored_size < closed!.need ? g.to_position - g.from_position : 0)) c.fail('GAP_LEAVES_MISMATCH');
       let t = await currentTree(c.tx);
       for (const l of lostLeaves) t = await appendLeaf(c.tx, l);
-      if (t.root !== g.to_checkpoint.root || t.tree_size !== g.to_checkpoint.tree_size) c.fail('GAP_ROOT_MISMATCH');
+      if (closed!.restored_size < closed!.need) { if (t.root !== g.to_checkpoint.root || t.tree_size !== g.to_checkpoint.tree_size) c.fail('GAP_ROOT_MISMATCH'); }
+      else { const leaves = (await c.tx.list<string>('log/leaf/')).map(([, v]) => v).slice(0, closed!.need); if (mth(leaves) !== g.to_checkpoint.root) c.fail('GAP_ROOT_MISMATCH'); }   // the restore did not compare it when it closed for the holder's head
       for (const card of g.cards) {
-        if (!HEX64.test(card)) c.fail('GAP_RECORD_INVALID');
         const st = await loadState(c, card); st.unconfirmed = 'GAP'; await c.tx.put(`c/${card}/st`, st);
         const iss = await c.tx.get<string>(`c/${card}/issuer`);
         if (iss && iss !== card) { const ist = await loadState(c, iss); await notice(c, iss, ist, 'gap_unconfirmed', { card, from: g.from_position, to: g.to_position }); await c.tx.put(`c/${iss}/st`, ist); }
       }
+      for (const { card } of lp?.freezes ?? []) {
+        const st = await loadState(c, card); st.unconfirmed = 'GAP'; await c.tx.put(`c/${card}/st`, st);
+        const iss = (await c.tx.get<string>(`c/${card}/issuer`)) ?? card;
+        const ist = iss === card ? st : await loadState(c, iss);
+        await notice(c, iss, ist, 'freeze_lost', { card, from_row: lp!.from_row, to_row: lp!.to_row });   // the issuer's security queue: send the order again
+        await c.tx.put(`c/${iss}/st`, ist);
+        await c.alarm('freeze_lost', { card });
+      }
+      if (lp) {
+        // every issuer is told that private rows are gone and to send her freezes and orders again, whether or not a freeze is named
+        for (const [k] of await c.tx.list('idxseq/')) { const iss = k.slice('idxseq/'.length); if (!HEX64.test(iss)) continue; const ist = await loadState(c, iss); await notice(c, iss, ist, 'journal_rows_lost', { from_row: lp.from_row, to_row: lp.to_row }); await c.tx.put(`c/${iss}/st`, ist); }
+      }
       await freezeCountedOffers(c);   // the true counts of counted offers are unknown after a restore (2.9)
       await c.tx.delete('meta/closed');
       await c.tx.inner.put('meta/state', { state: 'DEGRADED', since: iso(c.now), reason: 'gap_record' } satisfies StoredState);   // not journaled; the health test opens it
-      await c.alarm('gap_record_applied', { from: g.from_position, to: g.to_position, cards: g.cards.length });
-      return { cards: g.cards.length };
+      await c.alarm('gap_record_applied', { from: g.from_position, to: g.to_position, cards: g.cards.length, ...(lp ? { lost_rows: [lp.from_row, lp.to_row], freezes: lp.freezes.length } : {}) });
+      return { cards: g.cards.length + (lp?.freezes.length ?? 0) };
     }, { closedOk: true });
   }
   // =====================================================================================================================

@@ -7,6 +7,7 @@ import { committee, genesis, pressEntry } from './govworld.js';
 import { Backup, CTX_MANIFEST, MemoryOffsite, backupKeyFrom } from '../src/backup.js';
 import { IndependentHolder, gapCards } from '../src/holder.js';
 import { leafHashOf } from '../src/verify.js';
+import { operatorCommand } from './operator.js';
 
 const code = (r: { ok: boolean }) => (r.ok ? 'OK' : (r as unknown as { code: string }).code);
 const KEY = backupKeyFrom(randomBytes(32));
@@ -151,13 +152,15 @@ export function defineBackupSuite(name: string, make: () => Promise<Press>) {
       const { cards, leaves } = gapCards(holder, PRESS_ID, res.treeSize, cp.tree_size);
       expect(cards.sort()).toEqual([b.p.card, c.p.card].sort());
       const rec = genesis({ presses: [pressEntry(PRESS_ID, { cert: pk, attest: pk })], holderPk: holder.publicKey });
+      await second.setGenesis(rec);                                   // round 6 (G1): the committee is the one in the press's own chain
+      const gapCmd = () => operatorCommand('gap', NET, PRESS_ID, w.now);
       const body = { v: 1 as const, kind: 'gap-record' as const, net: NET, press: PRESS_ID, from_position: res.treeSize, to_position: cp.tree_size, from_checkpoint: cp, to_checkpoint: cp, cards };
       // one key is not enough; a wrong range is refused
-      expect(code(await second.applyGap(signGapRecord(body, committee.slice(0, 1)), rec, leaves))).toBe('GAP_RECORD_INVALID');
-      expect(code(await second.applyGap(signGapRecord({ ...body, from_position: 0 }, committee.slice(0, 2)), rec, leaves))).toBe('GAP_RANGE_MISMATCH');
-      expect(code(await second.applyGap(signGapRecord(body, committee.slice(0, 2)), rec, leaves.slice(1)))).toBe('GAP_LEAVES_MISMATCH');
-      expect(code(await second.applyGap(signGapRecord(body, committee.slice(0, 2)), rec, leaves.map((l) => l.replace(/^./, (x) => (x === '0' ? '1' : '0')))))).toBe('GAP_ROOT_MISMATCH');
-      const done = await ok(second.applyGap(signGapRecord(body, committee.slice(0, 2)), rec, leaves));
+      expect(code(await second.applyGap(signGapRecord(body, committee.slice(0, 1)), leaves, gapCmd()))).toBe('GAP_RECORD_INVALID');
+      expect(code(await second.applyGap(signGapRecord({ ...body, from_position: 0 }, committee.slice(0, 2)), leaves, gapCmd()))).toBe('GAP_RANGE_MISMATCH');
+      expect(code(await second.applyGap(signGapRecord(body, committee.slice(0, 2)), leaves.slice(1), gapCmd()))).toBe('GAP_LEAVES_MISMATCH');
+      expect(code(await second.applyGap(signGapRecord(body, committee.slice(0, 2)), leaves.map((l) => l.replace(/^./, (x) => (x === '0' ? '1' : '0'))), gapCmd()))).toBe('GAP_ROOT_MISMATCH');
+      const done = await ok(second.applyGap(signGapRecord(body, committee.slice(0, 2)), leaves, gapCmd()));
       expect(done.cards).toBe(2);
       // the press serves again, the lost cards are chain_unconfirmed, and the issuer is told
       const st = await ok(second.getStatus({ cards: [{ card: b.p.card }] })); expect((st.results[0] as { chain_unconfirmed?: string }).chain_unconfirmed).toBe('GAP');
