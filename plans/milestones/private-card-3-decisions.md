@@ -20,3 +20,10 @@ Also: David asked for a SECOND full security review after these changes are appl
 - **Q7 follow-up:** a revoked card stays updatable by the parties its policy allows (not the holder), always remaining revoked; harmful content is removed by a clean update followed by deletion of older versions. Applied to private_card_format §7.1, §6, §14 risk 14, tests 103-104.
 - **Q6** freeze length: explained (the freeze closes a race between the issuer reading the current key and the revoked version arriving); length pending.
 - **Q6** freeze length: 7 days, renewable (David: 'sounds good').
+
+## Second security review answers (David, 2026-12-30 late)
+Source: plans/private-card-format/security-review-2.md §10.
+1. Issuer-signed links: no extra co-signature for a single link; the issuer's recovery key is required above a per-issuer daily link limit (fixes 1-4 of H3 adopted).
+2. Policy and root cards are revocable by the card above them (their issuer) by default; NOT by their own daily key (the recovery key may also do it). Members keep self-revocation. "Issuer cards" are not a special type: the recovery-key requirement applies by function (policy cards, root cards, and any card used to issue others).
+3. Freeze: 7 days, one renewal, recovery key can still change keys during it. 4. People the policy allows to revoke may freeze (named by card id), same limits. 5. Anyone who can open a frozen card is told a revocation is pending (signed `revocation_pending`, only with a valid fetch proof). 6. Independent holder's time stamp required before a trust-adding governance record takes effect (longer unwitnessed delay as fallback). 7. Recovery-key rotations allowed after governance expiry.
+8. Names of the second committee member and the independent holder: pending, David is talking to candidates. Two different people, neither running the press.
