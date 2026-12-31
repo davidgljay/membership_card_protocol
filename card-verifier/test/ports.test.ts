@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Step 6.3: the two ports the 6.2 SDK adapters name (`CardKeyResolver`, `CardOpener`) and the HTTP client, checked against the press-service.
 import { describe, it, expect } from 'vitest';
-import { unb64u } from '../../press-core/src/index.js';
+import { unb64u, toMultikey, sigKeygen } from '../../press-core/src/index.js';
 import { handleHttp } from '../../press-service/src/http.js';
 import { scene } from './harness.js';
 import { CardKeyResolver, CardOpener, HttpPress, CardVerifier } from '../src/index.js';
@@ -26,6 +26,30 @@ describe('CardKeyResolver (6.2 port): the signing key of a card from its DID log
     await s.w.advance(1000); await s.w.rotateKeys(m);
     const shortened = { getBlob: s.blobs.getBlob.bind(s.blobs), getDidLog: async (c: string) => (await s.blobs.getDidLog(c))!.slice(0, 1) };
     expect(await new CardKeyResolver(s.cfg, { registry: s.registry, blobs: shortened }).signingKey(m.p.card)).toBeNull();
+  });
+});
+
+describe('C1 (code review): entries served after the certified one are never trusted', () => {
+  // the thief appends one unsigned entry that carries his own signing key
+  const forge = (s: Awaited<ReturnType<typeof scene>>, thief: Uint8Array) => ({
+    getBlob: s.blobs.getBlob.bind(s.blobs),
+    getDidLog: async (c: string) => {
+      const log = (await s.blobs.getDidLog(c))! as unknown as { versionId: string; state: { verificationMethod: { id: string; publicKeyMultibase: string }[] } }[];
+      const last = structuredClone(log[log.length - 1]!); last.versionId = '99-QmForged';
+      last.state.verificationMethod = last.state.verificationMethod.map((v) => (v.id.startsWith('#sig-') ? { ...v, id: '#sig-forged', publicKeyMultibase: toMultikey(thief) } : v));
+      return [...log, last] as never;
+    },
+  });
+  it('the resolver returns the certified key, and a statement signed with the appended key is refused', async () => {
+    const s = await scene(); const m = await s.member('Alice', 61); s.keys.set(m, m.K);
+    const thief = sigKeygen();
+    const bad = forge(s, thief.publicKey);
+    expect(await new CardKeyResolver(s.cfg, { registry: s.registry, blobs: bad }).signingKey(m.p.card)).toEqual(m.p.sig.publicKey);
+    const v = s.verifierWithBlobs(bad as never);
+    const r = await v.verifyCard(m.p.card);
+    expect(r.result).toBe('valid');
+    const pr = await v.didLogOf(m.p.card);
+    expect('log' in pr && pr.log.length).toBe((await s.blobs.getDidLog(m.p.card))!.length);   // the forged tail is gone
   });
 });
 

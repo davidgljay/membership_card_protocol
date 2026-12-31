@@ -96,7 +96,9 @@ export function checkDidLog(entry: { obj: string; blob: string; did_log: string 
   if (!r.ok) return { ok: false, code: 'DID_LOG_INVALID' };
   const host = didHostCheck(r, cfg);
   if (host) return { ok: false, code: host };
-  return { ok: true, value: { log: served, result: r, certifiedVersionId: match.versionId } };
+  // C1: entries after the certified one were never certified; they are dropped here, so no later reader can take a key from them
+  const certified = served.slice(0, served.findIndex((e) => e.versionId === match.versionId) + 1);
+  return { ok: true, value: { log: certified, result: r, certifiedVersionId: match.versionId } };
 }
 const DEFAULT_SEGMENT = /^(?:c|[a-z]?[0-9a-f]{1,64})$/;
 /** Allowed hosts (governance record) and no name in the path (PCF 3.3). Judged on the latest certified entry, after any move. */
