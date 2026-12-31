@@ -17,6 +17,7 @@ export class PressRegistry implements RegistryReader {
   mutateStatus?: (r: StatusResult[]) => StatusResult[];
   mutateSubHead?: (h: SubHeadRecord) => SubHeadRecord;
   appListOverride?: unknown;
+  mutateEntries?: (obj: string, es: EntryRecord[]) => EntryRecord[];
   constructor(public press: TestNodePress, public now: () => number) {}
   async status(req: { cards: { card: string; proof?: FetchProofWire }[] }) {
     this.statusCalls.push(req);
@@ -29,7 +30,7 @@ export class PressRegistry implements RegistryReader {
   async entries(obj: string): Promise<EntryRecord[]> {
     const out: EntryRecord[] = [];
     for (let v = 0; ; v++) { const e = await this.entry(obj, v); if (!e) break; out.push(e); }
-    return out;
+    return this.mutateEntries ? this.mutateEntries(obj, out) : out;
   }
   async subHead(obj: string): Promise<SubHeadRecord | null> {
     const h = await this.press.getObjHead(obj);
@@ -112,4 +113,26 @@ export async function scene(opts: { doc?: Record<string, unknown>; extra?: Recor
     },
   };
   return s;
+}
+
+/** A sub-issuer S (a member under the main policy) with its own policy B naming S as the issuer; `member` issues cards under S. */
+export async function subIssuer(s: Scene, over: Record<string, unknown> = {}) {
+  const { w } = s;
+  const S = await s.member('SubIssuer', 70);
+  const pp = Person.create('example.com', 71);
+  const docB = { v: 1, key_recipients: [ref(S), ref(w.issuer)], parties: { issuers: [ref(S)], revokers: [ref(S), ref(w.issuer)], updaters: [ref(w.issuer)], link_signers: [], new_cards_per_day: 200 }, ...over };
+  const pcB = w.newCard(pp, w.issuer.p, ROOT_POLICY, [w.issuer.p], {});
+  pcB.ancestors = [s.issuerAnc] as never; pcB.fields = { [POLICY_FIELD]: docB } as never; pcB.authors = {};
+  const r = await w.submit(pcB); if (!r.ok) throw new Error('policy B refused ' + JSON.stringify(r));
+  const policyB = { scid: pp.scid, version: 0 };
+  const ancS = { card: S.p.card, scid: S.p.scid, version: 0, blob: hex(S.head!.proofBlob.hash), key: b64u(S.K) };
+  const ancB = { card: pcB.p.card, scid: pp.scid, version: 0, blob: hex(pcB.head!.proofBlob.hash), key: b64u(pcB.K) };
+  const mk = async (name: string, seq: number) => {
+    const p = Person.create('example.com', seq);
+    const c = w.newCard(p, S.p, policyB, [S.p, w.issuer.p], { name });
+    c.ancestors = [ancS, ancB, s.issuerAnc] as never;
+    const x = await w.submit(c); if (!x.ok) throw new Error('member of S refused ' + JSON.stringify(x));
+    return c;
+  };
+  return { S, pcB, member: mk };
 }

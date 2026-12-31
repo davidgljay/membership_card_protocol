@@ -22,6 +22,10 @@ export interface VerifyOptions {
   statementTime?: number;
   /** a stapled certificate or attestation: never accepted in alpha, so it is ignored and the live head lookup decides (tests 37, 205) */
   staple?: unknown;
+  /** keys sent with a presentation (the primary's and the current keys of cards above it, PCF 2.2, 10.2); they win over the key source */
+  extraKeys?: Map<string, Uint8Array>;
+  /** internal: receives what the check opened, for the sub-card and presentation checks */
+  sink?: { main?: Loaded; policy?: PolicyDocument | null; head?: HeadRecord };
 }
 
 export const iso = (ms: number): string => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z');
@@ -153,7 +157,8 @@ export class CardVerifier {
     const maxAge = opts.maxHeadAgeMs ?? cfg.maxHeadAgeMs ?? 60_000;
     const run = new Run();
     try {
-      const K = opts.key ?? (await this.deps.keys.keyFor(card));
+      const keyFor = async (c: string) => opts.extraKeys?.get(c) ?? (await this.deps.keys.keyFor(c));
+      const K = opts.key ?? (await keyFor(card));
       await this.lookup(run, [{ card, K }]);
       const st = run.heads.get(card);
       if (!st?.head) return stop('unavailable', 'CARD_NOT_FOUND');
@@ -176,6 +181,7 @@ export class CardVerifier {
       const pc = checkPending(st.pending, card, cfg, maxAge); if (pc) return stop('unavailable', pc);
       out.version = lv.version;
       const main = lv.proof;
+      if (opts.sink) { opts.sink.main = lv; opts.sink.head = head; }
       if (this.seen.seenRevoked(card) && !main.revoked) return stop('invalid', 'REVOCATION_CLEARED');
       if (lv.contentKind !== 'ok') add('content_missing', 'CONTENT_MISSING');
       const v0 = (await this.entriesOf(run, card))[0];
@@ -194,7 +200,7 @@ export class CardVerifier {
       const listed = main.ancestors;
       if (listed.length > (cfg.maxChainDepth ?? 16)) return stop('invalid', 'CHAIN_DEPTH_EXCEEDED');
       const nodes: Node[] = []; let unreadAncestor = false;
-      const items = await Promise.all(listed.map(async (a) => ({ a, cur: await this.deps.keys.keyFor(a.card) })));
+      const items = await Promise.all(listed.map(async (a) => ({ a, cur: await keyFor(a.card) })));
       for (const { a, cur } of items) if (a.card !== cardIdHex(a.scid)) return stop('invalid', 'ANCESTOR_MISMATCH');
       await this.lookup(run, items.map(({ a, cur }) => ({ card: a.card, K: cur ?? unb64u(a.key) })));
       for (const { a, cur } of items) {
@@ -265,6 +271,7 @@ export class CardVerifier {
       // ---- policy (Stage 5): by the reference in the signed body, never the latest version
       if (rootDate(card) === undefined) {
         const pol = this.policyOf(lv, nodes, run, applicable);
+        if (opts.sink) opts.sink.policy = pol?.doc ?? null;
         if (!pol) add('issuance_policy_unavailable', 'POLICY_UNKNOWN');
         else {
           const failed: string[] = [];
