@@ -178,6 +178,37 @@ export function defineStateSuite(name: string, make: () => Promise<Press>) {
         expect(real(wrong)).toBe('REVOCATION_DATE_IN_FUTURE');
         await ok(w.submit(a, { updater: w.issuer.p, revoke: { at: Date.parse(wrong.press_time!) } }));
       });
+      it('round 6 (vacuous test): with a card 6 hours old, a date 2 hours back is refused while DEGRADED by the no-backdating rule itself, for the issuer, the moderator and the holder', async () => {
+        const ms = [w.member('A', 10), w.member('B', 11), w.member('C', 12), w.member('D', 13)]; for (const x of ms) await ok(w.submit(x));
+        await w.advance(6 * HOUR);                                              // the cards are 6 hours old: a date 2 hours back lies AFTER the card's first certificate
+        await press.setOutside([w.now + 10 * MIN]); expect(await press.pressState()).toBe('DEGRADED');
+        expect(real(await w.submit(ms[0]!, { updater: w.issuer.p, revoke: { at: w.now - 2 * HOUR } }))).toBe('BACKDATE_NOT_ALLOWED');
+        expect(real(await w.submit(ms[1]!, { updater: w.moderator.p, revoke: { at: w.now - 2 * HOUR } }))).toBe('BACKDATE_NOT_ALLOWED');
+        expect(real(await w.submit(ms[2]!, { revoke: { at: w.now - 2 * HOUR } }))).toBe('BACKDATE_NOT_ALLOWED');
+        await press.setOutside([w.now]); expect(await press.pressState()).toBe('OPEN');
+        expect(real(await w.submit(ms[3]!, { updater: w.issuer.p, revoke: { at: w.now - 2 * HOUR } }))).toBe('OK');   // while OPEN the same date is allowed
+      });
+      it('round 6 (G5): a press clock AHEAD of the wallet is refused with the press time on every date refusal, and one retry works (update, freeze, hold)', async () => {
+        const ms = [w.member('A', 10), w.member('B', 11), w.member('C', 12), w.member('D', 13)]; for (const x of ms) await ok(w.submit(x));
+        await w.advance(1000); const wallet = w.now;
+        for (const ahead of [6 * MIN, HOUR]) {
+          await press.setClock(wallet + ahead); await press.setOutside([wallet]);               // honest sources and wallet; the press clock is the odd one out
+          expect((await press.getState()).state).toBe('DEGRADED');
+          const c = ms[ahead === HOUR ? 0 : 1]!;
+          const r1 = (await w.submit(c, { updater: w.issuer.p, revoke: {} })) as { press_time?: string };
+          expect(real(r1), 'update ' + ahead).toBe('UPDATE_EXPIRED'); expect(r1.press_time, 'update ' + ahead).toBe(iso(wallet + ahead));
+          if (ahead === HOUR) {
+            const fr = (await press.revocationOrder(w.freezeOrder(ms[2]!, w.issuer))) as { press_time?: string };
+            expect(real(fr)).toBe('ORDER_EXPIRED'); expect(fr.press_time).toBe(iso(wallet + ahead));
+            const hr = (await press.recoveryHold(w.hold(ms[3]!))) as { press_time?: string };
+            expect(real(hr)).toBe('ORDER_EXPIRED'); expect(hr.press_time).toBe(iso(wallet + ahead));
+          }
+          // the retry with the press time works
+          const pt = Date.parse(r1.press_time!);
+          await ok(w.submit(c, { updater: w.issuer.p, revoke: { at: pt }, time: pt }));
+          if (ahead === HOUR) { await ok(press.revocationOrder(w.freezeOrder(ms[2]!, w.issuer, { at: pt }))); await ok(press.recoveryHold(w.hold(ms[3]!, { at: pt }))); }
+        }
+      });
       it('round 6 (G4): while DEGRADED the certificate time is the press time, never an older certified time; the stored time moves only while OPEN', async () => {
         const a = w.member('A', 10), b = w.member('B', 11); await ok(w.submit(a)); await ok(w.submit(b)); await w.advance(1000);
         const last = (await press.rawGet('meta/last_time')) as number;

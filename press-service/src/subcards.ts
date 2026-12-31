@@ -117,7 +117,7 @@ export async function deregisterSubcard(svc: PressService, order: Deregistration
     if (order.doc !== cur.entry.doc) c.fail('SUBCARD_DOC_MISMATCH');
     if (order.version !== cur.entry.version) c.fail('SUBCARD_ENTRY_INVALID');
     const at = Date.parse(order.ordered_at);
-    if (!Number.isFinite(at) || at > c.now + 120_000 || at < c.now - 10 * 60_000) c.fail('SUBCARD_STALE_REQUEST');
+    if (!Number.isFinite(at) || at > c.now + 120_000 || at < c.now - 10 * 60_000) c.failTime('SUBCARD_STALE_REQUEST');
     // N3: the next entry; trust reducing, so the clock rules are the lenient ones (never refused for skew)
     const next = buildDeregEntry(cur.entry, order);
     checkSubcardChain(cur.entry, next);

@@ -407,8 +407,10 @@ export class PressService {
       const contentW = req.content_blob ? { headerBytes: unb64u(req.content_blob.header), ciphertext: unb64u(req.content_blob.ciphertext) } : null;
       const allowNonce = unb64u(req.allow_list.nonce), allowEntries = req.allow_list.entries.map((x) => unb64u(x));
       const fetchPk = unb64u(req.fetch_public_key);
-      pressCheckUpdate({ entry: e, header, headerSignature: req.header_signature, proofBlob: proofW, contentBlob: contentW, updaterKey: upKey!, fetchPublicKey: fetchPk,
-        allowEntries, allowNonce, net, now: c.now });
+      try {
+        pressCheckUpdate({ entry: e, header, headerSignature: req.header_signature, proofBlob: proofW, contentBlob: contentW, updaterKey: upKey!, fetchPublicKey: fetchPk,
+          allowEntries, allowNonce, net, now: c.now });
+      } catch (er) { if (er instanceof FormatError && er.code === 'UPDATE_EXPIRED') c.failTime('UPDATE_EXPIRED'); throw er; }   // the press time comes back (round 6, G5)
 
       // 7. reader checks
       const cres = checkContent(K!, proof, ids, contentW, { isLatest: true, deletionCertified: false });
@@ -653,7 +655,7 @@ export class PressService {
     const exp = Date.parse(expires_at), signed = signed_at ? Date.parse(signed_at) : null;
     if (signed !== null && signed > c.now + 2 * MIN) c.failPublic('CLOCK_SKEW');
     if (signed !== null && exp - signed > maxLifeMs) c.fail('ORDER_TOO_LONG');
-    if (!Number.isFinite(exp) || c.now > exp || (signed !== null && signed < c.now - 10 * MIN)) c.fail('ORDER_EXPIRED');
+    if (!Number.isFinite(exp) || c.now > exp || (signed !== null && signed < c.now - 10 * MIN)) c.failTime('ORDER_EXPIRED');
     const seen = await c.tx.get<{ until: number }>(`ord/${id}`);
     if (seen && seen.until > c.now) c.fail('ORDER_REPLAY');
     return exp;

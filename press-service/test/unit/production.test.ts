@@ -154,6 +154,19 @@ describe('R2 (code review 3): every outside call has a time limit, and one silen
   });
 });
 
+describe('round 6 (vacuous test): a shipment counts for the health test only with the holder\'s acknowledgement', () => {
+  const base = { journalHeadNote: async () => ({}) as never, raiseAlarm: async () => undefined };
+  it('the holder says no, or never answers: the backup alone is not noted; both: noted', async () => {
+    const noted: number[] = []; const svc = { ...base, noteShipment: async (n: number) => { noted.push(n); } };
+    expect(await new Shipper(svc, { ship: async () => true }, { send: async () => false }, 50).ship(1)).toBe(false);
+    expect(await new Shipper(svc, { ship: async () => true }, { send: () => new Promise<boolean>(() => undefined) }, 50).ship(2)).toBe(false);
+    expect(await new Shipper(svc, { ship: async () => false }, { send: async () => true }, 50).ship(3)).toBe(false);
+    expect(noted).toEqual([]);
+    expect(await new Shipper(svc, { ship: async () => true }, { send: async () => true }, 50).ship(4)).toBe(true);
+    expect(noted).toEqual([4]);
+  });
+});
+
 describe('press state redesign: the press time sources are the Date headers of three unrelated providers', () => {
   const svc = { journalHeadNote: async () => ({}) as never, raiseAlarm: async () => undefined };
   const id = { net: 'mcp-net', press: 'press-real', certSecret: randomBytes(32) };

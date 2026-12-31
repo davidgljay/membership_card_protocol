@@ -58,7 +58,7 @@ export async function publishOffer(svc: PressService, req: OfferPublishRequest):
     if (!sigOk) c.fail('OFFER_REQUEST_INVALID');
     c.authed = true;
     const exp = Date.parse(req.expires_at);
-    if (!Number.isFinite(exp) || c.now > exp || exp - c.now > 10 * MIN + 2 * MIN) c.fail('ORDER_EXPIRED');
+    if (!Number.isFinite(exp) || c.now > exp || exp - c.now > 10 * MIN + 2 * MIN) c.failTime('ORDER_EXPIRED');
     const e = req.entry, obj = e.obj, pk = pkgOf(req.package);
     checkOfferChain(null, e);
     if (e.net !== cfg.net) c.fail('WRONG_NET');
@@ -132,7 +132,7 @@ export async function updateOffer(svc: PressService, req: OfferUpdateRequest): P
     // C3 (code review 2): a revoked signer may still end its own offer (that reduces trust) but cannot confirm or rotate one, or act for the policy
     if (!(o.role === 'issuer' && o.action === 'revoke') && (await loadState(c, req.signer)).revoked) c.fail('REQUESTER_REVOKED');
     const at = Date.parse(o.ordered_at);
-    if (!Number.isFinite(at) || at > c.now + 2 * MIN || at < c.now - 10 * MIN) c.fail('ORDER_EXPIRED');
+    if (!Number.isFinite(at) || at > c.now + 2 * MIN || at < c.now - 10 * MIN) c.failTime('ORDER_EXPIRED');
     const head = (await offerHead(c, o.obj))!;
     const cur = (await c.tx.get<StoredEntry>(`of/${o.obj}/e/${pad10(head.version)}`))!;
     if (cur.entry.state === 'revoked') c.fail('OFFER_REVOKED');
@@ -235,7 +235,7 @@ export async function claimOffer(svc: PressService, req: ClaimRequest): Promise<
     c.authed = true;
     if (!newKey || !card) c.fail('CLAIM_SIGNATURE_INVALID');
     const exp = Date.parse(req.expires_at);
-    if (!Number.isFinite(exp) || c.now > exp || exp - c.now > 12 * MIN) c.fail('ORDER_EXPIRED');
+    if (!Number.isFinite(exp) || c.now > exp || exp - c.now > 12 * MIN) c.failTime('ORDER_EXPIRED');
     // idempotence: the same signed claim gets the same answer without touching the counter (2.7, test 69)
     const dig = claimDigest(req);
     const prior = await c.tx.get<ClaimResult>(`claim/${obj}/${dig}`);

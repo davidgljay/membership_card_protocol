@@ -31,6 +31,8 @@ export class Ctx {
   gate(op: OpName): void { if (!allowed(this.state, OP_CLASS[op])) throw new Refuse(refusalCode(this.state), undefined, iso(this.now), refusalCode(this.state)); }
   /** The specific code only after the permission check; the generic REFUSED before it. */
   fail(code: string, detail?: string): never { throw new Refuse(this.authed ? code : 'REFUSED', this.authed ? detail : undefined, undefined, code + (detail ? ':' + detail : '')); }
+  /** A refusal caused by the press clock (a date or expiry): the code as `fail` gives it, and always the press time, so a wallet whose clock is the right one can retry (round 6, G5). */
+  failTime(code: string, detail?: string): never { throw new Refuse(this.authed ? code : 'REFUSED', this.authed ? detail : undefined, iso(this.now), code + (detail ? ':' + detail : '')); }
   /** Failures that carry no secret about the card whatever the requester (wrong clock). */
   failPublic(code: string): never { throw new Refuse(code, undefined, iso(this.now)); }
   limits(): Limits { return { ...DEFAULT_LIMITS, ...(this.cfg.limits ?? {}) }; }
