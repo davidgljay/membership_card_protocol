@@ -714,7 +714,7 @@ Carried forward from `plans/client-sdk/strategic-plan.md`'s open questions; trea
 | OQ-SDK-1 | Web `SecureKeyProvider`: non-extractable WebCrypto `CryptoKey` in IndexedDB (software-only, disclosed gap vs. native). |
 | OQ-SDK-2 | RN `PasskeyProvider`: injected; `react-native-passkey` shipped default. |
 | OQ-SDK-3 | RN realtime transport: default RN SSE implementation shipped; `GET /pending` remains the catch-up path on both platforms. |
-| OQ-SDK-4 | Network-level privacy for wallet-service *and* press traffic: oblivious-relay (HPKE + relay forwarding), not Tor. See §4.7. |
+| OQ-SDK-4 | Network-level privacy for wallet-service *and* press traffic: oblivious-relay (HPKE + relay forwarding) in alpha; native Tor on iOS, Android and desktop in beta (W117, `press_registry.md §1.4`). See §4.7. |
 | OQ-SDK-5 | Local persistence: SDK-owned `StorageProvider`; IndexedDB (web), AsyncStorage (RN). |
 | OQ-SDK-6 | Verifier dependency: `@membership-card-protocol/verifier` consumed as a normal pinned npm dependency. |
 | OQ-SDK-7 | Wallet-service federation: single preferred base URL per SDK configuration; no federation peer-list/retry logic in this package. |

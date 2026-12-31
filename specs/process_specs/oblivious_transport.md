@@ -1,8 +1,10 @@
 # Oblivious Transport — Process Spec
 
-**Version:** 0.1 (draft)
+**Version:** 0.2 (draft)
 **Date:** 2026-07-04
 **Status:** Draft
+
+**Changelog (2026-12-31, W117, owner preference, coordinator-approved, changeable):** one `Transport` interface (Direct, Ohttp, Tor). Alpha: this OHTTP path is the only transport on every platform, and press reads and Matrix fetches must be added to the oblivious scope (Direct only in tests). Beta: native Tor on iOS, Android and desktop (relay as an onion service); the browser stays on OHTTP. Until then OHTTP does not hide IP addresses from a single operator who runs both the relay and the gateway. See `press_registry.md §1.4`.
 
 **Changelog (2026-12-15, approved by David: Workers deployment):** §Oblivious Fetch: the gateway's fetch also runs on Cloudflare Workers, with a best-effort address check (DNS-over-HTTPS before the fetch, not pinned), the deployment's own domains refused, and the residual stated.
 

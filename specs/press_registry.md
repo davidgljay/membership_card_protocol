@@ -1,8 +1,12 @@
 # Press-Hosted Registry — Exploratory Spec
 
-**Version:** 0.18 (draft) — uses the private card format 0.18
+**Version:** 0.19 (draft) — uses the private card format 0.19
 **Date:** 2026-12-31
 **Status:** Exploratory. For review. Nothing here is built, and no code should be written from it until David approves it.
+
+**Changes in 0.19 (transport decision, W117 in `private_card_format.md`)**
+
+- **Transport (§1.4, W117).** One `Transport` interface (Direct, Ohttp, Tor); alpha uses OHTTP through the relay only, beta adds native Tor.
 
 **Changes in 0.18 (seventh code review; W110 to W116 in `private_card_format.md`, "Changes in 0.18")**
 
@@ -217,6 +221,16 @@ Added 2026-12-30 (David): the alpha test runs a few initial communities on **a s
 Cards certified during alpha keep their single-signature certificates. They remain valid if they were valid under the record in force when issued **and** the press's log still shows them. A certificate made by a press key later retired counts only with proof that it is in that press's final published checkpoint (§10, H8). A verifier who wants beta-level assurance for an old card can ask for it to be re-certified by the network at the cut-over (one statement over the alpha log head) or when the card next changes (§12).
 
 ---
+
+### 1.4 Transport: how a wallet reaches the press and other infrastructure (W117)
+
+Owner preference: all outbound wallet connections to infrastructure should ideally go through Tor. This plan is coordinator-approved and can be changed. Analysis: `plans/private-card-format/tor-outbound-analysis.md`.
+
+- **One interface.** A `Transport` (Direct, Ohttp, Tor) sits under the press client (`HttpPress`) and the SDK call sites. The host app picks the transport; the SDKs hold no such choice. A sensitive call never falls back silently to Direct.
+- **Alpha.** OHTTP through the relay is the only transport on every platform. Press reads (`status`, `entry`, `entries`, `subHead`, blob, DID, header) and the Matrix session and discovery fetches must be added to it; today they are direct. Direct is for tests and public data only.
+- **Beta.** Native Tor on iOS, Android and desktop, with the relay also reachable as an onion service. The browser stays on OHTTP (no browser can speak Tor without experimental code).
+- **Not wallet traffic.** The relay's push to APNs and FCM. Mobile background fetch happens when the wallet is open, after a content-free push.
+- **Alpha consequence, stated plainly.** Until beta, OHTTP does not hide IP addresses from a single operator who runs both the relay and the gateway, and in alpha one person may run both (§1.3). OHTTP protects only when the two are run by separate parties; Tor does not need that separation.
 
 ## 2. Terms
 

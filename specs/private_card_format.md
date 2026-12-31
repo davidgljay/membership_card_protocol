@@ -1,8 +1,12 @@
 # Private Card Format — Exploratory Proposal
 
-**Version:** 0.18 (draft)
+**Version:** 0.19 (draft)
 **Date:** 2026-12-31
 **Status:** Exploratory. For review. Nothing here is built.
+
+**Changes in 0.19 (transport decision, owner preference, coordinator-approved, changeable; W117; analysis in `plans/private-card-format/tor-outbound-analysis.md`)**
+
+- **One transport rule for every wallet connection to infrastructure (W117, `press_registry.md §1.4`).** One `Transport` interface (Direct, Ohttp, Tor) sits under the press client and the SDK call sites. **Alpha:** OHTTP through the relay is the only transport on every platform; press reads and Matrix fetches must be added to it; Direct only in tests. **Beta:** native Tor on iOS, Android and desktop (relay as an onion service); the browser stays on OHTTP. **Stated plainly for the alpha:** until beta, OHTTP does not hide IP addresses from one operator who runs both the relay and the gateway.
 
 **Changes in 0.18 (seventh code review, `plans/private-card-format/security-review-code-7.md`, findings J1 to J8; rule changes W110 to W116; details in `plans/private-card-format/security-fix-log.md`, "Round 7 findings"). Rules marked provisional rest on defaults the owner has not confirmed (`press-service/SPEC-QUESTIONS.md`).**
 
@@ -703,6 +707,7 @@ Every change to bytes or schemas made in 0.5 (W1 to W19), 0.6 (W20 to W34), 0.7 
 | W114 | Replay of a registration after deregistration is `SUBCARD_TERMINAL` | design 1.4, `press_registry.md §5` | J3 |
 | W115 | A raised `subcard_epoch` resets the active sub-card count; older-epoch deregistrations do not lower it | design 1.8, `press_registry.md §5` | E1 |
 | W116 | Backup segments and merges are limited by bytes (about 4 MB); a failed merge does not block new rows | §10.1, `press_registry.md §10.1` | J1 |
+| W117 | One `Transport` interface (Direct, Ohttp, Tor). Alpha: OHTTP through the relay everywhere, including press reads and Matrix fetches. Beta: native Tor on iOS, Android, desktop | §8, `press_registry.md §1.4` | owner request |
 
 ### 4.8 Schemas of the signed and encrypted objects (R4-M9)
 
@@ -1113,6 +1118,8 @@ A revoked card never reactivates. It may carry a **link** to a new active card. 
 | The wallet service | Which cards share one wallet account, device and card links. It cannot read the keyring or forge a manifest |
 | A scanner who knows card ids | Cannot fetch headers or envelopes: header fetch needs an allowed recipient (§4.3, M13) |
 | Former viewer | Versions they had keys for; when the card changes; the device list until the key changes |
+
+**Network transport (W117).** Alpha: every wallet connection to infrastructure goes through OHTTP via the relay (press reads and Matrix fetches included; Direct only in tests). Beta: native Tor on iOS, Android and desktop; the browser stays on OHTTP. Until beta, OHTTP does not hide IP addresses from one operator who runs both the relay and the gateway. See `press_registry.md §1.4`.
 
 **In alpha one person may run the press, wallet service, relay, DID host, off-site store and committee.** The separations in the table then do not exist. Communities must be told this as one fact (§14).
 

@@ -1,7 +1,9 @@
 # Card Protocol — `@membership-card-protocol/wallet-sdk` npm Package Spec
 
-**Version:** 0.2 (draft)
+**Version:** 0.3 (draft)
 **Date:** 2026-07-06 (amended 2026-12-31)
+
+**Changelog (2026-12-31, W117):** the SDK takes a `Transport` (Direct, Ohttp, Tor) chosen by the host app. Alpha: OHTTP through the relay on every platform, including press reads and Matrix fetches; Direct only in tests. Beta: native Tor on iOS, Android and desktop; the browser stays OHTTP. No silent fallback to Direct. See `press_registry.md §1.4`.
 **Status:** Split from unified `client_sdk.md` (Phase 5 milestone) — represents the wallet-side, key-custody half of holder-side functionality
 
 > **Revised 2026-12-31 (Phase 4.1, version 0.2; was 0.1).** Notes added for the private card format: card ids from DIDs, keyring holds content keys, sub-card registration and deregistration per the design, `active_subcards` directory maintenance removed, offer verification and claim per the open-offer design, `wallet_id` account.
@@ -900,7 +902,7 @@ Carried forward from `plans/sdk-split-strategic-plan.md`'s resolved decisions an
 | OQ-SDK-1 | Web `SecureKeyProvider`: non-extractable WebCrypto `CryptoKey` in IndexedDB (software-only, disclosed gap vs. native). |
 | OQ-SDK-2 | RN `PasskeyProvider`: injected; `react-native-passkey` shipped default. |
 | OQ-SDK-3 | RN realtime transport: default RN SSE implementation shipped; `GET /pending` remains catch-up path on both platforms. |
-| OQ-SDK-4 | Network-level privacy: oblivious-relay (HPKE + relay forwarding), not Tor. |
+| OQ-SDK-4 | Network-level privacy: oblivious-relay (HPKE + relay forwarding) in alpha; native Tor on iOS, Android and desktop in beta (W117, `press_registry.md §1.4`). |
 | OQ-SDK-5 | Local persistence: `StorageProvider`; IndexedDB (web), AsyncStorage (RN). |
 | OQ-SDK-6 | Verifier dependency: `@membership-card-protocol/verifier` consumed as a normal pinned npm dependency. |
 | OQ-SDK-7 | Wallet-service federation: single preferred base URL per SDK configuration; no peer-list/retry logic. |

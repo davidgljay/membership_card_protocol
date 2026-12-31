@@ -659,7 +659,7 @@ Carried forward from `plans/sdk-split-strategic-plan.md`'s resolved decisions an
 | ID | Decision |
 |---|---|
 | OQ-SDK-1 | Web `SecureKeyProvider`: non-extractable WebCrypto `CryptoKey` in IndexedDB (software-only, disclosed gap vs. native). |
-| OQ-SDK-4 | Network-level privacy for press and relay traffic: oblivious-relay (HPKE + relay forwarding), not Tor. See §4.7. |
+| OQ-SDK-4 | Network-level privacy for press and relay traffic: oblivious-relay (HPKE + relay forwarding) in alpha; native Tor on iOS, Android and desktop in beta (W117, `press_registry.md §1.4`). See §4.7. |
 | OQ-SDK-5 | Local persistence: App SDK imports `StorageProvider`; platform packages supply IndexedDB (web), AsyncStorage (RN) defaults. |
 | OQ-SDK-6 | Verifier dependency: `@membership-card-protocol/verifier` consumed as a normal pinned npm dependency. |
 | OQ-SDK-7 | Wallet-service federation: single preferred base URL per SDK configuration; no federation peer-list/retry logic in this package. |
