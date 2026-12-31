@@ -161,7 +161,7 @@ The card's policy says, in a new field, `deletion_permissions`. It works like `r
 
 **If a policy does not say** (proposed): the issuer can delete any version, and the holder can delete versions they wrote themselves. Letting holders delete everything would let them remove criticism of themselves.
 
-**Known gap.** If the only people a policy names are the ones doing the harm, nobody can order the deletion. See §11.
+**Out of scope:** cases where the people a policy names are the ones causing the harm. These are handled separately (David, 2026-12-30).
 
 ### 6.3 Stray copies
 
@@ -276,14 +276,13 @@ For that last case, the community seals its new key to each member's card and le
 
 ## 11. Open questions
 
-1. **Is there a backstop for deletion?** The policy decides who can order one (§6.2). Should the governance committee be able to step in when a policy names nobody suitable, such as for illegal content? That would help people harmed by a hostile community, but gives the committee power over every card.
-2. **Is it acceptable that anyone shown a member's card can read the community's policy and issuer cards?** (§10.3) If not, the certified summary is the main alternative.
-3. **Should presses require the fetch token,** or serve encrypted cards to anyone with the DID, as many standard tools expect?
-4. **Is a public revocation flag acceptable?**
-5. **DID method.** A custom `did:mcard` needs a resolver that others would have to adopt. `did:web` works today, but ties a card to a domain name. The earlier notes ruled out `did:key` and `did:webvh`.
-6. **Same two readers for a card's life, or new ones each time?** (§8)
-7. **Hiding update frequency.** Each version could instead sit at an unlinkable spot in the registry, found with a secret in the card. It hides activity, but is more complex. Worth it later?
-8. **Backup.** The holder now has two secrets to back up per card. Losing the content key makes the card unreadable unless the issuer still has it.
+1. **Is it acceptable that anyone shown a member's card can read the community's policy and issuer cards?** (§10.3) If not, the certified summary is the main alternative.
+2. **Should presses require the fetch token,** or serve encrypted cards to anyone with the DID, as many standard tools expect?
+3. **Is a public revocation flag acceptable?**
+4. **DID method.** A custom `did:mcard` needs a resolver that others would have to adopt. `did:web` works today, but ties a card to a domain name. The earlier notes ruled out `did:key` and `did:webvh`.
+5. **Same two readers for a card's life, or new ones each time?** (§8)
+6. **Hiding update frequency.** Each version could instead sit at an unlinkable spot in the registry, found with a secret in the card. It hides activity, but is more complex. Worth it later?
+7. **Backup.** The holder now has two secrets to back up per card. Losing the content key makes the card unreadable unless the issuer still has it.
 
 ---
 
