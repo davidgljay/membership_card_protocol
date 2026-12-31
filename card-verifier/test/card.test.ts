@@ -21,6 +21,20 @@ describe('M2 (provisional owner-delegate decision 2): a card past its valid_unti
   });
 });
 
+describe('R3 (code review 5): a holder\'s revocation does not erase her card\'s expiry', () => {
+  it('a statement signed after the expiry stays "not valid" once the holder revokes without repeating valid_until; one before it stays good', async () => {
+    const s = await scene(); const m = await s.member('Alice', 61, { name: 'Alice' }, { validUntil: s.w.now + 3_600_000 }); s.keys.set(m, m.K);
+    const before = s.w.now + 1000;
+    await s.w.advance(2 * 3_600_000);
+    const after = s.w.now - 1_800_000;                                    // 30 minutes after the expiry, before the revocation
+    const rv = await s.w.submit(m, { updater: m.p, revoke: {} }); expect(rv.ok).toBe(true);
+    s.keys.set(m, m.K);
+    const r = await s.verifier.verifyCard(m.p.card, { statementTime: after });
+    expect([r.result, r.was_valid_at]).toEqual(['revoked', false]);
+    expect((await s.verifier.verifyCard(m.p.card, { statementTime: before })).was_valid_at).toBe(true);
+  });
+});
+
 describe('M2 ancestors: 0.11 checks only the card shown (PCF intro, W68; SPEC-QUESTIONS Q-expired-ancestor)', () => {
   it('a card whose issuer is past its valid_until stays `valid`; the issuer itself, shown, is `expired`', async () => {
     const s = await scene(); const m = await s.member('Alice', 61); s.keys.set(m, m.K);
