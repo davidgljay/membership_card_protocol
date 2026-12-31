@@ -12,8 +12,10 @@ import type { SealedKey } from './presentation.js';
 import { verifyPresentationSignature } from './presentation.js';
 import { checkAttestation, checkCertificate, keyAt } from './trust.js';
 import { iso } from './card.js';
-import { safeRegexTest } from '../../press-core/src/index.js';
-const safeMatch = (re: string, v: string): boolean => { try { return safeRegexTest(re, v); } catch { return false; } };
+import { safeRegexTest, type MatchBudget } from '../../press-core/src/index.js';
+import { CARD_MATCH_BUDGET } from './policy.js';
+/** S3 (code review 4): all sub-card patterns of one statement draw on one budget (the card budget of policy.ts) */
+const safeMatch = (re: string, v: string, budget: MatchBudget): boolean => { try { return safeRegexTest(re, v, undefined, budget); } catch { return false; } };
 
 export interface SubcardInput {
   presentation: Presentation; statement: Record<string, unknown>; document: SubCardDocument; sealed: SealedKey[];
@@ -47,9 +49,14 @@ export async function verifySubcard(vf: CardVerifier, inp: SubcardInput): Promis
   // V1: capability and limits
   const type = String(st.type ?? st.message ?? '');
   if (!d.capabilities.includes(type)) return fail('V1', 'CAPABILITY_NOT_GRANTED');
+  const budget: MatchBudget = { left: CARD_MATCH_BUDGET };
   for (const l of d.limitations) {
     if (!l.applies_to.includes(type) && !l.applies_to.includes('*')) continue;
-    for (const r of l.field_requirements) { const v = st[r.field]; if (typeof v !== 'string' || !safeMatch(r.regex, v)) return fail('V1', 'LIMITATION_VIOLATED'); }
+    for (const r of l.field_requirements) {
+      const v = st[r.field];
+      if (typeof v !== 'string' || v.length > 4096) return fail('V1', 'LIMITATION_VIOLATED');
+      if (!safeMatch(r.regex, v, budget)) return fail('V1', budget.left < 0 ? 'LIMITATION_BUDGET_EXCEEDED' : 'LIMITATION_VIOLATED');
+    }
   }
   pass('V1');
   // V2: expiry and freshness (the relying party's own receipt replaces the statement time, M3)

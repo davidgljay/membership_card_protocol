@@ -172,6 +172,16 @@ describe('sub-card statements (design 1.9): V0 to V10 and V3b', () => {
     expect([r.result, r.reason]).toEqual(['invalid', 'SUBCARD_EPOCH_STALE']);
   });
 
+  it('S3 (code review 4): all limitation patterns of one statement share one matching budget; a heavy set fails with its own code, fast', async () => {
+    const reqs = Array.from({ length: 32 }, () => ({ field: 'text', regex: '^x|[a-z]{200}$' }));
+    const lim = mkDoc({ limitations: Array.from({ length: 32 }, () => ({ applies_to: ['sign'], field_requirements: reqs })) }); await register(lim.d);
+    const t = Date.now();
+    const r = await v.verifySubcardStatement(show(lim.d, lim.sub, { statement: { type: 'sign', holder: lim.d.holder.scid, text: 'a'.repeat(2000), timestamp: iso(s.w.now) } }));
+    expect(code(r)).toBe('LIMITATION_BUDGET_EXCEEDED'); expect(Date.now() - t).toBeLessThan(5000);
+    const light = mkDoc({ limitations: [{ applies_to: ['sign'], field_requirements: [{ field: 'text', regex: '^.{1,280}$' }] }] }); await register(light.d);
+    expect((await v.verifySubcardStatement(show(light.d, light.sub))).valid).toBe(true);
+  });
+
   it('V1, V2: capability not granted, a limitation violated, an expired sub-card and a stale statement', async () => {
     const lim = mkDoc({ caps: ['sign', 'read'], limitations: [{ applies_to: ['sign'], field_requirements: [{ field: 'to', regex: '^ok-' }] }] }); await register(lim.d);
     expect(code(await v.verifySubcardStatement(show(lim.d, lim.sub, { statement: { type: 'delete', holder: lim.d.holder.scid, timestamp: iso(s.w.now) } })))).toBe('CAPABILITY_NOT_GRANTED');
