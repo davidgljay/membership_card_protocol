@@ -2,11 +2,17 @@ import { env } from 'cloudflare:workers';
 import { it, expect } from 'vitest';
 import { defineSuite } from './suite.js';
 import { PressDO } from '../adapters/do.js';
+import { defineGovSuite } from './gov-suite.js';
 
 let n = 0;
 defineSuite('Durable Object adapter (workerd)', async () => {
   const ns = (env as unknown as { PRESS: DurableObjectNamespace }).PRESS;
   return ns.get(ns.idFromName('t-' + ++n + '-' + Math.random())) as never; // a fresh DO per test: empty storage
+});
+
+defineGovSuite('governance on the Durable Object adapter (workerd)', async () => {
+  const ns = (env as unknown as { PRESS: DurableObjectNamespace }).PRESS;
+  return ns.get(ns.idFromName('g-' + ++n + '-' + Math.random())) as never;
 });
 
 it('DO: really workerd, state is durable across stubs, test hooks are not on the production class (test 125, half)', async () => {

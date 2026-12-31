@@ -87,7 +87,7 @@ describe('148: checkpoint, leaf, consistency, and the holder\'s check', () => {
     for (let i = 0; i < L2.length; i++) expect(verifyInclusion(L2[i]!, i, L2.length, inclusionProof(L2, i), rootFromLeaves(L2))).toBe(true);
     expect(verifyInclusion(L2[0]!, 1, L2.length, inclusionProof(L2, 0), rootFromLeaves(L2))).toBe(false);
     for (let m = 1; m <= L2.length; m++) expect(verifyConsistency(m, L2.length, mth(L2.slice(0, m)), mth(L2), consistencyProof(L2, m))).toBe(true);
-    expect(verifyConsistency(2, L2.length, mth(L2.slice(0, 2)).replace(/^./, '0'), mth(L2), consistencyProof(L2, 2))).toBe(false);
+    expect(verifyConsistency(2, L2.length, mth(L2.slice(0, 2)).replace(/^./, (ch) => (ch === '0' ? '1' : '0')), mth(L2), consistencyProof(L2, 2))).toBe(false);
     // the press rewrites history: a later checkpoint over a log whose early leaf differs
     const forged = L2.slice(); forged[0] = hex(H('forged')); const forgedRoot = mth(forged);
     const body = { v: 1 as const, kind: 'checkpoint' as const, net: 'mcp-test-net', press: PRESS_ID, tree_size: forged.length, root: forgedRoot, issued_at: '2026-12-31T13:00:00Z' };

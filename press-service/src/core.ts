@@ -16,7 +16,9 @@ export class Refuse extends Error {
 /** Request context: the write buffer, the press time, and whether the requester has passed the permission check (PCF 7.2 item 12). */
 export class Ctx {
   authed = false;
-  constructor(readonly tx: Overlay, readonly now: number, readonly cfg: PressConfig) {}
+  /** the adopted governance version (PR 8.2): certificates and attestations name it */
+  govVersion: number;
+  constructor(readonly tx: Overlay, readonly now: number, readonly cfg: PressConfig, govVersion?: number) { this.govVersion = govVersion ?? cfg.govVersion; }
   /** The specific code only after the permission check; the generic REFUSED before it. */
   fail(code: string, detail?: string): never { throw new Refuse(this.authed ? code : 'REFUSED', this.authed ? detail : undefined, undefined, code + (detail ? ':' + detail : '')); }
   /** Failures that carry no secret about the card whatever the requester (wrong clock). */
@@ -95,9 +97,9 @@ export async function certify(c: Ctx, kind: Certificate['kind'], entry: Registry
   const cfg = c.cfg, clock = iso(time), digest = hex(entryDigest(entry));
   const sig = (ctx: string, o: unknown) => b64u(signObject(ctx, o, cfg.certKey.secretKey));
   const cert: Certificate = {
-    v: 1, net: cfg.net, gov_version: cfg.govVersion, kind, obj: entry.obj, version, entry, entry_digest: digest, round: 0,
-    commits: [{ press: cfg.pressId, alg: 'ML-DSA-44', clock, sig: sig(CTX_COMMIT, { net: cfg.net, gov_version: cfg.govVersion, obj: entry.obj, version, entry_digest: digest, round: 0, clock }) }],
-    approvals: [{ press: cfg.pressId, alg: 'ML-DSA-44', sig: sig(CTX_APPROVAL, { net: cfg.net, gov_version: cfg.govVersion, entry_digest: digest }) }],
+    v: 1, net: cfg.net, gov_version: c.govVersion, kind, obj: entry.obj, version, entry, entry_digest: digest, round: 0,
+    commits: [{ press: cfg.pressId, alg: 'ML-DSA-44', clock, sig: sig(CTX_COMMIT, { net: cfg.net, gov_version: c.govVersion, obj: entry.obj, version, entry_digest: digest, round: 0, clock }) }],
+    approvals: [{ press: cfg.pressId, alg: 'ML-DSA-44', sig: sig(CTX_APPROVAL, { net: cfg.net, gov_version: c.govVersion, entry_digest: digest }) }],
     time: clock, recertified: false, original_leaf: null, log: [],
   };
   const leaf = await appendLeaf(c.tx, leafHashOf(cert));
@@ -110,7 +112,7 @@ export async function certify(c: Ctx, kind: Certificate['kind'], entry: Registry
 export async function attestation(c: Ctx, entry: RegistryEntry, as_of: number): Promise<HeadAttestation> {
   const t = await currentTree(c.tx);
   const body = { v: 1 as const, net: c.cfg.net, kind: 'card' as const, obj: entry.obj, version: entry.version, entry_digest: hex(entryDigest(entry)), as_of: iso(as_of),
-    gov_version: c.cfg.govVersion, press: c.cfg.pressId, tree_size: t.tree_size, root: t.root };
+    gov_version: c.govVersion, press: c.cfg.pressId, tree_size: t.tree_size, root: t.root };
   return { ...body, signature: b64u(signObject(CTX.head, body, c.cfg.attestKey.secretKey)) };
 }
 export function pendingAnswer(c: Ctx, card: string, f: Freeze | null): PendingAnswer {

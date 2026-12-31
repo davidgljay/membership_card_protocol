@@ -16,6 +16,8 @@ import { currentTree } from './merkle.js';
 import {
   Ctx, Refuse, sigKeyOfState as sigKeyOfStateLocal, attestation, certTime, certify, currentKeyFor, endFreeze, freshState, kemKeyOfState, lastState, loadState, notice, openAllow, pendingAnswer, sealAllow,
 } from './core.js';
+import { acceptWitness, adopt, govGate, loadChain, raiseAlerts } from './govstate.js';
+import type { CheckpointWitness } from './holder.js';
 import { checkAgreement, checkDeletionOrderSig, checkEnvelopeDeletionSig, checkFreezeCancel, checkRevocationOrder, deletionObjId, orderHash } from './orders.js';
 import type {
   CardState, Certificate, DeletionEntry, DeletionOrder, EnvelopeDeletionOrder, Fail, FetchProofWire, Freeze, FreezeCancel, HeaderChallengeWire, Head,
@@ -38,7 +40,7 @@ export class PressService {
   protected async exec<T extends object>(fn: (c: Ctx) => Promise<T>): Promise<Res<T>> {
     const now = this.cfg.hooks.now();
     return this.store.transaction(async (tx) => {
-      const ov = new Overlay(tx), c = new Ctx(ov, now, this.cfg);
+      const ov = new Overlay(tx), c = new Ctx(ov, now, this.cfg, await tx.get<number>('gov/adopted'));
       let out: Res<T>, ops: ReturnType<Overlay['successOps']>;
       try { out = { ok: true, ...(await fn(c)) }; ops = ov.successOps(); }
       catch (e) {
@@ -164,6 +166,7 @@ export class PressService {
       if (!isHolder && !isIssuer && !named && !perms.revoke) c.fail('NOT_PERMITTED');
       if (!isHolder && !isIssuer && !named && !(proof.revoked)) c.fail('NOT_PERMITTED');
       c.authed = true;
+      await govGate(c, proof.revoked ? 'trust_reducing' : 'trust_adding');
 
       // 4. position in the history
       if (!head) { if (e.version !== 0 || e.prev !== ZERO_PREV) c.fail('VERSION_CONFLICT'); }
@@ -586,11 +589,23 @@ export class PressService {
         const n = ((await c.tx.get<number>('meta/cp_seq')) ?? 0) + 1;
         await c.tx.put('meta/cp_seq', n); await c.tx.put(`cp/${pad10(n)}`, checkpoint); await c.tx.put('meta/cp_last', { tree_size: t.tree_size, at: c.now });
       }
+      await raiseAlerts(c);
       for (const prefix of ['ord/', 'nonce/', 'lim/']) for (const [k, v] of await c.tx.list<{ until?: number; exp?: number }>(prefix)) if ((v.until ?? v.exp ?? Infinity) < c.now) await c.tx.delete(k);
       return { checkpoint };
     });
   }
   async getCheckpoints() { return (await this.store.list<unknown>('cp/')).map(([, v]) => v); }
+
+  // =====================================================================================================================
+  // Governance (PR 8): the press records changes, it does not approve them
+  // =====================================================================================================================
+  /** A record package signed by the committee. Verified against the adopted chain; the first record seen for a version is kept. */
+  async adoptRecord(pkg: import('../../press-core/src/index.js').RecordPackage) {
+    return this.exec(async (c) => { c.authed = true; return adopt(c, pkg); });
+  }
+  async getGovernance() { return this.exec(async (c) => ({ chain: (await loadChain(c)).map((x) => ({ ...x.pkg })), adopted: c.govVersion })); }
+  /** The independent holder's counter-signature of one of our checkpoints (PR 3.2). */
+  async acceptWitness(w: CheckpointWitness) { return this.exec(async (c) => { c.authed = true; await acceptWitness(c, w); return {}; }); }
 }
 
 function currentKeyOfLog(log: DidLog | undefined): Uint8Array | null { return log ? currentKeyOfEntry(lastState(log)) : null; }

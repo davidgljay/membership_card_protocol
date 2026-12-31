@@ -37,6 +37,10 @@ export interface Press {
   getAlarms(): Promise<Record<string, unknown>[]>;
   getHeader(r: { card: string; challenge: { challenge: unknown; signature: string }; client?: string }): Promise<Res<{ version: number; header: string; envelopes: { tag: string; sealed: string }[] }>>;
   tick(): Promise<Res<{ checkpoint: any }>>;
+  adoptRecord(p: any): Promise<Res<{ version: number }>>;
+  getGovernance(): Promise<Res<{ chain: any[]; adopted: number }>>;
+  acceptWitness(w: any): Promise<Res<{}>>;
+  setGenesis(r: any): Promise<void>;
   getCheckpoints(): Promise<any[]>;
   exportJournal(from?: number, limit?: number): Promise<{ rows: any[]; head: number }>;
   // test hooks

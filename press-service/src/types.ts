@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import type { DidLog, PolicyParties, Recipient, SigKey, UpdateHeader } from '../../press-core/src/index.js';
+import type { DidLog, GovRecord, PolicyParties, Recipient, SigKey, UpdateHeader } from '../../press-core/src/index.js';
 
 export type Env = { tag: string; sealed: string };
 /** A blob on the wire: header core bytes, ciphertext, envelopes (proof blob only), all base64url. */
@@ -84,6 +84,8 @@ export interface PressConfig {
   net: string; pressId: string; govVersion: number;
   certKey: SigKey; attestKey: SigKey; sealing: Recipient; storageKey: Uint8Array;
   policies: PolicyProvider; limits?: Partial<Limits>; hooks: Hooks;
+  /** the built-in version 1 of the governance record. Without it the press runs ungoverned (gov_version is the constant above). */
+  genesis?: GovRecord;
   /** tests only: refusals carry the real reason in `debug_real` (production: never) */
   debug?: boolean;
 }
