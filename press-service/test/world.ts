@@ -42,6 +42,7 @@ export interface Press {
   // test hooks
   setClock(ms: number | null): Promise<void>;
   setOutside(list: number[]): Promise<void>;
+  setLimits(l: Record<string, number>): Promise<void>;
   setPolicy(scid: string, version: number, view: PolicyView): Promise<void>;
   rawGet(k: string): Promise<unknown>;
   rawPut(k: string, v: unknown): Promise<void>;
@@ -52,16 +53,16 @@ export interface Press {
 
 export class Person {
   scid!: string; card!: string; keys!: DidKeys; nextDaily!: SigKey; recovery!: RecoveryKeys; log!: DidLog; keyRef!: string;
-  static create(host = 'example.com', seq = 0): Person {
+  static create(host = 'example.com', seq = 0, noRecovery = false): Person {
     const p = new Person();
     p.keys = newDidKeys(); p.nextDaily = sigKeygen();
-    p.recovery = { signing: sigKeygen(), receivingPublicKey: genRecipient().publicKey };
+    p.recovery = { signing: sigKeygen(), receivingPublicKey: genRecipient().publicKey }; p.noRecovery = noRecovery;
     const kem = genRecipient(); p.keys.kemPublicKey = kem.publicKey; p.kem = kem;
-    const r = createDidLog({ host, path: ['c', String(seq)], keys: p.keys, nextDaily: p.nextDaily, recovery: p.recovery, versionTime: T0 });
+    const r = createDidLog({ host, path: ['c', String(seq)], keys: p.keys, nextDaily: p.nextDaily, recovery: noRecovery ? undefined : p.recovery, versionTime: T0 });
     p.log = r.log; p.scid = r.scid; p.card = cardIdHex(r.scid); p.keyRef = r.log[0]!.versionId;
     return p;
   }
-  kem!: Recipient;
+  kem!: Recipient; noRecovery = false;
   get sig() { return this.keys.card; }
   /** A routine key change: a log entry committed by the previous one, new card key and update key, proofs of possession are made by the caller. */
   rotate(at = T0 + 60_000): { log: DidLog; newKeys: DidKeys; nextDaily: SigKey } {
@@ -120,8 +121,8 @@ export class World {
     return { p, issuer, policy, K: randomBytes(32), version: 0, digest: ZERO_PREV, block: null, recipients, fields, authors: Object.fromEntries(Object.keys(fields).map((k) => [k, p.card])), ancestors: [], epoch: 0, revoked: false, head: null };
   }
   /** Member card under the standard policy: envelopes for the issuer (and moderator), ancestor list naming the issuer's version 0. */
-  member(name: string, seq = 10, fields: Record<string, string> = { name }): CardCtx {
-    const p = Person.create('example.com', seq);
+  member(name: string, seq = 10, fields: Record<string, string> = { name }, o: { noRecovery?: boolean } = {}): CardCtx {
+    const p = Person.create('example.com', seq, o.noRecovery);
     const rec = [this.issuer.p, ...(this.moderator ? [this.moderator.p] : [])];
     const c = this.newCard(p, this.issuer.p, POLICY, rec, fields);
     const ih = this.issuer.head!;
@@ -143,7 +144,7 @@ export class World {
         revoked: !!o.revoke || (!!o.keepRevoked), revoked_at: o.revoke ? iso(o.revoke.at ?? this.now) : (o.keepRevoked ? (c.head!.proof.revoked_at) : null),
         revoked_at_original: null, revocation_code: o.revoke ? (o.revoke.code ?? 801) : (o.keepRevoked ? c.head!.proof.revocation_code : null),
         subcard_epoch: c.epoch, recovery_commitment: log[log.length - 1]!.parameters.nextKeyHashes ? (log[log.length - 1]!.parameters.nextKeyHashes as string[])[0]! : c.p.recoveryCommitment,
-        recovery_receiving_key: b64u(c.p.recovery.receivingPublicKey), rotation_kind: 'routine', compromised_since: null, successor: null, replaces: null,
+        recovery_receiving_key: c.p.noRecovery ? null : b64u(c.p.recovery.receivingPublicKey), rotation_kind: 'routine', compromised_since: null, successor: null, replaces: null,
         update_code: o.updateCode ?? 300, key_possession: (o.keyPossession ?? []) as never, ancestors: c.ancestors as never, issuance_block: block,
         updater_ref: { card: updater.card, key_ref: o.updaterKeyRef ?? updater.keyRef, signer: 'current' },
       };
@@ -195,7 +196,7 @@ export class World {
       c.version = built.entry.version; c.digest = hex(built.entryDigestBytes); c.head = built; c.K = K; c.fields = o.fields ?? c.fields; c.authors = o.authors ?? c.authors;
       if (o.revoke) c.revoked = true;
       if (o.log) c.p.log = o.log;
-      c.lastWire = req; (c.history ??= new Map()).set(built.entry.version, built);
+      c.lastWire = req; (c.history ??= new Map()).set(built.entry.version, built); (c.ks ??= new Map()).set(built.entry.version, K);
     }
     return r;
   }
@@ -234,7 +235,16 @@ export class World {
     const r = signFetchProof({ net: NET, press: o.press ?? PRESS_ID, card: o.card ?? c.p.card, purpose, time: iso(o.at ?? this.now), nonce: purpose === 'blob' ? (o.nonce ?? b64u(randomBytes(16))) : null }, o.K ?? c.K, true);
     return { proof: r.proof, signature: r.signature };
   }
+  /** A deletion order with the keys the reader needs: the head's key for the policy, each named version's key to read authorship. */
+  deletionReq(target: CardCtx, requester: CardCtx, versions: number[], o: { id?: string; at?: number; reason?: string } = {}) {
+    const order = signDeletionOrder({ v: 1, net: NET, kind: 'deletion', card: target.p.card, versions, order_id: o.id ?? hex(randomBytes(16)), requester: requester.p.card, key_ref: requester.p.keyRef,
+      reason: o.reason ?? 'harmful', expires_at: iso((o.at ?? this.now) + 3_600_000) }, requester.p.sig.secretKey);
+    const nonce = (v: number) => target.history!.get(v)!.proofBlob.header.nonce;
+    const version_keys: Record<string, { tag: string; sealed: string }> = {};
+    for (const v of versions) version_keys[String(v)] = this.sealFor(target.ks!.get(v)!, target.p.card, v, nonce(v));
+    return { order, sealed_key: this.sealFor(target.K, target.p.card, target.version, nonce(target.version)), version_keys };
+  }
   async advance(ms: number) { this.now += ms; await this.press.setClock(this.now); }
 }
-export interface CardCtx { history?: Map<number, BuiltVersion> }
+export interface CardCtx { history?: Map<number, BuiltVersion>; ks?: Map<number, Uint8Array> }
 import { unb64u as unb } from '../../press-core/src/index.js';

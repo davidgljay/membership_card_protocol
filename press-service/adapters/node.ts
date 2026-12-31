@@ -54,6 +54,7 @@ export class TestNodePress extends NodePress {
   }
   async setClock(ms: number | null) { this.offset = ms; }
   async setOutside(list: number[]) { this.outsideList = list; }
+  async setLimits(l: Partial<import('../src/types.js').Limits>) { this.cfg.limits = l; }
   async setPolicy(scid: string, version: number, view: PolicyView) { this.policies.set(`${scid}/${version}`, view); }
   rawGet(k: string) { return this.sqlite.get(k); }
   rawPut(k: string, v: unknown) { return this.sqlite.put(k, v); }

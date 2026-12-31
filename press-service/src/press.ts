@@ -266,6 +266,7 @@ export class PressService {
       await c.tx.put(`c/${card}/p/${pad10(e.version)}`, wireProof);
       await c.tx.put(`c/${card}/k/${pad10(e.version)}`, req.content_blob);
       await c.tx.put(`c/${card}/did`, sub);
+      await c.tx.put(`c/${card}/issuer`, issuerCard);
       await c.tx.put(`c/${card}/fetch`, { pk: req.fetch_public_key, version: e.version });
       await c.tx.put(`c/${card}/allow`, sealAllow(cfg.storageKey, card, req.allow_list));
       const nh: Head = { version: e.version, entry_digest: hex(entryDigest(e)), blob: e.blob, time: cert.time, updater: updaterCard };
