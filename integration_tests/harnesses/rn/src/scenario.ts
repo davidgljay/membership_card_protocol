@@ -7,9 +7,11 @@
  * jest/node (no bundler, no emulator — see jest.config.js/jest.setup.js's
  * docs for how sdk-providers-rn's native-module dependencies are mocked).
  *
- * The offer to accept is prepared and submitted (`POST /issue`) on the
- * Node side (`prepare.ts`) before this scenario runs — identical role to
- * the web harness's `prepare.ts`.
+ * The card is issued on the new press (press-service, private card format):
+ * the offer is signed on the Node side (`prepare.ts`) before this scenario
+ * runs; review, draft, countersignature, submission, the device sub-card
+ * (`/v1/subcard/register`) and the card-verifier check run here
+ * (`privateIssue.ts`). `setupWallet` still uses the legacy stack and verifier.
  *
  * PasskeyProvider is the one real behavioral divergence from 2.2: no
  * browser CDP virtual authenticator and no real device exist here, so
@@ -29,17 +31,11 @@ import {
   base64UrlToBytes,
   bytesToBase64Url,
   mlDsa44Sign,
-  keccak256,
-  createPressSubCardRegistrar,
-  type SignedTargetedOffer,
 } from '@membership-card-protocol/app-sdk';
 import { FakeAuthenticator } from '@membership-card-protocol/app-sdk/testing';
-import {
-  setupWallet,
-  reviewTargetedOffer,
-  acceptTargetedOfferAndCountersign,
-  registerDeviceSubCard,
-} from '@membership-card-protocol/wallet-sdk';
+import { setupWallet, reviewTargetedCardOffer } from '@membership-card-protocol/wallet-sdk';
+import { createLegacyPressSubCardRegistrar } from './legacyRegistrar.js';
+import { bypassPressLeg, currentSealingKey, holderKit, issueCard, privateReaders, registerDeviceSubCardOnPress } from './privateIssue.js';
 import { createViemRegistryContract } from './registryContract.js';
 import type { HarnessConfig } from './prepare.js';
 
@@ -50,6 +46,8 @@ export interface ScenarioResult {
   cardHash?: string;
   subCardRegistered?: boolean;
   mintedCardCid?: string;
+  /** the card-verifier's result name for the issued card (`valid` is the only passing one) */
+  verifierResult?: string;
   chainReachesTrustedRoot?: boolean | 'skipped';
   isCurrentlyValid?: boolean | 'skipped';
 }
@@ -76,9 +74,6 @@ export async function runScenario(config: HarnessConfig): Promise<ScenarioResult
     const runId = `harness-${Date.now()}`;
     const storageProvider = new AsyncStorageProvider(runId);
     const secureKeyProvider = new SecureEnclaveKeyProvider();
-    // rpId/origin: the stack's wallet-service WEBAUTHN_RP_ID/WEBAUTHN_ORIGIN
-    // (integration_tests/env/wallet-service/.dev.vars), which it checks
-    // every assertion against.
     const passkeyProvider = new FakeAuthenticator({ rpId: 'localhost', origin: 'http://localhost:3002' });
     const transport = new HpkeObliviousProtocolTransport({
       relayBaseUrl: config.relayBaseUrl,
@@ -92,21 +87,28 @@ export async function runScenario(config: HarnessConfig): Promise<ScenarioResult
       publicKey: rootPublicKey,
       sign: (message: Uint8Array) => mlDsa44Sign(rootSecretKey, message),
     };
-    const registerSubCard = createPressSubCardRegistrar({ transport, pressBaseUrl: config.pressBaseUrl });
+    // the wallet's own device sub-card goes through the legacy pipeline against the legacy press (see this file's header)
+    const registerSubCard = createLegacyPressSubCardRegistrar({ transport, pressBaseUrl: config.pressBaseUrl });
+
+    // the private card format: the press-service, its verifier and key resolver, and the offer's issuer card (whose content key the verifier is given)
+    const priv = config.privateCard;
+    const contentKeys = new Map<string, Uint8Array>([[priv.root.card, base64UrlToBytes(priv.root.key)]]);
+    const readers = privateReaders(priv, contentKeys);
+    // the press-service has no OHTTP gateway: this leg is direct (privateIssue.ts)
+    const pressTransport = bypassPressLeg(transport);
 
     step = 'review-offer';
-    const reviewResult = await reviewTargetedOffer(config.offer as unknown as SignedTargetedOffer, {
-      cardVerifier,
-      rpc,
-      policyAddress: config.policyAddress,
-      pressAddress: config.pressAddress,
-    });
+    const reviewResult = await reviewTargetedCardOffer(priv.offer, { kit: holderKit, keys: readers.keys, cardVerifier: readers.verifier, now: Date.now() });
     if (!reviewResult.approved) {
       return { success: false, step, error: `offer rejected (${reviewResult.code}): ${reviewResult.reason}` };
     }
 
     step = 'setup-wallet';
     let finalizeResult: { cardCid: string; newCardPublicKeyB64: string } | undefined;
+    const box: { issued?: Awaited<ReturnType<typeof issueCard>> } = {};
+    // The card's secrets are handed to a store before anything is signed (wallet-sdk's createCardFromTargetedOffer awaits `persist`). The wallet keyring has
+    // no entry for a DID card's several keys yet, so the harness keeps them in memory: see privateIssue.ts.
+    const secretStore = new Map<string, unknown>();
     const setupResult = await setupWallet({
       passkeyProvider,
       storageProvider,
@@ -117,32 +119,16 @@ export async function runScenario(config: HarnessConfig): Promise<ScenarioResult
       cardVerifier,
       capabilities: ['card_offer_accept'],
       notificationChannels: { email: 'harness@integration-tests.local' },
-      postSetupHook: async (decryptionKey, wallet) => {
+      postSetupHook: async () => {
         step = 'accept-offer';
-        // The new card key is stored with the wallet service (keyring-only PUT) before countersigning.
-        const acceptResult = await acceptTargetedOfferAndCountersign(reviewResult, {
-          storageProvider,
-          decryptionKey,
-          transport,
-          cardHash: wallet.cardHash,
-          sessionToken: wallet.sessionToken,
-        });
-
-        step = 'finalize-with-press';
-        const finalizeRes = await fetch(`${config.pressBaseUrl}/api/issue/finalize`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            offer_cid: config.offerCid,
-            recipient_pubkey: bytesToBase64Url(acceptResult.newCardPublicKey),
-            holder_signature: acceptResult.countersignedOffer.holder_signature,
-          }),
-        });
-        if (!finalizeRes.ok) {
-          throw new Error(`POST /issue/finalize failed: HTTP ${finalizeRes.status}: ${await finalizeRes.text()}`);
+        const issued = (box.issued = await issueCard({ config: priv, readers, transport: pressTransport, store: secretStore }));
+        if (!issued.ok) {
+          // review and approval happen before the submission, the press's answer is the last step
+          step = issued.step === 'submit' ? 'finalize-with-press' : step;
+          throw new Error(`${issued.step}: ${issued.code}`);
         }
-        const body = (await finalizeRes.json()) as { card_cid: string };
-        finalizeResult = { cardCid: body.card_cid, newCardPublicKeyB64: bytesToBase64Url(acceptResult.newCardPublicKey) };
+        step = 'finalize-with-press';
+        finalizeResult = { cardCid: issued.card, newCardPublicKeyB64: bytesToBase64Url(issued.secrets.keys.card.publicKey) };
         return finalizeResult;
       },
     });
@@ -151,45 +137,34 @@ export async function runScenario(config: HarnessConfig): Promise<ScenarioResult
       return { success: false, step, error: 'postSetupHook did not run' };
     }
 
-    // setupWallet's own internal device sub-card registration (Steps 7-9)
-    // used cardHash — setupWallet's freshly-generated, never-on-chain
-    // wallet account identity — as holder_primary_card, so it's expected
-    // to fail RegisterSubCard's on-chain "primary must exist" check
-    // (P-16/CardNotFound territory) every time; that's not what this
-    // step is testing. Sub-card registration should be tied to a real,
-    // registered *membership card* (protocol-objects.md's holder_primary_
-    // card is meant to be the holder's actual primary card, not an
-    // internal account key) — prepare.ts mints exactly that
-    // (holderMembershipCardAddress) specifically so this call has one.
+    // setupWallet's own device sub-card registration (legacy pipeline, legacy press) uses `cardHash`, the wallet account identity, which is never a card
+    // on any press, so it is expected to fail every time; that is not what this step tests. The device sub-card of the card just issued is registered on
+    // the new press through POST /v1/subcard/register, by the root issuer acting as the wallet's own app (branch `wallet` of the app list).
     step = 'register-device-subcard-for-holder-membership-card';
-    const holderMembershipPublicKey = base64UrlToBytes(config.holderMembershipCardPublicKeyB64);
-    const holderMembershipSecretKey = base64UrlToBytes(config.holderMembershipCardSecretKeyB64);
-    const deviceSubCardResult = await registerDeviceSubCard({
-      secureKeyProvider,
-      cardHash: config.holderMembershipCardAddress,
-      primaryPublicKey: holderMembershipPublicKey,
-      primarySecretKey: holderMembershipSecretKey,
-      walletAppCard,
-      registerSubCard,
-      capabilities: ['card_offer_accept'],
-      subCardKeyId: 'device-sub-card-holder-membership',
-      cardVerifier,
+    const issued = box.issued;
+    if (!issued?.ok) return { success: false, step, error: 'no issued card' };
+    contentKeys.set(issued.card, issued.secrets.K);
+    const deviceSubCardResult = await registerDeviceSubCardOnPress({
+      config: priv, readers, transport: pressTransport, sealingPublicKey: await currentSealingKey(priv, readers),
+      holder: { scid: issued.scid, keyRef: issued.keyRef, K: issued.secrets.K, proofNonce: issued.proofNonce, signingKey: issued.secrets.keys.card.secretKey },
     });
+    if (!deviceSubCardResult.registered) {
+      return { success: false, step, error: `sub-card registration refused: ${deviceSubCardResult.code ?? 'unknown'}` };
+    }
 
     step = 'validate-card';
-    // Unprefixed, matching CardVerifier's own convention (compares
-    // directly against `keccak256(pubkey)` — see prepare.ts's doc comment
-    // on `rootAddress` for the full explanation).
-    const newCardAddress = keccak256(base64UrlToBytes(finalizeResult.newCardPublicKeyB64));
-    const verifyResult = await cardVerifier.verifyCard(newCardAddress, { pubkey: finalizeResult.newCardPublicKeyB64 });
+    // One result of the card-verifier: `valid` means the chain reaches a trusted root and the card is currently valid (nothing weaker passes).
+    const verifyResult = await readers.verifier.verifyCard(issued.card);
+    const valid = verifyResult.result === 'valid';
 
     return {
-      success: verifyResult.chain_reaches_trusted_root === true && verifyResult.is_currently_valid === true,
+      success: valid,
       cardHash: setupResult.cardHash,
       subCardRegistered: deviceSubCardResult.registered,
       mintedCardCid: finalizeResult.cardCid,
-      chainReachesTrustedRoot: verifyResult.chain_reaches_trusted_root,
-      isCurrentlyValid: verifyResult.is_currently_valid,
+      verifierResult: verifyResult.result,
+      chainReachesTrustedRoot: valid,
+      isCurrentlyValid: valid,
     };
   } catch (err) {
     return { success: false, step, error: err instanceof Error ? `${err.message}\n${err.stack ?? ''}` : String(err) };

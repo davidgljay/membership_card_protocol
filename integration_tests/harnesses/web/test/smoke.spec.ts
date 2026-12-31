@@ -10,6 +10,7 @@ const PRESS_BASE_URL = process.env.HARNESS_PRESS_URL ?? 'http://localhost:3001';
 const WALLET_SERVICE_BASE_URL = process.env.HARNESS_WALLET_SERVICE_URL ?? 'http://localhost:3002';
 const RELAY_BASE_URL = process.env.HARNESS_RELAY_URL ?? 'http://localhost:3000';
 const KUBO_API_URL = process.env.HARNESS_KUBO_API_URL ?? 'http://localhost:5001';
+const PRESS_SERVICE_URL = process.env.HARNESS_PRESS_SERVICE_URL ?? 'http://localhost:3003';
 const HARNESS_ORIGIN = 'http://localhost:8901';
 
 /**
@@ -45,6 +46,7 @@ function toBrowserConfig(config: HarnessConfig): HarnessConfig {
     walletServiceBaseUrl: `${HARNESS_ORIGIN}/proxy/wallet-service`,
     relayBaseUrl: `${HARNESS_ORIGIN}/proxy/relay`,
     arbitrumRpcUrl: `${HARNESS_ORIGIN}/proxy/rpc`,
+    privateCard: { ...config.privateCard, pressServiceBaseUrl: `${HARNESS_ORIGIN}/proxy/press-service` },
   };
 }
 
@@ -76,6 +78,7 @@ test('create wallet, accept an offer, validate the card', async ({ page, context
     arbitrumRpcUrl: ARBITRUM_RPC_URL,
     storageContractAddress: STORAGE_CONTRACT_ADDRESS,
     kuboApiUrl: KUBO_API_URL,
+    pressServiceUrl: PRESS_SERVICE_URL,
   });
 
   page.on('console', (msg) => console.log(`[page console:${msg.type()}]`, msg.text()));
@@ -94,6 +97,7 @@ test('create wallet, accept an offer, validate the card', async ({ page, context
   }
   expect(result.error).toBeUndefined();
   expect(result.success).toBe(true);
+  expect(result.verifierResult).toBe('valid');
   expect(result.chainReachesTrustedRoot).toBe(true);
   expect(result.isCurrentlyValid).toBe(true);
   expect(result.subCardRegistered).toBe(true);

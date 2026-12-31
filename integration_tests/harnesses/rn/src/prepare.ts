@@ -1,49 +1,30 @@
 /**
- * Node-side setup, run before the jest scenario executes: mints a fresh
- * on-chain "root" card (reusing `integration_tests/fixtures`' `mintCard`
- * pattern — a real `registerCard` transaction under the same policy 2.1's
- * fixtures already registered and authorized the press for, so no new
- * governance calls are needed) and uses it to build and submit a real
- * targeted offer through the live press's `POST /issue`.
- *
- * Identical in substance to the web harness's `prepare.ts` (Task 2.2) —
- * this step has no browser dependency in either harness, so it's
- * duplicated rather than shared, matching each harness's self-contained
- * package structure. See that file for the fuller rationale on each step.
- *
- * The root card serves two roles for this scenario:
- * - `walletAppCard` identity for `setupWallet`'s device sub-card
- *   registration (`handleSubCardRequest` needs the app card's chain to
- *   reach a `CardVerifier`-configured trusted root).
- * - Offer issuer for the "accept a targeted offer" step
- *   (`reviewTargetedOffer` needs `issuer_card`'s chain to reach a trusted
- *   root the same way).
- *
- * Both checks are satisfied by adding the root's own address to
- * `scenario.ts`'s `CardVerifier`'s `trustedRoots`. No on-chain governance
- * action registers "trusted roots"; it's purely local verifier config, by
- * design (`card_verifier.md §5`).
+ * Node-side setup, run before the jest scenario executes. Identical in
+ * substance to the web harness's `prepare.ts` (no browser dependency in
+ * either harness, so duplicated rather than shared): the legacy stack (old
+ * press, chain) for `setupWallet` only, and the private card format on the
+ * stack's press-service for the card itself (`mintPrivateCard`, then the
+ * issuer's targeted offer from what it returns). See that file for detail.
  */
 
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   deriveKeypair,
-  InMemorySecureKeyProvider,
   buildPermissiveTestPolicy,
   pinJsonToKubo,
   policyAddressOf,
   mintCard,
   ensureGovernanceBootstrap,
+  mintPrivateCard,
+  privateCardTrust,
+  registerPrivateApps,
   type GovernanceKeypair,
 } from '@membership-card-protocol/integration-fixtures';
-import { legacyOffer } from '@membership-card-protocol/integration-fixtures';
-import { assembleAndSignTargetedOffer, keccak256, bytesToBase64Url, base64UrlToBytes } from '@membership-card-protocol/app-sdk';
+import { keccak256, bytesToBase64Url, base64UrlToBytes } from '@membership-card-protocol/app-sdk';
+import { buildOffer, type PrivateCardConfig } from './privateIssue.js';
 
-// __dirname (not import.meta.url) — this file runs through babel-jest's
-// CommonJS transform under the react-native jest preset, which doesn't
-// reliably support import.meta in this pipeline the way the web harness's
-// plain-ESM/esbuild build does.
+// __dirname (not import.meta.url): this file runs through babel-jest's CommonJS transform under the react-native preset.
 const REPO_ROOT = join(__dirname, '../../../..');
 
 /**
@@ -71,25 +52,12 @@ export interface HarnessConfig {
   policyId: string;
   policyAddress: string;
   pressAddress: string;
+  /** the legacy root card (setupWallet's `walletAppCard` and the legacy verifier's trusted root) */
   rootCardAddress: string;
   rootCardPublicKeyB64: string;
   rootCardSecretKeyB64: string;
-  /**
-   * A real, on-chain registered membership card distinct from
-   * `rootCardAddress` (which plays the *offer issuer* role in this
-   * scenario) — this one exists specifically so device sub-card
-   * registration has a genuine "holder's primary card" to tie into,
-   * rather than the wallet's own never-registered internal account
-   * identity (`setupWallet`'s `cardHash`). See scenario.ts's manual
-   * `registerDeviceSubCard` call, which uses this identity instead of
-   * relying on `setupWallet`'s own internal (and, for a first-time
-   * device, expected-to-fail) sub-card registration attempt.
-   */
-  holderMembershipCardAddress: string;
-  holderMembershipCardPublicKeyB64: string;
-  holderMembershipCardSecretKeyB64: string;
-  offer: Record<string, unknown>;
-  offerCid: string;
+  /** the card issued on the press-service: its offer, the trusted root issuer and the keys the verifier pins */
+  privateCard: PrivateCardConfig;
 }
 
 export interface PrepareOptions {
@@ -99,6 +67,10 @@ export interface PrepareOptions {
   arbitrumRpcUrl: string;
   storageContractAddress: string;
   kuboApiUrl: string;
+  /** the stack's press-service (private card format), as Node reaches it */
+  pressServiceUrl: string;
+  /** the same press-service as the code that runs the scenario reaches it (the browser goes through serve.mjs's proxy); default: `pressServiceUrl` */
+  pressServiceUrlForScenario?: string;
 }
 
 export async function prepare(options: PrepareOptions): Promise<HarnessConfig> {
@@ -117,10 +89,11 @@ export async function prepare(options: PrepareOptions): Promise<HarnessConfig> {
   const policyId = await pinJsonToKubo(options.kuboApiUrl, policy);
   const policyAddress = policyAddressOf(policy); // G7: keccak256(recipient_pubkey)
 
-  // Local nitro-devnode's chain state persists across restarts now
-  // (deploy-contracts is idempotent — see bootstrap.sh), so this policy
-  // and press only need registering/authorizing once; ensureGovernanceBootstrap
-  // is itself idempotent (no-ops if already done) so re-running this is safe.
+  // Local nitro-devnode resets all chain state on every restart, so —
+  // unlike Sepolia, where this was already done once by hand — this
+  // policy and this press need registering/authorizing on-chain before
+  // any card can be minted under it. Idempotent: no-ops if already done.
+  // See governanceBootstrap.ts's doc comment for the full rationale.
   const deploymentFile = join(REPO_ROOT, 'contracts/deployments/local.json');
   const deployment = JSON.parse(readFileSync(deploymentFile, 'utf-8')) as {
     contracts: { logic_contract: string; storage_contract: string };
@@ -142,9 +115,10 @@ export async function prepare(options: PrepareOptions): Promise<HarnessConfig> {
   });
 
   // Mint the root card via the exact same flow 2.1's fixtures already
-  // proved end-to-end. A fresh label each run avoids CARD_ALREADY_EXISTS;
-  // the policy above is a stable CID (pure function of press_card_cid), so
-  // no new registerPolicy/authorizePress governance calls are needed here.
+  // proved end-to-end (real registerCard on Sepolia). A fresh label each
+  // run avoids CARD_ALREADY_EXISTS; the policy above is a stable CID
+  // (pure function of press_card_cid), so no new registerPolicy/
+  // authorizePress governance calls are needed here.
   const label = `rn-harness-root-${Date.now()}`;
   await mintCard({ pressBaseUrl, policyId, label, fieldValues: { display_name: 'RN Harness Root' } });
   const rootKeypair = deriveKeypair(`holder:${label}`);
@@ -159,9 +133,9 @@ export async function prepare(options: PrepareOptions): Promise<HarnessConfig> {
 
   // Press's own internal CardVerifier (used e.g. by sub-card registration's
   // app-certification check, handlers/sub-card.ts's verifyAppCertificationChain)
-  // is a separate instance from the one scenario.ts configures below, with
-  // no way to pass per-run trustedRoots into a running server — register
-  // this run's fresh root as a trusted chain-walk anchor via the
+  // is a separate instance from the browser-side one scenario.ts configures
+  // below, with no way to pass per-run trustedRoots into a running server —
+  // register this run's fresh root as a trusted chain-walk anchor via the
   // operator-only admin endpoint (context.ts's isPolicyAuthorizer checks
   // this KV-backed set alongside the real on-chain PolicyAuthorizerKeys).
   const trustedRootRes = await fetch(`${pressBaseUrl}/api/admin/trusted-roots`, {
@@ -200,57 +174,20 @@ export async function prepare(options: PrepareOptions): Promise<HarnessConfig> {
     );
   }
 
-  // Build and submit a targeted offer issued by that same root card:
-  // ancestry_pubkeys=[rootPubkey] (root acts as its own immediate parent
-  // for the *new* card being offered) is also what makes the offer's
-  // issuer resolvable to the trusted root for reviewTargetedOffer's
-  // binding check on the client side. The signing key id must derive the
-  // *same* keypair mintCard just registered on-chain as rootAddress
-  // (`holder:${label}`, matching fixtures/mintCard.ts's own convention) —
-  // not an independent one.
-  const issuerKeyId = `holder:${label}`;
-  const secureKeyProvider = new InMemorySecureKeyProvider();
-  await secureKeyProvider.generateKey(issuerKeyId);
-
-  const offer = await assembleAndSignTargetedOffer({
-    secureKeyProvider,
-    issuerSigningKeyId: issuerKeyId,
-    policyId,
-    issuerCard: rootAddress,
-    // `handleIssueFinalize` (press/src/handlers/issue.ts:112-116)
-    // unconditionally overwrites `press_card` with `PRESS_CARD_CID` before
-    // re-verifying `holder_signature` — the offer must be signed with that
-    // same CID or the signature check fails (confirmed empirically; the
-    // on-chain registry `address` looked plausible but breaks this).
-    pressCard: pressInfo.press_card_cid,
-    ...legacyOffer([rootKeypair.publicKey], { display_name: 'RN Harness Membership' }),
-  });
-
-  const issueRes = await fetch(`${pressBaseUrl}/api/issue`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ policy_cid: policyId, requester_card_address: rootAddress, offer }),
-  });
-  if (!issueRes.ok) {
-    throw new Error(`prepare: POST /issue failed: HTTP ${issueRes.status}: ${await issueRes.text()}`);
-  }
-  const { offer_cid: offerCid } = (await issueRes.json()) as { offer_cid: string };
-
-  // A second, independently-registered membership card for the holder's
-  // own primary-card identity (see HarnessConfig's doc on
-  // holderMembershipCardAddress) — deliberately not rootAddress itself,
-  // which already plays the offer-issuer role above; keeping them
-  // distinct matches the protocol's normal shape (the entity issuing an
-  // offer is not generally the same entity as the accepting holder).
-  const holderMembershipLabel = `rn-harness-holder-membership-${Date.now()}`;
-  await mintCard({
-    pressBaseUrl,
-    policyId,
-    label: holderMembershipLabel,
-    fieldValues: { display_name: 'RN Harness Holder Membership' },
-  });
-  const holderMembershipKeypair = deriveKeypair(`holder:${holderMembershipLabel}`);
-  const holderMembershipCardAddress = keccak256(holderMembershipKeypair.publicKey);
+  // The private card format: a member card minted on the press-service gives the trusted root issuer the policy names (its keys and bundle entry), the
+  // policy card entry and the key recipients; the issuer's app signs the targeted offer from them. The wallet app of the device sub-card is that root,
+  // on the `wallet` branch of the press's app list.
+  const minted = await mintPrivateCard({ pressServiceUrl: options.pressServiceUrl });
+  const trust = await privateCardTrust({ pressServiceUrl: options.pressServiceUrl });
+  await registerPrivateApps([{ scid: minted.root.scid, key: minted.root.key, branch: 'wallet' }], { pressServiceUrl: options.pressServiceUrl });
+  const offer = await buildOffer(minted, { name: 'RN Harness Membership' });
+  const r = minted.root;
+  const privateCard: PrivateCardConfig = {
+    pressServiceBaseUrl: (options.pressServiceUrlForScenario ?? options.pressServiceUrl).replace(/\/$/, ''),
+    trust: { net: trust.net, id: trust.id, cert: bytesToBase64Url(trust.cert), attest: bytesToBase64Url(trust.attest) },
+    root: { scid: r.scid, card: r.card, keyRef: r.keyRef, publicKey: bytesToBase64Url(r.publicKey), secretKey: bytesToBase64Url(r.secretKey), version: r.version, blob: r.blob, key: r.key },
+    offer,
+  };
 
   return {
     pressBaseUrl,
@@ -264,10 +201,6 @@ export async function prepare(options: PrepareOptions): Promise<HarnessConfig> {
     rootCardAddress: rootAddress,
     rootCardPublicKeyB64: bytesToBase64Url(rootKeypair.publicKey),
     rootCardSecretKeyB64: bytesToBase64Url(rootKeypair.secretKey),
-    holderMembershipCardAddress,
-    holderMembershipCardPublicKeyB64: bytesToBase64Url(holderMembershipKeypair.publicKey),
-    holderMembershipCardSecretKeyB64: bytesToBase64Url(holderMembershipKeypair.secretKey),
-    offer: offer as unknown as Record<string, unknown>,
-    offerCid,
+    privateCard,
   };
 }
