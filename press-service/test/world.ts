@@ -57,6 +57,10 @@ export interface Press {
   rawList(p: string): Promise<Array<[string, unknown]>>;
   rawJournalReplay(rows: never[]): Promise<void>;
   wipe(): Promise<void>;
+  restoreFromFiles(files: [string, Uint8Array][], keyHex: string, latest: any): Promise<{ rows: number; head: number; treeSize: number; closed: boolean; reason?: string; error?: string }>;
+  backupState(): Promise<{ shipped: number; head: number; dirty: number[]; failing: { since: number } | null; trust: { seq: number; at: number } | null; manifest: any }>;
+  backupRecord(m: any): Promise<void>;
+  applyGap(g: any, rec: any, lost: string[]): Promise<Res<{ cards: number }>>;
 }
 
 export class Person {
@@ -118,6 +122,11 @@ export class World {
     await this.press.setPolicy(ROOT_POLICY.scid, ROOT_POLICY.version, { policy: { key_recipients: [], parties: { issuers: [], revokers: 'all_under_policy', updaters: null, link_signers: [], new_cards_per_day: 200 } } });
     this.issuer = await this.registerRoot('Issuer', 1);
     if (opts.moderator) this.moderator = await this.registerRoot('Moderator', 2);
+    await this.setPolicies();
+    return this;
+  }
+  /** (Re)install the policy views on a press: they live in the hook, not in the store, so a restored press needs them again. */
+  async setPolicies() {
     const ref = (c: CardCtx) => ({ card: c.p.card, scid: c.p.scid });
     const revokers = [ref(this.issuer), ...(this.moderator ? [ref(this.moderator)] : [])];
     const view: PolicyView = {
@@ -126,7 +135,6 @@ export class World {
     };
     await this.press.setPolicy(POLICY.scid, POLICY.version, view);
     await this.press.setPolicy(ROOT_POLICY.scid, ROOT_POLICY.version, { policy: { key_recipients: [], parties: { issuers: [ref(this.issuer)], revokers: 'all_under_policy', updaters: null, link_signers: [], new_cards_per_day: 200 } } });
-    return this;
   }
   async registerRoot(name: string, seq: number): Promise<CardCtx> {
     const p = Person.create('example.com', seq);

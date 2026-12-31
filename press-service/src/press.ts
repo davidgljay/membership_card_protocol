@@ -9,11 +9,12 @@ import {
   mayIssue, openBlob, openEnvelope, parseHeaderCore, permissionsOf, pressCheckUpdate, proofPartSchema, recoveryKemHash, requiredRecipientCards,
   schema, successorSchema, signedBody, unb64u, unhex, updateHeaderSchema, registryEntrySchema, urlCarriesFetchProof, verifyAncestors, verifyDidLog, verifyObject, verifyProofPart,
   headerChallengeSchema, recoveryHoldSchema, issuedAckSchema, allowEntry, signObject, ZERO_PREV, recoveryKeyMatches,
-  type DidLog, type EntryInfo, type Envelope, type ProofPart, type UpdateHeader,
+  verifyGapRecord, type Checkpoint, type DidLog, type EntryInfo, type Envelope, type ProofPart, type UpdateHeader,
 } from '../../press-core/src/index.js';
+import type { BackupMeta } from './types.js';
 import { aeadSeal, randomBytes, sealEnvelope } from '../../press-core/src/index.js';
 import { Overlay, applyOps, type Storage, type Tx } from './storage.js';
-import { currentTree } from './merkle.js';
+import { appendLeaf, currentTree } from './merkle.js';
 import {
   Ctx, Refuse, sigKeyOfState as sigKeyOfStateLocal, attestation, certTime, certify, currentKeyFor, endFreeze, freshState, kemKeyOfState, lastState, loadState, notice, openAllow, pendingAnswer, sealAllow,
 } from './core.js';
@@ -27,6 +28,9 @@ import type {
 import { DAY, HEX32, HEX64, HOUR, MIN, decEnv, encEnv, iso, pad10, secs } from './util.js';
 
 const fromWire = (w: WireBlob) => ({ headerBytes: unb64u(w.header), ciphertext: unb64u(w.ciphertext), envelopes: (w.envelopes ?? []).map(decEnv) });
+/** Writes that reduce trust: a revocation, a freeze, a deletion, a key-change notice (a key change). Their loss is the costly one. */
+const isTrustReducing = (k: string, v: unknown) => /^fz\//.test(k) || /\/delord\//.test(k) || /^kn\//.test(k) || (/^c\/[0-9a-f]{64}\/st$/.test(k) && (v as { revoked?: boolean } | undefined)?.revoked === true);
+const isTrustReducingOp = (o: { k: string; v?: unknown; del?: true }) => !o.del && isTrustReducing(o.k, o.v);
 const OP_KEY_CONTENT = /^c\/[0-9a-f]{64}\/k\/\d{10}$/;
 const kemHashHex = (pk: Uint8Array) => hex(recoveryKemHash(pk));
 
@@ -41,11 +45,13 @@ export class PressService {
   }
 
   // ---- transaction wrapper: buffer, journal, refusal mapping ------------------------------------------------------------
-  protected async exec<T extends object>(fn: (c: Ctx) => Promise<T>): Promise<Res<T>> {
+  protected async exec<T extends object>(fn: (c: Ctx) => Promise<T>, o: { closedOk?: boolean } = {}): Promise<Res<T>> {
     const now = this.cfg.hooks.now();
     return this.store.transaction(async (tx) => {
       const ov = new Overlay(tx), c = new Ctx(ov, now, this.cfg, await tx.get<number>('gov/adopted'));
       let out: Res<T>, ops: ReturnType<Overlay['successOps']>;
+      // a restored press whose journal is shorter than the latest published checkpoint serves nothing until the gap record (PR 10.1)
+      if (!o.closedOk && (await tx.get('meta/closed'))) return { ok: false, code: 'PRESS_CLOSED', press_time: iso(now) } as Res<T>;
       try { out = { ok: true, ...(await fn(c)) }; ops = ov.successOps(); }
       catch (e) {
         let f: Fail;
@@ -54,14 +60,23 @@ export class PressService {
         else throw e;
         out = f; ops = ov.stickyOps();
       }
-      await this.commit(tx, ops, now);
+      const trust = await this.commit(tx, ops, now);
+      // the store never blocks a trust-reducing action: it commits, says so, and raises the alarm (PR 10.1, M11)
+      if (trust && out.ok) {
+        const bk = await tx.get<{ failing?: { since: number } }>('meta/backup');
+        if (bk?.failing) {
+          (out as Record<string, unknown>).committed_not_backed_up = true;
+          const n = ((await tx.get<number>('meta/alarm_seq')) ?? 0) + 1;
+          await tx.put('meta/alarm_seq', n); await tx.put(`alarm/${pad10(n)}`, { kind: 'committed_not_backed_up', time: iso(now) });
+        }
+      }
       return out;
     });
   }
 
   /** The journal: every state change in order, as the ordered write set of the transaction (PR 10.1). Replayable by `applyJournal`. */
-  private async commit(tx: Tx, ops: Array<{ k: string; v?: unknown; del?: true }>, now: number) {
-    if (ops.length === 0) return;
+  private async commit(tx: Tx, ops: Array<{ k: string; v?: unknown; del?: true }>, now: number): Promise<boolean> {
+    if (ops.length === 0) return false;
     const seq = ((await tx.get<number>('meta/jseq')) ?? 0) + 1;
     await tx.put('meta/jseq', seq);
     await tx.put(`j/${pad10(seq)}`, { seq, time: iso(now), ops });
@@ -71,6 +86,9 @@ export class PressService {
       if (!o.del) { const idx = (await tx.get<number[]>(`jb/${o.k}`)) ?? []; idx.push(seq); await tx.put(`jb/${o.k}`, idx); }
       else await this.scrubJournal(tx, o.k);
     }
+    const trust = ops.some(isTrustReducingOp);
+    if (trust) { const t = await tx.get<{ seq: number; at: number }>('meta/backup_trust'); if (!t) await tx.put('meta/backup_trust', { seq, at: now }); }
+    return trust;
   }
   /** A deleted content blob is also removed from the journal's rows and replaced by a tombstone, which replays successfully (PR 10.1, 6.1). */
   private async scrubJournal(tx: Tx, key: string) {
@@ -80,6 +98,8 @@ export class PressService {
       if (!row) continue;
       row.ops = row.ops.map((o) => (o.k === key && !o.del ? { k: key, del: true as const, tombstone: true as const } : o));
       await tx.put(`j/${pad10(s)}`, row);
+      // an off-site segment holding this row must be shipped again, scrubbed (PR 10.1)
+      const dirty = (await tx.get<number[]>('meta/backup_dirty')) ?? []; if (!dirty.includes(s)) { dirty.push(s); await tx.put('meta/backup_dirty', dirty); }
     }
     await tx.delete(`jb/${key}`);
   }
@@ -723,16 +743,16 @@ export class PressService {
       const lim = c.limits();
       const n = await c.bump(`lim/addr/${req.client ?? ''}/status/${Math.floor(c.now / HOUR)}`, HOUR);
       if (n > lim.status_per_addr_per_hour) throw new Refuse('RATE_LIMITED');
-      const out: { card: string; head: { entry: RegistryEntry; certificate: Certificate; attestation: HeadAttestation } | null; pending: PendingAnswer | 'unavailable' }[] = [];
+      const out: { card: string; chain_unconfirmed?: string; head: { entry: RegistryEntry; certificate: Certificate; attestation: HeadAttestation } | null; pending: PendingAnswer | 'unavailable' }[] = [];
       for (const r of req.cards.slice(0, 16)) {
         if (!HEX64.test(r.card)) continue;
         const head = await c.tx.get<Head>(`c/${r.card}/head`);
-        if (!head) { out.push({ card: r.card, head: null, pending: 'unavailable' }); continue; }
+        if (!head) { const u = (await c.tx.get<CardState>(`c/${r.card}/st`))?.unconfirmed; out.push({ card: r.card, head: null, pending: 'unavailable', ...(u ? { chain_unconfirmed: u } : {}) }); continue; }
         const rec = (await c.tx.get<{ entry: RegistryEntry; cert: Certificate }>(`c/${r.card}/e/${pad10(head.version)}`))!;
         const st = await loadState(c, r.card);
         let pending: PendingAnswer | 'unavailable' = 'unavailable';
         try { await this.checkProofNoNonce(c, r.card, r.proof); pending = pendingAnswer(c, r.card, st.freeze); } catch { /* no valid proof: unavailable */ }
-        out.push({ card: r.card, head: { entry: rec.entry, certificate: rec.cert, attestation: await attestation(c, rec.entry, c.now) }, pending });
+        out.push({ card: r.card, head: { entry: rec.entry, certificate: rec.cert, attestation: await attestation(c, rec.entry, c.now) }, pending, ...(st.unconfirmed ? { chain_unconfirmed: st.unconfirmed } : {}) });
       }
       return { results: out };
     });
@@ -840,6 +860,48 @@ export class PressService {
       return { checkpoint };
     });
   }
+  /** What the off-site shipper needs: the journal head, what is shipped, rows whose shipped copy is stale. Read outside any transaction. */
+  async backupState() {
+    const bk = (await this.store.get<BackupMeta>('meta/backup')) ?? { shipped: 0, manifest: null, failing: null };
+    return { ...bk, head: (await this.store.get<number>('meta/jseq')) ?? 0, dirty: (await this.store.get<number[]>('meta/backup_dirty')) ?? [], trust: (await this.store.get<{ seq: number; at: number }>('meta/backup_trust')) ?? null };
+  }
+  /** Not journaled: bookkeeping about the journal itself. `shipped_trust` clears the trust marker when its row has gone off-site. */
+  async backupRecord(m: { shipped: number; manifest: unknown; failing: { since: number } | null; cleanedDirty?: number[] }) {
+    await this.store.transaction(async (tx) => {
+      const cur = (await tx.get<BackupMeta>('meta/backup')) ?? { shipped: 0, manifest: null, failing: null };
+      await tx.put('meta/backup', { shipped: Math.max(cur.shipped, m.shipped), manifest: m.manifest ?? cur.manifest, failing: m.failing, ...(m.failing ? {} : {}) });
+      if (m.cleanedDirty?.length) await tx.put('meta/backup_dirty', ((await tx.get<number[]>('meta/backup_dirty')) ?? []).filter((x) => !m.cleanedDirty!.includes(x)));
+      const t = await tx.get<{ seq: number; at: number }>('meta/backup_trust');
+      if (t && !m.failing && m.shipped >= t.seq) await tx.delete('meta/backup_trust');
+    });
+  }
+  /**
+   * The committee's way out when the restored journal is shorter than a checkpoint (PR 10.1, M8). The record lists the exact cards of the lost
+   * range (found by the operator by comparing the holder's full log copy with the journal); the lost leaf hashes come from the holder's copy and
+   * must rebuild the checkpointed root. Those cards are `chain_unconfirmed` until their issuer confirms them, and each issuer is told.
+   */
+  async applyGap(g: import('../../press-core/src/index.js').GapRecord, rec: import('../../press-core/src/index.js').GovRecord, lostLeaves: string[]) {
+    return this.exec(async (c) => {
+      c.authed = true;
+      const closed = await c.tx.get<{ restored_size: number; need: number; checkpoint: Checkpoint | null }>('meta/closed');
+      if (!closed) c.fail('NOT_CLOSED');
+      if (!verifyGapRecord(g, rec) || g.press !== this.cfg.pressId) c.fail('GAP_RECORD_INVALID');
+      if (g.from_position !== closed!.restored_size || g.to_position !== closed!.need || !closed!.checkpoint || g.to_checkpoint.root !== closed!.checkpoint.root || g.to_checkpoint.tree_size !== closed!.need) c.fail('GAP_RANGE_MISMATCH');
+      if (lostLeaves.length !== g.to_position - g.from_position) c.fail('GAP_LEAVES_MISMATCH');
+      let t = await currentTree(c.tx);
+      for (const l of lostLeaves) t = await appendLeaf(c.tx, l);
+      if (t.root !== g.to_checkpoint.root || t.tree_size !== g.to_checkpoint.tree_size) c.fail('GAP_ROOT_MISMATCH');
+      for (const card of g.cards) {
+        if (!HEX64.test(card)) c.fail('GAP_RECORD_INVALID');
+        const st = await loadState(c, card); st.unconfirmed = 'GAP'; await c.tx.put(`c/${card}/st`, st);
+        const iss = await c.tx.get<string>(`c/${card}/issuer`);
+        if (iss && iss !== card) { const ist = await loadState(c, iss); await notice(c, iss, ist, 'gap_unconfirmed', { card, from: g.from_position, to: g.to_position }); await c.tx.put(`c/${iss}/st`, ist); }
+      }
+      await c.tx.delete('meta/closed');
+      await c.alarm('gap_record_applied', { from: g.from_position, to: g.to_position, cards: g.cards.length });
+      return { cards: g.cards.length };
+    }, { closedOk: true });
+  }
   async getCheckpoints() { return (await this.store.list<unknown>('cp/')).map(([, v]) => v); }
 
   // =====================================================================================================================
@@ -857,11 +919,17 @@ export class PressService {
 function currentKeyOfLog(log: DidLog | undefined): Uint8Array | null { return log ? currentKeyOfEntry(lastState(log)) : null; }
 const emptyContent = () => ({ v: 1 as const, net: '', scid: '', version: 0, salt: '', fields: {}, authors: {}, notes: [] as { id: string; author: string; text: string }[], padding: '' });
 
-/** Replay a journal (in order) into a store: restore. A tombstone replays successfully and writes nothing (PR 10.1). */
-export async function applyJournal(tx: Tx, rows: Array<{ seq: number; ops: Array<{ k: string; v?: unknown; del?: true; tombstone?: true }> }>) {
+/** Replay a journal (in order) into a store: restore. A tombstone replays successfully and writes nothing (PR 10.1). The rows are kept,
+ *  so the restored press can ship and be restored again; the blob index used to scrub them is rebuilt. */
+export async function applyJournal(tx: Tx, rows: Array<{ seq: number; time?: string; ops: Array<{ k: string; v?: unknown; del?: true; tombstone?: true }> }>) {
   let last = 0;
   for (const r of rows) {
-    for (const o of r.ops) { if (o.tombstone) continue; if (o.del) await tx.delete(o.k); else await tx.put(o.k, o.v); }
+    if (r.seq !== last + 1 && last !== 0) throw new Error(`JOURNAL_GAP:${last}:${r.seq}`);
+    for (const o of r.ops) {
+      if (o.tombstone) continue;
+      if (o.del) { await tx.delete(o.k); if (OP_KEY_CONTENT.test(o.k)) await tx.delete(`jb/${o.k}`); } else { await tx.put(o.k, o.v); if (OP_KEY_CONTENT.test(o.k)) { const idx = (await tx.get<number[]>(`jb/${o.k}`)) ?? []; idx.push(r.seq); await tx.put(`jb/${o.k}`, idx); } }
+    }
+    await tx.put(`j/${pad10(r.seq)}`, r);
     last = r.seq;
   }
   await tx.put('meta/jseq', last);

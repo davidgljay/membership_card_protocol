@@ -5,6 +5,7 @@ import { SEEDS } from './world.js';
 defineSuite('node adapter (better-sqlite3 + mutex)', async () => new TestNodePress(SEEDS) as never);
 import { defineGovSuite } from './gov-suite.js';
 defineGovSuite('governance on the node adapter', async () => new TestNodePress(SEEDS) as never);
+import { defineBackupSuite } from './backup-suite.js';
 import { defineIssuedSuite } from './issued-suite.js';
 import { defineRecoverySuite } from './recovery-suite.js';
 defineRecoverySuite('recovery requests on the node adapter', async () => new TestNodePress(SEEDS) as never);
@@ -12,3 +13,5 @@ import { defineLimitsSuite } from './limits-suite.js';
 defineLimitsSuite('limits and successor links on the node adapter', async () => new TestNodePress(SEEDS) as never);
 
 defineIssuedSuite('issued-card index on the node adapter', async () => new TestNodePress(SEEDS) as never);
+
+defineBackupSuite('backup and restore on the node adapter', async () => new TestNodePress(SEEDS) as never);

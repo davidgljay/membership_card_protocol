@@ -19,6 +19,8 @@ export class IndependentHolder {
   readonly key: SigKey;
   /** full copy of each press's public log: leaf hashes in order */
   readonly leaves = new Map<string, string[]>();
+  /** the card each leaf is about (certificates in the copy name their card; PR 10.1 R3-M13) */
+  readonly cards = new Map<string, string[]>();
   readonly checkpoints = new Map<string, Checkpoint[]>();      // counter-signed, in order
   readonly witnesses: CheckpointWitness[] = [];
   readonly misconduct: Misconduct[] = [];
@@ -27,7 +29,7 @@ export class IndependentHolder {
   get publicKey() { return this.key.publicKey; }
   last(press: string): Checkpoint | null { const l = this.checkpoints.get(press); return l && l.length ? l[l.length - 1]! : null; }
   /** The press sends its checkpoint with the certificates (leaf hashes) it holds; the holder counter-signs after a consistency check. */
-  submit(press: string, pressPk: Uint8Array, cp: Checkpoint, leaves: string[]): { ok: true; witness: CheckpointWitness } | { ok: false; code: string; misconduct?: Misconduct } {
+  submit(press: string, pressPk: Uint8Array, cp: Checkpoint, leaves: string[], cards?: string[]): { ok: true; witness: CheckpointWitness } | { ok: false; code: string; misconduct?: Misconduct } {
     if (cp.net !== this.net || cp.press !== press || !verifyCheckpoint(cp, pressPk)) return { ok: false, code: 'CHECKPOINT_SIGNATURE' };
     const have = this.leaves.get(press) ?? [];
     const copy = leaves.length >= have.length ? leaves : have;
@@ -44,6 +46,7 @@ export class IndependentHolder {
       }
     }
     this.leaves.set(press, copy.slice(0, Math.max(copy.length, cp.tree_size)));
+    if (cards && cards.length >= (this.cards.get(press)?.length ?? 0)) this.cards.set(press, cards.slice());
     const body = { v: 1 as const, kind: 'witness' as const, net: this.net, checkpoint_hash: checkpointHash(cp), press, seen_at: iso(this.now()), consistent_from: prev?.tree_size ?? 0 };
     const w: CheckpointWitness = { ...body, signature: b64u(signObject(CTX_WITNESS, body, this.key.secretKey)) };
     (this.checkpoints.get(press) ?? this.checkpoints.set(press, []).get(press)!).push(cp);
@@ -58,4 +61,14 @@ export class IndependentHolder {
     this.records.push({ record: r, witness: w });
     return w;
   }
+}
+
+/**
+ * The exact card ids of a lost range: every leaf in the holder's full copy beyond what the restored journal holds names its card (PR 10.1, R3-M13).
+ * Returns the cards (once each, in log order) and the lost leaf hashes the restored press needs to rebuild the checkpointed root.
+ */
+export function gapCards(h: IndependentHolder, press: string, restoredSize: number, toSize: number): { cards: string[]; leaves: string[] } {
+  const leaves = (h.leaves.get(press) ?? []).slice(restoredSize, toSize), who = (h.cards.get(press) ?? []).slice(restoredSize, toSize);
+  if (leaves.length !== toSize - restoredSize || who.length !== leaves.length) throw new Error('HOLDER_COPY_INCOMPLETE');
+  return { cards: [...new Set(who)], leaves };
 }

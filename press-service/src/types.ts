@@ -54,6 +54,8 @@ export interface CardState {
   near_notified?: boolean;
   /** per-queue item counts of the mailbox */
   queues?: Record<string, number>;
+  /** the entry or card cannot be confirmed: `GAP` after a restore with a gap record, `RECERTIFICATION_PENDING` after a takeover (PR 8.2, 10.1) */
+  unconfirmed?: string | null;
 }
 export interface Head { version: number; entry_digest: string; blob: string; time: string; updater: string }
 
@@ -119,3 +121,6 @@ export interface PressConfig {
   /** tests only: refusals carry the real reason in `debug_real` (production: never) */
   debug?: boolean;
 }
+
+/** bookkeeping of the off-site shipper (not journaled) */
+export interface BackupMeta { shipped: number; manifest: unknown; failing: { since: number } | null }

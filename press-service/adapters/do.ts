@@ -36,6 +36,8 @@ export class PressDO extends DurableObject<Env> {
   protected hooks: Hooks = { now: () => Date.now(), outside: () => [] };
   protected store: DOStorage;
   protected svc: PressService;
+  /** the off-site shipper; set by the deployment with the bucket credentials and the backup key (not in this repository's config) */
+  protected backup?: { ship(now: number): Promise<boolean> };
   constructor(ctx: DurableObjectState, env: Env, policies: PolicyProvider = failClosedPolicies, debug = false) {
     super(ctx, env);
     this.store = new DOStorage(ctx.storage);
@@ -66,8 +68,11 @@ export class PressDO extends DurableObject<Env> {
   acceptWitness(...a: Parameters<PressService['acceptWitness']>) { return this.svc.acceptWitness(...a); }
   getCheckpoints() { return this.svc.getCheckpoints(); }
   exportJournal(from?: number, limit?: number) { return this.svc.exportJournal(from, limit); }
+  backupState() { return this.svc.backupState(); }
+  backupRecord(...a: Parameters<PressService['backupRecord']>) { return this.svc.backupRecord(...a); }
+  applyGap(...a: Parameters<PressService['applyGap']>) { return this.svc.applyGap(...a); }
   /** The cadence: every 60 seconds, whatever was logged (PR 3.2). */
-  async alarm() { await this.svc.tick(); await this.ctx.storage.setAlarm(Date.now() + 60_000); }
+  async alarm() { await this.svc.tick(); await this.backup?.ship(Date.now()); await this.ctx.storage.setAlarm(Date.now() + 60_000); }
   async startCadence() { if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now() + 60_000); }
 }
 

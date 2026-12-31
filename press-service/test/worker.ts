@@ -2,6 +2,7 @@
 // Test entry for the DO project: the production class plus a subclass with test hooks (clock, outside time, policies, raw access, wipe).
 // Spec item 13-11 / test 125: these hooks are NOT on the production class (test/suite.ts checks it).
 import { PressDO } from '../adapters/do.js';
+import { unhex } from '../../press-core/src/index.js';
 import type { PolicyView } from '../src/types.js';
 
 export { PressDO };
@@ -25,6 +26,11 @@ export class TestPressDO extends PressDO {
   async rawPut(k: string, v: unknown) { return this.store.put(k, v); }
   async rawList(p: string) { return this.store.list(p); }
   async rawJournalReplay(rows: never[]) { const { applyJournal } = await import('../src/press.js'); await this.store.transaction((tx) => applyJournal(tx, rows)); }
+  async restoreFromFiles(files: [string, Uint8Array][], keyHex: string, latest: import('../../press-core/src/index.js').Checkpoint | null) {
+    const { MemoryOffsite, restoreFromOffsite } = await import('../src/backup.js');
+    const off = new MemoryOffsite(); for (const [n, b] of files) off.files.set(n, b);
+    try { return await restoreFromOffsite(this.store, off, unhex(keyHex, 32), { net: this.svc.cfg.net, press: this.svc.cfg.pressId, certPublicKey: this.svc.cfg.certKey.publicKey }, latest); } catch (e) { return { rows: 0, head: 0, treeSize: 0, closed: true, reason: String((e as Error).message), error: String((e as Error).message) }; }
+  }
   async wipe() { await this.ctx.storage.deleteAll(); }
   async hasHook(name: string) { return name in this; }
 }
