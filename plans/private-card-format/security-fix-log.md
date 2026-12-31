@@ -449,3 +449,39 @@ Source: `plans/milestones/private-card-5-summary.md` section A, items 1 to 7 (bl
 | A7 Q-attest-proof, Q-dns-admin | **Applied.** Alpha ships T1 only (`accept_t1`), T2 refused, `dns_admin` is a policy flag | PCF §4.8, W66 | unchanged |
 
 Not changed (owner decisions kept as they are): Q-storage-key-takeover, Q-clock-clamp, Q-freeze-renewal and Q-cooldown, Q-subcard-private.
+
+## Code review findings (round 0.11)
+
+Source: `plans/private-card-format/security-review-code.md`. Branch `claude/fixes-6-5`, one commit per finding, each with its failing test first. Specs go from 0.10 to 0.11, wire changes W67 to W78. Nothing marked [OWNER] in `private-card-5-summary.md` (storage-key custody, clock clamp, freeze renewal and cooldown, private sub-card record) was changed. Fixtures and `second_impl.py` needed no change: no byte format, hash input or fixture object changed (the result names are not in the fixtures).
+
+**Owner-delegate decisions, provisional (David's recommendations, not yet confirmed):** (1) reading a card's DID from the public log needs proof, so a scan cannot map entries to DIDs and PCF §8 stands (W67, M1); (2) a card past `valid_until` is not `valid`; it gets the distinct result `expired` (W68, M2).
+
+| Finding | Status | Change | Spec | Tests |
+|---|---|---|---|---|
+| C1 forged DID entries after the certified one | Fixed | `checkDidLog` keeps the entries up to the certified one | W70 | `card-verifier/test/ports.test.ts` |
+| C2 recovery key taken from an uncertified log | Fixed | a recovery key counts only if it matches the certified log | W70 | `recovery-forgery.test.ts` |
+| C3 revoked cards and date correction | Fixed | `UPDATER_REVOKED`, `ISSUER_REVOKED`, date lower bound, correction by the date-setting chain only | W69 | `press-service/test/review-suite.ts` |
+| C6 backtracking patterns | Fixed | linear-time rule at press and verifier, 4096 value cap | W71 | `policy-regex.test.ts`, review-suite |
+| C9 restore loses a freeze | Fixed | journal-head note, checkpoint required, behind-holder closes | W74 | review-suite, `takeover-suite.ts` |
+| C4 notices readable by anyone | Fixed | route removed | W72 | `http-suite.ts` |
+| C5 addresses and nonces in the journal | Fixed | volatile keys outside the journal, daily keyed address hash | W73 | review-suite |
+| C7, C8 production config | Fixed | fail closed `PRESS_NOT_CONFIGURED`, no repeated-byte seeds, timer and backup required, `wrangler.jsonc` without keys | W75 | `unit/production.test.ts`, `do.test.ts` |
+| M1 DID readable by card id | Fixed, provisional decision 1 | POST with the DID or a proof. **Follow-up:** wallet-service `federation/binding.ts` card migration calls `signingKey(card_hash)` without a DID and now fails closed | W67 | all suites (scid arguments) |
+| M2 expired card read as valid | Fixed, provisional decision 2 | result `expired`; only the main card's `valid_until` is checked | W68 | `card.test.ts`, `revocation.test.ts` |
+| M3 issuing card cannot be revoked by its recovery key | Fixed | `self_recovery` signer, no backdating | W69 | review-suite |
+| M4 governance witness and active time | Fixed | later witness added; active record by time | W77 | review-suite, integration e2e |
+| M5, M6 claim rows and token | Fixed | rows deleted after the window, token used when a signed claim is refused later | W78 | `offer-suite.ts` |
+| M7 app list trusted without a verifier | Fixed | fail closed without `appListVerifier` | none | `subcard.test.ts` |
+| M8 gateway allowance | Fixed | `gateway_multiplier` | W78 | review-suite |
+| M9 seed-derived sealing key 1 | Fixed | random key 1, no `sealing` in `publicKeys` | W76 | `sealing-suite.ts`, restore tests |
+| M10 registry entries unchecked | Fixed | certificate, version and object checked; head must name the card | none | `review.test.ts` |
+| M11 checkpoint root of a longer log | Fixed | root of the first `tree_size` leaves | W74 | review-suite |
+| L1 offer update `{}` gave 500 | Fixed | clean refusal | none | `http-suite.ts` |
+| L2 freeze-ended-by-another-party rule never applied | Fixed | condition applies to the date-setting party | W69 | `limits-suite.ts` |
+| L3 header limit per address not enforced | Fixed (with M8) | `RATE_LIMITED` | W78 | review-suite |
+| L4 `KeyIndex` had no caller | Fixed | store-backed `KEY_SHARED` check at DID entries | W78 | review-suite |
+| L5 empty verifier id, purpose not compared | Fixed | id required, purpose compared when asked | W78 | `presentation.test.ts` |
+| L6 sub-card holder not tied to the wallet id | Not fixed | older than this branch and outside the press; the card id format of the path is not fixed by any spec and the tests use free-text ids; needs a decision | none | none |
+| L7 `PRESS_URL` not checked | Fixed | `.onion` or a host in `PRESS_GATEWAY_HOSTS` | none | `wallet-service/test/press-url.test.ts` |
+
+**Surviving mutations (7):** `HEAD_BLOB_MISMATCH` and the resolver certificate check (`review.test.ts`), the checkpoint root after a restore (M11 test), the token bucket for claims (`offer-suite.ts`, more than 200 claims gives `OFFER_RATE_LIMIT`), who may revoke and the freeze-ended rule (`limits-suite.ts`), `DID_KEYS_FIXED` (asserted exactly in `recovery-suite.ts`). Each new test failed against the old code.

@@ -1,8 +1,16 @@
 # Press-Hosted Registry — Exploratory Spec
 
-**Version:** 0.10 (draft) — uses the private card format 0.10
+**Version:** 0.11 (draft) — uses the private card format 0.11
 **Date:** 2026-12-31
 **Status:** Exploratory. For review. Nothing here is built, and no code should be written from it until David approves it.
+
+**Changes in 0.11 (code review; wire changes W67 to W78 in `private_card_format.md`, "Changes in 0.11")**
+
+- **Restore (§10.1, W74).** A restore without a checkpoint stays closed (`CHECKPOINT_REQUIRED`). The press signs a journal-head note `{v, kind: "journal-head", net, press, head, at}` (context `mcp/backup/v1/journal-head`) after every trust-reducing write and gives it to the independent holder; a restore whose head is lower is closed (`JOURNAL_BEHIND_HOLDER`). The checkpoint root is compared at the checkpoint size, also when the restored log is longer (`ROOT_DIFFERS_FROM_CHECKPOINT`).
+- **Production fails closed (W75).** Without governance, the timer, off-site backup and an outside clock the press answers `PRESS_NOT_CONFIGURED`; it refuses repeated-byte test seeds. The deployable configuration carries no keys.
+- **Routes.** The notices route is removed (W72). The DID log is a POST that needs the DID or a fetch proof (W67). The press publishes no seed-derived sealing key (W76).
+- **Volatile and short-lived rows (W73, W78).** Address counters and nonces are outside the journal; claim rows are deleted after the retry window; a governance record counts from its active time, and a later witness is added to it (W77).
+- **Rate limits (W78).** The gateway has its own allowance (`gateway_multiplier`, default 100), and the header limit per address is enforced.
 
 **Changes in 0.10 (Phase 5 review, section A items 1 to 7; wire changes W60 to W66 in `private_card_format.md §4.7`)**
 
@@ -69,7 +77,7 @@
 
 - The full design for option H in `plans/chain-risk-decision.md`, which builds on option G ("no chain").
 - An alternative to the gossip design in `off_chain_registry_migration.md`. That design catches conflicting updates afterwards. This one prevents them, within the limits in §4.
-- `private_card_format.md` (0.10) is the companion document. It covers the DID, the content key, deletion and the chain of trust. This one covers the press network. Together they are option H. **Where the two disagree on a hash input, `private_card_format.md §4.0` wins.**
+- `private_card_format.md` (0.11) is the companion document. It covers the DID, the content key, deletion and the chain of trust. This one covers the press network. Together they are option H. **Where the two disagree on a hash input, `private_card_format.md §4.0` wins.**
 - `plans/private-card-format/design-subcards-open-offers.md` (revision 7) is authoritative for sub-cards and open offers.
 - Would replace `object_specs/registry_contract.md` if adopted. That contract stays the system of record until then.
 
@@ -463,7 +471,7 @@ To verify a card, a verifier:
 4. asks several presses for the latest entry under the card id, and takes the highest version. **Each press returns the entry, its certificate and a signed head attestation** (below), for every object kind. If the verifier shows a valid fetch proof, the press also returns the signed `revocation_pending` answer, with `pending` true or false and, when true, `frozen_since` (`private_card_format.md §7.2` item 10). **A verifier asks for a card and every card above it in one combined `GET /v1/card/{card id}/status` request with the proofs in one header list; the press counts it as one request and returns each head, certificate, attestation and answer (R4-M7). A status lookup is valid for its time window (60 seconds) and needs no nonce, because a replayed proof only returns the same answer; nonces are kept only for blob downloads, outside the main object.** **A verifier that holds the content key always shows the proof, for the card and for each card above it; without the signed answer the result is `unavailable` (R3-M11)**
 5. checks that the certificate has `q` valid commits from listed presses, that the hashes match, and that the DID log's latest versionId and the blob recompute `did_log`. A record that adds trust and has no independent-holder witness yet gives `governance_unwitnessed` (§8.2)
 6. decrypts the latest version and applies the inner version rule. If it does not open, the card cannot be relied on. Otherwise checks the issuance block, that it is not revoked (and was not seen revoked before), and checks signatures, policy and issuer chain up to a root. **For each ancestor card it also looks up the ancestor's latest entry** and checks that the version relied on is still current for the "today" question (`private_card_format.md §10.2`), asking as many presses as step 4 requires
-7. returns one of the twelve results of `private_card_format.md §7.1`, in its priority order. Only a card checked against a fresh head is `valid`
+7. returns one of the thirteen results of `private_card_format.md §7.1`, in its priority order. Only a card checked against a fresh head is `valid`
 
 **Head attestation.** A certificate is made once, so it cannot show that an entry is still the latest. A press returns with every head lookup a signed attestation. **This is the one definition** (`private_card_format.md §4.0` lists it; the design document refers here):
 
