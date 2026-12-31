@@ -7,6 +7,7 @@
  */
 import { assembleAndSignTargetedOffer, canonicalize, mlDsa44Sign, keccak256, bytesToBase64Url } from '@membership-card-protocol/app-sdk';
 import { InMemorySecureKeyProvider, deriveKeypair } from './keys.js';
+import { legacyOffer } from './legacyOffer.js';
 
 export interface MintChildCardOptions {
   pressBaseUrl: string;
@@ -29,8 +30,7 @@ export async function mintChildCard(options: MintChildCardOptions): Promise<{ ca
     policyId: options.policyId,
     issuerCard: issuerAddress,
     pressCard: pressInfo.press_card_cid,
-    ancestryPubkeys: [issuerPubkey],
-    fieldValues: options.fieldValues ?? {},
+    ...legacyOffer([issuerPubkey], options.fieldValues ?? {}),
   });
   const issueRes = await fetch(`${press}/api/issue`, {
     method: 'POST',

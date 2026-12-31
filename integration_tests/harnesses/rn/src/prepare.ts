@@ -37,6 +37,7 @@ import {
   ensureGovernanceBootstrap,
   type GovernanceKeypair,
 } from '@membership-card-protocol/integration-fixtures';
+import { legacyOffer } from '@membership-card-protocol/integration-fixtures';
 import { assembleAndSignTargetedOffer, keccak256, bytesToBase64Url, base64UrlToBytes } from '@membership-card-protocol/app-sdk';
 
 // __dirname (not import.meta.url) — this file runs through babel-jest's
@@ -222,8 +223,7 @@ export async function prepare(options: PrepareOptions): Promise<HarnessConfig> {
     // same CID or the signature check fails (confirmed empirically; the
     // on-chain registry `address` looked plausible but breaks this).
     pressCard: pressInfo.press_card_cid,
-    ancestryPubkeys: [rootKeypair.publicKey],
-    fieldValues: { display_name: 'RN Harness Membership' },
+    ...legacyOffer([rootKeypair.publicKey], { display_name: 'RN Harness Membership' }),
   });
 
   const issueRes = await fetch(`${pressBaseUrl}/api/issue`, {

@@ -38,6 +38,7 @@ import {
 } from '@membership-card-protocol/app-sdk';
 import { canonicalize as verifierCanonicalize, mlDsa44Verify as verifierMlDsa44Verify } from '@membership-card-protocol/verifier';
 import { deriveKeypair, InMemorySecureKeyProvider } from '@membership-card-protocol/integration-fixtures';
+import { legacyOffer } from '@membership-card-protocol/integration-fixtures';
 import { mintLiveCard, type LiveIdentity, ensureLiveGovernance, PRESS_BASE_URL, KUBO_API_URL } from '../support/liveCard.js';
 
 function signerFrom(identity: LiveIdentity) {
@@ -82,8 +83,7 @@ describe('card_offering_and_acceptance.md (live stack)', () => {
       policyId: governance.policyId,
       issuerCard: issuerAddress,
       pressCard: governance.pressCardCid,
-      ancestryPubkeys: [issuerPubkey],
-      fieldValues: { display_name: 'Offered Card' },
+      ...legacyOffer([issuerPubkey], { display_name: 'Offered Card' }),
     });
 
     // Per spec Phase 3 steps 6-8: offer contains policy, issuer, press, issued_at,
@@ -115,8 +115,7 @@ describe('card_offering_and_acceptance.md (live stack)', () => {
       policyId: governance.policyId,
       issuerCard: issuerAddress,
       pressCard: governance.pressCardCid,
-      ancestryPubkeys: [issuerPubkey],
-      fieldValues: { display_name: 'Phase 4 Test Card' },
+      ...legacyOffer([issuerPubkey], { display_name: 'Phase 4 Test Card' }),
     });
 
     const issueRes = await fetch(`${PRESS_BASE_URL}/api/issue`, {
@@ -154,8 +153,7 @@ describe('card_offering_and_acceptance.md (live stack)', () => {
       policyId: governance.policyId,
       issuerCard: issuer.address,
       pressCard: governance.pressCardCid,
-      ancestryPubkeys: [issuer.publicKey],
-      fieldValues: { display_name: 'Phase 5 Test Card' },
+      ...legacyOffer([issuer.publicKey], { display_name: 'Phase 5 Test Card' }),
     });
 
     // Spec Phase 5 step 15: canonical serialization with recipient_pubkey added,
@@ -186,8 +184,7 @@ describe('card_offering_and_acceptance.md (live stack)', () => {
       policyId: governance.policyId,
       issuerCard: issuerAddress,
       pressCard: governance.pressCardCid,
-      ancestryPubkeys: [issuerPubkey],
-      fieldValues: { display_name: 'Phase 6 Test Card' },
+      ...legacyOffer([issuerPubkey], { display_name: 'Phase 6 Test Card' }),
     });
 
     // Phase 4: deliver to press.
@@ -252,8 +249,7 @@ describe('card_offering_and_acceptance.md (live stack)', () => {
       policyId: governance.policyId,
       issuerCard: issuerAddress,
       pressCard: governance.pressCardCid,
-      ancestryPubkeys: [issuerPubkey],
-      fieldValues: { display_name: 'E2E Happy Path Card' },
+      ...legacyOffer([issuerPubkey], { display_name: 'E2E Happy Path Card' }),
     });
 
     expect(offer.issuer_signature).toBeTruthy();
@@ -328,8 +324,7 @@ describe('card_offering_and_acceptance.md (live stack)', () => {
       policyId: governance.policyId,
       issuerCard: issuerAddress,
       pressCard: governance.pressCardCid,
-      ancestryPubkeys: [issuerPubkey],
-      fieldValues: {}, // No field values provided
+      ...legacyOffer([issuerPubkey], {}), // No field values provided
     });
 
     // Press should still accept this against the permissive test policy.
@@ -359,8 +354,7 @@ describe('card_offering_and_acceptance.md (live stack)', () => {
       policyId: governance.policyId,
       issuerCard: issuerAddress,
       pressCard: governance.pressCardCid,
-      ancestryPubkeys: [issuerPubkey],
-      fieldValues: { display_name: 'Error Test Card' },
+      ...legacyOffer([issuerPubkey], { display_name: 'Error Test Card' }),
     });
 
     const issueRes = await fetch(`${PRESS_BASE_URL}/api/issue`, {
@@ -417,8 +411,7 @@ describe('card_offering_and_acceptance.md (live stack)', () => {
       policyId: governance.policyId,
       issuerCard: issuerAddress,
       pressCard: governance.pressCardCid,
-      ancestryPubkeys: [issuerPubkey],
-      fieldValues: { display_name: 'Postcondition Test Card' },
+      ...legacyOffer([issuerPubkey], { display_name: 'Postcondition Test Card' }),
     });
 
     // Reconstruct the unsigned payload (all fields except issuer_signature).
@@ -445,8 +438,7 @@ describe('card_offering_and_acceptance.md (live stack)', () => {
       policyId: governance.policyId,
       issuerCard: issuerAddress,
       pressCard: governance.pressCardCid,
-      ancestryPubkeys: [issuerPubkey],
-      fieldValues: { display_name: 'Canonicalize Test Card' },
+      ...legacyOffer([issuerPubkey], { display_name: 'Canonicalize Test Card' }),
     });
 
     const appSdkBytes = Buffer.from(appSdkCanonicalize(offer)).toString('hex');

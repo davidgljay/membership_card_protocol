@@ -38,6 +38,7 @@ import {
 } from '@membership-card-protocol/app-sdk';
 import { canonicalize as verifierCanonicalize, mlDsa44Verify as verifierMlDsa44Verify } from '@membership-card-protocol/verifier';
 import { deriveKeypair, InMemorySecureKeyProvider, pinJsonToKubo, withPolicyKey, policyAddressOf, ensureGovernanceBootstrap, type GovernanceKeypair } from '@membership-card-protocol/integration-fixtures';
+import { legacyOffer } from '@membership-card-protocol/integration-fixtures';
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -147,8 +148,7 @@ describe('log_auditing.md (live stack)', () => {
       policyId,
       issuerCard: issuerAddress,
       pressCard: governance.pressCardCid,
-      ancestryPubkeys: [issuerPubkey],
-      fieldValues: { test_field: 'no-auditors' },
+      ...legacyOffer([issuerPubkey], { test_field: 'no-auditors' }),
     });
 
     const issueRes = await fetch(`${PRESS_BASE_URL}/api/issue`, {
@@ -259,8 +259,7 @@ describe('log_auditing.md (live stack)', () => {
       policyId,
       issuerCard: issuerAddress,
       pressCard: governance.pressCardCid,
-      ancestryPubkeys: [issuerPubkey],
-      fieldValues: { sensitive_data: 'audit-me' },
+      ...legacyOffer([issuerPubkey], { sensitive_data: 'audit-me' }),
     });
 
     const issueRes = await fetch(`${PRESS_BASE_URL}/api/issue`, {
@@ -371,8 +370,7 @@ describe('log_auditing.md (live stack)', () => {
       policyId,
       issuerCard: issuerAddress,
       pressCard: governance.pressCardCid,
-      ancestryPubkeys: [issuerPubkey],
-      fieldValues: { check_field: 'on-chain' },
+      ...legacyOffer([issuerPubkey], { check_field: 'on-chain' }),
     });
 
     const issueRes = await fetch(`${PRESS_BASE_URL}/api/issue`, {
@@ -522,8 +520,7 @@ describe('log_auditing.md (live stack)', () => {
       policyId,
       issuerCard: issuerAddress,
       pressCard: governance.pressCardCid,
-      ancestryPubkeys: [issuerPubkey],
-      fieldValues: { error_test_field: 'error-path' },
+      ...legacyOffer([issuerPubkey], { error_test_field: 'error-path' }),
     });
 
     const issueRes = await fetch(`${PRESS_BASE_URL}/api/issue`, {

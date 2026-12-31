@@ -28,6 +28,7 @@ import {
   bytesToBase64Url,
 } from '@membership-card-protocol/app-sdk';
 import { InMemorySecureKeyProvider, deriveKeypair } from './keys.js';
+import { legacyOffer } from './legacyOffer.js';
 
 export interface MintCardOptions {
   /** Press's base URL, e.g. `http://localhost:3001`. */
@@ -74,8 +75,7 @@ export async function mintCard(options: MintCardOptions): Promise<MintedCard> {
     policyId: options.policyId,
     issuerCard: issuerAddress,
     pressCard: await fetchPressCardCid(pressBaseUrl),
-    ancestryPubkeys: [issuerPubkey],
-    fieldValues: options.fieldValues ?? {},
+    ...legacyOffer([issuerPubkey], options.fieldValues ?? {}),
   });
 
   const issueRes = await fetch(`${pressBaseUrl}/api/issue`, {

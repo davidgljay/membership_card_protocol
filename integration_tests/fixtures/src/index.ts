@@ -20,3 +20,4 @@ export {
   type EnsureGovernanceBootstrapOptions,
   type GovernanceKeypair,
 } from './governanceBootstrap.js';
+export { legacyOffer, EMPTY_BUNDLE } from './legacyOffer.js';
