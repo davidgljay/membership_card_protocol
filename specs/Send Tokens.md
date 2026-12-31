@@ -1,5 +1,7 @@
 # Send Tokens
 
+> **Note 2026-12-31 (Phase 4.1):** an idea note, not a spec. It assumes an on-chain directory and a public link between a card and its child cards. Alpha has no chain, and public logs must not link a card to its sub-cards (`private_card_format.md §1`; design §1.14), so any version of this would have to be press-side and private.
+
 Idea for when I have more Claude to burn:
 
 What if cards can need send tokens to send a message? This doesn’t need to be enforced on chain to avoid transaction costs, it’s just a UUID that a wallet needs to invalidate in order to send a message. 

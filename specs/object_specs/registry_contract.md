@@ -1,7 +1,9 @@
 # Card Protocol — Registry Contract Spec
 
-**Version:** 0.7 (draft)  
-**Date:** 2026-06-25  
+> **Not carried forward (2026-12-31).** This contract is not built. The registry is a hash-only log kept by presses; alpha is one press as a Cloudflare Durable Object with an off-site journal, beta is a press network with a threshold certificate (`press_registry.md` §1, §3, §8). Card address, `log_head_cid`, `PressAuthorizations`, `SubCardRegistrations`, gas and `RegisterAddressForward` have no counterpart. Map: `CardEntries` is the registry entry of `private_card_format.md §4.1`; `RegisterSubCard` is design §1.3; press authorization is the governance record (`press_registry.md §8.1`). The text below is kept only as history.
+
+**Version:** 0.8 (draft)  
+**Date:** 2026-06-25 (amended 2026-12-31)  
 **Status:** Draft  
 **Contract target:** Arbitrum One (Stylus / WASM-compiled Rust)  
 **Amends:** v0.6 — `RegisterSubCard` (§4.3) drops `master_sig_payload`/`master_signature`.
@@ -19,6 +21,8 @@ line with `RegisterCard`/`UpdateCardHead`/`ClaimOpenOffer`, none of which
 carry a holder/issuer ML-DSA-44 signature on-chain either — the press's own
 secp256r1 `press_sig_payload`/`press_signature` is the only signature pair
 ever verified on-chain, in any of these operations. See also v0.5→v0.6: DNS admin card secp256r1 on-chain signing added. New storage table `DnsAdminCardKeys` (§3.11) maps DNS admin card addresses to secp256r1 public keys. `RegisterDomain` (§4.17) accepts and stores the admin's secp256r1 public key. `DeregisterDomain` (§4.18) clears it. `RegisterSubCard` (§4.3) gains two new parameters and an on-chain RIP-7212 verification step triggered when the primary card is a DNS admin card; a compromised press can no longer register fraudulent sub-cards of domain admin cards without the admin's secp256r1 private key. Error code E-47 added. See also v0.4→v0.5: DNS authorization model hardened. `SetPolicyAddress` (§4.19) gains explicit domain-card binding check: `admin_card_address` must match `DomainRegistrations[domain].admin_card_address`; optional `sub_card_address` must be a registered direct sub-card of that admin card (`SubCardRegistrations` one-hop check). Governance-quorum write path split into dedicated `GovernanceSetPolicyAddress` (§4.23) for rollback and fraud remediation. `SetDnsGovernancePolicyAddress` (§4.24) added, making `DnsGovernancePolicyAddress` mutable via `DnsGovernanceBody` quorum rather than write-once. `PolicyAddressSet` event gains `sub_card_address` field. Two new events: `PolicyAddressGovernanceSet` and `DnsGovernancePolicyAddressUpdated`. Error codes E-45–E-46 added. See also v0.3→v0.4: DNS resolution support added. `DnsGovernanceBody` added to `GovernanceBodyId` enum (§3.6). New storage tables `DomainRegistrations` (§3.8), `PolicyAddresses` (§3.9), and global variable `DnsGovernancePolicyAddress` (§3.10). Six new write operations §4.17–4.22. Two new read operations in §5. Six new events in §7. Error codes E-37–E-44 in §8. See also `specs/dns_resolution.md` for the full DNS resolution protocol spec. See also v0.2→v0.3: three-contract architecture adopted (storage / logic / verifier). Logic contract is upgradeable via 7-day timelock `UpgradeLogic` (RootPolicyBody). Storage contract is immutable and enforces unconditional audit-trail invariants. §3.7, §4.14, §6.3 added/rewritten; events, error codes, and read operations updated. See also v0.1→v0.2: on-chain verification changed from ML-DSA-44 to secp256r1/RIP-7212 per ADR-012.
+
+> **Revised 2026-12-31 (Phase 4.1, version 0.8; was 0.7).** Marked superseded in full: there is no chain in alpha (one press as a Durable Object) or beta (a press network); the registry is a hash-only log (`press_registry.md`). Not carried forward.
 
 **Changelog (2026-12-07, wallet v1 D22):** `master` identifiers renamed to `primary` (for example `master_card_address` → `primary_card_address`). See `plans/wallet-site/spec-change-primary-rename.md`.
 
@@ -152,6 +156,8 @@ CardEntry {
                                       whose log_head_cid is empty.
 }
 ```
+
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (address `keccak256(pubkey)`, content key from the public key, chain registry). Authoritative: `private_card_format.md` (card id from the DID identifier; the public key only verifies).
 
 **Address derivation (client-side, not enforced by contract):** a card's address is always `keccak256(recipient_pubkey)` — a single public derivation, no private/secret-derived addresses (see `ARCHITECTURE.md` ADR-006).
 
@@ -678,6 +684,8 @@ The `sub_card_address` and `sub_card_doc_cid` fields in `AdminAuthorizeSubCardPa
 
 > **Admin secp256r1 signature is on-chain verified.** For DNS admin primary cards, the admin card holder's secp256r1 signature is verified by the contract via RIP-7212. A compromised press cannot register a fraudulent sub-card of a domain admin card without possession of the admin holder's secp256r1 private key, regardless of whether it skips the ML-DSA-44 press-side check.
 
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (address `keccak256(pubkey)`, content key from the public key, chain registry). Authoritative: `private_card_format.md` (card id from the DID identifier; the public key only verifies).
+
 > **App-chain verification is press-side only.** Before submitting `RegisterSubCard`, the press reads the `SubCardDocument` at `sub_card_doc_cid` from IPFS, verifies `app_signature`, and walks the `app_card` chain using `app_card_pubkey` to confirm it reaches the governance authority's app-certification policy root (applying the keccak256 binding check: `keccak256(app_card_pubkey)` must equal the `app_card` pointer address, and each subsequent hop uses the app card's own `ancestry_pubkeys`). The contract stores only the CID pointer to this document; it does not perform any app-chain verification. Runtime verifiers rely on the press having completed this check at registration time — they do not re-walk the app-certification chain independently (see `protocol-objects.md §16` Verifier chain walk).
 
 **State changes:**
@@ -1077,6 +1085,8 @@ RotateOnChainKeyScheme(
 ```
 
 **Preconditions:**
+
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (address `keccak256(pubkey)`, content key from the public key, chain registry). Authoritative: `private_card_format.md` (card id from the DID identifier; the public key only verifies).
 
 1. `PressAuthorizations[policy_address][press_address]` exists and `active == true`.
 2. `PressAuthorizations[policy_address][press_address].key_scheme == 0` (secp256r1; cannot re-rotate to ML-DSA-44 once already migrated).

@@ -1,8 +1,12 @@
 # Wallet Backup and Recovery — Process Spec
 
-**Version:** 0.5 (draft)  
-**Date:** 2026-12-16  
+> **Changed 2026-12-31 (design §1.8; `private_card_format.md §3.5`, §5):** the wallet account is keyed by a random `wallet_id` bound to a replaceable `account_pubkey`; it is not a card. Each approval, cancellation and recovery rule here is restated for the account key and kept separate from card keys (the earlier text used the primary card key and `card_hash` as the account id). The keyring and its backup also hold each card's content key, DID and recovery material and the sub-card list. A card's offline recovery key (YubiKey or paper, never in the keyring) is separate from the wallet recovery factors. Wire parameters named `card_hash` are renamed in Phase 6.2.
+
+**Version:** 0.6 (draft)  
+**Date:** 2026-12-16 (amended 2026-12-31)  
 **Status:** Draft  
+
+> **Revised 2026-12-31 (Phase 4.1, version 0.6; was 0.5).** Account approvals and recovery now apply to the account key and `wallet_id`, separate from card keys (design §1.8); keyring backup holds each card's content key and DID; offline recovery key for policy, root and issuing cards (`private_card_format.md §3.5`).
 
 > **Terminology note.** This spec now uses "card" as the canonical term per the Naming Convention.
 
@@ -696,6 +700,8 @@ The same window also allows early approval of a pending recovery (Process 2d), s
 
 **Signed actions.** `signature = ML-DSA-44.Sign(primary_card_key, canonicalize({ purpose, challenge, payload }))`, with a fresh single-use challenge from `POST /accounts/{card_hash}/keyring/challenge` (`wallet.md §6.1`, which lists the purposes). For `keyring-update` and `backup-add`, `payload` is the whole request body without `challenge` and `signature`. For `recovery-device-register` (Process 2d step 6, 2026-12-14), `payload` is `{ card_hash, recovery_id, webauthn_credential_id, webauthn_public_key, description }`. Recovery approval (Process 2d) signs `canonicalize({ purpose: "recovery-approval", payload: approval })`.
 
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (address `keccak256(pubkey)`, content key from the public key, chain registry). Authoritative: `private_card_format.md` (card id from the DID identifier; the public key only verifies).
+
 **Device wrapper.**
 ```
 passkey_output    = keccak256(PRF output)
@@ -776,6 +782,8 @@ account words    = baby mass dust captain baby mass dust captain baby mass dust 
                    abandon abandon abandon abandon advice able abandon abandon abandon abandon abandon adapt
 ```
 (Pinned in `wallet-sdk` `test/wallet/recoveryIds.test.ts` and `test/wallet/paperRecovery.test.ts`.)
+
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (address `keccak256(pubkey)`, content key from the public key, chain registry). Authoritative: `private_card_format.md` (card id from the DID identifier; the public key only verifies).
 
 **Target's saved state during a delayed add.** `target_kem_sk` and the transfer state are sealed under `HKDF-SHA3-256(ikm=passkey_output, salt=webauthn_credential_id as its base64url string, info="card-protocol-transfer-pending-v1", 32 bytes)`.
 

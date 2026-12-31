@@ -1,8 +1,10 @@
 # Card Migration — Process Spec
 
-**Version:** 0.1 (draft)
-**Date:** 2026-06-28
+**Version:** 0.2 (draft)
+**Date:** 2026-06-28 (amended 2026-12-31)
 **Status:** Draft
+
+> **Revised 2026-12-31 (Phase 4.1, version 0.2; was 0.1).** Migration binds a card id (hash of the DID identifier) and a wallet service id; the primary card key is checked against the DID log, not `keccak256`.
 
 **Changelog (spec-consistency Phase 2):** Fix #51 — removed the unsupported "410 Gone with no forwarding hint" branch from §In-Flight Messages During Migration; per §6, the old wallet service only rejects traffic after processing the announcement, so pre-processing it accepts normally, and the `410` response always carries the redirect hint (`object_specs/wallet.md §7.6`/`§8` document only that one shape). See `plans/spec-consistency/inconsistencies/phase-2-consolidated-fixes.md`.
 
@@ -11,6 +13,8 @@
 ---
 
 ## Overview
+
+> **Changed 2026-12-31:** `card_hash` is the hash of the DID identifier, and the cardholder signature is checked with the current key in the DID log (`private_card_format.md §4.0`). The wallet account is `wallet_id`, not a card (design §1.8).
 
 Card migration is the process by which a cardholder moves their card from one wallet service to another. The old wallet service is not required to participate — migration is cardholder-initiated and takes effect as soon as a valid migration announcement reaches the peer network.
 
@@ -31,6 +35,8 @@ Before migration can proceed:
 ## Protocol Steps
 
 ### 1. Cardholder authenticates to the new wallet service
+
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (address `keccak256(pubkey)`, content key from the public key, chain registry). Authoritative: `private_card_format.md` (card id from the DID identifier; the public key only verifies).
 
 The new wallet service issues a nonce. The cardholder signs it with their primary card's ML-DSA-44 key, proving key possession without revealing the key. The new wallet service verifies the signature resolves directly to the presented card hash (`keccak256(public_key) == card_hash`).
 
@@ -68,6 +74,8 @@ Both parties sign the canonical RFC 8785 JSON of the payload above. The assemble
   ]
 }
 ```
+
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (address `keccak256(pubkey)`, content key from the public key, chain registry). Authoritative: `private_card_format.md` (card id from the DID identifier; the public key only verifies).
 
 The cardholder signs with the primary card's ML-DSA-44 key only. The `public_key` in the cardholder signature entry must be the primary card key, verified directly against `card_hash` (`keccak256(public_key) == card_hash`). Device sub-card keys are not accepted for this signature — migration is a primary-card-key-authorized operation, not delegable to a sub-card.
 

@@ -1,11 +1,17 @@
 # DNS Governance Scripts — Process Spec
 
-**Version:** 0.2 (draft)  
-**Date:** 2026-06-25 (amended 2026-07-16)  
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (address `keccak256(pubkey)`, content key from the public key, chain registry). Authoritative: `private_card_format.md` (card id from the DID identifier; the public key only verifies).
+
+> **Deferred 2026-12-31 (Phase 0 decision Q1):** alpha uses the committee-signed login-site list in the governance record (`press_registry.md §8.1`) instead of DNS governance verification. The card address in the TXT record becomes the card id from the DID identifier, not `keccak256(ml_dsa_pubkey)`, when this returns.
+
+**Version:** 0.3 (draft)  
+**Date:** 2026-06-25 (amended 2026-12-31)  
 **Status:** Draft  
 **Charter:** [governance/DnsGovernanceBody/mandate.md](../../governance/DnsGovernanceBody/mandate.md)  
 **DNS resolution spec:** [dns_resolution.md](../dns_resolution.md)  
 **Contract spec:** [registry_contract.md](../object_specs/registry_contract.md) §4.17–4.24
+
+> **Revised 2026-12-31 (Phase 4.1, version 0.3; was 0.2).** Not in alpha: login-site list in the governance record replaces DNS-verified domain binding; card address derivation by `keccak256` is legacy.
 
 **Changelog (2026-12-07, wallet v1 D22):** `master` identifiers renamed to `primary` (for example `master_card_address` → `primary_card_address`). See `plans/wallet-site/spec-change-primary-rename.md`.
 
@@ -65,6 +71,8 @@ Verify that an applicant controls a domain by checking a `mcard-verify=...` DNS 
 
 #### Preconditions
 
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (address `keccak256(pubkey)`, content key from the public key, chain registry). Authoritative: `private_card_format.md` (card id from the DID identifier; the public key only verifies).
+
 - The applicant has a card address (derived as `keccak256(ml_dsa_pubkey)`) and has set the corresponding `_mcard.<domain>` TXT record.
 - The domain is publicly resolvable via standard DNS.
 - The TXT record has the format: `mcard-verify=<card_address_hex>.<pubkey_fingerprint>` where `pubkey_fingerprint` is the hex-encoded first 8 bytes of `keccak256(ml_dsa_pubkey)`.
@@ -88,6 +96,8 @@ Verify that an applicant controls a domain by checking a `mcard-verify=...` DNS 
 #### Steps
 
 1. **Validate request.** Confirm `domain` is a valid RFC 1123 hostname (1–255 bytes, no trailing dot). Confirm `card_address` is a 32-byte hex string. Confirm `ml_dsa_pubkey` is 1312 bytes base64url-decoded. Confirm `secp256r1_pubkey` is 64 bytes base64url-decoded. Return HTTP 400 on any failure.
+
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (address `keccak256(pubkey)`, content key from the public key, chain registry). Authoritative: `private_card_format.md` (card id from the DID identifier; the public key only verifies).
 
 2. **Verify card address derivation.** Compute `keccak256(ml_dsa_pubkey_bytes)` and confirm it equals `card_address`. This prevents an applicant from submitting a card address they do not control. Return HTTP 400 if mismatched.
 
@@ -116,6 +126,8 @@ Verify that an applicant controls a domain by checking a `mcard-verify=...` DNS 
    The caller (applicant or governance operator, per deployment) then invokes A2 to complete registration — immediately for a new domain, or after Script B completes for a handoff.
 
 #### Acceptance Criteria
+
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (address `keccak256(pubkey)`, content key from the public key, chain registry). Authoritative: `private_card_format.md` (card id from the DID identifier; the public key only verifies).
 
 - [ ] A valid request with a correctly-formatted TXT record results in a `RegisterCard` transaction on-chain and HTTP 200 with the card address.
 - [ ] The card address derivation check (`keccak256(ml_dsa_pubkey)`) is verified before any DNS query is made.

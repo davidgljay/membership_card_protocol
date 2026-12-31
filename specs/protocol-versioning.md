@@ -1,5 +1,7 @@
 # Protocol Versioning
 
+> **Revised 2026-12-31 (Phase 4.1; no version header in this file).** The `CardDocument` example below is the legacy JSON document with `press_signature` and `recipient_pubkey`. The private card format versions its wire objects separately (`private_card_format.md §4.8`, `v` fields and `net`); `protocol_version` for message payloads is unchanged. "Card storage" below is superseded: a card is a two-part encrypted blob hosted by presses under a random content key, never derived from a public key (`private_card_format.md §4.2`).
+
 ## Version format
 
 Protocol versions are dot-separated strings of the form `"MAJOR.MINOR"`. The current version is `"0.1"`. Versions are compared as strings — there is no numeric coercion. Unknown version strings are always rejected.
@@ -46,7 +48,7 @@ Version `"0.1"` describes the initial card protocol schema:
 
 - **Signing scheme**: ML-DSA-44 signatures over RFC 8785 canonical JSON.
 - **Phase 1 approximation**: secp256r1/SHA-256 may be used for on-chain registry lookups during Phase 1 transition (see `sign_card_message.rs`).
-- **Card storage**: IPFS-stored `CardDocument` encrypted with AES-256-GCM derived from the recipient public key via HKDF-SHA3-256.
+- **Card storage** *(legacy, superseded 2026-12-31 by `private_card_format.md §4`)*: IPFS-stored `CardDocument` encrypted with AES-256-GCM derived from the recipient public key via HKDF-SHA3-256.
 - **Message envelope schema**: `{ message, protocol_version, timestamp }` payload with per-signer `SignatureEntry` array.
 - **Chain walk**: 6-stage verification pipeline as defined in the verifier.
 

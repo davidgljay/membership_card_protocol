@@ -1,9 +1,11 @@
 # Message Routing — Process Spec
 
-**Version:** 0.5 (draft)
-**Date:** 2026-07-04
+**Version:** 0.6 (draft)
+**Date:** 2026-07-04 (amended 2026-12-31)
 **Status:** Draft
 **Changelog (spec-consistency Phase 2):** Fix #1 — corrected the sub-card-list resolution mechanism (four occurrences) from a nonexistent "storage contract" read to fetching/decrypting the recipient's card head from IPFS and reading `active_subcards`; Fix #3 — removed the stale "(design deferred to the wallet service spec)" parenthetical in §Local Routing Tables, cross-referencing §Wallet Service Registry by name; Fix #4 — expanded the Peer List `endpoint` field description to note its dual use for keyring-federation calls; Fix #53 — updated the §Binding Announcements cardholder-signer verification rule to explicitly allow the sub-card-chain-resolution case. See `plans/spec-consistency/inconsistencies/phase-2-consolidated-fixes.md`.
+
+> **Revised 2026-12-31 (Phase 4.1, version 0.6; was 0.5).** Address is the card id from the DID identifier (not `keccak256(pubkey)`); fan-out uses a signed delivery manifest, not `active_subcards`; wallet account id separate from card id.
 
 **Changelog (spec-consistency Phase 3, 2026-07-16):** Corrected Fix #53 — David confirmed migration is a primary-card-key-only operation, so the sub-card-chain-resolution allowance never should have been added. The `cardholder`-signer rule (scoped only to `card_migration` announcements — `card_registration` has no `cardholder` signer) now requires the direct primary-card-key check only, matching `card_migration.md`'s corrected §3/§5 and `wallet.md`'s corrected §6.5. See `plans/spec-consistency/inconsistencies/phase-3-consolidated-fixes.md` Tier 3 item (j).
 **Changes from v0.4:** Corrected the relay delivery failure-handling step (§Message Delivery, Relay Delivery and Multi-Device Fan-out) to match the implemented UUID-pool behavior on delivery failure.
@@ -20,18 +22,11 @@ Message routing describes how a wallet service determines which other wallet ser
 
 ## The Card Hash as Address
 
-A card's **registry address** (its entry in the Arbitrum One card registry contract) is its stable identity. This address is the same value used as:
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (address `keccak256(pubkey)`, content key from the public key, chain registry). Authoritative: `private_card_format.md` (card id from the DID identifier; the public key only verifies).
 
-- The card's **mutable pointer** (the on-chain key whose value is the current log head CID)
-- The card's **messaging address** (the `to` field in the routing header, and the values in `recipients` / `senders` inside the signed message envelope)
+*Replaced 2026-12-31.* A card's id is a hash of its `did:webvh` DID identifier (`private_card_format.md §4.0`), not `keccak256(recipient_pubkey)`; a public key neither derives the address nor opens a card. The id is the messaging address used in `to`, `recipients` and `senders`. The wallet service account id is separate from any card id (`wallet_id`, design §1.2).
 
-The address is always derived from the card's public key:
-
-```
-registry_address = keccak256(recipient_pubkey)
-```
-
-The address is a fixed-length hash that any party who holds the card's public key can use to address a message without knowing which wallet service holds the card. The hash alone is sufficient; no additional directory is needed at send time once the routing table is warm.
+Delivery to a card's devices no longer reads `active_subcards`. The recipient's wallet publishes a **delivery manifest** signed by the primary card's current key at its wallet service; access needs a delivery token derived from the card's content key, and senders check the epoch, `seq` and each device's registry state before encrypting one copy per device (`plans/private-card-format/design-subcards-open-offers.md §1.12`).
 
 ---
 
@@ -57,6 +52,8 @@ Adding or removing a wallet service from the network requires updating peer list
 When a wallet service acquires a card — through new card registration or migration — it broadcasts a **`CardBindingAnnouncement`** to all peers via HTTP POST to each peer's `/bindings/announce` endpoint.
 
 **`CardBindingAnnouncement` payload (the object both parties sign):**
+
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (address `keccak256(pubkey)`, content key from the public key, chain registry). Authoritative: `private_card_format.md` (card id from the DID identifier; the public key only verifies).
 
 ```json
 {
@@ -85,6 +82,8 @@ When a wallet service acquires a card — through new card registration or migra
 ```
 
 `card_registration` announcements carry a single `wallet_service` signature. `card_migration` announcements require dual signatures — `wallet_service` and `cardholder` — before peers will accept them. See `process_specs/card_migration.md` for the migration protocol.
+
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (address `keccak256(pubkey)`, content key from the public key, chain registry). Authoritative: `private_card_format.md` (card id from the DID identifier; the public key only verifies).
 
 Receiving wallet services verify all signatures before updating their routing table. The `wallet_service` signer is verified by checking that `keccak256(public_key)` resolves to the `wallet_service_id` in the payload. The `cardholder` signer (present only on `card_migration` announcements) is verified by checking that `keccak256(public_key)` matches the `card_hash` in the payload directly — migration is a primary-card-key-only operation, and no sub-card-chain-resolution path is accepted for this signer (mirroring `card_migration.md §5`'s direct-only verification rule).
 
@@ -131,6 +130,8 @@ Because the routing table is maintained off-chain and replicated across wallet s
 
 Messages between wallet services are wrapped in a **routing envelope** — a thin, partially-visible outer layer that carries only the information needed to deliver the payload. The inner payload is E2E encrypted and opaque to the routing layer.
 
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (address `keccak256(pubkey)`, content key from the public key, chain registry). Authoritative: `private_card_format.md` (card id from the DID identifier; the public key only verifies).
+
 ```json
 {
   "to":           "<card hash — on-chain registry address of recipient card>",
@@ -139,9 +140,11 @@ Messages between wallet services are wrapped in a **routing envelope** — a thi
 }
 ```
 
-`to` and `subcard_hash` are visible to all wallet services that handle the envelope. `payload` is encrypted to that specific sub-card's ML-KEM public key (derived from the sub-card's registered public key via HKDF) and is opaque to everyone except the device holding that sub-card's private key — including the wallet service, which cannot decrypt or transform it.
+`to` and `subcard_hash` are visible to all wallet services that handle the envelope. `payload` is encrypted to that specific sub-card's ML-KEM public key (the `kem_pubkey` listed for that device in the recipient's signed delivery manifest and sub-card document; it is not derived from the sub-card's signing key) and is opaque to everyone except the device holding that sub-card's private key — including the wallet service, which cannot decrypt or transform it.
 
 ### Sender-Side Fan-out
+
+> **Changed 2026-12-31:** the fan-out list comes from the delivery manifest (design §1.12), not from `active_subcards`. the envelope's `subcard_hash` is replaced by `route_id` (`H("mcp/subcard/v1/route", sub.pubkey)`, design §1.2, A2), not `keccak256(subcard_pubkey)`.
 
 Before sending, the sender's client fetches the recipient card's current head object from IPFS — resolving the on-chain `log_head_cid` pointer for `recipient_hash` and decrypting the fetched object (`ipfs_card.md §3`) — and reads its `active_subcards` field (`protocol-objects.md §1.1`) to obtain the recipient's current sub-card list. It then constructs one routing envelope per registered sub-card, each encrypted independently to that sub-card's public key:
 

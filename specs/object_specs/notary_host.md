@@ -1,10 +1,14 @@
 # Card Protocol — Notary Host Spec
 
-**Version:** 0.1 (draft)  
-**Date:** 2026-11-11  
+> **Not in alpha (2026-12-31):** notaries are frozen for alpha unless a community needs derived cards (Phase 0 decision 1). Chain, IPFS and EAS reads, and `keccak256` card-address checks in this document are legacy; it needs a rewrite on the DID model (card id = hash of the DID identifier, content key sealed to the notary, status lookups) before notaries return.
+
+**Version:** 0.2 (draft)  
+**Date:** 2026-11-11 (amended 2026-12-31)  
 **Status:** Draft. Implemented (`notary/host`, 2026-11) and run against the simulator and, for the chain, EAS and IPFS clients, a local devnode; not run on real hardware. Known gaps, in `OPERATOR.md`: no replica starter (§11 `need_replica`), no scheduled re-attestation (§11).  
 **Architecture:** `ARCHITECTURE.md` ADR-013 · **Runtime:** `object_specs/notary_runtime.md` · **Processes:** `process_specs/notary_lifecycle.md`, `notary_replication_and_recovery.md`, `derived_card_revocation_propagation.md`
 **Amended 2026-11-12:** §8 snapshot entries carry head-event history and `sub_card_doc_cid`; per-card fetch shapes defined; policy, requester and list-card reads use per-card fetches. Source: `plans/notary-spec-wording-e31.md`, approved by David 2026-11-12.
+
+> **Revised 2026-12-31 (Phase 4.1, version 0.2; was 0.1).** Notaries marked not in alpha; chain and IPFS parts legacy.
 
 **Changelog (2026-12-07, wallet v1 D22):** `master` identifiers renamed to `primary` (for example `master_card_address` → `primary_card_address`). See `plans/wallet-site/spec-change-primary-rename.md`.
 

@@ -1,8 +1,10 @@
 # Card Protocol — `@membership-card-protocol/wallet-sdk` npm Package Spec
 
-**Version:** 0.1 (draft)
-**Date:** 2026-07-06
+**Version:** 0.2 (draft)
+**Date:** 2026-07-06 (amended 2026-12-31)
 **Status:** Split from unified `client_sdk.md` (Phase 5 milestone) — represents the wallet-side, key-custody half of holder-side functionality
+
+> **Revised 2026-12-31 (Phase 4.1, version 0.2; was 0.1).** Notes added for the private card format: card ids from DIDs, keyring holds content keys, sub-card registration and deregistration per the design, `active_subcards` directory maintenance removed, offer verification and claim per the open-offer design, `wallet_id` account.
 
 **Changelog (2026-12-15, approved by David; plans/wallet-site/spec-change-oblivious-fetch.md):** §7a.2 and §7a.8 fetch login sites through oblivious fetch (`app_sdk.md §4.7`): they take the wallet's `transport`; `bypass: true` with `fetch` is for tests only. New `fetchLoginServiceMetadata` (one origin). (security review fixes) §7a.8: `fetchLoginServiceMetadata` returns `null` without fetching unless `origin` is a bare `https` origin, so only `/.well-known/membership-login` is asked for; `resolveEffectiveServices` pauses a random 0–250 ms between discovery fetches (`discoveryJitterMs`).
 
@@ -135,6 +137,8 @@ Platform-specific default implementations are provided by `@membership-card-prot
 
 ## 5. Wallet Setup, Keyring, and Backup/Recovery
 
+> **Format change 2026-12-31:** This document describes the code as built before the private card format. The call sites change in Phase 6.2 behind new `RegistryReader`, `BlobReader`, `ContentKeySource` and `PressClient` interfaces that return structured results and codes (no UX decisions in SDKs). Card ids are hashes of the DID identifier (`private_card_format.md §4.0`); the public key only verifies, and each card's content key and DID are stored in the keyring. The wallet account id is `wallet_id` (design §1.2), not a card id.
+
 *(Implemented — Phase 2. Module: `wallet/`.)*
 
 ### 5.1 Key Derivation
@@ -145,6 +149,8 @@ Platform-specific default implementations are provided by `@membership-card-prot
 function deriveDecryptionKey(devicePasskeyOutput: Uint8Array, serviceSecret: Uint8Array): Uint8Array;
 function passkeyOutputFromPrf(prfOutput: Uint8Array): Uint8Array;
 ```
+
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (address `keccak256(pubkey)`, content key from the public key, chain registry). Authoritative: `private_card_format.md` (card id from the DID identifier; the public key only verifies).
 
 `decryption_key = HKDF-SHA3-256(ikm=devicePasskeyOutput, salt=serviceSecret, info='card-protocol-wallet-decryption-key-v1')` — folding both factors via HKDF's dedicated `salt` slot so neither factor alone can reconstruct the output. `passkeyOutputFromPrf` is `keccak256(prfOutput)`, used for **both** the device-bound passkey's output and the synced-passkey backup wrapping key — the same operation, since a WebAuthn PRF output is what makes either reproducible.
 
@@ -171,6 +177,8 @@ Implements `wallet_backup_and_recovery.md §Process 1` Steps 1–14 as one conti
 **Account locator (2026-12-06, D19; never built, replaced 2026-12-14 by the recovery ids above).** Was to be: when registering the synced recovery passkey, `setupWallet` generates a random 16-byte `account_tag`, builds the account locator from the backup service's origin (`wallet_backup_and_recovery.md §Account Locator`), registers the passkey with `{ userId: locator, discoverable: true }`, and sends `account_tag`, the credential ID, its public key and the RP ID with the `synced_passkey` backup registration (§5.5).
 
 ### 5.4 Device Sub-Card Registration (Collapsed)
+
+> **Changed 2026-12-31:** the first device sub-card is created on first use of a card, one binding per (device, card) (design §1.8).
 
 `wallet/deviceSubCard.ts`: `registerDeviceSubCard(options): Promise<DeviceSubCardResult>`
 
@@ -412,6 +420,8 @@ function revokeSubCard(options: RevokeSubCardOptions): Promise<RevokeSubCardResu
 
 ### 6.5 Sub-Card Deregistration (Implemented, Ahead of Schedule)
 
+> **Changed 2026-12-31:** deregistration is permanent and ordered by the holder, the sub-card key, or the app for `purpose: app` only (design §1.7).
+
 `wallet/subCardDeregistration.ts` — built during Phase 2 (Step 2.5) since post-recovery batch deregistration needed it:
 
 ```ts
@@ -426,6 +436,8 @@ Per `subcards.md §Authorization for Deregistration`: deregistration requires an
 **Distinct from App SDK's §9.6 `deregisterCardUuids`.** That function (`DELETE /cards/{card_hash}/subcards/{subcard_hash}`) empties only the wallet service's local UUID pool for the sub-card — no shared code, no on-chain effect, and no relationship to sub-card revocation (8xx/9xx codes) or to this on-chain deregistration. The two are easy to conflate by name but operate at entirely different layers: this section's `deregisterSubCard` changes on-chain registry state; `app_sdk.md` §9.6's `deregisterCardUuids` only clears wallet-service-local relay bookkeeping.
 
 ### 6.6 Active Sub-Cards Directory Maintenance (Implemented)
+
+> **Removed 2026-12-31:** there is no `active_subcards` directory; the wallet publishes a signed delivery manifest and may bump `subcard_epoch` (design §1.4, §1.8, §1.12).
 
 *(Codes 510/511 posting; distinct from §8.1's read-only `resolveActiveSubCardTargets` helper.)*
 
@@ -450,6 +462,8 @@ This capability is distinct from — and a prerequisite for making non-trivial �
 ---
 
 ## 7. Card Offers (Recipient-Side Acceptance)
+
+> **Changed 2026-12-31:** offer verification (`offerVerification.ts`, checks A1-A8) and claim follow design §2.7 and §2.11; open offers are an encrypted package opened by a link key.
 
 *(Implemented — Phase 3. Module: `offers/`.)*
 
@@ -633,6 +647,8 @@ Every gated function returns the §11 discriminated union. Card and chain checks
 
 ### 7b.1 Configuration
 
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (address `keccak256(pubkey)`, content key from the public key, chain registry). Authoritative: `private_card_format.md` (card id from the DID identifier; the public key only verifies).
+
 ```ts
 interface NotaryConfig {
   attestationRoots: { "aws-nitro-enclaves": Uint8Array; simulator?: Uint8Array };
@@ -751,6 +767,8 @@ function requestDerivedCard(options: {
   | { pending: false; code: string; reason: string }>;
 ```
 
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (address `keccak256(pubkey)`, content key from the public key, chain registry). Authoritative: `private_card_format.md` (card id from the DID identifier; the public key only verifies).
+
 `derived_card_revocation_propagation.md` §3, steps 1–9:
 1. **Key.** Generate a fresh derived key and **persist it before signing** (§7.2's helper).
 2. **Submit.** Submit the request as in §7b.4.
@@ -775,6 +793,8 @@ These are the `ATT_*`, `ANN_*`, `JOB_*`, `INPUT_*`, `DERIVE_*` and `NOT_*` codes
 function resolveActiveSubCardTargets(primaryCard: CardDocument): SubCardMessageTarget[];
 // SubCardMessageTarget = { pubkey: string; address: string /* keccak256(pubkey), lowercase hex without 0x prefix */ }
 ```
+
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (address `keccak256(pubkey)`, content key from the public key, chain registry). Authoritative: `private_card_format.md` (card id from the DID identifier; the public key only verifies).
 
 Given an already-decrypted primary card `CardDocument`, reads `active_subcards` (`protocol-objects.md §1.1`) and returns one `SubCardMessageTarget` per entry, deriving `address = keccak256(pubkey)` for each. `pubkey` is the base64url-encoded public key exactly as stored in `active_subcards`, not raw bytes — matching how every other signature/pubkey field in this SDK's protocol documents is represented on the wire. A card with no `active_subcards` field, or a non-array value in that field, returns `[]` rather than throwing.
 

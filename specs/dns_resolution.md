@@ -1,10 +1,14 @@
 # mcard:// DNS Resolution Spec
 
-**Version:** 0.1 (draft)  
-**Date:** 2026-06-25  
+> **Deferred 2026-12-31 (Phase 0 decision Q1):** alpha has no DNS registry port. Login uses a stop-gap list of domains signed by the committee and kept in the governance record (`login_sites`, `press_registry.md §8.1`). Card addresses in the TXT record formats below must become the card id from the DID identifier, and the fingerprint must be taken over the DID key, when this returns.
+
+**Version:** 0.2 (draft)  
+**Date:** 2026-06-25 (amended 2026-12-31)  
 **Status:** Draft — pending CP-1 approval  
 **Contract spec:** [registry_contract.md](object_specs/registry_contract.md) §3.6, §3.8–3.11, §4.17–4.24  
 **Implementation plan:** [dns-implementation-plan.md](../plans/dns-implementation-plan.md)
+
+> **Revised 2026-12-31 (Phase 4.1, version 0.2; was 0.1).** Not in alpha: login domains use a committee-signed login-site list in the governance record; the DNS registry port and `keccak256(pubkey)` card address in TXT records are legacy.
 
 **Changelog (2026-12-07, wallet v1 D22):** `master` identifiers renamed to `primary` (for example `master_card_address` → `primary_card_address`). See `plans/wallet-site/spec-change-primary-rename.md`.
 
@@ -329,6 +333,8 @@ This is the process by which a new domain admin card is created and a domain is 
 - **DNS governance authority operator** — Runs the `txt-verification` governance script.
 - **Press** — A press authorized under the `DnsGovernancePolicyAddress` policy.
 - **Arbitrum One registry** — Storage and logic contracts.
+
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (address `keccak256(pubkey)`, content key from the public key, chain registry). Authoritative: `private_card_format.md` (card id from the DID identifier; the public key only verifies).
 
 **Preconditions:**
 - The applicant controls the domain (has access to set DNS TXT records).

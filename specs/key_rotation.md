@@ -1,10 +1,12 @@
 # Key Rotation — Feature Specification
 
-**Version:** 0.2 (draft)
-**Date:** 2026-06-14
+**Version:** 0.3 (draft)
+**Date:** 2026-06-14 (amended 2026-12-31)
 **Status:** Draft
 **Amended 2026-12-06 (wallet v1 D17):** sub-card keys are described as device-bound, not hardware-bound; see `subcards.md` changelog.  
 **Amends:** v0.1 — §5 updated for press dual-key model (secp256r1 on-chain + ML-DSA-44 IPFS); §5.5 added for on-chain key scheme upgrade path per ADR-012.
+
+> **Revised 2026-12-31 (Phase 4.1, version 0.3; was 0.2).** Primary key rotation is now a DID key change (pre-rotation), recovery keeps the same DID when an offline recovery key was committed, and only an issuer-signed successor link moves an identity (the 72-hour wait is dropped). §2.3 (address transitions, `past_keys`, `forward_to`) is replaced by a pointer. Sub-card keys are never rotated (deregister and register fresh; code 512 removed). Press key rotation goes through the governance record; the on-chain key scheme upgrade is marked not applicable. Public key only verifies; content key is separate.
 
 > **Terminology note.** This spec now uses "card" as the canonical term per the Naming Convention.
 
@@ -30,6 +32,8 @@ This spec defines the rotation flows for each category, the on-log artifacts tho
 ---
 
 ## 1. Sub-Card Key Rotation
+
+> **Changed 2026-12-31:** a sub-card key is never rotated or reused. Rotation and loss become a deregistration order (permanent, hash-only entry) and a fresh registration with a fresh key; code 512 is removed (`plans/private-card-format/design-subcards-open-offers.md §1.4`, §1.7, §1.8; `update_codes.md`). Bumping `subcard_epoch` invalidates all older sub-cards at once.
 
 ### 1.1 Scope and Motivation
 
@@ -122,37 +126,12 @@ A card with a `successor` pointer is still considered valid until it receives an
 
 ### 2.3 Address Transitions on Primary Card Key Rotation
 
-Because a card's registry address is `keccak256(recipient_pubkey)`, rotating the primary card key produces a new address. The old address is not deleted — it remains in the registry as a revoked entry with a `forward_to` field. This section defines the address-level continuity mechanism that complements the card-level `successor` link (§2.2).
+*Replaced 2026-12-31.* The card id is a hash of the `did:webvh` identifier, so a key change does **not** change the card id, and there is no `forward_to`, no `past_keys` and no re-derivation of a content key. The public key only checks signatures; the content key is separate and is re-sealed, not re-derived.
 
-**Three-layer continuity chain on key rotation:**
-
-| Layer | What it is | Where it lives |
-|---|---|---|
-| Card-level successor | `successor` field in old card's IPFS log | IPFS (card content) |
-| Registry-level forward | `forward_to` in old `CardEntry` on-chain | Arbitrum One |
-| On-chain event archive | `AddressTransition(old_address, new_address)` event | Arbitrum One |
-
-The registry-level forward and on-chain event are the resilient fallbacks if the old card's IPFS content becomes unpinned and the `successor` field is unreachable. See `registry_contract.md §3.1` and `§4.13` for the `forward_to` field and `RegisterAddressForward` operation.
-
-**`past_keys` in the new card document.** Because IPFS content is encrypted with `HKDF-SHA3-256(recipient_pubkey)` (see `ARCHITECTURE.md` ADR-006), content produced under an old key is decryptable only with that old key. The new card's document includes a `past_keys` array listing all prior public keys with their validity windows:
-
-```json
-"past_keys": [
-  {
-    "pubkey":      "<base64url ML-DSA-44 public key>",
-    "valid_from":  "<ISO 8601>",
-    "rotated_at":  "<ISO 8601>"
-  }
-]
-```
-
-`past_keys` is listed oldest-first. `valid_from` is the `issued_at` of the first card that used that key; `rotated_at` is when it was superseded by the next key. **Formal definition:** `past_keys` is a `CardDocument` field formally defined in `protocol-objects.md §1` (type, optionality, ordering, and signing coverage). This section defines the rotation semantics only; the object schema there is authoritative.
-
-A party who holds the new public key and needs to read historical content can use the `past_keys` entries to derive the content keys for earlier log entries. A party who holds only an old public key can still decrypt historical content directly; they can follow the registry-level `forward_to` to discover the new address but cannot read the new card's content without the new public key.
-
-**Ordering constraint.** The address forward (step 4a below) must be registered on-chain **before** the old card is revoked (step 5). The holder-signed request is made with the old key, so it must exist before the old card is revoked. Revoke first, then forward — is not permitted.
-
----
+- **Routine key change:** a DID log update with pre-rotation commitment (`private_card_format.md §3.2`). Same card id; later versions carry new envelopes only if the content key changes.
+- **Lost or stolen key:** the recovery key committed in advance takes over the same DID and restores the ability to open the card through the recovery receiving key (`private_card_format.md §3.5`). Required for policy, root and any card that issues others; optional for members. Without a committed recovery key, recovery issues a new card with a new DID.
+- **Successor link:** a revoked or replaced card may point to a new card, but only an **issuer-signed** link moves an identity. A holder-only link is "claimed by the holder" and moves nothing. The new card must verify fully by itself, same issuer and policy, naming the old card (`private_card_format.md §7.3`). Sub-cards, issuer rights and open offers never follow a link.
+- **Content key change** (excluding someone, or after a compromise): sealed to designated parties only; see `private_card_format.md §6.5`, §10.2. A community key change does not reliably cut people off from community cards.
 
 ### 2.4 Planned Primary Card Key Rotation Flow
 
@@ -213,6 +192,8 @@ If the primary card key is believed to be compromised:
 
 ### 2.6 Issuer-Initiated Card Recovery Rotation
 
+> **Changed 2026-12-31 (owner decision, Phase 3 Q4):** the 72-hour wait is no longer required. An issuer-signed link moves the identity at once; above a per-issuer daily link limit the issuer's recovery key is also required, and changing an existing link needs no recovery key but is noticed to both cards (`private_card_format.md §7.3`). The text below is kept for the notification and audit requirements; its 72-hour window and code-102 flow are superseded.
+
 **Motivation.** A holder who has lost access to both their sub-card keys and their keyring passkey (and has no surviving YubiKey backup) cannot self-recover via any path in this spec. They must contact the issuer of each card they hold and request a replacement. This section defines the protocol by which an issuer may initiate a key rotation on behalf of a holder who has lost key access.
 
 **Risk model.** Issuer-initiated recovery grants the issuer momentary power to redirect a holder's credential to a new key — a key that could, in a malicious scenario, be controlled by the issuer rather than the holder. The protocol mitigates this risk with three safeguards:
@@ -254,6 +235,8 @@ If the primary card key is believed to be compromised:
 ---
 
 ### 2.7 Acceptance Criteria
+
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (the public key derives the address or decrypts the card; `ancestry_pubkeys`; `PressIssuanceRecord`). Authoritative: `private_card_format.md` (the public key only verifies; the content key is separate and sealed).
 
 - [ ] A card with a `successor` pointer and a subsequent 8xx revocation is recognized by verifiers as superseded; verifiers follow the pointer to the successor card.
 - [ ] A dual-signed rotation statement with both old and new primary card key signatures is verifiable by any party with access to IPFS.
@@ -354,6 +337,8 @@ This allows holders to issue 910 (full wallet compromise) but not other 9xx code
 
 ## 5. Press Sub-Card Key Rotation
 
+> **Changed 2026-12-31:** a press key is listed in the governance record (`press_registry.md §8.1`), not in contract state. A lost or stolen press key is replaced through the standby press key or the committee (`press_registry.md §8.2`). §5.5 (on-chain key scheme upgrade, `RotateOnChainKeyScheme`) does not apply: there is no chain in alpha or beta.
+
 ### 5.1 Motivation
 
 Press sub-cards are authorized to write to the Arbitrum One registry on behalf of a policy. A press with a compromised sub-card key can write fraudulent cards to the registry. Press key rotation is therefore a high-priority operational security concern.
@@ -407,6 +392,8 @@ This section documents the press-initiated portion of the ADR-012 three-phase up
 
 **Per-press upgrade flow:**
 
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (the public key derives the address or decrypts the card; `ancestry_pubkeys`; `PressIssuanceRecord`). Authoritative: `private_card_format.md` (the public key only verifies; the content key is separate and sealed).
+
 1. **Retrieve ML-DSA-44 public key.** The press retrieves the full ML-DSA-44 public key (1312 bytes) corresponding to the `mldsa44_key_hash` it registered at authorization time. This is the same ML-DSA-44 key used for IPFS content signatures — no new key generation is needed.
 2. **Construct and sign the rotation payload.** The press constructs:
    ```json
@@ -430,6 +417,8 @@ This section documents the press-initiated portion of the ADR-012 three-phase up
 **Presses that miss the Phase 3 deadline** become write-locked. They can still submit a `RotateOnChainKeyScheme` transaction during the grace period (the contract accepts secp256r1 signatures for rotation-only purposes during this window). After the grace period closes, the press must contact governance to restore write access via a fresh `AuthorizePress` with a new ML-DSA-44 key.
 
 ### 5.6 Acceptance Criteria (Key Scheme Upgrade)
+
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (the public key derives the address or decrypts the card; `ancestry_pubkeys`; `PressIssuanceRecord`). Authoritative: `private_card_format.md` (the public key only verifies; the content key is separate and sealed).
 
 - [ ] A `RotateOnChainKeyScheme` call rejected because `keccak256(new_mldsa44_pubkey) != mldsa44_key_hash` returns error E-26.
 - [ ] A `RotateOnChainKeyScheme` call while `key_scheme_phase == 0` (Phase 1) returns error E-24.
@@ -483,6 +472,8 @@ The canonical definitions for these codes are in `specs/update_codes.md`. The co
 Codes 100 and 101 are distinguished for auditors: a 100 signals routine housekeeping; a 101 signals that the prior key period's signatures should be treated with elevated skepticism. Code 102 entries carry a `pending_until` field and are not effective until that timestamp is reached; a code-103 entry referencing a code-102 entry by log CID permanently nullifies the pending rotation.
 
 ### 7.3 Key Rotation Statement (IPFS Document)
+
+> **Legacy 2026-12-31:** the statement was an IPFS document. A DID key change is recorded in the DID log and a notice is posted to the previous receiving key (`private_card_format.md §3.5`; design §1.11).
 
 The dual-signed key rotation statement produced in §2.3 is a JSON document with the following structure:
 

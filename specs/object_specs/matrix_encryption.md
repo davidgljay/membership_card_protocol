@@ -1,9 +1,11 @@
 # Matrix Megolm Encryption & Card Signature — Object Spec
 
-**Version:** 0.1 (draft)
-**Date:** 2026-07-10
+**Version:** 0.2 (draft)
+**Date:** 2026-07-10 (amended 2026-12-31)
 **Status:** Draft
 **Companion documents:** `specs/messaging_protocol.md §Common Envelope, §Address Model`, `specs/object_specs/matrix_room.md`, `specs/object_specs/matrix_synapse_module.md` (cited in §3/§4 — e.g. `matrix_server_name` config), `specs/process_specs/matrix_room_membership.md §5 (Per-Room Card Binding)`, `specs/process_specs/matrix_join_attestation_and_revocation.md` (reuses `verifyMatrixUserIdBinding` for join-time attestation verification, per that document's §2), `plans/matrix-strategic-plan.md §Rationale (why native Matrix E2EE)`
+
+> **Revised 2026-12-31 (Phase 4.1, version 0.2; was 0.1).** Signer card hash is no longer `keccak256(signatures[].public_key)`: the sender's card is resolved from the sub-card document and the primary card (design A4).
 
 **Note (2026-07-11):** §3's discussion of how the Synapse module resolves a bare Matrix ID to a `card_hash` at authorization time is superseded by `specs/process_specs/matrix_join_attestation_and_revocation.md` — the module no longer queries `wallet-service` for this at all (that resolver endpoint was removed from scope entirely). See §3's updated text below; this note exists so the change is visible without reading the whole section.
 
@@ -14,6 +16,10 @@
 ---
 
 ## 1. Room Encryption: Standard Megolm, No Custom Algorithm
+
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (address `keccak256(pubkey)`, content key from the public key, chain registry). Authoritative: `private_card_format.md` (card id from the DID identifier; the public key only verifies).
+
+> **Changed 2026-12-31 (design A4):** `signer_card_hash` and `card_hash` are card ids (hashes of the DID identifier), not `keccak256(public_key)`; a signature entry carries the sub-card document or its hash inside the encrypted part, and the recipient resolves the primary from it.
 
 Rooms use Matrix's own end-to-end encryption exactly as specified by the Matrix protocol: an `m.room.encryption` state event with
 
@@ -54,6 +60,8 @@ The Megolm-encrypted event body's plaintext (i.e., the `content` object of an `m
 ```
 
 ### What is reused, unchanged, from `messaging_protocol.md`
+
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (address `keccak256(pubkey)`, content key from the public key, chain registry). Authoritative: `private_card_format.md` (card id from the DID identifier; the public key only verifies).
 
 - The two-part `payload` / `signatures` shape.
 - `type` and `content` follow the same message-type taxonomy (`text`, `reaction`, `reply`, `edit`, etc. — `messaging_protocol.md §Message Type Taxonomy`); a room message is typed and structured exactly like a 1:1 message's payload.
@@ -104,6 +112,8 @@ deriveMatrixUserId(card_hash: string, server_name: string): string
 verifyMatrixUserIdBinding(candidate_card_hash: string, matrix_user_id: string, server_name: string): boolean
   = deriveMatrixUserId(candidate_card_hash, server_name) === matrix_user_id
 ```
+
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (address `keccak256(pubkey)`, content key from the public key, chain registry). Authoritative: `private_card_format.md` (card id from the DID identifier; the public key only verifies).
 
 - `card_hash` is the same registry-address hash used everywhere else in the protocol (`keccak256(recipient_pubkey)`, `messaging_protocol.md §Address Model`). The domain-separation string (`"matrix-shadow-account-v1"`) prevents this commitment from colliding with `card_hash`'s use elsewhere as a hash input for unrelated purposes, and versions the scheme for any future change to the derivation.
 - `server_name` is the homeserver's own domain (`MATRIX_SERVER_NAME` / the module's `matrix_server_name` config, `matrix_synapse_module.md`) — a fixed, known constant for a given deployment, not looked up per call.

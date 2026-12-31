@@ -1,10 +1,12 @@
 # Matrix Synapse Policy Module — Object Spec
 
-**Version:** 0.2 (draft)
-**Date:** 2026-07-10 (amended 2026-07-11)
+**Version:** 0.3 (draft)
+**Date:** 2026-07-10 (amended 2026-12-31)
 **Status:** Draft
 **Targets:** Synapse's Module API **Spam Checker Callbacks** category, current as of the Synapse release line documented at `element-hq.github.io/synapse/latest/modules/spam_checker_callbacks.html` (confirmed live 2026-07-10; that page documents callback changes as recent as Synapse v1.133.0, so this spec targets a Synapse version at or above that line — `wallet-service/matrix/Dockerfile`, per Step 5, pins `matrixdotorg/synapse:latest`, so re-confirm these callback names against the pinned image's actual version at build time rather than assuming they remain stable indefinitely).
 **Companion documents:** `specs/object_specs/matrix_room.md`, `specs/object_specs/matrix_encryption.md` (cited substantively, e.g. `verifyMatrixUserIdBinding`), `specs/process_specs/matrix_room_membership.md`, `specs/process_specs/matrix_join_attestation_and_revocation.md`, `specs/process_specs/room_discovery.md` (its §2 step 3b client-side discovery algorithm depends on `predicates.py`'s exact evaluation semantics — see the note by that file in §Module Package Layout)
+
+> **Revised 2026-12-31 (Phase 4.1, version 0.3; was 0.2).** Same change as the join-attestation spec (design A6): no key-derived `card_hash`, no head-update event watching; status lookups and re-check within `max_age`.
 
 **Amended 2026-07-11:** `wallet_service_internal_url` / `wallet_service_module_shared_secret` and `binding_client.py` are removed per `matrix_join_attestation_and_revocation.md`, which replaces the live wallet-service resolver call with a client-presented signed attestation. New config and a new watcher component are added for the event-driven revocation model — see §Module Config Schema and §Module Package Layout below.
 
@@ -19,6 +21,8 @@
 ---
 
 ## Callback Selection
+
+> **Changed 2026-12-31 (design §1.15, A6):** this module may not derive `card_hash` from a key or watch chain events. See `process_specs/matrix_join_attestation_and_revocation.md`. Card ids are hashes of the DID identifier.
 
 **Corrected 2026-07-16 (Step 20 live-stack integration test) — this section previously said the module uses only the Spam Checker category (`check_event_for_spam`, `user_may_join_room`) and deliberately avoids `check_event_allowed` on the strength of Synapse's own docs calling it "very experimental." That decision was based on an assumption — "state events (including `m.room.member`) already pass through `check_event_for_spam`" — that live testing against a real Synapse process found to be false.** Traced through Synapse's own source: `check_event_for_spam` is called from exactly one place, `handlers/message.py`'s `_create_and_send_nonmember_event_locked`. Joins never reach it — `room_member.py`'s membership-update path calls `event_creation_handler.create_event` directly and only ever invokes the Spam Checker category's `user_may_join_room` (structurally blind to event content) before persisting the join. **`check_event_for_spam` is never invoked for a join, full stop.** Confirmed live: a join with no attestation content, and separately one with an empty `signatures` array, both returned Matrix's `200` success rather than the intended `403` — every "join denied" log line the original design could produce was dead code in production.
 

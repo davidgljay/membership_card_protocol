@@ -1,9 +1,13 @@
 # Notary Replication and Recovery — Process Spec
 
-**Version:** 0.1 (draft)  
-**Date:** 2026-11-11  
+> **Not in alpha (2026-12-31):** notaries are frozen for alpha unless a community needs derived cards (Phase 0 decision 1). Chain, IPFS and EAS reads, and `keccak256` card-address checks in this document are legacy; it needs a rewrite on the DID model (card id = hash of the DID identifier, content key sealed to the notary, status lookups) before notaries return.
+
+**Version:** 0.2 (draft)  
+**Date:** 2026-11-11 (amended 2026-12-31)  
 **Status:** Draft  
 **Architecture:** `ARCHITECTURE.md` ADR-013 · **Objects:** `protocol-objects.md` §21, §22, §26–§31, §33 · **Lifecycle:** `notary_lifecycle.md` · **Design record:** `plans/notary-design-decisions.md` §2.5
+
+> **Revised 2026-12-31 (Phase 4.1, version 0.2; was 0.1).** Notaries marked not in alpha.
 
 **Amended 2026-11-12:** step 33, genesis after total loss makes a new notary card with its own identity log (E26). Source: `plans/notary-spec-wording-batch2.md`, approved by David 2026-11-12.
 

@@ -1,10 +1,12 @@
 # Update Codes — Canonical Registry
 
-**Version:** 0.1 (draft)
-**Date:** 2026-06-14
+**Version:** 0.2 (draft)
+**Date:** 2026-06-14 (amended 2026-12-31)
 **Status:** Canonical  
 **Amended 2026-11-11 (notaries):** added codes 820 and 920 (propagated revocations of notary-derived cards).  
 **Amended 2026-11-08 (card login):** added code 302 (preferred services update) and code 520 (login service card domain binding).
+
+> **Revised 2026-12-31 (Phase 4.1, version 0.2; was 0.1).** Codes 102/103 (72-hour recovery window) and 510-512 (`active_subcards`) superseded; 520 replaced by the login-site list for alpha; historical-signature semantics point to `private_card_format.md §7.1`.
 
 This is the authoritative registry of update codes for the Card Protocol. All other documents that reference specific codes cross-reference this registry. Before using any new code in a specification, add it here first.
 
@@ -31,6 +33,8 @@ Entries with codes 1xx–7xx use `field_updates` and do not carry an `effective_
 ## Defined Codes
 
 ### 1xx — Positive Updates
+
+> **Changed 2026-12-31:** code 102 (issuer-initiated recovery with a 72-hour pending window) and 103 (holder cancellation) are superseded: an issuer-signed link moves an identity at once, limited by a per-issuer daily limit (`private_card_format.md §7.3`; `key_rotation.md §2.6`). Codes 100 and 101 set a holder-claimed link, which moves nothing unless the issuer signs.
 
 | Code | Meaning | Authority |
 |---|---|---|
@@ -65,6 +69,8 @@ Entries with codes 1xx–7xx use `field_updates` and do not carry an `effective_
 | 400 | Neutral annotation — informational note for verifiers |
 
 ### 5xx — Programmatic Updates
+
+> **Changed 2026-12-31:** 510, 511 and 512 are retired for sub-cards: there is no `active_subcards` field. Sub-cards use hash-only registry entries and deregistration (design `plans/private-card-format/design-subcards-open-offers.md §1.7`). Code 520 (domain binding) is replaced for alpha by the committee-signed login-site list (`press_registry.md §8.1`).
 
 | Code | Meaning | Authority |
 |---|---|---|
@@ -132,6 +138,8 @@ Within the 7xx range, lower subcodes indicate more honorable circumstances; high
 ---
 
 ## Historical Signature Semantics
+
+> **Changed 2026-12-31:** for the effect of an ancestor's revocation on the cards it issued, use the table of `private_card_format.md §7.1` and `process_specs/card_validation.md` Stage 4: a card whose version 0 was certified before the ancestor's effective date stays valid; a revocation carries only an effective date; the earliest effective date governs, and only the card above (or, if it is revoked, the next card up that is not revoked) may backdate.
 
 | Range | Historical signatures |
 |---|---|

@@ -1,9 +1,11 @@
 # Card Updates — Process Spec
 
-**Version:** 0.1 (draft)  
-**Date:** 2026-05-25  
+**Version:** 0.2 (draft)  
+**Date:** 2026-05-25 (amended 2026-12-31)  
 **Status:** Draft  
 **Amended 2026-11-08 (card login):** `domain_binding` added to the step 7 immutable-field list (set only by code 520).
+
+> **Revised 2026-12-31 (Phase 4.1, version 0.2; was 0.1).** Revocation semantics updated to `private_card_format.md §7`: no un-revocation, earliest date applies only to cards certified on or after it, backdating limited to the card above, revoked cards stay updatable by permitted parties, freeze.
 
 > **Terminology note.** This spec now uses "card" as the canonical term per the Naming Convention.
 
@@ -190,6 +192,8 @@ Either way, the press re-fetches the current log head and retries entry assembly
 ---
 
 ## Revocation Semantics
+
+> **Changed 2026-12-31 (`private_card_format.md §7.1`, §7.2, §7.3):** (1) A revoked card never becomes active again; the un-revocation bullet is replaced: the authorizer issues a new card, and only an issuer-signed successor link moves an identity. (2) The earliest `effective_date` still governs, but it applies to a card below only when that card's version 0 was certified on or after it; cards certified earlier stay valid. (3) Backdating: only the card above (or the next card up that is not revoked), which may also correct a mistake with its recovery key; a card's own recovery key cannot backdate its own revocation. (4) A revoked card stays updatable by the parties its policy allows, never the holder, under the usual update rules, and stays revoked. (5) A freeze of up to 7 days (one renewal) can precede a revocation (`private_card_format.md §7.2`).
 
 - **8xx (quiet revocation):** The card is revoked. Historical signatures before `effective_date` remain trusted. The revocation signals a change of state, not a retroactive claim that prior actions were invalid.
 - **9xx (loud revocation):** The card is revoked. Things on or after `effective_date` are suspect or invalid; things before are trusted. Verifiers may notify issuers of other cards they have seen from the same holder — but this is a social protocol, not cryptographic.

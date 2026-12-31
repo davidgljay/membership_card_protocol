@@ -1,10 +1,14 @@
 # Notary Lifecycle — Process Spec
 
-**Version:** 0.1 (draft)  
-**Date:** 2026-11-11  
+> **Not in alpha (2026-12-31):** notaries are frozen for alpha unless a community needs derived cards (Phase 0 decision 1). Chain, IPFS and EAS reads, and `keccak256` card-address checks in this document are legacy; it needs a rewrite on the DID model (card id = hash of the DID identifier, content key sealed to the notary, status lookups) before notaries return.
+
+**Version:** 0.2 (draft)  
+**Date:** 2026-11-11 (amended 2026-12-31)  
 **Status:** Draft  
 **Architecture:** `ARCHITECTURE.md` ADR-013 · **Objects:** `protocol-objects.md` §2.1, §2.2, §20–§34 · **Design record:** `plans/notary-design-decisions.md` (approved at CP2)
 **Amended 2026-11-21 (notary step 6.5a), approved by David** (`plans/notary-spec-6.5a.md`, Q1–Q6): A.2 step 6b, step 17, A.7 step R6, Appendix B D5, the codes `JOB_FIELD_NOT_DERIVABLE` and `DERIVE_FIELD_NOT_DERIVABLE`.
+
+> **Revised 2026-12-31 (Phase 4.1, version 0.2; was 0.1).** Notaries marked not in alpha; `keccak256` card binding checks and chain/IPFS reads legacy.
 
 **Amended 2026-12-16:** step 25: the wallet SDK returns the consent facts as structured codes and the wallet app words every sentence the holder sees; the facts the holder is told are unchanged. Approved by David 2026-12-16.
 
@@ -370,6 +374,8 @@ All reject codes are listed in §Error Paths.
 
 The wallet uses its **own** chain reads, never data from the notary host. Configuration: the platform roots, `allowSimulator` (`false` in production builds), the list-card addresses, the `NotaryCardPolicy` CID, the accepted KEMs, and `max_attestation_age` (default 24 hours).
 
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (address `keccak256(pubkey)`, content key from the public key, chain registry). Authoritative: `private_card_format.md` (card id from the DID identifier; the public key only verifies).
+
 1. Announcement `type` and required fields → `ANN_MALFORMED`.
 2. Job `type`. `keccak256(requester_pubkey) == requester_card`. `requester_signature` verifies. Compute `job_hash` → `JOB_SIGNATURE_INVALID`.
 3. The policy chain reaches a trusted root → `JOB_POLICY_UNTRUSTED`. (Algorithm R, A.7, step R3.)
@@ -399,6 +405,8 @@ The wallet uses its **own** chain reads, never data from the notary host. Config
 ### A.4 Algorithm N: notarization verification
 
 Uses CIDs and chain data only, so anyone can run it. Also specified as a verifier entry point in `card_verifier.md`.
+
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (address `keccak256(pubkey)`, content key from the public key, chain registry). Authoritative: `private_card_format.md` (card id from the DID identifier; the public key only verifies).
 
 1. `type` is right. The job at `job_cid` hashes to `job_hash` and its signature verifies → `NOT_MALFORMED`.
 2. `keccak256(notary_signature.public_key) == notary_card`, and the signature verifies → `NOT_SIGNATURE_INVALID`.
@@ -457,6 +465,8 @@ A notary card's keys (`K_id`, `K_chain`) are **exposed** once any runtime image 
 Used by the enclave at step 17, and by wallets and verifiers through the same logic. Wallets read the registry over their own chain connection. The enclave reads everything through the host over vsock (`fetch`, `notary_runtime.md` §9) and makes no network connection. Content is checked against its CID. Trust comes from the trusted roots pinned in the reader (in the enclave: the runtime image), never from where the bytes came from.
 
 **Inputs:** `policy_id`, `policy_state_cid`, the job, and the reader's trusted roots.
+
+> **Legacy (superseded 2026-12-31):** this describes the pre-private-card-format model (address `keccak256(pubkey)`, content key from the public key, chain registry). Authoritative: `private_card_format.md` (card id from the DID identifier; the public key only verifies).
 
 1. **R1. Documents.** Fetch the documents at `policy_id` and `policy_state_cid` and check each against its CID. A document is accepted as plain RFC 8785 JSON, or as AES-256-GCM ciphertext under `HKDF-SHA3-256(recipient_pubkey, "card-content-v1")`, with `recipient_pubkey` read from the `policy_id` document. The policy's registry address is `keccak256(recipient_pubkey)`. → `JOB_POLICY_UNTRUSTED`.
 2. **R2. State.** The policy's registry entry (a `card_head:` read) lists `policy_state_cid` among its head events. The `notary` section and `approved_notaries` of the current head (decrypted as any card head, `card_verifier.md` Stage 3) equal those at `policy_state_cid`. → `JOB_POLICY_CHANGED`.

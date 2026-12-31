@@ -1,9 +1,11 @@
 # Policy Creation — Process Spec
 
-**Version:** 0.2 (draft)  
-**Date:** 2026-05-25  
+**Version:** 0.3 (draft)  
+**Date:** 2026-05-25 (amended 2026-12-31)  
 **Status:** Draft  
 **Amended 2026-11-08 (card login):** drafters may set `preferred_services` (Phase 1).
+
+> **Revised 2026-12-31 (Phase 4.1, version 0.3; was 0.2).** Policy fields and press registration updated: lists of issuers, revokers and updaters (several), `open_offer_limits`, no `approved_presses`, registration is a hash-only certified entry; cards non-transferable with no personal details.
 
 **Amended 2026-07-16 (spec-consistency Phase 2, Fix #11 and Decision (c)):** the `log_auditing.md` cross-reference below now describes the direct auditor-notification flow (the audit-epoch/AEK model it previously described was removed in favor of direct E2E-encrypted `PressIssuanceRecord` messaging). Step 8's policy-genesis-registration language no longer permits self-issuance by the authorizer — every policy card, including the root policy, is issued through a press — and a new subsection describes the one-time governance bootstrap (`RegisterPolicy`) that must precede a press ever issuing a card under a brand-new policy. See `plans/spec-consistency/inconsistencies/phase-2-consolidated-fixes.md` Fix #11 and Decision (c).
 
@@ -55,6 +57,8 @@ This is a separate, one-time governance/deployment operation, distinct from the 
 
 ### Phase 1: Draft
 
+> **Changed 2026-12-31:** a policy lists several issuers and revokers, or the rule "all cards under this policy may revoke", never a single card, may name a range of cards that can update it, and may not define a field that carries personal details. New fields: `open_offer_limits`, `subcard_max_validity_days`, `max_active_subcards`, `allow_open_offers`. `approved_presses` is retired. Warn authors that "all cards may revoke" has no protocol limit (`private_card_format.md §4.3`, §1.2).
+
 1. The drafter assembles the policy JSON object (`PolicyCardDocument`), populating:
    - `field_definitions` — the field schema for cards issued under this policy (required)
    - `recipient_predicate` — who may receive cards (optional; absent = unconstrained)
@@ -98,6 +102,8 @@ This is a separate, one-time governance/deployment operation, distinct from the 
 9. The CID of the published policy card is shared with any presses that will operate under it, and with downstream parties who will need to verify cards issued under this policy.
 
 ### Phase 4: Press Registration
+
+> **Replaced 2026-12-31:** the press certifies a hash-only entry (`press_registry.md §5`); no `PressAuthorizations`, no gas, no chain. Governance bootstrap is a signed governance record (`press_registry.md §8.1`).
 
 10. Each press performs a **policy pre-flight check** before accepting issuance requests:
     1. Resolve the policy card's holder (the administrator) and their card.
