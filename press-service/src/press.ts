@@ -5,7 +5,7 @@
 import {
   CTX, FormatError, H, L, NONE_RECOVERY_KEM_HASH, authoriseKeyChange, b64u, blobHash, canonBytes, cardIdHex, checkAllowListComplete, checkBlockEqualsV0,
   checkContent, checkDeletionOrder, checkEnvelopeDeletion, checkEpochStep, checkProofRecoveryFields, checkRequiredEnvelopes, checkRevocationDate, checkRevoker,
-  checkRotationFields, checkUpdateOfRevoked, checkFetchProof, contentAuthors, didLogHash, entryDigest, fetchKeyDerivesFrom, hex, isNoneRecovery, logExtends,
+  checkRotationFields, checkUpdateOfRevoked, checkDateCorrection, dateSettingParty, checkFetchProof, contentAuthors, didLogHash, entryDigest, fetchKeyDerivesFrom, hex, isNoneRecovery, logExtends,
   mayIssue, openBlob, openEnvelope, parseHeaderCore, permissionsOf, pressCheckUpdate, proofPartSchema, recoveryKemHash, requiredRecipientCards,
   schema, successorSchema, signedBody, unb64u, unhex, updateHeaderSchema, registryEntrySchema, urlCarriesFetchProof, verifyAncestors, verifyDidLog, verifyObject, verifyProofPart,
   headerChallengeSchema, recoveryHoldSchema, issuedAckSchema, allowEntry, signObject, ZERO_PREV, recoveryKeyMatches,
@@ -229,7 +229,20 @@ export class PressService {
       if (!offer && !head && proof.issuance_block.form === 'offer') c.fail('OFFER_CLAIM_REQUIRED');   // a card issued by an open offer enters through a claim only
       if (offer) await offer.check(c, { proof, e, issuerCard, updaterCard, card });
       const selfRecov = recov && updaterCard === card, otherRecov = recov && !selfRecov;
-      if (otherRecov && !(st.revoked && updaterCard === issuerCard)) c.fail('NOT_PERMITTED');
+      // C3: the cards above this one, nearest first, with their revoked flags (the issuer, its issuer, ... up to the root)
+      const chainAbove: { card: string; revoked: boolean }[] = [];
+      { let x = issuerCard; const seenUp = new Set<string>([card]);
+        for (let i = 0; i < 16 && x && !seenUp.has(x); i++) { seenUp.add(x); chainAbove.push({ card: x, revoked: x === card ? st.revoked : ((await c.tx.get<CardState>(`c/${x}/st`))?.revoked ?? false) }); x = (await c.tx.get<string>(`c/${x}/issuer`)) ?? ''; } }
+      const dateSetter = dateSettingParty(chainAbove);
+      // a revoked card signs nothing (PCF 4.0, 7.1 R5-H1); the holder's own deletion order is a different route (6.2)
+      if (updaterCard !== card && ((await c.tx.get<CardState>(`c/${updaterCard}/st`))?.revoked ?? false)) c.fail('UPDATER_REVOKED');
+      if (otherRecov) {
+        // a date correction: the recovery key of the date-setting party or of any higher card that is not revoked (checkDateCorrection)
+        if (!st.revoked) c.fail('NOT_PERMITTED');
+        try { checkDateCorrection({ signerCard: updaterCard, signerRevoked: false, signerIsRevokedCard: false, usesRecoveryKey: true, signerRank: chainAbove.findIndex((x) => x.card === updaterCard) }, dateSetter, chainAbove.map((x) => x.card)); }
+        catch { c.fail('NOT_PERMITTED'); }
+      }
+      if (!head && chainAbove[0]?.revoked && issuerCard !== card) c.fail('ISSUER_REVOKED');
       if ((proof.updater_ref.signer === 'recovery') !== recov || proof.updater_ref.recovery_public_key !== header.recovery_public_key) c.fail('UPDATER_MISMATCH');
 
       // 3. permission: only now may the requester learn why a request is refused
@@ -237,7 +250,7 @@ export class PressService {
       const isHolder = updaterCard === card, isIssuer = updaterCard === issuerCard;
       const named = pol.policy.parties.updaters?.some((r) => r.card === updaterCard) ?? false;
       const perms = permissionsOf(pol.policy, updaterCard, true);
-      if (!isHolder && !isIssuer && !named && !perms.revoke) c.fail('NOT_PERMITTED');
+      if (!isHolder && !isIssuer && !named && !perms.revoke && !otherRecov) c.fail('NOT_PERMITTED');
       if (!isHolder && !isIssuer && !named && !(proof.revoked)) c.fail('NOT_PERMITTED');
       c.authed = true;
       await govGate(c, proof.revoked ? 'trust_reducing' : recov ? 'recovery_rotation' : 'trust_adding');
@@ -324,13 +337,19 @@ export class PressService {
       const issuerRevoked = issuerCard === card ? st.revoked : ((await c.tx.get<CardState>(`c/${issuerCard}/st`))?.revoked ?? false);
       const linkChanged = !!proof.successor && JSON.stringify(proof.successor) !== JSON.stringify(prev?.successor ?? null);
       const successorBy = linkChanged ? await this.checkLink(c, { proof, version: e.version, card, updaterCard, issuerCard, pol, logs, issuerRevoked }) : 'other' as const;
-      if (prev?.revoked) checkUpdateOfRevoked(prev, proof, { updaterIsHolder: isHolder, updaterAllowedByPolicy: isIssuer || named || successorBy === 'policy_party', successorSetBy: successorBy, dateCorrection: { authorised: otherRecov } });
+      if (prev?.revoked) checkUpdateOfRevoked(prev, proof, { updaterIsHolder: isHolder, updaterAllowedByPolicy: isIssuer || named || otherRecov || successorBy === 'policy_party', successorSetBy: successorBy, dateCorrection: { authorised: otherRecov } });
       if (newRevocation) {
         if (!(isIssuer || perms.revoke || isHolder)) c.fail('REVOCATION_NOT_ALLOWED');
         if (isHolder) checkRevoker('self_daily', { usedAsPolicyRootOrIssuer: st.issuing || issuerCard === card, hasRecoveryKey: !isNoneRecovery(info) });
         const fz0 = st.freeze;
-        checkRevocationDate({ certTime: time, effective: Date.parse(proof.revoked_at!), signer: isHolder ? 'self' : isIssuer ? 'date_setting_daily' : 'named_party',
-          cardIssuedOthers: st.issuing, isRoot: false, endedFreezeByNamedParty: !!fz0 && fz0.signer_card !== updaterCard && !isIssuer });
+        const isDateSetter = dateSetter !== 'committee' && dateSetter.card === updaterCard;
+        checkRevocationDate({ certTime: time, effective: Date.parse(proof.revoked_at!), signer: isHolder ? 'self' : isDateSetter ? 'date_setting_daily' : 'named_party',
+          cardIssuedOthers: st.issuing, isRoot: false, endedFreezeByNamedParty: !!fz0 && fz0.signer_card !== updaterCard && !isDateSetter });
+      }
+      // a date before version 0 of the card has no meaning (C3), for a new revocation and for a correction
+      if (proof.revoked && head && (newRevocation || (prev?.revoked && prev.revoked_at !== proof.revoked_at))) {
+        const v0 = await c.tx.get<{ cert: Certificate }>(`c/${card}/e/${pad10(0)}`);
+        if (v0 && Date.parse(proof.revoked_at!) < Date.parse(v0.cert.time)) c.fail('BACKDATE_NOT_ALLOWED');
       }
       const keyChange = !!stored && sub.length > stored.length;
       // entries after a swap's final checkpoint wait for re-certification; only a revocation goes through meanwhile (PR 8.2)

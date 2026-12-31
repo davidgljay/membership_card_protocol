@@ -40,3 +40,5 @@ defineHttpSuite('HTTP layer on the node adapter (real HTTP server)', async () =>
   const srv = await servePress(press as never, { clientAddr: (q) => q.headers.get('x-test-client') ?? undefined }); servers.push(srv);
   return { send: async (r: Request) => fetch(r.url.replace('http://press.test', srv.url), { method: r.method, headers: r.headers, body: r.method === 'GET' ? undefined : await r.text() }), hooks: press, base: 'http://press.test' };
 });
+import { defineReviewSuite } from './review-suite.js';
+defineReviewSuite('code review findings on the node adapter', async () => new TestNodePress(SEEDS) as never);

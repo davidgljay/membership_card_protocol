@@ -83,3 +83,9 @@ defineHttpSuite('HTTP layer on the Durable Object adapter (workerd, through the 
   const front = (exports as unknown as { default: { fetch(r: Request): Promise<Response> } }).default;
   return { send: (r: Request) => { const h = new Headers(r.headers); h.set('x-press', name); return front.fetch(new Request(r, { headers: h })); }, hooks: stub as never, base: 'http://press.test' };
 });
+
+import { defineReviewSuite } from './review-suite.js';
+defineReviewSuite('code review findings on the Durable Object adapter (workerd)', async () => {
+  const ns = (env as unknown as { PRESS: DurableObjectNamespace }).PRESS;
+  return ns.get(ns.idFromName('v-' + ++n + '-' + Math.random())) as never;
+});
