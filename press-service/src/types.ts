@@ -28,7 +28,7 @@ export interface Certificate {
   entry: RegistryEntry | DeletionEntry; entry_digest: string; round: 0;
   commits: { press: string; alg: 'ML-DSA-44'; clock: string; sig: string }[];
   approvals: { press: string; alg: 'ML-DSA-44'; sig: string }[];
-  time: string; recertified: false; original_leaf: null;
+  time: string; recertified: boolean; original_leaf: string | null;
   log: { press: string; tree_size: number; leaf_index: number; root: string; sig: string }[];
 }
 export interface HeadAttestation {
