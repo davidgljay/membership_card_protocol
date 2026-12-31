@@ -108,7 +108,15 @@ export interface WalletServiceConfig {
    * need them answer PRESS_NOT_CONFIGURED. It must be a URL that reaches the press through the OHTTP gateway or Tor (src/press/readers.ts).
    */
   PRESS_URL: string | undefined;
+  /**
+   * The governance-pinned keys of the press (its id, network, certificate and attestation public keys), which the card key resolver checks every
+   * head and DID log against (card-verifier `CardKeyResolver`, wired by src/press/wiring.ts). All four of PRESS_NET, PRESS_ID, PRESS_CERT_KEY,
+   * PRESS_ATTEST_KEY (base64url keys), or none. Without them, or without PRESS_URL, a card_migration is refused.
+   */
+  PRESS_PINS: PressPins | undefined;
 }
+
+export interface PressPins { net: string; id: string; cert: Uint8Array; attest: Uint8Array }
 
 export interface PeerConfig {
   wallet_service_id: string;
@@ -145,6 +153,21 @@ export function parsePressUrl(raw: string | undefined, gatewayHosts: string | un
   const listed = (gatewayHosts ?? '').split(',').map((h) => h.trim().toLowerCase()).filter(Boolean);
   if (!host.endsWith('.onion') && !listed.includes(host)) throw new Error('PRESS_URL must be a Tor address or a host listed in PRESS_GATEWAY_HOSTS');
   return raw;
+}
+
+/** All four pinned press settings, or none. A partial set stops startup (a half-pinned press must not look like a configured one). */
+export function parsePressPins(env: Record<string, string | undefined>): PressPins | undefined {
+  const names = ['PRESS_NET', 'PRESS_ID', 'PRESS_CERT_KEY', 'PRESS_ATTEST_KEY'] as const;
+  const set = names.filter((n) => (env[n] ?? '').trim() !== '');
+  if (set.length === 0) return undefined;
+  const missing = names.filter((n) => !set.includes(n));
+  if (missing.length) throw new Error(`${missing.join(', ')} must be set too: the pinned press settings are all four or none.`);
+  const key = (n: 'PRESS_CERT_KEY' | 'PRESS_ATTEST_KEY'): Uint8Array => {
+    const v = (env[n] ?? '').trim();
+    if (!/^[A-Za-z0-9_-]+$/.test(v)) throw new Error(`${n} must be a base64url key.`);
+    return new Uint8Array(Buffer.from(v, 'base64url'));
+  };
+  return { net: (env['PRESS_NET'] ?? '').trim(), id: (env['PRESS_ID'] ?? '').trim(), cert: key('PRESS_CERT_KEY'), attest: key('PRESS_ATTEST_KEY') };
 }
 
 /** A positive integer, or the default when unset; anything else stops startup. */
@@ -275,6 +298,7 @@ export function loadConfig(): WalletServiceConfig {
     MATRIX_SYNAPSE_URL: optionalEnv('MATRIX_SYNAPSE_URL', 'http://synapse:8008'),
     MATRIX_ENFORCEMENT_USER_ID: optionalEnv('MATRIX_ENFORCEMENT_USER_ID', '@matrix-policy-bot:matrix.internal'),
     PRESS_URL: orExit(() => parsePressUrl(process.env['PRESS_URL'] || undefined, process.env['PRESS_GATEWAY_HOSTS'])),
+    PRESS_PINS: orExit(() => parsePressPins(process.env)),
   };
 
   if (secretsBackend === 'webcrypto' && !config.WEBCRYPTO_MASTER_KEY) {

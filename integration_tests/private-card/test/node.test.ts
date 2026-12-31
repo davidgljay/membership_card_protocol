@@ -93,3 +93,43 @@ it('a card_migration is accepted only with the signed scid of a real card and th
   expect(shouldAcceptAnnouncement({ ...row, type: 'card_registration' } as never, build().payload)).toBe(true);
   expect(shouldAcceptAnnouncement(row, { ...build().payload, type: 'card_registration' } as never)).toBe(false);
 });
+
+// ---- startup wiring (wallet-service/src/press/wiring.ts): PRESS_URL and the pinned press keys give the resolver a real migration needs -------------------
+import { wirePressPorts, resetPressWiring } from '../../../wallet-service/src/press/wiring.js';
+
+it('wirePressPorts builds the card key resolver from PRESS_URL and the pinned press keys: a real card migration is then accepted, and refused without them', async () => {
+  const press = new TestNodePress(SEEDS);
+  const srv = await servePress(press as never); servers.push(srv);
+  const st = await makeStack({ send: async (r: Request) => fetch(r.url.replace('http://press.test', srv.url), { method: r.method, headers: r.headers, body: r.method === 'GET' ? undefined : await r.text() }), hooks: press, base: 'http://press.test' });
+  const m = await st.s.member('Carol', 63, { name: 'Carol' });
+  const pin = st.s.cfg.presses[0]!;
+  const pins = { net: st.s.cfg.net, id: pin.id, cert: pin.cert, attest: pin.attest };
+  const wsSeed = crypto.getRandomValues(new Uint8Array(32));
+  const ws = ml_dsa44.keygen(wsSeed);
+  const wsId = '0x' + Buffer.from((await import('../../../wallet-service/node_modules/@noble/hashes/sha3.js')).keccak_256(ws.publicKey)).toString('hex');
+  const b64 = (b: Uint8Array) => Buffer.from(b).toString('base64url');
+  const payload = { type: 'card_migration' as const, card_hash: m.p.card, scid: m.p.scid, wallet_service_id: wsId, endpoint: 'https://new-ws.example.com', timestamp: new Date().toISOString(), nonce: b64(crypto.getRandomValues(new Uint8Array(32))) };
+  const msg = wsCanonicalize(payload);
+  const env: AnnouncementEnvelope = { payload, signatures: [
+    { public_key: b64(ws.publicKey), role: 'wallet_service', signature: b64(ml_dsa44.sign(msg, ws.secretKey)) },
+    { public_key: b64(m.p.sig.publicKey), role: 'cardholder', signature: b64(ml_dsa44.sign(msg, m.p.sig.secretKey)) },
+  ] };
+  const log = { info: () => undefined, error: () => undefined };
+  // not set: refused, as the real service did before this wiring existed
+  resetPressReaders(); resetPressWiring();
+  expect(wirePressPorts({ PRESS_URL: undefined, PRESS_PINS: pins }, { log })).toMatchObject({ wired: false });
+  expect(await verifyAnnouncementEnvelope(env, getPressReaders({ PRESS_URL: undefined } as never)?.cardKeys)).toMatchObject({ ok: false, code: 'PRESS_NOT_CONFIGURED' });
+  // PRESS_URL without pins: still refused
+  expect(wirePressPorts({ PRESS_URL: srv.url, PRESS_PINS: undefined }, { log })).toMatchObject({ wired: false });
+  expect(await verifyAnnouncementEnvelope(env, getPressReaders({ PRESS_URL: srv.url } as never)?.cardKeys)).toMatchObject({ ok: false, code: 'PRESS_NOT_CONFIGURED' });
+  // both set: wired from the settings alone, and the migration of a real card is accepted
+  resetPressReaders(); resetPressWiring();
+  expect(wirePressPorts({ PRESS_URL: srv.url, PRESS_PINS: pins }, { log, now: () => st.s.w.now })).toEqual({ wired: true });
+  const cfg = { PRESS_URL: srv.url } as never;
+  expect(await verifyAnnouncementEnvelope(env, getPressReaders(cfg)?.cardKeys)).toEqual({ ok: true });
+  // wrong pinned press keys: the resolver gives no key, so the same migration is refused
+  resetPressReaders(); resetPressWiring();
+  wirePressPorts({ PRESS_URL: srv.url, PRESS_PINS: { ...pins, cert: new Uint8Array(pins.cert.length).fill(7) } }, { log, now: () => st.s.w.now });
+  expect((await verifyAnnouncementEnvelope(env, getPressReaders(cfg)?.cardKeys)).ok).toBe(false);
+  resetPressReaders(); resetPressWiring();
+});

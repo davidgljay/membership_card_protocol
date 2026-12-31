@@ -20,6 +20,7 @@ import { kvKeys } from '../../../src/kv.js';
 import { auditLog } from '../../utils/audit-log.js';
 import { loadConfig } from '../../../src/config.js';
 import { getPressReaders } from '../../../src/press/readers.js';
+import { wirePressPorts } from '../../../src/press/wiring.js';
 
 const ANNOUNCE_RATE_LIMIT = 100;
 const ANNOUNCE_RATE_WINDOW_SECONDS = 60;
@@ -30,7 +31,10 @@ export default defineEventHandler(async (event) => {
     throw createError({ statusCode: 400, statusMessage: 'payload and signatures are required.' });
   }
 
-  const verification = await verifyAnnouncementEnvelope(envelope, getPressReaders(loadConfig())?.cardKeys);
+  // Wired at startup (server/plugins/press-ports.ts); repeated here because a Worker may not have its settings at module load. Idempotent.
+  const config = loadConfig();
+  wirePressPorts(config);
+  const verification = await verifyAnnouncementEnvelope(envelope, getPressReaders(config)?.cardKeys);
   if (!verification.ok) {
     auditLog('warn', 'binding_announcement_rejected', {
       card_hash: envelope.payload.card_hash,
