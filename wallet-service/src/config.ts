@@ -132,6 +132,21 @@ function optionalEnv(name: string, defaultValue: string): string {
 /** Default for ACCOUNT_CREATION_RATE_LIMIT (Step 6.1). */
 export const DEFAULT_ACCOUNT_CREATION_RATE_LIMIT = 5;
 
+/**
+ * L7: the press must be reached through the OHTTP gateway or Tor, never by a plain address that would show the wallet service. A Tor `.onion` host passes;
+ * any other host must be listed in `PRESS_GATEWAY_HOSTS` (comma separated). Unset is allowed (the press routes then answer PRESS_NOT_CONFIGURED).
+ */
+export function parsePressUrl(raw: string | undefined, gatewayHosts: string | undefined): string | undefined {
+  if (raw === undefined || raw.trim() === '') return undefined;
+  let u: URL;
+  try { u = new URL(raw); } catch { throw new Error('PRESS_URL is not a URL'); }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new Error('PRESS_URL must be http or https');
+  const host = u.hostname.toLowerCase();
+  const listed = (gatewayHosts ?? '').split(',').map((h) => h.trim().toLowerCase()).filter(Boolean);
+  if (!host.endsWith('.onion') && !listed.includes(host)) throw new Error('PRESS_URL must be a Tor address or a host listed in PRESS_GATEWAY_HOSTS');
+  return raw;
+}
+
 /** A positive integer, or the default when unset; anything else stops startup. */
 export function parseAccountCreationRateLimit(raw: string | undefined): number {
   if (raw === undefined || raw.trim() === '') return DEFAULT_ACCOUNT_CREATION_RATE_LIMIT;
@@ -259,7 +274,7 @@ export function loadConfig(): WalletServiceConfig {
     MATRIX_SERVER_NAME: optionalEnv('MATRIX_SERVER_NAME', 'matrix.internal'),
     MATRIX_SYNAPSE_URL: optionalEnv('MATRIX_SYNAPSE_URL', 'http://synapse:8008'),
     MATRIX_ENFORCEMENT_USER_ID: optionalEnv('MATRIX_ENFORCEMENT_USER_ID', '@matrix-policy-bot:matrix.internal'),
-    PRESS_URL: process.env['PRESS_URL'] || undefined,
+    PRESS_URL: orExit(() => parsePressUrl(process.env['PRESS_URL'] || undefined, process.env['PRESS_GATEWAY_HOSTS'])),
   };
 
   if (secretsBackend === 'webcrypto' && !config.WEBCRYPTO_MASTER_KEY) {
