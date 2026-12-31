@@ -8,6 +8,12 @@ import {
 import { signOfferDelete, signOfferPublish, type OfferPublishRequest } from '../src/offers.js';
 import { NET, POLICY, PRESS_ID, World, type CardCtx, type Press } from './world.js';
 import { encEnv, iso } from '../src/util.js';
+import { Backup, MemoryOffsite, backupKeyFrom } from '../src/backup.js';
+import { IndependentHolder, gapCards } from '../src/holder.js';
+import { leafHashOf } from '../src/verify.js';
+import { committee, genesis, pressEntry } from './govworld.js';
+import { PRESS_ID as PID, SEEDS } from './world.js';
+import { signGapRecord, sigKeygen } from '../../press-core/src/index.js';
 
 const code = (r: { ok: boolean }) => (r.ok ? 'OK' : (r as unknown as { code: string }).code);
 const real = (r: { ok: boolean }) => (r.ok ? 'OK' : ((r as unknown as { debug_real?: string }).debug_real ?? (r as unknown as { code: string }).code).split(':')[0]!);
@@ -289,5 +295,34 @@ export function defineOfferSuite(name: string, make: () => Promise<Press>) {
       await ok(claim(newMember(), off));
       expect((await priv(off)).claims).toBe(2);
     });
+
+    it('70: restoring an old backup of a counted offer freezes it (OFFER_FROZEN) until the issuer confirms; the counter was shipped with the journal', async () => {
+      const KEY = backupKeyFrom(randomBytes(32)), certSecret = sigKeygen(unhex(SEEDS.PRESS_CERT_SEED, 32)).secretKey;
+      const hexOf = (b: Uint8Array) => [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
+      const offsite = new MemoryOffsite(), backup = new Backup(press as never, offsite, KEY, NET, PID, certSecret);
+      const off = await publish({ max: 3 });
+      await ok(claim(newMember(), off)); await w.advance(1000);
+      expect(await backup.ship(w.now)).toBe(true);
+      await ok(claim(newMember(), off)); await w.advance(1000); await ok(claim(newMember(), off)); await w.advance(1000);   // 3 of 3 at the press, 1 of 3 in the backup
+      await w.advance(61_000); await press.tick(); const cp = (await press.getCheckpoints()).at(-1) as any;
+      const keys = await press.publicKeys(), pk = Uint8Array.from(Buffer.from(keys.cert, 'base64url'));
+      const holder = new IndependentHolder(NET, undefined, () => w.now), log = await press.getPublicLog();
+      expect(holder.submit(PID, pk, cp, log.map(leafHashOf), log.map((x) => x.entry.obj)).ok).toBe(true);
+      const second = await make(); await second.setClock(w.now);
+      const w2 = new World(second, w.sealingPk); w2.now = w.now; w2.issuer = w.issuer; w2.moderator = w.moderator; w2.pk = w.pk; w2.extra = w.extra; await w2.setPolicies();
+      const res = await second.restoreFromFiles([...offsite.files.entries()] as [string, Uint8Array][], hexOf(KEY), cp);
+      expect(res.closed).toBe(true);
+      expect((await second.rawGet(`of/${off.obj}/priv`) as { claims: number }).claims).toBe(1);   // the counter is in the journal
+      const { cards, leaves } = gapCards(holder, PID, res.treeSize, cp.tree_size);
+      const rec = genesis({ presses: [pressEntry(PID, { cert: pk, attest: pk })], holderPk: holder.publicKey });
+      const body = { v: 1 as const, kind: 'gap-record' as const, net: NET, press: PID, from_position: res.treeSize, to_position: cp.tree_size, from_checkpoint: cp, to_checkpoint: cp, cards };
+      await ok(second.applyGap(signGapRecord(body, committee.slice(0, 2)), rec, leaves));
+      const { claim: c1 } = claimReq(newMember(), off);
+      expect(real(await second.claimOffer(c1))).toBe('OFFER_FROZEN');
+      const iss = w.issuer, head = (await second.getObjHead(off.obj))!;
+      const order = signOfferUpdate({ v: 1, kind: 'offer-update', net: NET, obj: off.obj, action: 'confirm', version: 1, prev: hex(entryDigest(head.entry)), epoch: 0, blob: head.entry.blob, role: 'issuer', key_ref: iss.p.keyRef, ordered_at: iso(w.now) }, iss.p.sig.secretKey, true);
+      await ok(second.updateOffer({ order, signer: iss.p.card }));
+      expect(real(await second.claimOffer(c1))).toBe('OK');
+    }, 60_000);
   });
 }

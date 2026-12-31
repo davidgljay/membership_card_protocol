@@ -11,6 +11,7 @@ import { defineLimitsSuite } from './limits-suite.js';
 
 import { defineSubcardSuite } from './subcard-suite.js';
 import { defineOfferSuite } from './offer-suite.js';
+import { defineSealingSuite } from './sealing-suite.js';
 let n = 0;
 defineSuite('Durable Object adapter (workerd)', async () => {
   const ns = (env as unknown as { PRESS: DurableObjectNamespace }).PRESS;
@@ -55,6 +56,11 @@ defineSubcardSuite('sub-cards on the Durable Object adapter (workerd)', async ()
 defineOfferSuite('open offers on the Durable Object adapter (workerd)', async () => {
   const ns = (env as unknown as { PRESS: DurableObjectNamespace }).PRESS;
   return ns.get(ns.idFromName('o-' + ++n + '-' + Math.random())) as never;
+});
+
+defineSealingSuite('sealing keys on the Durable Object adapter (workerd)', async () => {
+  const ns = (env as unknown as { PRESS: DurableObjectNamespace }).PRESS;
+  return ns.get(ns.idFromName('k-' + ++n + '-' + Math.random())) as never;
 });
 
 it('DO: really workerd, state is durable across stubs, test hooks are not on the production class (test 125, half)', async () => {

@@ -1,3 +1,4 @@
+import { defineSealingSuite } from './sealing-suite.js';
 import { defineOfferSuite } from './offer-suite.js';
 import { defineSubcardSuite } from './subcard-suite.js';
 import { defineSuite } from './suite.js';
@@ -22,3 +23,4 @@ defineBackupSuite('backup and restore on the node adapter', async () => new Test
 defineTakeoverSuite('standby takeover on the node adapter', async () => new TestNodePress(SEEDS) as never);
 defineSubcardSuite('sub-cards on the node adapter', async () => new TestNodePress(SEEDS) as never);
 defineOfferSuite('open offers on the node adapter', async () => new TestNodePress(SEEDS) as never);
+defineSealingSuite('sealing keys on the node adapter', async () => new TestNodePress(SEEDS) as never);
