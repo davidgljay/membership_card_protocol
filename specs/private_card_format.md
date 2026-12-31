@@ -66,7 +66,7 @@ This proposal separates the jobs:
 | `did:webvh` is the DID method. Alpha DIDs use ML-DSA only; the Ed25519 update-key fallback is available if the draft breaks (§3.4) | Decided (Phase 0 Q8, Phase 3 Q8) |
 | Recovery may keep the same DID when an offline recovery key was committed in advance. Required for issuer, policy and root cards, optional for members (§3.5) | Decided (Phase 3 Q1) |
 | A community key change does not reliably cut anyone off from community cards. Say so and avoid such changes in alpha (§10.2) | Decided (Phase 3 Q5) |
-| No redaction power on a revoked card or on a card whose holder will not update. The consequence is an accepted risk (§14, risk 14) | Decided (Phase 3 Q7) |
+| No special redaction power. A revoked card stays updatable (staying revoked) by the parties its policy allows, never the holder; harmful content is removed by a clean update then deletion of older versions. The remaining gap is an accepted risk (§14, risk 14) | Decided (Phase 3 Q7 and follow-up) |
 | An independent holder keeps the hourly press log checkpoints and the governance records (`press_registry.md §8.1`, §10) | Decided (Phase 3 Q9) |
 | Two-part blobs (§4), fetch tokens (§6.3), the freeze flow (§7.2), everything else | Proposed |
 
@@ -376,7 +376,7 @@ The proof blob stays, so issuer and holder signatures still check. If harmful te
 
 **Deleting a policy version.** Cards issued under it can no longer be fully checked. A verifier then returns `issuance_policy_unavailable`, never plain `valid`. A policy deletion keeps the rule fields and deletes only text wherever possible, requires a signed reason, and warns how many cards depend on it where the community knows. The weaker check rests on the press alone in alpha (§14).
 
-**No redaction power.** There is no power to publish a redacted or replaced latest version on someone else's behalf, including on a revoked card or where a hostile holder will not update (Phase 3 Q7, it could be abused). The consequence is an accepted risk (§14, risk 14).
+**No special redaction power.** Nobody can replace a latest version outside the normal update rules (Phase 3 Q7, it could be abused). Removing content from a card, revoked or not, is a normal update by a party the policy allows, followed by deletion orders for older versions. The remaining gap is a card whose policy names nobody but a hostile holder to update it (§14, risk 14).
 
 **Note on "update code".** The update code is the numeric code in the proof part naming the kind of update (`update_codes.md`). It always stays, so verifiers can see that a note once existed.
 
@@ -467,7 +467,7 @@ So if a card's content key is changed and the card is then revoked, someone with
 - A site that keeps a login session re-checks the card within the session's `max_age` and ends the session when access ends.
 - It must not guess why access ended, because a key change is not a sign of wrongdoing.
 
-**Revoked stays revoked.** Once a card is revoked, every later version stays marked revoked, and presses and verifiers refuse any update that clears it (`REVOKED_FINAL`). The only things allowed on a revoked card are deletion orders for versions that are not the latest (§6.1). The holder cannot update it. A revoked card never becomes active again; a new card is a new card (§7.3).
+**Revoked stays revoked.** Once a card is revoked, every later version stays marked revoked, and presses and verifiers refuse any update that clears it (`REVOKED_FINAL`). A revoked card stays updatable by the parties its policy allows to update it, except the holder, who can no longer update it (David, Phase 3 follow-up). Every such update must keep the card revoked, and its issuer and policy are checked as for any update. This is how harmful content is removed from a revoked card: publish a clean version that is still marked revoked, then delete older versions with deletion orders (§6.1). The latest version is never deletable. A revoked card never becomes active again; a new card is a new card (§7.3).
 
 ### 7.2 Getting a revocation published: the freeze flow
 
@@ -658,8 +658,8 @@ Most questions were answered between 2026-12-30 and 2026-12-31 (§1.1). Closed: 
 100. (H6) The wallet writes new keys and the content key to the keyring and gets confirmation before it submits a rotation or a content key change. (Implementation test.)
 101. (H4, test 8) A revocation succeeds when the holder changes the content key in every update: the order names a certified version V; the freeze refuses ordinary updates and key changes; the press store holds no content key; the issuer opens the head's envelope, builds and sends the revoked version; the freeze ends.
 102. (H4) A second order cannot replace or shorten a freeze; a renewal by the issuer extends it; an order with zero lifetime, another network id, or another card cancels nothing; the holder gets a `card_frozen` notice. `[pending owner: Q6]` The 7-day length.
-103. (M2, L8) A version that clears `revoked` is refused (`REVOKED_FINAL`); the only allowed update on a revoked card is a deletion order for a non-latest version; verifiers show both the stated revocation date and the certificate time.
-104. (Q7, M3) No version can be published as a redacted replacement on a revoked card or by a non-holder; a deletion order naming the latest version is refused (`DELETION_LATEST_VERSION`).
+103. (M2, L8) A version that clears `revoked` is refused (`REVOKED_FINAL`); a revoked card can still receive an update from a party its policy allows (not the holder) as long as it stays revoked, and then older versions can be deleted; verifiers show both the stated revocation date and the certificate time.
+104. (Q7, M3) No special redaction path exists: an update by a party the policy does not allow is refused even on a revoked card; a deletion order naming the latest version is refused (`DELETION_LATEST_VERSION`).
 
 *Presentation, results and links*
 
@@ -737,7 +737,7 @@ These are the risks the owner accepts for the alpha test, and **that every alpha
 | 11 | The format relies on a draft DID method that one library is known to read |
 | 12 | Deleted content survives with anyone who saved it. A deleted policy version weakens checks on its cards |
 | 13 | Card activity can be linked by timing on a quiet registry |
-| 14 | **Harmful content in the latest version of a revoked card cannot be removed**, nor can it be removed from the latest version of a card whose hostile holder will not update. The latest version can never be deleted, and there is no redaction power on a revoked card (Phase 3 Q7; a redaction power could be abused) |
+| 14 | **Harmful content in the latest version of a card whose policy lets only a hostile holder update it cannot be removed.** The latest version is never deletable and there is no special redaction power (Phase 3 Q7). A revoked card can be cleaned by a party its policy allows to update, which keeps it revoked |
 
 ---
 
