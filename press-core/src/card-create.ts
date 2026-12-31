@@ -50,6 +50,8 @@ export function checkTargetedOffer(o: TargetedOffer): void {
   const f = o.proposed_fields as unknown;
   if (!f || typeof f !== 'object' || Array.isArray(f) || Object.values(f as object).some((v) => typeof v !== 'string')) throw new FormatError('OFFER_MALFORMED', 'proposed_fields must map names to strings');
 }
+/** the bytes a signer signs for the offer (everything but the signature), for a signer that holds no raw key (a custody provider signs `bytes` under `TARGETED_OFFER_CTX`) */
+export const targetedOfferSigningBytes = (o: Omit<TargetedOffer, 'issuer_signature'>): Uint8Array => canonBytes(JSON.parse(JSON.stringify(o)));
 const strip = <T extends object>(o: T): T => JSON.parse(JSON.stringify(o)) as T;
 export function signTargetedOffer(o: Omit<TargetedOffer, 'issuer_signature'>, issuerSk: Uint8Array, det = false): TargetedOffer {
   const u = strip(o);
@@ -127,6 +129,8 @@ export function checkCardDraft(offer: TargetedOffer, d: CardDraft, now: number):
 }
 export const signCardTerms = (terms: Terms, issuerSk: Uint8Array, keyRef: string, det = false): { key_ref: string; sig: string } =>
   ({ key_ref: keyRef, sig: b64u(signCtx(CTX.issuerApprove, canonBytes(terms), issuerSk, det)) });
+/** the bytes the issuer signs under `CTX.issuerApprove` (and the holder under `CTX.holderApprove`) */
+export const termsSigningBytes = (terms: Terms): Uint8Array => canonBytes(terms);
 export const verifyCardTerms = (terms: Terms, s: { sig: string }, issuerPk: Uint8Array): boolean => verifyCtx(CTX.issuerApprove, canonBytes(terms), unb64u(s.sig), issuerPk);
 
 // ---- the creation request (step 4) -----------------------------------------------------------------------------------------------------------------

@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   FormatError, b64u, buildCardCreation, cardIdHex, cardSecretsFromJson, cardSecretsToJson, checkCardDraft, draftCard, findAndOpen, genRecipient, newCardSecrets, openBlob, parseHeaderCore,
-  proofPartSchema, schema, sigKeygen, signCardTerms, signTargetedOffer, targetedOfferId, unb64u, unhex, verifyDidLog, verifyIssuanceBlock, verifyTargetedOffer, createDidLog,
+  proofPartSchema, schema, buildSubcardRegistration, registerRequestSchema, verifyDocumentSignatures, verifyRegisterRequest, CTX, TARGETED_OFFER_CTX, targetedOfferSigningBytes, termsSigningBytes, verify as verifyCtx, sigKeygen, signCardTerms, signTargetedOffer, targetedOfferId, unb64u, unhex, verifyDidLog, verifyIssuanceBlock, verifyTargetedOffer, createDidLog,
   type CardCreation, type CardDraft, type CardSecrets, type ProofPart, type TargetedOffer,
 } from '../src/index.js';
 
@@ -32,6 +32,12 @@ describe('targeted offer (issuer, step 1)', () => {
     expect(verifyTargetedOffer(o, sigKeygen().publicKey)).toBe(false);
     expect(targetedOfferId(o)).toBe(targetedOfferId(JSON.parse(JSON.stringify(o))));
     expect(targetedOfferId(o)).not.toBe(targetedOfferId(offer({ offer_nonce: b64u(new Uint8Array(16).fill(8)) })));
+  });
+  it('the signing bytes are what signTargetedOffer signs, so a custody signer gives the same signature', () => {
+    const o = offer(), { issuer_signature, ...u } = o;
+    expect(verifyCtx(TARGETED_OFFER_CTX, targetedOfferSigningBytes(u), unb64u(issuer_signature), issuerSecrets.keys.card.publicKey)).toBe(true);
+    const d = draft(o).d;
+    expect(verifyCtx(CTX.issuerApprove, termsSigningBytes(d.terms), unb64u(signCardTerms(d.terms, issuerSecrets.keys.card.secretKey, issuerKeyRef).sig), issuerSecrets.keys.card.publicKey)).toBe(true);
   });
   it('an unknown member or a non-string field is OFFER_MALFORMED', () => {
     const s = newCardSecrets();
@@ -121,5 +127,21 @@ describe('secrets', () => {
     expect(back.K).toEqual(s.K); expect(back.keys.card).toEqual(s.keys.card); expect(back.kem).toEqual(s.kem); expect(back.recovery.signing).toEqual(s.recovery.signing);
     expect(back.keys.kemPublicKey).toEqual(s.kem.publicKey);
     expect(() => cardSecretsFromJson({ v: 2 } as never)).toThrow();
+  });
+});
+
+describe('sub-card registration request', () => {
+  it('builds the three signatures and the holder request, each verifying under its own key', () => {
+    const h = newCardSecrets(), app = newCardSecrets(), sub = sigKeygen();
+    const req = buildSubcardRegistration({
+      net: NET, pressId: 'press-1', now: T0, holder: { scid: 'QmHolder0001', keyRef: '1-QmHolderKey', epoch: 0, version: 0, K: h.K, proofNonce: new Uint8Array(24).fill(3), signingKey: h.keys.card.secretKey },
+      app: { scid: 'QmApp00000001', keyRef: '1-QmAppKey', signingKey: app.keys.card.secretKey }, sub, purpose: 'device', capabilities: ['sign'], attestationLevel: 'T1', sealingPublicKey: sealing.publicKey,
+    });
+    schema.validate(registerRequestSchema, req);
+    expect(verifyDocumentSignatures(req.document, { sub: sub.publicKey, app: app.keys.card.publicKey, holder: h.keys.card.publicKey })).toBeNull();
+    expect(verifyRegisterRequest(req, h.keys.card.publicKey)).toBe(true);
+    expect(verifyRegisterRequest(req, app.keys.card.publicKey)).toBe(false);
+    expect(req.sealed_keys[0]!.press).toBe('press-1');
+    expect(JSON.stringify(req)).not.toContain(b64u(h.K));
   });
 });
