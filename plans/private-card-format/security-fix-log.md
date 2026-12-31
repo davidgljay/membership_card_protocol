@@ -33,7 +33,7 @@
 | M6 | Applied | DSO §1.2, §1.8 | 128 |
 | M7 | Applied | DSO §2.6, §3.1; PR §9.1 | 126 |
 | M8 | Applied (Q10) | PR §8.5; PCF §7.1 | 120 |
-| M9 | Applied (eight results; impl rules) | PCF §7.1, §13.9 | 107 |
+| M9 | Applied (eight results in 0.4; twelve in 0.5 and 0.6; impl rules) | PCF §7.1, §13.9 | 107 |
 | M10 | Applied (impl) | PR §10.1, §13; DSO §2.5 | 123 |
 | M11 | Applied (spec limits, impl rest) | PR §10.2, §10, §13 | 121 |
 | M12 | Applied (one hash-input table, labelled form, test vectors, canonical rules) | PCF §4.0, §4.4 | 85, 95 |
@@ -110,7 +110,7 @@
 
 ## Things not resolved
 
-- Q2 and Q6 are open. The independent holder (Q9) has no name yet (PCF §11 item 5, PR §12 item 10).
+- Q2 and Q6 are open. The independent holder (Q9) has no name yet (PCF §11 item 1, PR §12 item 10).
 - The exact recipient-tag and header-only-fetch rule is stated in outline only (PCF §4.3).
 - Test vectors: three are given (PCF §4.0); the AEAD and envelope vectors need the spike code (PCF §13.6).
 - Some old-format wording in other specs, and the design's Phase 4 table (§3.2), still apply to specs that were not edited.
@@ -202,3 +202,88 @@ Added as risks 15 to 22 in PCF §14, and risk 14 extended for L9.
 - Beta carrying of the issuing flag; hardware-key confirmation; spike code fix and the full vector set.
 - The design document's Phase 4 table (§3.2) still lists specs that were not edited, including `wallet_backup_and_recovery.md`, which must adopt the account-key rule and now also the recovery receiving key.
 - A short check of H1 to H8 and the byte changes (review-2 §8, item 5) is still to be run on this text; the owner asked for another full review after the implementation.
+
+---
+
+# Third security fix log (Phase 3.7 fixes, from `security-review-3.md` and `consistency-scan.md`)
+
+**Date:** 2026-12-31. **Files changed:** `specs/private_card_format.md` (0.5 to 0.6), `specs/press_registry.md` (0.5 to 0.6), `plans/private-card-format/design-subcards-open-offers.md` (revision 4 to 5), and this file. Nothing else was edited. Nothing is committed.
+
+**Abbreviations** as above. `R3-` ids are findings of review 3. All byte and schema changes are W20 to W34 in PCF §4.7. New tests are 170 to 207 in PCF §12; earlier tests amended in place with their numbers kept are 13, 98, 101, 103, 104, 117, 130, 145, 147, 150, 152, 154, 158, 162 and design tests 37, 38, 48. Residual risks 23 to 28 are in PCF §14. Pending owner: only the names (`[pending owner: P3.5-8]`).
+
+**Owner answers applied exactly as given** (`plans/milestones/private-card-3-decisions.md`, "Third security review answers"): 1 standby press key replaces a lost or stolen one without the 7-day wait once the independent holder has seen the record; 2 issuer revoked, cards stay valid if certified before the revocation effective date (8xx quiet, 9xx loud, "compromised since" backdates, earliest effective date governs), each policy names another party who can revoke; 3 revoked cards follow the same update rules as any card, integrity fields stay frozen; 4 two committee keys by one person allowed in alpha, communities told; 5 no recovery key for changing an existing successor link; 6 the independent holder keeps a full copy of the public log; header-only fetch stays; stapled certificates cut from alpha.
+
+## High findings
+
+| ID | Result | Where fixed | Test |
+|---|---|---|---|
+| R3-H1 | Applied. Readers recompute the allowed-recipient list and refuse an update omitting the issuer, the issuer's recovery receiving key, a `key_recipients` entry or an auditor (`ALLOW_LIST_INCOMPLETE`); the press serves the frozen head's header to the signer of a valid freeze whatever the list says | PCF §4.3, §7.2 item 4; PR §6.1, §8.4; DSO §1.11 | 170 |
+| R3-H2 | Applied. Fixed checkpoint cadence (60 seconds when the log grew, hourly); no checkpoint by action kind; alarms and backup messages follow the same rule | PR §3.2, §10, §13.17; PCF §1.1 (test 13, 117) | 171, 13, 117 |
+| R3-H3 | Applied. Only `updateKeys` and `nextKeyHashes` may change; deactivation, witness, method, portable refused; one `updateKeys` matching a commitment; missing `nextKeyHashes` unchanged; `versionTime` window; epoch +1 at most; uncertified later entries ignored; 8 reserved entries and a daily recovery allowance for the recovery key only; 10-minute recovery hold | PCF §3.2, §4.6; PR §6.3, §8.4, §10.2; DSO §1.8 | 172 to 175 |
+| R3-H4 | Applied. Recovery receiving key hash carried in the DID log like position 0; readers require the issuer-recovery and own-recovery envelopes; issued-card index sealed to the recovery receiving key, notices sealed to it, no compaction until `issued-ack`; test 130 starts with no list | PCF §3.2, §3.5, §4.3, §5; PR §6.1; DSO §1.11, §3.1 | 176, 177, 130 |
+| R3-H5 | Applied. Last 50 versions and 16 KiB / 32 KiB of blob size reserved; revocation and clean update never refused for caps or the daily limit; warning at 800 versions or 80% of size | PCF §4.6; PR §8.4, §10.2; DSO §1.11 | 178 |
+| R3-H6 | Applied (owner answer 1). Standby press keys listed in advance, emergency swap record effective once the holder has seen it, removed press's final checkpoint is the holder's last counter-signed one, planned change by the same path. **The three cases must be rehearsed before the first real card** | PR §8.1, §8.2, §10; PCF §14 risk 28 | 179 to 181 |
+
+## Medium findings
+
+| ID | Result | Where fixed | Test |
+|---|---|---|---|
+| R3-M1 | Applied. `signer: "recovery"` and `recovery_public_key` in the header and link; exception in §4.0; hash form; no new commitment for non-log requests | PCF §3.2, §4.0, §4.4, §7.3 | 182 |
+| R3-M2 | Applied. `rotation_kind` and `compromised_since` in the proof part, recovery key only; sites re-check at each login and every 24 hours | PCF §4.2, §3.5; PR §6.1; DSO §2.6 | 183 |
+| R3-M3 | Applied in the owner's form (answer 5): one step at a time, only for an account still bound to the old card, notice to both cards, **no recovery key for changing a link**; accepted risk 24 | PCF §3.5, §7.3, §14 | 184 |
+| R3-M4 | Applied. Fixed "none" value at position 0, replaceable once, disclosed | PCF §3.2, §14 risk 26 | 185 |
+| R3-M5 | **Deferred, disclosed.** Risk 20 now says a hostile press can raise a member's standing; issuer-signed fields are required before beta (PCF §11 item 5) | PCF §14, §11 | 186 (placeholder) |
+| R3-M6 | Applied. Cooldown per card for everyone except the issuer's own signer cooldown; frozen press accepts the revoked version from the freeze's signer; one recovery-key entry per freeze | PCF §7.2 items 6, 7; PR §5.4 | 187, 150 |
+| R3-M7 | Applied. Holder named in version 1; shipped records count as seen for new installs; receipts travel beside the record; date-only renewal accepted after expiry. **The holder's name itself is pending owner (P3.5-8)** | PR §8.1, §8.2, §8.5 | 188 |
+| R3-M8 | Applied (owner answer 2). Cards certified before the issuer's revocation effective date stay valid; 9xx or "compromised since" backdates; earliest governs; policies name another party who can revoke; PCF §7.1 "destroys every member's chain" withdrawn, DSO §2.6 and test 58 and `card_updates.md` agree | PCF §7.1, §1.1; DSO §2.6 | 189, 58 |
+| R3-M9 | Applied (owner answer 3). Removal-only restriction removed everywhere; same update rules; frozen integrity fields now include the revoked flag, issuance block, `replaces`, `recovery_receiving_key` and ancestor list; risk 25 | PCF §6.1, §7.1, §14; PR §8.4 | 190, 103, 104, 145 |
+| R3-M10 | Applied as an accepted risk (owner answer 4). One person may hold two committee keys in alpha; communities told; PR §8.5 reworded | PR §1.1, §8.1, §8.5; PCF §14 risk 23, §11 | 191 |
+| R3-M11 | Applied. A verifier with the key sends a fetch proof with every head lookup for the card and each card above it; the press answers pending or not; no signed answer gives `unavailable`. Staples are cut, so their gap is moot in alpha | PCF §2.3, §7.2 item 10; PR §7 | 192, 154 |
+| R3-M12 | Applied. Storage budget with a trust-reducing reserve; blobs and certificates outside the Durable Object; notices encrypted once and wrapped per device; queue-full rule | PR §10.2; DSO §1.11 | 193 |
+| R3-M13 | Applied (owner answer 6). Independent holder keeps a full copy of the public log; gap record schema lists exact card ids; affected issuers told | PR §3, §3.2, §8.1, §10, §10.1; PCF §1.1 | 194 |
+| R3-M14 | Applied in part. Byte layouts for each row and a worked example computed now; the full vector set stays code work after §4.7 is frozen (W20 to W34 added) | PCF §4.0, §4.7; DSO §2.2 | 195, 159 |
+| R3-M15 | Applied. Outside time source, 5 minutes; `signed_at` at most 2 minutes ahead; ids remembered to expiry plus 10 minutes; `CLOCK_SKEW` returns the press time | PCF §7.2 item 1; PR §10 | 196 |
+
+## Low findings
+
+| ID | Result | Where fixed | Test |
+|---|---|---|---|
+| R3-L1 | Applied. 0.5 objects never valid in a 0.6 network; `min_format`, `did_methods`; only a record switches the Ed25519 fallback | PR §8.1; PCF §3.4 | 197 |
+| R3-L2 | Applied. Generic `REFUSED` until the permission check | PCF §7.2 item 12; PR §6.1 | 198 |
+| R3-L3 | Applied. At most three auditors, six `key_recipients`; refused at publication | PCF §4.3; PR §10.2 | 199 |
+| R3-L4 | Applied. Revoked holder may delete its own older content; revoked primary's last key may deregister sub-cards | PCF §4.0, §6.2; DSO §1.6 | 200 |
+| R3-L5 | Applied. Journal list completed | PR §10.1 | 201 |
+| R3-L6 | Applied. Head attestation, "revision 5" and `mcp/gov/` prefixes unified | DSO §1.9, PR §9.1, PCF §4.0 | n/a |
+| R3-L7 | **Deferred (code).** Rules written for our own verifier; the `own.mjs` fix is Phase 5 work | PCF §13 items 21; test 206 | 206 |
+| R3-L8 | Applied in text (key list with owner, storage, backup, rotation, loss). **Rehearsal is an action for the team before the first real card** | PR §8.6, §13.20 | 207 |
+| R3-L9 | Applied. `(epoch, seq)` compared together | DSO §1.11, §1.12 | 202 |
+| R3-L10 | Applied. Only allowed recipients count against a card's header allowance | PR §10.2 | 203 |
+| R3-L11 | Applied. New card's holder sends the old card's current key | PCF §7.3 | 204 |
+| Metadata note | Applied. PCF §8 table | PCF §8 | n/a |
+
+## Owner questions (review 3, section 9)
+
+| Q | Answer | Result |
+|---|---|---|
+| 1 | Yes | Applied (R3-H6) |
+| 2 | Yes, if the issuer card was valid when it issued | Applied (R3-M8) |
+| 3 | Same update rules | Applied (R3-M9) |
+| 4 | Accepted risk | Applied (R3-M10) |
+| 5 | No recovery key | Applied (R3-M3) |
+| 6 | Yes | Applied (R3-M13) |
+| Header-only fetch stays, staples cut | Not answered; applied as suggested | Applied (R3-M11, scan) |
+
+## Consistency scan (`consistency-scan.md`)
+
+| Items | Result | Where |
+|---|---|---|
+| **Breaking (8):** 2.1, 3.1, 3.2, 3.3, 3.4, 3.5, 4.1, 5.1 | All fixed. Test 48 points to PR test 11; head attestation has one definition (PR §7); offer AAD defined and in the key; one prefix `mcp/gov/` and list contexts in §4.0; `revocation_pending` keys; update header as JSON; `FREEZE_COOLDOWN` in §7.2 item 7; PCF §7.2 Beta sentence | DSO §3.3, §1.9, §2.2, §1.13; PCF §4.0, §4.4, §7.2 |
+| **Confusing (21):** 1.1, 1.2, 1.3, 1.4, 1.6, 1.7, 1.12, 2.2, 2.3, 2.4, 3.6, 3.7, 3.8, 3.9, 3.10, 4.2, 4.3, 4.4, 5.2, 5.3, envelope budget | All fixed. Review-id legend and "DSO Qn" labels; `sealed_keys` and `card` spellings; `v` and `kind` added; receipt and witness contexts; beta approval signs `now`; one chain code; codes versus results; `STATEMENT_HOLDER_MISMATCH`; committee-capture wording; `P3.5-8`; auditors capped at three | DSO §0.1b, §0.2, §0.5 to §0.7, §1.5, §1.9, §2.12; PCF §4.0, §4.3, §12; PR §5.7, §8.5 |
+| **Cosmetic (11):** 1.5, 1.8, 1.9, 1.10, 1.11, 3.11, 3.12, 3.13 | Fixed. 4.5 and 5.4 needed no change; the other cosmetic items had no separate action | DSO, this file, PCF §4.0 |
+
+## Counts (third review)
+
+- **Findings:** 6 high, 15 medium, 11 low = 32, plus the metadata note. **Applied: 29 of 32.** Applied in part: M14 (vectors are code work). **Deferred:** M5 (disclosed for alpha, required before beta), L7 (code), and the rehearsals of H6 and L8 (actions before the first real card). Scan: 8 of 8 breaking and 21 of 21 confusing fixed.
+- **Pending owner:** only the names of the second committee member and the independent holder, `[pending owner: P3.5-8]` (PCF §11 item 1, PR §8.1, §8.6, §12 item 10).
+- **Not resolved:** the beta carrying of the issuing flag; hardware-key confirmation; spike and `own.mjs` code fixes; the full vector set after §4.7 freezes; issuer-signed fields before beta; the other specs of design §3.2 (Phase 4).
+- **Next:** the short check of these edits that review 3 section 8 item 5 asks for (one test per attack, tests 170 to 181 and 187 to 192), then the full review the owner asked for after implementation.

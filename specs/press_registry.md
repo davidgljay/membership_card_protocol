@@ -1,8 +1,20 @@
 # Press-Hosted Registry — Exploratory Spec
 
-**Version:** 0.5 (draft) — uses the private card format 0.5
+**Version:** 0.6 (draft) — uses the private card format 0.6
 **Date:** 2026-12-31
 **Status:** Exploratory. For review. Nothing here is built, and no code should be written from it until David approves it.
+
+**Changes in 0.6 (third security review fixes and consistency scan; details in `plans/private-card-format/security-fix-log.md`, third table)**
+
+- **Checkpoint cadence (R3-H2).** Checkpoints are sent on a fixed cadence (every 60 seconds when the log grew, and hourly), never because of the kind of action, so they cannot show which entries are revocations (§3.2, §10).
+- **Readers' new checks (R3-H1, R3-H3, R3-H4, R3-M2).** The allowed-recipient list and required envelopes, DID log parameters, the recovery receiving key hash, `rotation_kind` and the reserves (§6.1, §6.3, §8.4).
+- **Reserve for revocation (R3-H5).** The last 50 versions and part of the blob size are reserved; a storage budget with a reserve for trust-reducing writes (R3-M12); header limits count allowed recipients only (R3-L10) (§10.2).
+- **Standby press key and emergency swap (R3-H6)**, planned rotation, and a key list (§8.1, §8.2, new §8.6).
+- **Governance (R3-M7, R3-L1).** First record names the holder, receipts travel beside the record, date-only renewal after expiry, `min_format`, `did_methods`, shipped records for new installs (§8.1, §8.2, §8.5).
+- **Gap record schema and the holder's full log copy (R3-M13)**; clock rules (R3-M15); journal list completed (R3-L5) (§10, §10.1).
+- **Stapled certificates are cut from alpha** (§7). Head attestation has `v`; the pending answer is returned with every head lookup that has a fetch proof (§7).
+- **Consistency fixes:** `mcp/gov/v1/login-list`, beta approval signs `now` in §5.7 too, `reader_approval` signed bytes defined, revocation freeze text corrected for the freeze's signer (§5.4), committee capture reworded (§8.5), DSO revision 5.
+- New wire changes are W20 to W34 in `private_card_format.md §4.7`; new tests are 170 to 207 there.
 
 **Changes in 0.4 (Phase 3 security review fixes; details in `plans/private-card-format/security-fix-log.md`)**
 
@@ -21,14 +33,14 @@
 - Checkpoint, witness and log leaf defined; retired presses and their final checkpoint listed in the record; attestations carry the log size and root (§3.2, §5.7, §7, §10, M6, M15).
 - Press checks added: the recovery commitment carries forward, the current-key rule, the issuance block, the successor link, self-revocation by function, and the freeze rules of `private_card_format.md §7.2` (§6.1, §6.3, §8.4, H1, H2, H3, H5, H6, H8).
 - Limits table with default values (§10.2, M11). App and login-site lists have a full schema, a minimum version, a previous-hash link and an independent-holder copy (§8.1, M5). Restore has a gap procedure and tombstones (§10.1, M8).
-- Remaining `[pending owner: Q8]`: the names of the second committee member and the independent holder.
+- Remaining `[pending owner: P3.5-8]`: the names of the second committee member and the independent holder.
 
 **Relationship to other documents**
 
 - The full design for option H in `plans/chain-risk-decision.md`, which builds on option G ("no chain").
 - An alternative to the gossip design in `off_chain_registry_migration.md`. That design catches conflicting updates afterwards. This one prevents them, within the limits in §4.
-- `private_card_format.md` (0.5) is the companion document. It covers the DID, the content key, deletion and the chain of trust. This one covers the press network. Together they are option H. **Where the two disagree on a hash input, `private_card_format.md §4.0` wins.**
-- `plans/private-card-format/design-subcards-open-offers.md` (revision 4) is authoritative for sub-cards and open offers.
+- `private_card_format.md` (0.6) is the companion document. It covers the DID, the content key, deletion and the chain of trust. This one covers the press network. Together they are option H. **Where the two disagree on a hash input, `private_card_format.md §4.0` wins.**
+- `plans/private-card-format/design-subcards-open-offers.md` (revision 5) is authoritative for sub-cards and open offers.
 - Would replace `object_specs/registry_contract.md` if adopted. That contract stays the system of record until then.
 
 ---
@@ -60,11 +72,13 @@ A small network of presses keeps the registry together, with no chain and no gas
 | Alpha runs on a single press (`n = 1`, `f = 0`), then grows into the network by governance records (§1.3) | Decided (David, 2026-12-30) |
 | The app list and the login-site list are signed by separate limited keys: not the press key, not the committee root. They cannot change presses, roots or the committee. Lists carry a version and an expiry | Decided (Phase 3 Q3) |
 | Governance records last 90 days. Trust-reducing actions remain allowed after expiry | Decided (Phase 3 Q10) |
-| An independent holder keeps the hourly log checkpoints and the governance records, and acts as press auditor. **Its time stamp is required before a trust-adding record takes effect; a longer unwitnessed delay is the fallback** | Decided (Phase 3 Q9, Phase 3.5 answer 6) |
+| An independent holder keeps the log checkpoints, **a full copy of the public log (hashes only)** and the governance records, and acts as press auditor. **Its time stamp is required before a trust-adding record takes effect; a longer unwitnessed delay is the fallback** | Decided (Phase 3 Q9, Phase 3.5 answer 6, Phase 3.7 answer 6) |
 | ML-DSA only for DIDs in alpha, with the Ed25519 update-key fallback if the draft breaks | Decided (Phase 3 Q8) |
-| The committee is 2-of-3 on separate keys, one held by a second person | Decided (Phase 3 Q2). `[pending owner: Q8]` The second member is not named yet |
+| The committee is 2-of-3 on separate keys, one held by a second person. **In alpha one person may hold two keys** (the ideal is separate people; communities are told; `private_card_format.md §14` risk 23) | Decided (Phase 3 Q2, Phase 3.7 answer 4). `[pending owner: P3.5-8]` The second member is not named yet |
 | A revocation order may freeze a card for 7 days, renewable once (14 at most), with a 30-day cooldown and the limits of `private_card_format.md §7.2` | Decided (Phase 3 Q6, Phase 3.5 answer 3) |
 | Recovery-key rotations stay allowed after a governance record expires | Decided (Phase 3.5 answer 7) |
+| A **standby press key**, listed in advance, replaces a lost or stolen press key without the 7-day wait once the independent holder has seen the record (§8.2) | Decided (Phase 3.7 answer 1) |
+| Stapled certificates are not in alpha | Applied as suggested; owner did not object (Phase 3.7) |
 | One governance committee instead of three | Assumed for the test version; not confirmed |
 | Everything else | Proposed |
 
@@ -137,7 +151,7 @@ Cards certified during alpha keep their single-signature certificates. They rema
 | **Certificate** | Proof that enough presses committed to one entry digest for one version of one object. Schema in §5.7 |
 | **Commit, prepare, round, status, prepared proof** | Voting messages and terms of §5.2 |
 | **Receipt** | A press's signed promise to log a certificate within 60 seconds, with the log position (§3.2) |
-| **Checkpoint** | A press's signed log size and root, published at least hourly and with every trust-reducing action to the independent holder (§10). Format in §3.2 |
+| **Checkpoint** | A press's signed log size and root, sent to the independent holder on a fixed cadence that does not depend on what was logged (§3.2, §10). Format in §3.2 |
 | **Witness** | The independent holder's signed counter-signature on a checkpoint or a governance record: when it first saw it, and (for a checkpoint) that it extends the last (§3.2, §8.1) |
 | **Verifier queries** | How many presses a verifier asks for the latest entry (§4, §7). Not card reads |
 | **Fetch proof** | A signature that lets a verifier download an encrypted card (`private_card_format.md §6.3`) |
@@ -157,7 +171,7 @@ Cards certified during alpha keep their single-signature certificates. They rema
 | Current version of each object, votes, locks and freezes | Each press's own strongly consistent store | That press; served on request. A freeze is private to the presses |
 | Certificates | Each press's store and public log | Anyone |
 | Governance records | Every press, every press's log, **and the independent holder's copy** | Anyone |
-| Log checkpoints | Every press, and the independent holder | Anyone |
+| Log checkpoints, and a full copy of each press's public log (certificates, hashes only) | Every press, and the independent holder | Anyone |
 | Notice mailboxes and the private offer records | The press (alpha) | The primary holder; the press |
 | The off-site journal | A store in a separate account (§10.1) | Encrypted before it leaves the press |
 
@@ -178,12 +192,12 @@ Logs add audit, not agreement:
 - Presses fetch each other's checkpoints and check that each log only grows.
 - A press that accepts a certificate returns a signed receipt, with the log position, promising to log it within a set time (proposed: 60 seconds). A receipt with no matching log entry after that is evidence against the press.
 - Presses compare logs to find certificates they missed.
-- **Every press signs a checkpoint at least hourly and sends it to the independent holder** (§10). In alpha that is the only defence against a rewritten log.
+- **Every press signs a checkpoint on a fixed cadence and sends it to the independent holder** (§10): every 60 seconds if the log grew since the last one, and at least hourly. The cadence never depends on what was added, so a checkpoint does not show a revocation (R3-H2). The holder keeps a **full copy of the public log** as well, which holds only hashes. In alpha that is the only defence against a rewritten log.
 
 **Formats (M6).**
 
 - **Leaf.** A log leaf is `H("mcp/log/v1/leaf", RFC 8785 JSON of the certificate without its `log` field)`. A governance record's leaf is `H("mcp/log/v1/leaf", RFC 8785 JSON of the record)`. Removing `log` breaks the circle: a certificate lists the receipts of logs that include it.
-- **Checkpoint.** `{v: 1, kind: "checkpoint", net, press, tree_size, root, issued_at, signature}`, ML-DSA-44, context `mcp/log/v1/checkpoint`.
+- **Checkpoint.** `{v: 1, kind: "checkpoint", net, press, tree_size, root, issued_at, signature}`, ML-DSA-44, context `mcp/log/v1/checkpoint`. **Log receipt** (`log[]` in a certificate, §5.7): `{press, tree_size, leaf_index, root, sig}` with `sig` over `(net, press, tree_size, leaf_index, root)`, context `mcp/log/v1/receipt`.
 - **Witness.** The independent holder returns `{v: 1, kind: "witness", net, checkpoint_hash, press, seen_at, consistent_from: <previous tree_size>, signature}`, context `mcp/log/v1/witness`. **Before counter-signing it checks that the new checkpoint extends the last one it holds** (a consistency proof); an inconsistent checkpoint is a signed proof of misconduct against the press and is published.
 - **Retired presses.** The governance record lists `retired_presses: [{press_id, key, final_checkpoint}]` (§8.1). A certificate made by a retired key counts only with an inclusion proof in that `final_checkpoint`, and only up to the time the next record took effect.
 
@@ -239,7 +253,7 @@ Every message is signed by a press and names the network ID, governance version,
 
 | Message | Meaning |
 |---|---|
-| `reader_approval` | "I read this entry and it passes the rules." **In beta it signs `(entry digest, now)`, where `now` is the certificate time the update will get, so both readers use the same value (L4).** Alpha signs the entry digest alone. A class field, `priority` (the revoked version that ends a freeze) or `normal`, is carried **outside the signed bytes**, goes only to presses, and is dropped before the certificate is built. It must not appear in certificates or public logs. **Alpha omits it** |
+| `reader_approval` | "I read this entry and it passes the rules." **The signed message is the RFC 8785 JSON `{net, gov_version, entry_digest}`, and in beta `{net, gov_version, entry_digest, now}`, where `now` is the certificate time the update will get, so both readers use the same value (L4).** Alpha signs without `now`. A class field, `priority` (the revoked version that ends a freeze) or `normal`, is carried **outside the signed bytes**, goes only to presses, and is dropped before the certificate is built. It must not appear in certificates or public logs. **Alpha omits it** |
 | `prepare` | "I vote for this digest in this round" |
 | `commit` | "I have seen `q` prepares for this digest in this round." Signs `(entry digest, round, clock reading)`. In alpha the press emits it itself (§1.3) |
 | `status` | "I have moved to this round. Here is the highest prepared proof I hold, if any" |
@@ -264,7 +278,7 @@ If no certificate forms within a timeout, anyone holding the messages may start 
 
 What happens to the losing update depends on its kind:
 
-- **A revocation** is not built by a press. A valid revocation order **freezes** the card at every press it reaches (`private_card_format.md §7.2`), and a frozen press approves nothing but the issuer-signed revoked version. The order goes to **every** press, because it holds no content key for the non-readers (the key for the version it names is sealed to the readers only). A press that holds the order forwards it to a changed second reader. Test 101 asserts that this holds when the holder uses every press. The issuer's device builds the revoked version on the frozen head and submits it as an ordinary update; it has no competitor while the freeze stands. The one other update a frozen press accepts is a recovery-key key change that keeps the same content key (`private_card_format.md §7.2` item 6). The freeze is 7 days with one renewal, has a cooldown and per-issuer limits, and ends early if the signer cancels it or the issuer's key is rotated as compromised.
+- **A revocation** is not built by a press. A valid revocation order **freezes** the card at every press it reaches (`private_card_format.md §7.2`), and a frozen press approves nothing but the revoked version signed by the freeze's signer (the issuer or the named party who froze it, R3-M6) and one recovery-key key change. The order goes to **every** press, because it holds no content key for the non-readers (the key for the version it names is sealed to the readers only). A press that holds the order forwards it to a changed second reader. Test 101 asserts that this holds when the holder uses every press. The issuer's device builds the revoked version on the frozen head and submits it as an ordinary update; it has no competitor while the freeze stands. The one other update a frozen press accepts is a recovery-key key change that keeps the same content key, **once per freeze** (`private_card_format.md §7.2` item 6). The freeze is 7 days with one renewal, has a cooldown and per-issuer limits, and ends early if the signer cancels it or the issuer's key is rotated as compromised.
 - **Any other update** was built and encrypted against a specific version, so the updater's device must rebuild it and send it again. The wallet should do this automatically unless both updates changed the same field.
 
 ### 5.5 Press rules
@@ -313,8 +327,8 @@ A certificate is the proof that `q` presses committed to one entry digest. This 
 }
 ```
 
-- **Commits.** At least `q` commits, all for the same entry digest and the same round. Each signs `(context, net, gov_version, obj, version, entry digest, round, clock)`. The `alg` field names the signature algorithm, so a later algorithm needs no format change.
-- **Approvals.** The reader approvals, signed over `(context, net, gov_version, entry digest)`. **The class is not signed and is not in the certificate.** In alpha there is one approval and one commit, both by the one press. Prepares never travel with a certificate.
+- **Commits.** At least `q` commits, all for the same entry digest and the same round. Each signs the RFC 8785 JSON `{net, gov_version, obj, version, entry_digest, round, clock}` under context `mcp/vote/v1/commit`. The `alg` field names the signature algorithm, so a later algorithm needs no format change.
+- **Approvals.** The reader approvals, signed over the JSON of §5.2 (`{net, gov_version, entry_digest}`, plus `now` in beta) under context `mcp/vote/v1/reader_approval`. **The class is not signed and is not in the certificate.** In alpha there is one approval and one commit, both by the one press. Prepares never travel with a certificate.
 - **Time.** `time` is the **(f+1)-th smallest** `clock` among the commits (§10). In alpha it is the single press's clock reading.
 - **Log.** Each press that logged the certificate adds its signed receipt with the log position and root, so wallets can compare logs (H8). The leaf is the certificate **without** `log` (§3.2), so receipts do not refer to themselves. Receipts are advisory in the vote, and required to prove inclusion after a press key is retired (§10).
 - **A verifier needs no other data** than the certificate and the governance chain: it checks that `gov_version` is a valid record, that each commit is from a press listed in it, that the `q` computed from the record is met, and that the time lies inside the record's validity (§8.5). **After the record expired (M1)** a later certificate time is still accepted when the opened content is trust-reducing (a revocation, a recovery-key rotation, a deletion, a deregistration); otherwise it is refused. A verifier **never falls back past a head whose certificate fails**: it returns `invalid` or `governance_expired`, not the last unrevoked version. Under an older record, a certificate counts only up to the time the next record took effect.
@@ -331,13 +345,15 @@ The submitting press and the second reader (alpha: the one press) each, independ
 2. open the content key sealed to them and decrypt the proof part
 3. confirm the blob and the DID log match the hashes in the proposed entry: `blob`, and `did_log` recomputed from the log's latest versionId and the blob (`private_card_format.md §4.0`)
 4. **apply the inner version rule:** the inner DID identifier, version and `prev` must equal the entry's, and on the latest version a missing content part is a failure. This applies to every ancestor opened (crypto review H1, H2)
-5. check the signatures inside the card, and the updater's signed header. Each signature covers the version and `prev`. **The updater's key must be its current key and its card not revoked (H5, `private_card_format.md §4.0`).** For a key change, the **recovery commitment** at position 0 of the next-key hashes must equal the previous entry's unless the recovery key signed, over the whole log (H1). **Check the issuance block** (H2, `private_card_format.md §2.3` step 5): present, valid, equal to version 0's, issuer and policy equal to the ones named. A card that names an issuer, policy or root must find that card's `recovery_commitment` non-null (`RECOVERY_KEY_MISSING`), and the press records a private "issuing" flag on it (`private_card_format.md §7.1`)
-6. check that every key envelope opens to the key the blob's commitment names, and that the **issuer's envelope** is present and sealed to the issuer's current receiving key from its certified DID log
+5. check the signatures inside the card, and the updater's signed header. Each signature covers the version and `prev`. **The updater's key must be its current key and its card not revoked (H5, `private_card_format.md §4.0`).** For a key change, the **recovery commitment** at position 0 of the next-key hashes must equal the previous entry's unless the recovery key signed, over the whole log (H1). **Check the issuance block** (H2, `private_card_format.md §2.3` step 5): present, valid, equal to version 0's, issuer and policy equal to the ones named. A card that names an issuer, policy or root must find that card's `recovery_commitment` non-null (`RECOVERY_KEY_MISSING`), and the press records a private "issuing" flag on it (`private_card_format.md §7.1`). **`rotation_kind` other than `routine`, and `compromised_since`, need the recovery key's signature (R3-M2). `recovery_receiving_key` must hash to `recoveryReceivingKeyHash` in the DID log (R3-H4). A revoked card's integrity fields must be unchanged (`private_card_format.md §7.1`, R3-M9)**
+6. check that every key envelope opens to the key the blob's commitment names, and that the **issuer's envelope** is present and sealed to the issuer's current receiving key from its certified DID log, that **the envelope for the issuer's recovery receiving key and the card's own are present** (R3-H4), and that the **allowed-recipient list** (recomputed from the issuer, the recovery holder, every `key_recipients` entry and every auditor) contains each required recipient (`ALLOW_LIST_INCOMPLETE`, R3-H1)
 7. evaluate the community's policy, including `update_policy`, `revocation_permissions`, `deletion_permissions`, `key_recipients` and issuance predicates. "Now" is the certificate time the update will get: the prior certificate's time and the proposer's time within the tolerance (§10). **In beta it is signed into the approval (§5.2, L4)** so both readers use the same value. A self-revocation of a policy, root or issuing card by the card's own daily key is refused; it needs the recovery key or the card above (H6). A successor link is accepted only as in `private_card_format.md §7.3`
 8. confirm the policy chains to a recognized root, using the ancestor list inside the signed proof body (`private_card_format.md §10`)
 9. check that the registered fetch public key derives from the content key (`private_card_format.md §6.3`)
-10. apply the permanent rules (§8.4)
+10. apply the permanent rules (§8.4) and the reserves of §10.2 (an ordinary updater cannot use the last 50 versions or the reserved blob size; a revocation and a clean update after it always can, R3-H5)
 11. **discard the content key and the decrypted card.** No press keeps a content key, including for a pending revocation
+
+**Error order (R3-L2):** until the readers have checked that the requester may act on the card, every refusal is the one generic `REFUSED`; the specific codes follow only after that check.
 
 The updater's device builds and encrypts the card once, so every press sees the same bytes and gets the same entry digest. A retry through another press therefore joins the same vote and does not compete with the first attempt. **Presses add nothing inside the card**, including for a revocation: the issuer's device builds the revoked version (`private_card_format.md §7.2`). Their approval is the certificate.
 
@@ -372,7 +388,7 @@ They check:
 3. both approvals are over the same digest
 4. the version follows the latest certified one
 5. the updater's signature on the header, using the **current** public key in the updater's certified DID log, and that the updater's card is not revoked (H5; the 0.4 wording "the public key in the updater's DID log" allowed retired keys). **For an update that changes DID keys, the key signing is the previous ML-DSA card key (the one current just before) or the committed recovery key** (`private_card_format.md §3.2`), plus proof that the new key is held. There is no "recovery process" exception. For a revocation, the order names the card and a certified version and is checked by the readers (`private_card_format.md §7.2`)
-6. **the whole DID log verifies, extends the certified one, and its identifier hashes to the card id** (a press never trusts a log only because the holder supplied it). **Over the whole log, position 0 of the next-key hashes (the recovery commitment) is the same in every entry unless that entry is signed by the recovery key, which must commit a new one** (H1)
+6. **the whole DID log verifies, extends the certified one, and its identifier hashes to the card id** (a press never trusts a log only because the holder supplied it). **Over the whole log, position 0 of the next-key hashes (the recovery commitment) and `recoveryReceivingKeyHash` are the same in every entry unless that entry is signed by the recovery key, which must commit a new one** (H1, R3-H4). **Only `updateKeys` and `nextKeyHashes` may change; `deactivated`, `witness`, `method` and `portable` changes are refused; `updateKeys` holds exactly one key matching a previous commitment; `versionTime` is not earlier than the previous entry and at most 5 minutes after the press's clock; the epoch rises by at most 1** (`private_card_format.md §3.2`, R3-H3)
 7. the DID host is in the governance record's list, and the DID path holds no name
 8. the blob matches the hash in the entry, and `did_log` recomputes
 9. their own voting rules (§5.5)
@@ -408,15 +424,15 @@ To verify a card, a verifier:
 1. receives a presentation (`private_card_format.md §2.2`), a statement, a DID identifier and a sealed content key from the holder, and checks that the presentation names it
 2. checks the governance chain and press list (§8), including that the record has not expired (§8.5)
 3. gets the DID log and encrypted card from any press, or from the holder directly. A press serves the card only against a fetch proof (`private_card_format.md §6.3`)
-4. asks several presses for the latest entry under the card id, and takes the highest version. **Each press returns the entry, its certificate and a signed head attestation** (below), for every object kind. If the verifier shows a valid fetch proof, the press also returns the signed `revocation_pending` flag when the card is frozen (`private_card_format.md §7.2` item 10)
+4. asks several presses for the latest entry under the card id, and takes the highest version. **Each press returns the entry, its certificate and a signed head attestation** (below), for every object kind. If the verifier shows a valid fetch proof, the press also returns the signed `revocation_pending` answer, with `pending` true or false (`private_card_format.md §7.2` item 10). **A verifier that holds the content key always shows the proof, for the card and for each card above it; without the signed answer the result is `unavailable` (R3-M11)**
 5. checks that the certificate has `q` valid commits from listed presses, that the hashes match, and that the DID log's latest versionId and the blob recompute `did_log`. A record that adds trust and has no independent-holder witness yet gives `governance_unwitnessed` (§8.2)
 6. decrypts the latest version and applies the inner version rule. If it does not open, the card cannot be relied on. Otherwise checks the issuance block, that it is not revoked (and was not seen revoked before), and checks signatures, policy and issuer chain up to a root. **For each ancestor card it also looks up the ancestor's latest entry** and checks that the version relied on is still current for the "today" question (`private_card_format.md §10.2`), asking as many presses as step 4 requires
 7. returns one of the twelve results of `private_card_format.md §7.1`, in its priority order. Only a card checked against a fresh head is `valid`
 
-**Head attestation.** A certificate is made once, so it cannot show that an entry is still the latest. A press returns with every head lookup a signed attestation:
+**Head attestation.** A certificate is made once, so it cannot show that an entry is still the latest. A press returns with every head lookup a signed attestation. **This is the one definition** (`private_card_format.md §4.0` lists it; the design document refers here):
 
 ```json
-{ "net": "...", "kind": "card", "obj": "<object id>", "version": 3, "entry_digest": "<hex32>",
+{ "v": 1, "net": "...", "kind": "card", "obj": "<object id>", "version": 3, "entry_digest": "<hex32>",
   "as_of": "<ISO 8601, the time of the last read from the Durable Object>", "gov_version": 12, "press": "<press id>",
   "tree_size": 1042, "root": "<hex32, the press log at that time>",
   "signature": "<ML-DSA-44 by the press attestation key, context mcp/registry/v1/head>" }
@@ -424,11 +440,11 @@ To verify a card, a verifier:
 
 **Freshness (M15).** `as_of` is the time the press **last read the head from the Durable Object**, never the time of signing, and the head cache is cleared in the same step as any commit. A verifier refuses an attestation whose `as_of` is older than the default **60 seconds** (a caller may set a shorter one), and that 60 seconds is the stated delay by which a cached head can lag a revocation. Attestations are signed by a separate **press attestation key** (`attest_key` in the governance record), not the key that certifies entries, so the edge that serves heads cannot certify anything.
 
-A **staple** is the certificate plus attestations from as many presses as the read rule needs (alpha: one), with a `max_age` on `as_of`. A bare certificate proves "registered at time t" and, for a deregistered sub-card entry, that it is dead; it is never proof of current state. A staple can hide a revocation for up to `max_age`; say so to integrators. Fetching a staple just before each login moves the surveillance to the wallet; it does not remove it.
+**Stapled certificates are cut from alpha (deferred; Phase 3.7).** A **staple** would be the certificate plus attestations from as many presses as the read rule needs (alpha: one), with a `max_age` on `as_of`; no verifier accepts one in alpha, and every check makes a live head lookup. Their requirements and the staple gap for the pending flag return when staples are designed. A bare certificate proves "registered at time t" and, for a deregistered sub-card entry, that it is dead; it is never proof of current state. A staple can hide a revocation for up to `max_age`; say so to integrators. Fetching a staple just before each login moves the surveillance to the wallet; it does not remove it.
 
 **How many presses to ask.** The number is `n - q + f + 1` (§4). With six presses and one dishonest, asking **four** guarantees that at least one honest press involved in the latest completed update answers. In alpha it is one. Asking fewer is faster and usually right, but can miss a recent revocation. The caller should be told which was done.
 
-If a press reports a prepared but uncertified entry, the verifier can help finish the vote. A press that holds a valid revocation order **gives anyone who shows a valid fetch proof a signed `revocation_pending` flag** (`private_card_format.md §7.2` item 10), and software returns `revocation_pending`. It is not shown to anyone else, and it appears in no entry, certificate or public log.
+If a press reports a prepared but uncertified entry, the verifier can help finish the vote. A press that holds a valid revocation order **gives anyone who shows a valid fetch proof a signed answer with `pending: true`** (`private_card_format.md §7.2` item 10), and software returns `revocation_pending`. The answer is not given to anyone else, and it appears in no entry, certificate or public log.
 
 **Offline verification** needs a stated time limit on how old the certificates and governance record may be. Default: a certificate is accepted offline if its time lies inside its governance record's validity (§8.5) and the record chain is valid, and its head attestation (if any) is no older than the caller's `max_age`.
 
@@ -464,6 +480,9 @@ A hash-chained record that replaces the governance parts of the logic contract:
   "did_hosts": ["did.membershipcard.io"],
   "auditors": [{ "id": "<text>", "alg": "ML-DSA-44", "public_key": "<base64url>", "url": "<https endpoint>" }],
   "retired_presses": [{ "press_id": "<press id>", "key": "<base64url>", "final_checkpoint": { "<checkpoint, §3.2>" } }],
+  "standby_presses": [{ "press_id": "<press id>", "alg": "ML-DSA-44", "public_key": "<base64url>", "enc": [ "<as in presses>" ], "attest_key": { "alg": "ML-DSA-44", "public_key": "<base64url>" }, "listed_in_version": 6 }],
+  "min_format": "<lowest accepted format version, for example 0.6>",
+  "did_methods": [{ "method": "did:webvh:1.1", "update_key_algs": ["ML-DSA-44"] }],
   "unwitnessed_delay_days": 21,
   "limits": { "<the table of §10.2>" },
   "protocol_version": "<text>",
@@ -474,15 +493,18 @@ A hash-chained record that replaces the governance parts of the logic contract:
 }
 ```
 
+**Witness receipts are not inside the record.** A record cannot contain a receipt of its own hash. A record is published as a **package** `{record, witness: [<record-witness receipt>]}`; the receipts are not covered by the committee's signatures. (The 0.5 text said the record gains `witness` receipts; this is the corrected form, R3-M7.)
+
 - Each record is signed by the threshold of the **previous** record's committee, under context `mcp/gov/v1/record`.
 - Version 1 is built into released software.
 - **Committee members are keys, not cards.** Checking a record must not depend on the registry it governs. Press, committee and root-policy identifiers are therefore public by design (review-2 item 8); content keys are never listed, except for the app branch below.
 - **Algorithms.** Every key and signature names its `alg`. Hashes are the labelled SHA3-256 of `private_card_format.md §4.0` throughout; the older "sha256" for `rules.digest` is dropped.
 - **Press sealing keys.** Each press lists the keys content keys are sealed to, and their validity. **Press sealing keys rotate monthly and old ones are destroyed**, since they unlock recorded traffic (L5). A record lists the next two months' keys in advance, so the monthly rotation does not need its own seven-day wait (§8.2); a replacement of a key outside that schedule is a trust-adding change.
 - **Attestation key.** Each press names a separate `attest_key` that signs head attestations only (M15).
-- **`[pending owner: Q8]` Names.** The second committee member and the independent holder are not named yet. They must be two different people, neither running the press.
+- **`[pending owner: P3.5-8]` Names.** The second committee member and the independent holder are not named yet. They must be two different people, neither running the press.
+- **Format and DID methods (R3-L1).** `min_format` is the lowest object format version a verifier accepts: **0.5 objects are never valid in a 0.6 network, and a 0.6 network gets a new `net`.** `did_methods` lists the DID methods and update-key algorithms accepted; the Ed25519 fallback is on only when a record lists it.
 - `q` is computed from `n` and `f`, never set by hand.
-- **Committee (Phase 3 Q2, accepted).** A **2-of-3 committee from the first real record**, on separate keys, at least one held by a second person; never the press key. The record shows `threshold: 2`. Committee keys are ML-DSA-44 and follow the key-storage note of `private_card_format.md §3.5` (L8): no hardware-key claim until a device that signs ML-DSA-44 inside itself is confirmed.
+- **Committee (Phase 3 Q2, accepted).** A **2-of-3 committee from the first real record**, on separate keys, at least one held by a second person; never the press key. **In alpha one person may hold two of the three keys (owner accepted, Phase 3.7 answer 4): that person is then the whole committee. The ideal is three people. Communities are told (`private_card_format.md §14`, risk 23).** The record shows `threshold: 2`. Committee keys are ML-DSA-44 and follow the key-storage note of `private_card_format.md §3.5` (L8): no hardware-key claim until a device that signs ML-DSA-44 inside itself is confirmed.
 - **Limited keys (Phase 3 Q3).** The **app list** and the **login-site list** are signed by their own keys named in the record. They are not the press key and not the committee root, and they **cannot change presses, roots, the committee or any other field of the record**. A new app does not need a new governance version. **The record gives a minimum (M5):** `min_version` and `min_hash` are the lowest list a verifier accepts. A verifier takes the **current** list from the independent holder as well as from the press; a press that serves an older list than the holder's current one is not trusted, so a removed app or site cannot come back by serving an old list. Lists below the minimum, or expired, are refused.
 - **List schemas (M5).** Both lists carry `net`, `list_version`, `gov_version`, `prev` (the hash of the previous version of the list, so the history chains) and `expires_at` (at most the record's `max_age_days`). The **app list** is the app-certification keyring (design document §1.13). The **login-site list** is:
 
@@ -490,11 +512,11 @@ A hash-chained record that replaces the governance parts of the logic contract:
 { "v": 1, "net": "<network id>", "list_version": 12, "gov_version": 12, "prev": "<hash of version 11>",
   "sites": [ { "origin": "<https origin>", "added_at": "<ISO 8601>" } ],
   "expires_at": "<ISO 8601>",
-  "signature": "<ML-DSA-44 by the login-site key, context mcp/governance/v1/login-sites>" }
+  "signature": "<ML-DSA-44 by the login-site key, context mcp/gov/v1/login-list>" }
 ```
 
   **A new login site is shown publicly before use:** it is usable only after the list that adds it has been public at the independent holder for 24 hours. A stolen login-site key therefore cannot add a phishing domain without a day's notice. **An app counts only if its own card signatures chain to a root**, not because the list names a `parent`; the list gives the content key, not the trust.
-- **Independent holder (Phase 3 Q9, Phase 3.5 answers 6 and 8).** `auditors` names the independent holder of checkpoints and governance records. It **time-stamps each record at first publication and signs a witness receipt** `{v: 1, kind: "record-witness", net, record_hash, seen_at, signature}` (context `mcp/gov/v1/witness`). Clients check **both** the press's copy and the holder's copy of a record. The holder is the one named in the **previous** record, never the one the new record introduces. **A record the holder has not seen is `governance_unwitnessed`** (§8.2).
+- **Independent holder (Phase 3 Q9, Phase 3.5 answers 6 and 8).** `auditors` names the independent holder of checkpoints and governance records. It **time-stamps each record at first publication and signs a witness receipt** `{v: 1, kind: "record-witness", net, record_hash, seen_at, signature}` (context `mcp/gov/v1/witness`) that travels with the record package. Clients check **both** the press's copy and the holder's copy of a record. The holder keeps a **full copy of the public log of every press** (certificates, hashes only) as well as the checkpoints and records (R3-M13). The holder is the one named in the **previous** record, never the one the new record introduces. **Record version 1 names the holder, and the software is not shipped before the holder is chosen** (R3-M7); naming it later is a trust-adding change that waits the unwitnessed delay. **A record the holder has not seen is `governance_unwitnessed`** (§8.2).
 - **DID hosts.** `did_hosts` is the allow-list verifiers apply to DID moves and to resolution (`private_card_format.md §3.3`).
 - **Delay rule (H7).** The 0.4 rule compared `not_before` with the previous record's `not_before`. The signer chooses `not_before`, so a record could be dated in the past and take effect at once. **In 0.5 the delay counts from the record's first publication as time-stamped by the independent holder (the witness receipt).** The **effective time** is the later of `not_before` and `seen_at` plus the delay its change requires (§8.2). A verifier ignores any record's trust-adding part before its effective time.
 
@@ -503,10 +525,12 @@ A hash-chained record that replaces the governance parts of the logic contract:
 ### 8.2 Changing the press list, and every other change that adds trust
 
 - **Add or remove one press per record.** Overlap between old and new voting groups is guaranteed for a single addition or removal. It is **not** guaranteed for a swap: replacing one of six leaves an overlap of only one press, which could be the dishonest one. A replacement is an addition, then a removal.
-- **Adopt one version before starting the next.** The next record is valid only once `q` presses have confirmed adopting the current one.
+- **Adopt one version before starting the next.** The next record is valid only once `q` presses have confirmed adopting the current one. **Exception: the emergency swap below needs no confirmation from the press it removes.**
 - **The delay applies to every change that adds trust (H7).** That includes: adding a press; a new committee, a new committee member or a lower threshold; new root policies; a new rules build; new limited keys (app list or login-site list); new DID hosts; a new independent holder or auditor; a changed `f`; and a press sealing key outside the published schedule. **The delay is 7 days, counted as in §8.1 from the holder's time stamp.** The effective time is the later of `not_before` and `seen_at + 7 days`.
+- **Standby press key and emergency swap (R3-H6, Phase 3.7 answer 1).** A record may list **standby presses**: keys created offline and never used, with their public keys, sealing keys and attestation key. Listing one is a trust-adding change and waits the delay (7 days from the holder's time stamp), so **the delay is already served when it is needed**. An **emergency swap** is a record signed by 2 of 3 committee keys with `swap: {remove: <press id>, add: <standby press id>, reason: "lost" | "stolen" | "planned"}`. It takes effect **as soon as the independent holder has time-stamped it**, with no 7-day wait and no confirmation from the removed press, and it counts as one change although it removes one press and adds one. The standby must have been listed in an earlier record at least 7 days before (or 21 days without a witness), and the standby press is first restored from the off-site journal (§10.1) and the holder's full log copy. **The removed press's final checkpoint is the holder's last counter-signed checkpoint** (`retired_presses`); certificates it signed later count only with an inclusion proof in that checkpoint, and a checkpoint signed later by the removed key is not accepted. **Planned change of a press certificate key** uses the same record with `reason: "planned"`: the old press stops signing, sends its last checkpoint, and the swap follows. All three cases (lost, stolen, planned) are rehearsed before the first real card (test 179 to 181). Until the holder has seen the swap, a stolen key still signs (`private_card_format.md §14`, risk 28).
 - **Removals take effect at once.** Removing a press (and removing a root policy, a list key, a DID host or a committee member) takes effect when each press receives the record. A press being removed cannot block its own removal. It is quick but not instant.
-- **If the holder has not seen a record (the fallback).** A client that cannot find the holder's witness receipt for a trust-adding record returns `governance_unwitnessed` for anything that depends on that part, and **keeps using the previous record for the trust-adding part**. After a longer **unwitnessed delay** (default **21 days**, `unwitnessed_delay_days`, measured by each client from **when it first saw the record**) the record takes effect without a receipt. The holder therefore cannot block a change forever, and a record signed by a captured committee still shows up for three weeks, not seven days, if the holder never saw it. Trust-reducing parts of a record take effect at once either way.
+- **If the holder has not seen a record (the fallback).** A client that cannot find the holder's witness receipt for a trust-adding record returns `governance_unwitnessed` for anything that depends on that part, and **keeps using the previous record for the trust-adding part**. After a longer **unwitnessed delay** (default **21 days**, `unwitnessed_delay_days`, measured by each client from **when it first saw the record**) the record takes effect without a receipt. **A new install does not start its own 21 days (R3-M7):** the software ships with the record chain as of its build, and every record in it counts as seen; only records newer than the build start the clock. The holder therefore cannot block a change forever, and a record signed by a captured committee still shows up for three weeks, not seven days, if the holder never saw it. Trust-reducing parts of a record take effect at once either way.
+- **A renewal is not a trust-adding change.** A record that differs from the previous one only in `version`, `prev_record`, `not_before`, `expires_at` and its signatures is a **renewal**: it takes effect at once, and it may be signed by the committee **after** the previous record expired (R3-M7). Without this the network could never renew a missed date.
 - A new press copies all current certificates and open votes before it votes.
 - Every message and certificate names its governance version. After adopting version N+1, a press does not vote under N.
 
@@ -522,10 +546,13 @@ The storage contract enforces these today even against a faulty logic contract. 
 
 - **the recovery commitment carries forward:** over a card's whole DID log, position 0 of the next-key hashes never changes except in an entry signed by the recovery key, which must commit a new one (`private_card_format.md §3.2`, H1)
 - **every version carries a valid issuance block** equal to version 0's (`private_card_format.md §4.2`, H2)
-- **every signed request uses the signer's current key**, and its card is not revoked (`private_card_format.md §4.0`, H5)
+- **every signed request uses the signer's current key**, and its card is not revoked, except the two exceptions of `private_card_format.md §4.0` (H5, R3-L4)
+- **an update carries an allowed-recipient list that contains the issuer, the issuer's recovery receiving key holder, every `key_recipients` entry and every auditor** (`private_card_format.md §4.3`, R3-H1)
+- **DID log parameters:** only `updateKeys` and `nextKeyHashes` change; no deactivation, witness, method or portability change; the recovery receiving key hash carries forward like the recovery commitment (`private_card_format.md §3.2`, R3-H3, R3-H4)
+- **a revocation and a clean update after it are never refused for the version cap, the size cap or the daily limit** (§10.2, R3-H5)
 - a card's registry entries cannot be deleted. The **content** of a version can be, by a signed order its policy allows, and the entry stays. **The latest version's content can never be deleted**
 - a DID cannot be moved to another card, and **a key change needs a signature by the previous ML-DSA card key or the committed recovery key, plus proof that the new key is held** (`private_card_format.md §3.2`). There is no "recovery process" exception
-- **revoked stays revoked:** once a card's latest version is revoked, no later entry for that card clears it. After revocation the card may still be updated, only by parties its policy allows (never the holder), and every such version must stay revoked; deletion orders for versions that are not the latest also stay allowed. A verifier reports `REVOKED_FINAL` for a version that clears the flag. A revoked card may carry an issuer-signed `successor` link to a new card, counted only when the new card's `replaces` agrees (`private_card_format.md §7.3`). After revocation the policy, issuer, epoch, DID keys, revocation code and recovery commitment are fixed, and only the issuer may correct the date or set `successor` (M3). **A policy, root or issuing card cannot be self-revoked by its own daily key** (H6)
+- **revoked stays revoked:** once a card's latest version is revoked, no later entry for that card clears it. After revocation the card may still be updated, only by parties its policy allows (never the holder), **under the same update rules as any card**, and every such version must stay revoked; deletion orders for versions that are not the latest also stay allowed. A verifier reports `REVOKED_FINAL` for a version that clears the flag. A revoked card may carry an issuer-signed `successor` link to a new card, counted only when the new card's `replaces` agrees (`private_card_format.md §7.3`). After revocation the revoked flag, issuance block, `replaces`, `recovery_receiving_key`, ancestor list, policy, issuer, epoch, DID keys, revocation code and recovery commitment are fixed, and only the issuer may correct the date or set `successor` (M3, R3-M9). **A policy, root or issuing card cannot be self-revoked by its own daily key** (H6)
 - **an entry with `state: deregistered` is final;** a later entry for the same `obj` is a protocol violation and the verifier reports `PRESS_RULE_VIOLATION`
 - a sub-card's deregistration time cannot be cleared
 - history cannot be shortened
@@ -533,15 +560,30 @@ The storage contract enforces these today even against a faulty logic contract. 
 
 ### 8.5 Expiry and known weaknesses
 
-**Expiry (Phase 3 Q10, M8; review-2 M1; Phase 3.5 answer 7).** A governance record lasts at most **90 days** (`expires_at` is at most 90 days after `not_before`). When a record expires, **only actions that reduce trust, and recovery-key rotations, are allowed**: revoking a card, deregistering a sub-card, deleting content, freezing a card, removing a press, revoking an offer, **and a key change signed by the committed recovery key** (so an owner whose keys are stolen can take the DID back without waiting for renewal). Everything that grants trust (issuing, updating to new keys by the daily key, adding presses or committee members, registering, new offers) stops. **These allowed actions must still produce valid certificates:** a certificate whose time falls after `expires_at` is accepted when the opened content is trust-reducing or a recovery-key rotation (§5.7), and a verifier never falls back past a head whose certificate fails. Verifiers return `governance_expired`, never "valid", for anything else that depends on an expired record. **Privacy cost, stated:** any entry made after expiry is recognisable as a revocation, a deletion, a freeze outcome or a recovery rotation, because nothing else is accepted. The operator is alerted 30, 14 and 3 days before expiry, and the record is renewed on a calendar owned by a named person. Limited-key lists expire on their own schedule (`max_age_days`).
+**Expiry (Phase 3 Q10, M8; review-2 M1; Phase 3.5 answer 7).** A governance record lasts at most **90 days** (`expires_at` is at most 90 days after `not_before`). When a record expires, **only actions that reduce trust, and recovery-key rotations, are allowed**: revoking a card, deregistering a sub-card, deleting content, freezing a card, removing a press, revoking an offer, **and a key change signed by the committed recovery key** (so an owner whose keys are stolen can take the DID back without waiting for renewal). Everything that grants trust (issuing, updating to new keys by the daily key, adding presses or committee members, registering, new offers) stops. **A renewal (§8.2) is the one record accepted after expiry** (R3-M7). **These allowed actions must still produce valid certificates:** a certificate whose time falls after `expires_at` is accepted when the opened content is trust-reducing or a recovery-key rotation (§5.7), and a verifier never falls back past a head whose certificate fails. Verifiers return `governance_expired`, never "valid", for anything else that depends on an expired record. **Privacy cost, stated:** any entry made after expiry is recognisable as a revocation, a deletion, a freeze outcome or a recovery rotation, because nothing else is accepted. The operator is alerted 30, 14 and 3 days before expiry, and the record is renewed on a calendar owned by a named person. Limited-key lists expire on their own schedule (`max_age_days`).
 
 **Known weaknesses**
 
 - **Old records.** An offline verifier or new press can be shown an old but validly signed record. `expires_at` limits this, and the independent holder's copy exposes it (§8.1).
 - **Two records with the same version.** Provable afterwards, not prevented. Presses keep the first they accept and raise an alarm.
-- **Committee capture.** The committee controls the press list and rules. Independent key holders (2-of-3), the delays (§8.2, now applying to a new committee, roots and holder as well), the independent holder's copy and the limits on the app and login-site keys are the main defences. **A stolen single committee key names the thief as the whole committee,** and only a new software release undoes it.
+- **Committee capture.** The committee controls the press list and rules. Independent key holders (2-of-3), the delays (§8.2, now applying to a new committee, roots and holder as well), the independent holder's copy and the limits on the app and login-site keys are the main defences. **Two stolen committee keys name the thief as the whole committee,** and only a new software release undoes it. In alpha one person may hold two keys (accepted, `private_card_format.md §14`, risk 23), so one theft from that person can be enough. The independent holder together with two committee keys can also backdate `seen_at` and skip the delay (risk 23).
 - **A stolen or compromised press can hide its own removal** by not serving the record that removes it. The independent holder's copy is the check.
 - **Backdating.** See §10 and §8.2: a record's effective time comes from the independent holder's time stamp, not from the signer.
+
+### 8.6 Key list (R3-L8)
+
+One list of every key, owned by a named person, **rehearsed once before the first real card** (loss and rotation). Names are `[pending owner: P3.5-8]` where they depend on the people not yet chosen.
+
+| Key | Made by, on what machine | Storage | Backup | Rotation | If lost or stolen |
+|---|---|---|---|---|---|
+| Committee keys (3) | Each holder, offline machine, with a witness | Paper or encrypted offline file (no hardware claim, `private_card_format.md §3.5`) | Sealed copy kept apart from the key | By governance record (7-day delay) | Replace in a record signed by the other two; the independent holder time-stamps it |
+| App-list key, login-site key | Operator, offline machine | Encrypted file, used on demand | Sealed copy | By record | Remove in a record (takes effect at once) |
+| Press certificate key | Press operator | Press secrets store | None by design; the standby covers it | Standby swap (§8.2) | Emergency swap |
+| Standby press key | Operator, offline | Paper, never connected | Sealed copy | Replace by a new listing (7 days) | List a new standby |
+| Press attestation key | Operator | Press secrets store | None | By record | Rotate in a record |
+| Press sealing keys | Operator | Press secrets store | None | Monthly, listed two months ahead | Destroy and rotate |
+| Journal key | Operator, separate account | Held elsewhere than the press | **Two copies in separate places; losing it makes every backup useless** | Yearly, with a re-encrypted journal | Restore from the live press and re-encrypt |
+| Recovery keys of cards (signing and receiving) | The card holder | Offline, never in the keyring | Paper copy | By recovery entry | A new DID if there is no copy (`private_card_format.md §3.5`) |
 
 ---
 
@@ -575,7 +617,7 @@ The storage contract enforces these today even against a faulty logic contract. 
 
 ### 9.1 Open offers
 
-The design is `plans/private-card-format/design-subcards-open-offers.md` Part 2 (revision 3). In outline:
+The design is `plans/private-card-format/design-subcards-open-offers.md` Part 2 (revision 5). In outline:
 
 - An open offer is one public registry object (`kind: "offer"`) showing only existence, state, epoch and blob hash, plus an encrypted package opened by a link key. Its counters (`max`, `claims`, `expires`) are **private to the single alpha press**.
 - **A claim writes only the new card's entry.** There is no public claim entry and no public counter. The press increments its private counter and writes the card in one Durable Object transaction, with a re-read of everything it relied on. The card entry's certificate is the evidence of the claim.
@@ -598,26 +640,26 @@ There is no block time.
 - **Expiry dates and delays use certificate time.** Governance records, which are signed by the committee and not voted on, are checked against the delay rule of §8.1 and §8.2 (the effective time comes from the independent holder's time stamp), never against a certificate time.
 - **Old certificates.** A verifier accepts a certificate if its governance version's record chain is valid and the certificate time lies inside that record's `[not_before, expires_at]`, **or later when the content is trust-reducing or a recovery-key rotation (§5.7, §8.5)**, and only up to the time the next record took effect.
 - **Chain time uses with no replacement.** `deadline_block` and notarization block timestamps have no row here and are out of scope. Bracketing (from `chain-risk-decision.md`) is not adopted.
-- **Clock faults.** One bad clock reading must not block revocations. For revocations, freezes and deregistrations the press clamps to the last certified time and raises an alarm instead of refusing. Ordinary writes refuse large forward jumps (§10.2).
+- **Clock faults.** One bad clock reading must not block revocations. For revocations, freezes and deregistrations the press clamps to the last certified time and raises an alarm instead of refusing. **Ordinary writes are refused when the press clock differs from an outside time source (two independent HTTPS time sources) by more than 5 minutes (R3-M15).** The press does not compare with the last entry, so a quiet weekend is not a jump. A `signed_at` more than 2 minutes ahead of the press clock is refused; order ids are remembered until their own expiry plus 10 minutes (at least 30 minutes). A refusal for the clock is `CLOCK_SKEW` and returns the press's time, so a wallet whose clock is wrong can correct itself and say why.
 
 ### Checkpoints and backdating (H8)
 
 A certificate is valid if its time lies inside its record's period, and the press writes that time. **Someone who steals the alpha press key, even years later, could sign certificates dated in the past, and nothing distinguishes them** unless the log is witnessed.
 
-- **Publish a signed checkpoint** (format in §3.2) **at least hourly, and with every trust-reducing action** (a revocation, a freeze, a deregistration, a deletion order, a recovery-key rotation), to somewhere the operator cannot silently rewrite (M8). The independent holder (`auditors` in the governance record, Phase 3 Q9) keeps copies, **checks that each checkpoint extends the last, and counter-signs it** (§3.2). An outside timestamp is better and is optional (§12).
+- **Publish a signed checkpoint** (format in §3.2) **on a fixed cadence that does not depend on what was logged (R3-H2): every 60 seconds if the log grew since the last checkpoint, and at least hourly**, to somewhere the operator cannot silently rewrite (M8). **There is no checkpoint for a revocation, freeze, deregistration, deletion order or recovery rotation as such**, so the timing of a checkpoint does not show which entries are revocations; a revocation reaches the holder within 60 seconds with every other entry. Alarms and backup messages follow the same cadence. The independent holder (`auditors` in the governance record, Phase 3 Q9) keeps copies, **checks that each checkpoint extends the last, and counter-signs it** (§3.2). An outside timestamp is better and is optional (§12).
 - **Certificates and head attestations carry the log position and root** (§5.7, §7: `tree_size` and `root`) so wallets can compare them.
 - **When a press key is retired,** the governance record names it in `retired_presses` with its **final checkpoint** (§8.1). After that, certificates made by that key count **only with an inclusion proof in that checkpoint**, and only up to the time the next record took effect. A press stops signing certificates before its key is listed as retired.
-- The press uses a Merkle log from the start (§3.2).
+- The press uses a Merkle log from the start (§3.2). **The independent holder also keeps a full copy of the public log** (certificates, hashes only), so a lost range can be named exactly (§10.1).
 - Two people compare heads: anyone shown two different heads for one log size has a signed proof of equivocation.
 
 ### 10.1 Restore and the journal (H10)
 
 A restored press must not bring back deleted content or lose a revocation.
 
-- **Journal every state change in order, including encrypted blobs and DID logs,** and also freezes, deletion orders, fetch public keys, mailbox items, private counters, claim logs and the adopted governance version. The journal is shipped off-site as an outbox: rows are written in the same transaction, and the press returns success to the client only after the off-site store confirms (nothing is awaited inside the transaction).
+- **Journal every state change in order, including encrypted blobs and DID logs,** and also freezes, **cooldowns and renewal counts, remembered order ids, recovery holds, the "issuing" flag, allowed-recipient lists, mailbox recipient lists, successor-link counts, the issued-card index**, deletion orders, fetch public keys, mailbox items, private counters, claim logs and the adopted governance version (R3-L5). The journal is shipped off-site as an outbox: rows are written in the same transaction, and the press returns success to the client only after the off-site store confirms (nothing is awaited inside the transaction).
 - **Replay in order.** A restore replays the journal in order. **A blob deleted by a deletion order is recorded as a tombstone, and a tombstone replays successfully** (M8): it is not a failed item. Any other failed or skipped item keeps the press closed (read-only, counted offers frozen).
-- **Compare the end of the journal with the latest published checkpoint** (above). Because checkpoints are also sent with every trust-reducing action, the "blind hour" in which the last revocations could vanish is closed. If the journal is shorter than the checkpoint, the press refuses to serve.
-- **The way out: a committee-signed gap procedure (M8).** An update that returned `committed_not_backed_up` can sit in a checkpoint without being in the journal, and after a store loss the press would otherwise refuse to serve for ever, which with one press ends all revocation. The committee (2 of 3) may sign a **gap record** that lists the lost range (journal positions and the checkpoint it runs to) and reopens the press. **Every card the range may have touched is then treated as `chain_unconfirmed` until its issuer confirms it** (by a new update or a signed confirmation). The gap record is published to the independent holder.
+- **Compare the end of the journal with the latest published checkpoint** (above). Because checkpoints are sent every 60 seconds when the log grows, the window in which the last revocations could vanish is at most a minute. If the journal is shorter than the checkpoint, the press refuses to serve.
+- **The way out: a committee-signed gap procedure (M8).** An update that returned `committed_not_backed_up` can sit in a checkpoint without being in the journal, and after a store loss the press would otherwise refuse to serve for ever, which with one press ends all revocation. The committee (2 of 3) may sign a **gap record** that lists the lost range (journal positions and the checkpoint it runs to) and reopens the press. **The record lists the exact card ids** that the lost range touched: the independent holder's full copy of the public log (§10) is compared with what the restored journal holds, and every certificate in the holder's copy but not in the journal names its card (R3-M13). Those cards are treated as `chain_unconfirmed` until their issuer confirms them (by a new update or a signed confirmation), and **each affected issuer is told** by a notice. The schema is `{v: 1, kind: "gap-record", net, press, from_position, to_position, from_checkpoint, to_checkpoint, cards: [<card id>], signatures}`, signed by 2 of 3 committee keys under context `mcp/gov/v1/gap`. A lost revocation is found the same way: the issuer's wallet compares its own list of orders with the record. The record is published to the independent holder.
 - **Apply deletion orders to the journal's blobs too,** within the 30-day backup limit. Point-in-time recovery also restores deleted content, so it is repeated after any restore.
 - **Separate account and credentials.** The off-site store must not share the press's Cloudflare account, or one compromise takes both.
 - **Encrypt the journal before it leaves the press,** with a key kept elsewhere (M10). The private offer record joins issuer, policy and card ids; one leaked file would map every open-offer member to a community. Drop claim detail once it is no longer needed for retries.
@@ -629,30 +671,35 @@ Missing limits make one Durable Object an attack surface. Set and enforce, with 
 
 | Limit | Default |
 |---|---|
-| Proof blob size | 128 KiB |
-| Content blob size | 256 KiB |
-| Versions per card | 1,000 |
-| DID log length per card | 64 entries, of which 8 are **reserved** for emergency key changes |
+| Proof blob size | 128 KiB; the last 16 KiB are reserved as above |
+| Content blob size | 256 KiB; the last 32 KiB are reserved as above |
+| Versions per card | 1,000, of which **the last 50 are reserved** for the issuer, named revokers and the recovery key; an ordinary updater has 950 (R3-H5) |
+| DID log length per card | 64 entries, of which 8 are **reserved for entries signed by the recovery key**, with a separate daily allowance of 5 recovery entries (R3-H3) |
 | Envelopes per header | 12 |
-| Updates per card | 20 per day |
+| Updates per card | 20 per day for ordinary updaters. **A revocation, a clean update after it and a recovery-key entry are not counted and are never refused for a limit** |
 | Registrations per primary (sub-cards) | 30 per day (design document §1.6 R12) |
 | Active sub-cards per primary | 64 |
 | Open offers per issuer | 20 |
 | Successor links per issuer | 20 per day; above it the issuer's recovery key is required (`private_card_format.md §7.3`) |
 | Open freezes per issuer | 20; capacity beyond it is reserved for complete revocations (`private_card_format.md §7.2`) |
 | Revocation orders per signer | 100 per hour, counted **after** the signature is checked (a bad signature spends nothing and costs only the check) |
-| Header fetches | 60 per hour per card and 600 per hour per network address |
+| Header fetches | 60 per hour per card, **counting only requests from allowed recipients**, and 600 per hour per network address for everyone else (R3-L10) |
 | Fetch proofs and head requests | 600 per hour per network address |
 | Ancestors per card | 16 |
 | Allowed recipients per version | 12 |
 | Head attestation maximum age | 60 seconds |
 | Mailbox items | 4,096 per security or keys queue (design document §1.11) |
+| Storage per community and overall | A budget for each, with an alarm at 80% and a **reserve of 10% that only trust-reducing writes may use** (R3-M12) |
+| Allowed auditors per policy | 3 |
+| Recovery holds | 1 per card per hour, 10 minutes each (`private_card_format.md §3.2`) |
+
+**Storage (R3-M12).** One Durable Object holds entries, hashes, freezes, cursors, nonces and order ids, so only small records live in it. **Blobs, certificates and journal files live in object storage outside it**, and the Durable Object holds their hashes. A notice is **encrypted once under a random notice key, and that key is wrapped for each device** (design document §1.11), so a notice for 64 devices costs one body plus 64 small wraps, not 64 copies. **When a queue or the store is full a security notice is never dropped and a revocation is never blocked:** the notice is kept as a compact stub from the reserve and the operator is alarmed.
 
 Also set and enforce:
 
 - limits on expensive checks **before** authentication: unauthenticated requests are dropped before any counter is touched. **Revocation orders are no longer exempt from limits (M11):** the issuer's signature is checked first, then the per-signer allowance applies, and capacity for complete revocations is reserved apart from freezes
 - the header endpoint is limited by card and by network address, **not** by "any DID key", which anyone can create for free
-- refuse **large forward clock jumps** for ordinary writes; trust-reducing writes clamp and alarm instead (§10)
+- refuse ordinary writes when the press clock differs from the outside time source by more than 5 minutes; trust-reducing writes clamp and alarm instead (§10)
 - serve **heads from a cache outside the Durable Object**, cleared in the same step as any commit (§7)
 
 ---
@@ -681,12 +728,13 @@ Also set and enforce:
 14. With `n = 1` the reader set is the one press, and one approval and one commit make a certificate that verifies with the beta verifier (test 115, 116).
 15. With `n = 3` and `f = 0` the two-pass vote runs; the `n = 2` setup is refused or documented as less available (test 115).
 16. A certificate carries commits, approvals, time and log receipts, and no reader class (test 116).
-17. Hourly checkpoints, and a checkpoint with every trust-reducing action, reach the independent holder, which checks consistency; a rewritten log or a retired key's late certificate is caught (tests 117, 148).
-18. Restore from an old backup: ordered replay, tombstones, closed on any failure, compared against the checkpoint, and the gap procedure (tests 118, 149).
+17. Checkpoints on the fixed cadence, never early for a trust-reducing action, reach the independent holder, which checks consistency and keeps a full log copy; a rewritten log or a retired key's late certificate is caught (tests 117, 148, 171).
+18. Restore from an old backup: ordered replay, tombstones, closed on any failure, compared against the checkpoint, and the gap procedure with exact card ids (tests 118, 149, 194).
 19. Governance: limited keys cannot change presses, roots or the committee; the delay counts from the holder's time stamp for every trust-adding change; the unwitnessed fallback; 90-day expiry and expired-record behaviour including recovery-key rotations (tests 119, 120, 140 to 144).
-20. The freeze rules, limits and `revocation_pending` flag (tests 150 to 154).
+20. The freeze rules, limits and `revocation_pending` answer (tests 150 to 154, 187, 192).
+21. The third-review attacks: header lock-out, DID log blocking, recovery receiving key, version cap, standby press swap (lost, stolen, planned), clock and generic refusal (tests 170 to 181, 196, 198).
 
-The tests of `private_card_format.md §12` (numbers 1 to 169) cover the card format and the rules this document enforces.
+The tests of `private_card_format.md §12` (numbers 1 to 207) cover the card format and the rules this document enforces.
 
 **Suggested order:** the voting rules as a pure library with a formal or exhaustive model, then one press with durable storage, then six, then the verifier, then governance changes.
 
@@ -695,7 +743,7 @@ The tests of `private_card_format.md §12` (numbers 1 to 169) cover the card for
 ## 12. Open questions
 
 1. **Is two-pass voting acceptable?** It adds one round trip between presses. The one-pass alternative is five of six signatures, which tolerates only one press offline and needs its own recovery design.
-2. **Committee keys: decided (Phase 3 Q2).** 2-of-3, one key held by a second person. `[pending owner: Q8]` The second person is not named yet. The earlier question "one committee or three" stays at one committee with limited keys for the lists.
+2. **Committee keys: decided (Phase 3 Q2).** 2-of-3, one key held by a second person. `[pending owner: P3.5-8]` The second person is not named yet. The earlier question "one committee or three" stays at one committee with limited keys for the lists.
 3. **Who runs the first five or six presses,** and are they independent organizations?
 4. **Log tooling:** write the tile format in TypeScript, or host the log part where Tessera runs? (§3.2)
 5. **Steering the second reader for new cards** (§6.2): is the commitment step worth the delay?
@@ -703,7 +751,7 @@ The tests of `private_card_format.md §12` (numbers 1 to 169) cover the card for
 7. **Vote signatures:** ML-DSA-44 signatures are 2,420 bytes each and certificates are long-term evidence. P-256 is smaller but not post-quantum.
 8. **Outside timestamps:** none, a non-chain service, or OpenTimestamps, which uses Bitcoin? (§10)
 9. **Alpha to beta:** should old single-signature certificates be re-certified by the network at the switch, or only when a card next changes?
-10. **`[pending owner: Q8]` Who is the independent holder** of checkpoints and governance records (Phase 3 Q9 requires one; unnamed; a different person from the second committee member and not the operator)?
+10. **`[pending owner: P3.5-8]` Who is the independent holder** of checkpoints and governance records (Phase 3 Q9 requires one; unnamed; a different person from the second committee member and not the operator)?
 11. **Freeze length: decided** (7 days, one renewal; `private_card_format.md §7.2`).
 12. **Beta carrying of the "issuing" flag** (`private_card_format.md §7.1`): how readers other than the alpha press learn that a card issues, so they can refuse its self-revocation by the daily key. Phase 4.
 
@@ -730,7 +778,11 @@ Findings that are rules for the code, binding for Phase 5. The card side is in `
 13. **Rate limits** are counted before any expensive check. A complete revocation always has reserved capacity; revocation orders and freezes are limited per signer after their signature is checked (M11).
 14. **Attestation key.** Head attestations are signed by `attest_key`, never by the key that certifies entries; the head cache is cleared with every commit and attestations older than 60 seconds are refused (M15).
 15. **Witness handling.** Presses and clients fetch the independent holder's copy of every record and checkpoint, apply the delay of §8.2 from its time stamp, and return `governance_unwitnessed` while a trust-adding record is unseen (H7).
-16. **Whole-log checks.** The press checks the carry-forward of the recovery commitment over the entire DID log on every key change (H1), and the current-key and revoked-card rules inside the transaction (H5).
+16. **Whole-log checks.** The press checks the carry-forward of the recovery commitment and of the recovery receiving key hash over the entire DID log on every key change (H1, R3-H4), the permitted DID parameters (R3-H3), and the current-key and revoked-card rules inside the transaction (H5).
+17. **Checkpoint cadence.** One timer, 60 seconds when the log grew and hourly otherwise; no code path sends a checkpoint because of an action's kind (R3-H2).
+18. **Standby press.** The standby key is created offline, restored from the journal before it takes over, and the three swap cases are rehearsed (R3-H6).
+19. **Reserves.** Version, size, DID log and storage reserves are enforced inside the transaction (R3-H5, R3-M12).
+20. **Key list.** The key list of §8.6 is kept current and rehearsed (R3-L8).
 
 ---
 
