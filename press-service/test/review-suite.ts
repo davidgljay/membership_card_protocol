@@ -112,6 +112,15 @@ export function defineReviewSuite(name: string, make: () => Promise<Press>) {
       });
     });
 
+    describe('L4: no two cards share a key', () => {
+      it('a second card made from the same keys is refused', async () => {
+        const a = w.member('A', 77); await ok(w.submit(a)); await w.advance(1000);
+        const b = w.member('B', 78, undefined, { share: a.p });      // a different card (own scid) with A's recovery key
+        expect(real(await w.submit(b))).toBe('KEY_SHARED');
+        expect(await ok(w.submit(w.member('C', 78)))).toBeTruthy();
+      });
+    });
+
     describe('C5: a network address is not kept in the store, the journal or the backup', () => {
       it('status calls with a known address leave no trace of it, add no journal rows, and are still limited', async () => {
         const ADDR = '203.0.113.77';

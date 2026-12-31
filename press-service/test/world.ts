@@ -89,11 +89,11 @@ export interface Press {
 
 export class Person {
   scid!: string; card!: string; keys!: DidKeys; nextDaily!: SigKey; recovery!: RecoveryKeys; log!: DidLog; keyRef!: string;
-  static create(host = 'example.com', seq = 0, noRecovery = false): Person {
+  static create(host = 'example.com', seq = 0, noRecovery = false, share?: Person): Person {
     const p = new Person();
     p.keys = newDidKeys(); p.nextDaily = sigKeygen();
-    p.recKem = genRecipient();
-    p.recovery = { signing: sigKeygen(), receivingPublicKey: p.recKem.publicKey }; p.noRecovery = noRecovery;
+    p.recKem = share ? share.recKem : genRecipient();
+    p.recovery = share ? share.recovery : { signing: sigKeygen(), receivingPublicKey: p.recKem.publicKey }; p.noRecovery = noRecovery;
     const kem = genRecipient(); p.keys.kemPublicKey = kem.publicKey; p.kem = kem;
     const r = createDidLog({ host, path: ['c', String(seq)], keys: p.keys, nextDaily: p.nextDaily, recovery: noRecovery ? undefined : p.recovery, versionTime: T0 });
     p.log = r.log; p.scid = r.scid; p.card = cardIdHex(r.scid); p.keyRef = r.log[0]!.versionId;
@@ -175,8 +175,8 @@ export class World {
     return { p, issuer, policy, K: randomBytes(32), version: 0, digest: ZERO_PREV, block: null, recipients, fields, authors: Object.fromEntries(Object.keys(fields).map((k) => [k, p.card])), ancestors: [], epoch: 0, revoked: false, head: null };
   }
   /** Member card under the standard policy: envelopes for the issuer (and moderator), ancestor list naming the issuer's version 0. */
-  member(name: string, seq = 10, fields: Record<string, string> = { name }, o: { noRecovery?: boolean } = {}): CardCtx {
-    const p = Person.create('example.com', seq, o.noRecovery);
+  member(name: string, seq = 10, fields: Record<string, string> = { name }, o: { noRecovery?: boolean; share?: Person } = {}): CardCtx {
+    const p = Person.create('example.com', seq, o.noRecovery, o.share);
     const rec = [this.issuer.p, ...(this.moderator ? [this.moderator.p] : [])];
     const c = this.newCard(p, this.issuer.p, POLICY, rec, fields);
     const ih = this.issuer.head!;

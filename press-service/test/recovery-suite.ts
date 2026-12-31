@@ -147,7 +147,7 @@ export function defineRecoverySuite(name: string, make: () => Promise<Press>) {
         const m = await member('K', 20);
         m.K = await keyFromHeader(m, w.issuer);
         await ok(w.submit(m, { updater: w.issuer.p, revoke: {} }));
-        expect(real(await w.recover(m))).toMatch(/DID_KEYS_FIXED|HOLDER_CANNOT_UPDATE_REVOKED|NOT_PERMITTED|REVOKED/);
+        expect(real(await w.recover(m))).toBe('DID_KEYS_FIXED');
       });
     });
 

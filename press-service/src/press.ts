@@ -363,6 +363,8 @@ export class PressService {
       if (otherRecov && sub.length !== stored!.length) c.fail('RECOVERY_ENTRY_NOT_ALLOWED');
       if (stored && sub.length > stored.length && st.revoked) c.fail('DID_KEYS_FIXED');       // after a revocation the DID keys are fixed (PCF 3.5, 7.1)
       checkRotationFields(proof, selfRecov);
+      // L4 (PCF 13 item 14, test 109): no two cards share a card, update, receiving or recovery key; "none" values may repeat
+      if (!stored || sub.length > stored.length) await this.registerKeys(c, card, info);
       if (!head && (proof.revoked)) c.fail('REVOKED_AT_ISSUANCE');
 
       // revocation and freeze rules
@@ -653,6 +655,21 @@ export class PressService {
   }
 
   /** Validates the successor link inside a revoked version (PCF 3.5, 7.3). Returns who signed it. */
+  /** L4: record the keys of a new DID entry under their hash; a key already held by another card refuses the update (`KEY_SHARED`). */
+  private async registerKeys(c: Ctx, card: string, info: import('../../press-core/src/index.js').EntryInfo): Promise<void> {
+    const vms = (info.state.verificationMethod as { id: string; publicKeyMultibase: string }[] | undefined) ?? [];
+    const items: [string, string][] = [['update', info.updateKey]];
+    for (const v of vms) items.push([v.id.startsWith('#sig-') ? 'card' : 'receiving', v.publicKeyMultibase]);
+    if (!isNoneRecovery(info)) items.push(['recovery', info.nextHashes[0]!]);
+    const kem = info.state.recoveryReceivingKeyHash as string | undefined;
+    if (kem && kem !== NONE_RECOVERY_KEM_HASH) items.push(['recovery-receiving', kem]);
+    const rows = items.filter(([, v]) => v).map(([role, v]) => [`kx/${hex(H('mcp/kx/v1/' + role, new TextEncoder().encode(v)))}`, role] as [string, string]);
+    // a card's update key or card key must not double as another role either
+    const seenHere = new Set<string>();
+    for (const [k] of rows) { if (seenHere.has(k)) c.fail('KEY_SHARED'); seenHere.add(k); }
+    for (const [k] of rows) { const other = await c.tx.get<string>(k); if (other !== undefined && other !== card) c.fail('KEY_SHARED'); }
+    for (const [k] of rows) await c.tx.put(k, card);
+  }
   private async checkLink(c: Ctx, a: { proof: ProofPart; version: number; card: string; updaterCard: string; issuerCard: string; pol: import('./types.js').PolicyView; logs: Map<string, DidLog>; issuerRevoked: boolean }): Promise<'issuer' | 'policy_party'> {
     const s = a.proof.successor as unknown as { v: 1; kind: 'successor'; net: string; old_card: string; new_card: string; old_version: number; key_ref: string; signer: string; recovery_public_key?: string; signature: string };
     try { schema.validate(successorSchema, s); } catch { c.fail('SUCCESSOR_BAD_FIELDS'); }
