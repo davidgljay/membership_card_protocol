@@ -316,7 +316,8 @@ export const didMethodAccepted = (rec: GovRecord, method: string, alg: string): 
 // ---- limited-key lists (PR 8.1; tests 119, 227) ------------------------------------------------------------------------------------------
 export interface LoginSite { origin: string; added_at: string; status_per_hour?: number }
 export interface LoginList { v: 1; net: string; list_version: number; gov_version: number; prev: string | null; sites: LoginSite[]; expires_at: string; signature: string }
-export interface AppEntry { scid: string; key: string; parent?: string }
+/** An app of the keyring (design 1.13): the card's scid, its content key (base64url, 32 bytes), its branch and parent. `key` is the content key. */
+export interface AppEntry { scid: string; key: string; parent?: string; branch?: 'wallet' | 'app' | 'login' }
 export interface AppList { v: 1; net: string; list_version: number; gov_version: number; prev: string | null; apps: AppEntry[]; expires_at: string; signature: string }
 const hashList = (label: string, l: { signature: string }) => { const { signature: _s, ...rest } = l; void _s; return hex(H(label, canonBytes(rest))); };
 /** The list hash covers the list WITHOUT its signature (Q-record-hash). */

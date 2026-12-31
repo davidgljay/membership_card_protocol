@@ -19,3 +19,4 @@ export * from './policy.js';
 export * from './revocation.js';
 export * from './deletion.js';
 export * from './governance.js';
+export * from './subcard.js';
