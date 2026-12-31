@@ -448,10 +448,11 @@ export class CardVerifier {
     return ok ? res(true, undefined, cr) : res(false, 'SIGNATURE_INVALID', cr);
   }
   /** V0 field checks, without consuming the nonce. Returns a code or null. */
-  checkV0(p: import('./types.js').Presentation, inp: { statement: unknown; sealed: import('./presentation.js').SealedKey[] }, holderCard: string): string | null {
+  checkV0(p: import('./types.js').Presentation, inp: { statement: unknown; sealed: import('./presentation.js').SealedKey[]; purpose?: string }, holderCard: string): string | null {
     const cfg = this.cfg;
     if (p.v !== 1 || p.net !== cfg.net || p.holder !== holderCard) return 'PRESENTATION_INVALID';
-    if (p.verifier.startsWith('multi:') || p.verifier !== (cfg.verifierId ?? '')) return 'PRESENTATION_INVALID';
+    if (!cfg.verifierId || p.verifier.startsWith('multi:') || p.verifier !== cfg.verifierId) return 'PRESENTATION_INVALID';   // L5: a verifier with no id accepts nothing
+    if (inp.purpose !== undefined && p.purpose !== inp.purpose) return 'PRESENTATION_INVALID';
     const primary = inp.sealed.find((s) => s.card === p.holder) ?? inp.sealed[0];
     if (!primary || keyHashOf(primary) !== p.key_hash) return 'PRESENTATION_INVALID';
     if (p.statement_hash !== statementHashOf(inp.statement)) return 'PRESENTATION_INVALID';

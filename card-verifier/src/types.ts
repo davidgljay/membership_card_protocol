@@ -100,4 +100,4 @@ export interface SubcardResult {
   checks: Check[]; primary?: CardResult; notes: string[];
 }
 export interface PresentationResult { ok: boolean; code?: string; checks: Check[]; card: string; card_result?: CardResult }
-export interface StatementInput { presentation: Presentation; statement: unknown; /** the DID identifier of the card */ scid: string; sealed: import('./presentation.js').SealedKey[]; maxAgeMs?: number }
+export interface StatementInput { presentation: Presentation; statement: unknown; /** the DID identifier of the card */ scid: string; sealed: import('./presentation.js').SealedKey[]; maxAgeMs?: number; /** the purpose the verifier asked for; a presentation made for another is refused (L5) */ purpose?: string }

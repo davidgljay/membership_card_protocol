@@ -42,6 +42,15 @@ describe('V0: a presentation is bound to the verifier (PCF 2.2)', () => {
     const tampered = show(); tampered.statement = { type: 'message', holder: m.p.scid, text: 'other' };
     expect((await v.verifyStatement(tampered)).code).toBe('PRESENTATION_INVALID');         // statement_hash
   });
+  it('L5: a verifier with no id accepts nothing; a presentation made for another purpose than the one asked for is refused', async () => {
+    const { s, show, recipient } = await ready();
+    const anon = s.verifierWith({ recipient });                              // no verifierId
+    const r = show({ verifier: '' }); r.presentation.nonce = anon.nonces.issue();
+    expect((await anon.verifyStatement(r)).code).toBe('PRESENTATION_INVALID');
+    const { v: v2, show: show2 } = await ready();
+    expect((await v2.verifyStatement({ ...show2({ purpose: 'login' }), purpose: 'statement' })).code).toBe('PRESENTATION_INVALID');
+    expect((await v2.verifyStatement({ ...show2({ purpose: 'login' }), purpose: 'login' })).ok).toBe(true);
+  });
   it('105: a one-way message with no verifier nonce signs its recipients and is never accepted as live proof', async () => {
     const { v, show } = await ready();
     const r = await v.verifyStatement(show({ verifier: 'multi:' + hex(new Uint8Array(32)) }));
