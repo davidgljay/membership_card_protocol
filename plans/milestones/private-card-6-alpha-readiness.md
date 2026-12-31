@@ -1,0 +1,31 @@
+# Private card format: alpha readiness note
+
+**Date:** 2026-12-31. **Branch:** `claude/fixes-6-5` (stack of 5.1 to 6.5, no PR, nothing deployed). **Specs:** `private_card_format.md` and `press_registry.md` 0.13.
+
+## What exists
+- `press-core/` (library), `press-service/` (Durable Object and Node adapters, HTTP routes, governance, backup and restore, sub-cards, open offers), `card-verifier/`, SDK and wallet-service adapters, `integration_tests/private-card/` (19 end-to-end tests on Node and in workerd, plus the beta-path test).
+- Last runs: press-core 271, card-verifier 90, press-service 334 (node and workerd), integration 19, tsc clean in six packages, app-sdk 269 (earlier run).
+
+## Reviews
+Five text reviews of the specs, then three code reviews (Opus, with attack tests). Each code review found new things: round 1 found 9 high, round 2 found a regression and four partial fixes, round 3 found a regex-compile hang and a per-card work cap. All are fixed with a failing test first. **The fixes of round 3 have not had an independent re-check.** Reviews keep finding issues, so expect a fourth targeted check before real communities rely on it.
+
+## Not alpha-ready until
+1. A fourth independent check of the round-3 fixes passes.
+2. The wallet-service full suite and Docker integration run in an environment with a database (not run here).
+3. Owner decisions below are made (all unanswered; David was away).
+4. Deployment: storage-key custody, backup bucket, holder endpoint, outside clock, governance record v1 with named committee and independent holder (Q8), `PRESS_URL` through OHTTP or Tor.
+5. The wallet's alpha risk statement (rows 258, 259) and the human rehearsals (181, 207, 245).
+
+## Open owner questions (unanswered, kept open)
+1. Storage-key custody for the standby press.
+2. Does the press keep a private sub-card record (more than hash-only)?
+3. How does `PRESS_URL` reach the press through OHTTP or Tor?
+4. How to land the stacked branches (one PR into `press-registry-spec` or a PR per step).
+5. `all_under_policy` is **temporarily refused in alpha** (code POLICY_ALL_UNDER_POLICY_UNSUPPORTED_ALPHA), narrowing David's decision that any range of cards may be revokers. Restore it with the `updater_ref` (updater DID) format change?
+6. Peers learn the `scid` (not the DID) at migration: acceptable?
+
+## Provisional decisions to confirm
+DID reads from the public log need proof; an expired `valid_until` is not `valid`; holders cannot extend `valid_until`; cards certified before their issuer's expiry stay valid; 2-minute clock clamp; freeze cooldown and renewal rules; a silent clock refuses ordinary writes (`CLOCK_UNVERIFIED`) but never blocks freezes or revocations.
+
+## Not built
+Multi-press voting (beta, rows 260 to 266), Stage 6 annotations, T2 attestation, many SDK `keccak256(pubkey)` call sites listed in the Phase 6.2 changelog note, row 45, and the rows listed in `private-card-5-summary.md`.
