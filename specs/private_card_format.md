@@ -36,12 +36,13 @@ This proposal separates the jobs:
 | The registry holds hashes only, with no link to the card | Decided (David, 2026-12-30) |
 | Entries are listed by a hash of the DID, so scanning the registry does not reveal DIDs | Decided |
 | The public key is only for signatures; a separate content key unlocks the card | Decided |
-| **One content key per card, for all versions** | Decided. A separate key per version was considered and dropped (§6.3) |
+| **One content key per card, for all versions** | Decided. A separate key per version was considered and dropped (§6.4) |
 | Presses host the encrypted cards, not IPFS | Decided |
 | Someone shown a card can follow later updates, including revocation | Decided |
 | Cards are encrypted on the updater's device; two presses get the key for the policy check | Decided |
 | Community and policy cards are private like any other. Their content keys are shared along with the card being read (§10) | Decided |
-| DID method (§3), two-part blobs (§4), fetch tokens (§6.2), revocation flag (§7), everything else | Proposed |
+| A card's policy defines who can order a deletion (§6.2) | Decided |
+| DID method (§3), two-part blobs (§4), fetch tokens (§6.3), revocation flag (§7), everything else | Proposed |
 
 ---
 
@@ -149,7 +150,20 @@ The proof part stays, so issuer and holder signatures still check. If the harmfu
 
 A press must stop serving the content as soon as it sees the order.
 
-### 6.2 Stray copies
+### 6.2 Who can order a deletion
+
+The card's policy says, in a new field, `deletion_permissions`. It works like `revocation_permissions`: a rule about which cards the requester must hold. A community could name the holder, the issuer, a moderator role, or require several people to agree.
+
+- **Checked like an update.** The two reader presses check the order against the community's **current** policy, so a community can fix a bad rule for cards it has already issued.
+- **Policy cards** follow the policy above them.
+- **The person harmed may have no standing.** Someone doxxed on another person's card must ask whoever the policy names. Policies should say how to reach them.
+- **Deleting is not hiding.** The order, who signed it, the version numbers and each version's update code all stay. A holder can remove the text of a negative note, but not the fact that one was added.
+
+**If a policy does not say** (proposed): the issuer can delete any version, and the holder can delete versions they wrote themselves. Letting holders delete everything would let them remove criticism of themselves.
+
+**Known gap.** If the only people a policy names are the ones doing the harm, nobody can order the deletion. See §11.
+
+### 6.3 Stray copies
 
 | Someone kept | Can they read it? |
 |---|---|
@@ -161,13 +175,13 @@ To make the first case rare, **presses should not hand blobs to everyone who kno
 
 This limits casual copying. It does not stop a dishonest press from leaking its blobs.
 
-### 6.3 Why not a key per version?
+### 6.4 Why not a key per version?
 
 With a key per version, locked by a longer-lived read key, destroying one key would make every stray copy of that version unreadable. But anyone with the read key could already have saved the version key. It helps only if blobs spread more widely than version keys, as they would on IPFS. Since presses host the blobs and can delete them, it adds complexity for little gain.
 
 **What is given up:** a stray blob stays readable by anyone who has, or later gets, the content key.
 
-### 6.4 Cutting off past viewers
+### 6.5 Cutting off past viewers
 
 Choose a new content key with the next update and send it, sealed, to those who should keep access. Others:
 
@@ -262,7 +276,7 @@ For that last case, the community seals its new key to each member's card and le
 
 ## 11. Open questions
 
-1. **Who can order a deletion?** The person harmed may be neither holder nor issuer. The community, the governance committee, or either?
+1. **Is there a backstop for deletion?** The policy decides who can order one (§6.2). Should the governance committee be able to step in when a policy names nobody suitable, such as for illegal content? That would help people harmed by a hostile community, but gives the committee power over every card.
 2. **Is it acceptable that anyone shown a member's card can read the community's policy and issuer cards?** (§10.3) If not, the certified summary is the main alternative.
 3. **Should presses require the fetch token,** or serve encrypted cards to anyone with the DID, as many standard tools expect?
 4. **Is a public revocation flag acceptable?**
@@ -287,3 +301,5 @@ For that last case, the community seals its new key to each member's card and le
 10. A verifier given one content key can check a card all the way to the root.
 11. After a community changes its key, existing cards still check, and a member can update theirs once they collect the new key.
 12. A card with an altered ancestor key or version is rejected.
+13. A deletion order from someone the policy does not allow is refused.
+14. After a holder deletes a negative note they are allowed to delete, verifiers still see that one existed.
