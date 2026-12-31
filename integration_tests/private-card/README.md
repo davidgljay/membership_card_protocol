@@ -16,11 +16,11 @@ Test hooks (the clock, the app list) are direct calls on the press object or the
 |---|---|
 | create a card, show it through a logging relay, no content key in the relay log or in any HTTP message; a presentation forwarded to another verifier is refused | 3 |
 | update; the old version shown afterwards is `not_latest`; the registry scan shows no DID | 4 |
-| freeze then revoke by the issuer: `revocation_pending`, then `revoked` | 8 (path), 14 |
-| DID key rotation followed by `CardKeyResolver`; content key change: past viewer `unreadable`, the issuer reads the new key from the header and still revokes | 7, 14, 16 |
-| deletion order: no press serves the content, the current version still checks, the latest version cannot be deleted | 6, 17, 18 |
-| open offer published, fetched with the link secret and verified as a link holder (`verifyOfferPackage`), claimed, the claimed card checks `valid`, a claim past the limit is refused | 43, 47, 48 (path), 69 |
-| sub-card registered, statement verified from the attested head, deregistered | 19, 20, 29, 77 (path) |
+| freeze then revoke by the issuer: `revocation_pending`, then `revoked` | 8 (the freeze path only, not the concurrent-update race), 14 (issuer side) |
+| DID key rotation followed by `CardKeyResolver`; content key change: past viewer `unreadable`, the issuer reads the new key from the header and still revokes | 7, 14 |
+| deletion order: no press serves the content, the current version still checks, the latest version cannot be deleted | 6 |
+| open offer published, fetched with the link secret and verified as a link holder (`verifyOfferPackage`), claimed, the claimed card checks `valid`, a claim past the limit is refused | 43 (the claim limit is press-service 47 to 49) |
+| sub-card registered, statement verified from the attested head, deregistered | 20, 29 (path through the real routes) |
 | issuer with only the DID and the paper keys: recovery header, recovery entry, issued index, header of each issued card with the new key, freeze, revoke, update | 130, 209 |
 | beta path (6.4): a record adds a second press; the card, its DID log, certificate, blobs and the verifier object are unchanged and the card checks before, during the 7-day wait and after | 267 |
 | node only: the app-sdk client, the wallet-service readers built from `PRESS_URL` (with the verifier ports set at startup) and the wallet-sdk `readCard` read the same press | 6.2 call sites |
