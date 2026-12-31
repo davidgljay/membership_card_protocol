@@ -17,11 +17,12 @@ export async function publishSet(tx: Tx, cfg: PressConfig, now: number, keys: Se
   await tx.put('ss/seq', seq); await tx.put(`ss/set/${pad10(seq)}`, set);
   return set;
 }
-/** Key 1 comes from the configured seed on first use; it is valid for 31 days from then. */
+/** Key 1 is generated at random on first use (M9, PR 13): no seed can recreate it after its row is destroyed. It is valid for 31 days from then. */
 export async function ensureSealing(tx: Tx, cfg: PressConfig, now: number): Promise<SealKey[]> {
   let keys = await loadSealing(tx);
   if (keys.length === 0) {
-    const k: SealKey = { seq: 1, pub: b64u(cfg.sealing.publicKey), sec: b64u(cfg.sealing.secretKey), valid_from: now, valid_until: now + SEALING_MAX_DAYS * DAY_MS };
+    const r = genRecipient();
+    const k: SealKey = { seq: 1, pub: b64u(r.publicKey), sec: b64u(r.secretKey), valid_from: now, valid_until: now + SEALING_MAX_DAYS * DAY_MS };
     await tx.put(`ss/k/${pad10(1)}`, rowOf(k)); keys = [k]; await publishSet(tx, cfg, now, keys);
   }
   return keys;

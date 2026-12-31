@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Step 5.3 rows: off-site journal backup and the restore drill (118, 121, 123, 149, 194, 201).
 import { describe, it, expect, beforeEach } from 'vitest';
-import { randomBytes, sigKeygen, unhex, signGapRecord, b64u, type Checkpoint } from '../../press-core/src/index.js';
-import { NET, PRESS_ID, SEEDS, World, type Press } from './world.js';
+import { randomBytes, sigKeygen, unhex, unb64u, signGapRecord, b64u, type Checkpoint } from '../../press-core/src/index.js';
+import { NET, PRESS_ID, SEEDS, World, sealingKeyOf, type Press } from './world.js';
 import { committee, genesis, pressEntry } from './govworld.js';
 import { Backup, MemoryOffsite, backupKeyFrom } from '../src/backup.js';
 import { IndependentHolder, gapCards } from '../src/holder.js';
@@ -26,7 +26,7 @@ export function defineBackupSuite(name: string, make: () => Promise<Press>) {
     const checkpoint = async (): Promise<Checkpoint> => { await w.advance(61_000); await press.tick(); return (await press.getCheckpoints()).at(-1) as Checkpoint; };
     const restoreInto = async (latest: Checkpoint | null) => {
       const second = await make(); await second.setClock(w.now);
-      const w2 = new World(second, w.sealingPk); w2.now = w.now; w2.issuer = w.issuer; w2.moderator = w.moderator; w2.pk = w.pk; await w2.setPolicies();
+      const w2 = new World(second, unb64u(sealingKeyOf(await second.getSealingKeys()))); w2.now = w.now; w2.issuer = w.issuer; w2.moderator = w.moderator; w2.pk = w.pk; await w2.setPolicies();
       return { second, w2, res: await second.restoreFromFiles(files(), b64u(KEY).length ? hexOf(KEY) : '', latest) };
     };
     const hexOf = (b: Uint8Array) => [...b].map((x) => x.toString(16).padStart(2, '0')).join('');

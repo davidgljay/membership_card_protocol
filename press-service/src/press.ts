@@ -53,7 +53,7 @@ export class PressService {
   /** C8: what a production deployment has not wired yet; empty in tests and when everything is in place */
   configGaps(): string[] { return this.cfg.requireControls?.() ?? []; }
   publicKeys() {
-    return { press: this.cfg.pressId, net: this.cfg.net, cert: b64u(this.cfg.certKey.publicKey), attest: b64u(this.cfg.attestKey.publicKey), sealing: b64u(this.cfg.sealing.publicKey) };
+    return { press: this.cfg.pressId, net: this.cfg.net, cert: b64u(this.cfg.certKey.publicKey), attest: b64u(this.cfg.attestKey.publicKey) };
   }
 
   // ---- transaction wrapper: buffer, journal, refusal mapping ------------------------------------------------------------

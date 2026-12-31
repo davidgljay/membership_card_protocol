@@ -195,5 +195,15 @@ export function defineReviewSuite(name: string, make: () => Promise<Press>) {
         expect(codes.slice(3)).toEqual(['RATE_LIMITED', 'RATE_LIMITED']);
       });
     });
+
+    describe('M9: sealing key 1 is random, not derived from a permanent seed', () => {
+      it('two presses built from the same seeds publish different first sealing keys; the public keys no longer carry a seed-derived one', async () => {
+        const a = (await ok(press.getSealingKeys())).set.keys[0]!.key;
+        const other = await make();
+        const b = (await ok(other.getSealingKeys())).set.keys[0]!.key;
+        expect(a).not.toBe(b);
+        expect(Object.keys(await press.publicKeys()).sort()).toEqual(['attest', 'cert', 'net', 'press']);
+      });
+    });
   });
 }

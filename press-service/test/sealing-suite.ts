@@ -17,7 +17,7 @@ export function defineSealingSuite(name: string, make: () => Promise<Press>) {
       const k = await press.publicKeys();
       expect(verifySealingKeys(set, unb64u(k.cert))).toBe(true);
       expect(() => checkSealingKeySet(set)).not.toThrow();
-      expect(set.keys.length).toBe(1); expect(set.keys[0]!.key).toBe(k.sealing); expect(set.seq).toBe(1);
+      expect(set.keys.length).toBe(1); expect(set.seq).toBe(1);
       expect(Date.parse(set.keys[0]!.valid_until) - Date.parse(set.keys[0]!.valid_from)).toBeLessThanOrEqual(31 * DAY);
       expect(verifySealingKeys({ ...set, seq: 2 }, unb64u(k.cert))).toBe(false);
     });

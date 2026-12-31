@@ -2,7 +2,7 @@
 // Step 5.3 rows: standby takeover with RECERTIFICATION_PENDING (179, 180, 222, 224, 247 press side; 266 single-press analog).
 import { describe, it, expect, beforeEach } from 'vitest';
 import { randomBytes, sigKeygen, unhex, b64u, unb64u, signRecertifiedList, type Checkpoint, type GovRecord } from '../../press-core/src/index.js';
-import { NET, PRESS_ID, SEEDS, T0, World, type Press, type CardCtx } from './world.js';
+import { NET, PRESS_ID, SEEDS, T0, World, sealingKeyOf, type Press, type CardCtx } from './world.js';
 import { committee, genesis, nextRecord, pressEntry, standbyEntry } from './govworld.js';
 import { Backup, MemoryOffsite, backupKeyFrom } from '../src/backup.js';
 import { IndependentHolder } from '../src/holder.js';
@@ -44,7 +44,7 @@ export function defineTakeoverSuite(name: string, make: () => Promise<Press>) {
       const S = await make(); await S.reseed(SEEDS2); await S.setGenesis(G1); await S.setClock(w.now);
       const k = await press.publicKeys();
       const res = await S.restoreFromFiles([...off.files.entries()] as never, hexOf(KEY), final, { press: PRESS_ID, certPublicKey: unb64u(k.cert) });
-      const wS = new World(S, unb64u((await S.publicKeys()).sealing)); wS.now = w.now; wS.issuer = w.issuer; wS.moderator = w.moderator; wS.pk = w.pk; await wS.setPolicies();
+      const wS = new World(S, unb64u(sealingKeyOf(await S.getSealingKeys()))); wS.now = w.now; wS.issuer = w.issuer; wS.moderator = w.moderator; wS.pk = w.pk; await wS.setPolicies();
       return { S, wS, res };
     }
     const keyFor = (wS: World, c: CardCtx, v: number) => wS.sealFor(c.ks!.get(v)!, c.p.card, v, c.history!.get(v)!.proofBlob.header.nonce);

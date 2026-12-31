@@ -9,6 +9,8 @@ import type { PolicyView, RegistryEntry, UpdateRequest, WireBlob, Res, Certifica
 import { signDeletionOrder, signEnvelopeDeletion, signFreezeCancel, signRevocationOrder, signAgreement } from '../src/orders.js';
 import { iso } from '../src/util.js';
 
+/** the newest sealing key the press publishes (M9: it is random, so it is read from the signed set, not from the seeds) */
+export const sealingKeyOf = (r: any): string => { if (!r.ok) throw new Error('no sealing keys: ' + JSON.stringify(r)); return r.set.keys[r.set.keys.length - 1].key; };
 export const NET = 'mcp-test-net';
 export const PRESS_ID = 'press-alpha-1';
 export const T0 = Date.parse('2026-12-31T12:00:00Z');
@@ -21,7 +23,7 @@ export const SEEDS = {
 
 /** What every adapter offers (the DO through RPC, Node directly) plus the test hooks. */
 export interface Press {
-  publicKeys(): Promise<{ press: string; net: string; cert: string; attest: string; sealing: string }>;
+  publicKeys(): Promise<{ press: string; net: string; cert: string; attest: string }>;
   submitUpdate(r: UpdateRequest): Promise<Res<{ certificate: Certificate; attestation: HeadAttestation }>>;
   revocationOrder(o: ReturnType<typeof signRevocationOrder>): Promise<Res<{ frozen_since: string; frozen_until: string; renewed: boolean }>>;
   freezeCancel(o: ReturnType<typeof signFreezeCancel>): Promise<Res<{ cooldown_until: string }>>;
@@ -136,7 +138,7 @@ export class World {
   now = T0;
   constructor(public press: Press, public sealingPk: Uint8Array) {}
   static async create(press: Press) {
-    const w = new World(press, unb(((await press.publicKeys()).sealing)));
+    const w = new World(press, unb(sealingKeyOf(await press.getSealingKeys())));
     await press.setClock(T0);
     return w;
   }

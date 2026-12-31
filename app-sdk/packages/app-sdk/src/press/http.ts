@@ -74,6 +74,6 @@ export class HttpPress implements RegistryReader, BlobReader, PressClient {
   }
 
   // ---- public keys (not part of the three interfaces: a wallet seals to these) --------------------------------------------------
-  publicKeys() { return this.read<{ press: string; net: string; cert: string; attest: string; sealing: string }>('/v1/press'); }
+  publicKeys() { return this.read<{ press: string; net: string; cert: string; attest: string }>('/v1/press'); }
   sealingKeys() { return this.read<{ ok: true; set: unknown }>('/v1/press/sealing-keys'); }
 }
