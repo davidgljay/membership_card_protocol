@@ -1,0 +1,608 @@
+// SPDX-License-Identifier: Apache-2.0
+// The press service core (step 5.2): n = 1, f = 0, q = 1. One certificate signature; the press is both readers.
+// Runtime-neutral: it sees only the Storage interface and injected hooks (clock, outside time). Every handler runs in ONE storage
+// transaction that awaits nothing but storage (no outbound call inside a transaction).
+import {
+  CTX, FormatError, H, L, NONE_RECOVERY_KEM_HASH, authoriseKeyChange, b64u, blobHash, canonBytes, cardIdHex, checkAllowListComplete, checkBlockEqualsV0,
+  checkContent, checkDeletionOrder, checkEnvelopeDeletion, checkEpochStep, checkProofRecoveryFields, checkRequiredEnvelopes, checkRevocationDate, checkRevoker,
+  checkRotationFields, checkUpdateOfRevoked, checkFetchProof, contentAuthors, didLogHash, entryDigest, fetchKeyDerivesFrom, hex, isNoneRecovery, logExtends,
+  mayIssue, openBlob, openEnvelope, parseHeaderCore, permissionsOf, pressCheckUpdate, proofPartSchema, recoveryKemHash, requiredRecipientCards,
+  schema, signedBody, unb64u, unhex, updateHeaderSchema, registryEntrySchema, urlCarriesFetchProof, verifyAncestors, verifyDidLog, verifyObject, verifyProofPart,
+  headerChallengeSchema, allowEntry, signObject, ZERO_PREV,
+  type DidLog, type EntryInfo, type Envelope, type ProofPart, type UpdateHeader,
+} from '../../press-core/src/index.js';
+import { Overlay, applyOps, type Storage, type Tx } from './storage.js';
+import { currentTree } from './merkle.js';
+import {
+  Ctx, Refuse, sigKeyOfState as sigKeyOfStateLocal, attestation, certTime, certify, currentKeyFor, endFreeze, freshState, kemKeyOfState, lastState, loadState, notice, openAllow, pendingAnswer, sealAllow,
+} from './core.js';
+import { checkAgreement, checkDeletionOrderSig, checkEnvelopeDeletionSig, checkFreezeCancel, checkRevocationOrder, deletionObjId, orderHash } from './orders.js';
+import type {
+  CardState, Certificate, DeletionEntry, DeletionOrder, EnvelopeDeletionOrder, Fail, FetchProofWire, Freeze, FreezeCancel, HeaderChallengeWire, Head,
+  HeadAttestation, PendingAnswer, PressConfig, RegistryEntry, Res, RevocationOrder, UpdateRequest, WireBlob, Env,
+} from './types.js';
+import { DAY, HEX32, HEX64, HOUR, MIN, decEnv, encEnv, iso, pad10, secs } from './util.js';
+
+const fromWire = (w: WireBlob) => ({ headerBytes: unb64u(w.header), ciphertext: unb64u(w.ciphertext), envelopes: (w.envelopes ?? []).map(decEnv) });
+const OP_KEY_CONTENT = /^c\/[0-9a-f]{64}\/k\/\d{10}$/;
+const kemHashHex = (pk: Uint8Array) => hex(recoveryKemHash(pk));
+
+export class PressService {
+  constructor(readonly cfg: PressConfig, readonly store: Storage) {}
+
+  publicKeys() {
+    return { press: this.cfg.pressId, net: this.cfg.net, cert: b64u(this.cfg.certKey.publicKey), attest: b64u(this.cfg.attestKey.publicKey), sealing: b64u(this.cfg.sealing.publicKey) };
+  }
+
+  // ---- transaction wrapper: buffer, journal, refusal mapping ------------------------------------------------------------
+  protected async exec<T extends object>(fn: (c: Ctx) => Promise<T>): Promise<Res<T>> {
+    const now = this.cfg.hooks.now();
+    return this.store.transaction(async (tx) => {
+      const ov = new Overlay(tx), c = new Ctx(ov, now, this.cfg);
+      let out: Res<T>, ops: ReturnType<Overlay['successOps']>;
+      try { out = { ok: true, ...(await fn(c)) }; ops = ov.successOps(); }
+      catch (e) {
+        let f: Fail;
+        if (e instanceof Refuse) f = { ok: false, code: e.code, ...(e.detail ? { detail: e.detail } : {}), ...(e.pressTime ? { press_time: e.pressTime } : {}), ...(this.cfg.debug && e.real ? { debug_real: e.real } : {}) };
+        else if (e instanceof FormatError) f = { ok: false, code: c.authed ? e.code : 'REFUSED', ...(c.authed && e.message !== e.code ? { detail: e.message } : {}), ...(this.cfg.debug ? { debug_real: e.code + ':' + e.message } : {}) };
+        else throw e;
+        out = f; ops = ov.stickyOps();
+      }
+      await this.commit(tx, ops, now);
+      return out;
+    });
+  }
+
+  /** The journal: every state change in order, as the ordered write set of the transaction (PR 10.1). Replayable by `applyJournal`. */
+  private async commit(tx: Tx, ops: Array<{ k: string; v?: unknown; del?: true }>, now: number) {
+    if (ops.length === 0) return;
+    const seq = ((await tx.get<number>('meta/jseq')) ?? 0) + 1;
+    await tx.put('meta/jseq', seq);
+    await tx.put(`j/${pad10(seq)}`, { seq, time: iso(now), ops });
+    await applyOps(tx, ops);
+    for (const o of ops) {
+      if (!OP_KEY_CONTENT.test(o.k)) continue;
+      if (!o.del) { const idx = (await tx.get<number[]>(`jb/${o.k}`)) ?? []; idx.push(seq); await tx.put(`jb/${o.k}`, idx); }
+      else await this.scrubJournal(tx, o.k);
+    }
+  }
+  /** A deleted content blob is also removed from the journal's rows and replaced by a tombstone, which replays successfully (PR 10.1, 6.1). */
+  private async scrubJournal(tx: Tx, key: string) {
+    const seqs = (await tx.get<number[]>(`jb/${key}`)) ?? [];
+    for (const s of seqs) {
+      const row = await tx.get<{ seq: number; time: string; ops: Array<{ k: string; v?: unknown; del?: true; tombstone?: true }> }>(`j/${pad10(s)}`);
+      if (!row) continue;
+      row.ops = row.ops.map((o) => (o.k === key && !o.del ? { k: key, del: true as const, tombstone: true as const } : o));
+      await tx.put(`j/${pad10(s)}`, row);
+    }
+    await tx.delete(`jb/${key}`);
+  }
+  async exportJournal(fromSeq = 1, limit = 1000): Promise<{ rows: Array<{ seq: number; time: string; ops: unknown[] }>; head: number }> {
+    const all = await this.store.list<{ seq: number; time: string; ops: unknown[] }>('j/');
+    return { rows: all.map(([, v]) => v).filter((r) => r.seq >= fromSeq).slice(0, limit), head: (await this.store.get<number>('meta/jseq')) ?? 0 };
+  }
+
+  // ---- clock -------------------------------------------------------------------------------------------------------------
+  /** PR 10: ordinary writes are refused when the press clock differs from the outside time sources by more than 5 minutes. */
+  private skewed(c: Ctx): boolean {
+    const outs = this.cfg.hooks.outside();
+    return outs.length > 0 && outs.some((o) => Math.abs(c.now - o) > 5 * MIN);
+  }
+  /** Trust-reducing writes clamp to the last certified time and raise an alarm instead of refusing. */
+  private async timeFor(c: Ctx, trustReducing: boolean): Promise<number> {
+    const skew = this.skewed(c);
+    if (skew && !trustReducing) c.failPublic('CLOCK_SKEW');
+    if (skew) { await c.alarm('clock_skew_clamped'); const last = (await c.tx.get<number>('meta/last_time')) ?? c.now; return last; }
+    return certTime(c, trustReducing);
+  }
+
+  // ---- helpers ------------------------------------------------------------------------------------------------------------
+  private async logOf(c: Ctx, card: string) { return c.tx.get<DidLog>(`c/${card}/did`); }
+  private keysFrom(logs: Map<string, DidLog>) {
+    return (card: string, ref: string): Uint8Array | null => {
+      const l = logs.get(card); const e = l?.find((x) => x.versionId === ref); if (!e) return null;
+      try { return currentKeyOfEntry(e.state as EntryInfo['state']); } catch { return null; }
+    };
+  }
+  private openSealed(env: Env | undefined, card: string, version: number, nonce: Uint8Array): Uint8Array | null {
+    if (!env) return null;
+    try { return openEnvelope(decEnv(env), this.cfg.sealing, { net: this.cfg.net, card: unhex(card, 32), version, nonce }); } catch { return null; }
+  }
+  private async policyOf(c: Ctx, p: { scid: string; version: number }) {
+    const v = await this.cfg.policies(p);
+    if (!v) c.fail('POLICY_UNKNOWN');
+    return v;
+  }
+
+  // =====================================================================================================================
+  // Update (also a revocation: a revoked version is an ordinary update by a permitted party)
+  // =====================================================================================================================
+  async submitUpdate(req: UpdateRequest): Promise<Res<{ certificate: Certificate; attestation: HeadAttestation }>> {
+    return this.exec(async (c) => {
+      const cfg = this.cfg, e = req.entry, header = req.header as UpdateHeader;
+      schema.validate(registryEntrySchema, e); schema.validate(updateHeaderSchema, header);
+      if (e.kind !== 'card') c.fail('BAD_KIND');
+      const card = e.obj, net = cfg.net;
+      if (e.net !== net || header.net !== net) c.fail('WRONG_NET');
+      if (header.signer !== 'current') c.fail('RECOVERY_UPDATE_NOT_SUPPORTED');
+      const head = await c.tx.get<Head>(`c/${card}/head`);
+      const stored = await this.logOf(c, card);
+      const st = head ? await loadState(c, card) : freshState();
+
+      // 1. authentication: the header is signed by the updater's CURRENT key (stored log; a first version uses its own log)
+      const logs = new Map<string, DidLog>();
+      let vr = undefined as ReturnType<typeof verifyDidLog> | undefined;
+      if (!stored) {
+        vr = verifyDidLog(req.did_log, { now: c.now, expectedCard: card });
+        if (!vr.ok) c.fail('DID_LOG_INVALID', vr.errors[0]);
+        logs.set(card, req.did_log);
+      } else logs.set(card, stored);
+      const updaterCard = header.updater;
+      if (!logs.has(updaterCard)) { const l = await this.logOf(c, updaterCard); if (l) logs.set(updaterCard, l); }
+      const upKey = currentKeyFor(logs.get(updaterCard), header.key_ref);
+      if (!upKey) c.fail('KEY_NOT_CURRENT');
+      if (!verifyObject(CTX.update, header, unb64u(req.header_signature), upKey!)) c.fail('UPDATE_SIGNATURE_INVALID');
+
+      // 2. open the content key sealed to this press, then the proof part
+      const proofW = fromWire(req.proof_blob);
+      const hdr = parseHeaderCore(proofW.headerBytes).header;
+      const K = this.openSealed(req.sealed_key, card, e.version, hdr.nonce);
+      if (!K) c.fail('SEALED_KEY_INVALID');
+      const ids = { net, card: unhex(card, 32), version: e.version };
+      let plain: ProofPart;
+      try { plain = schema.parseObject<ProofPart>(proofPartSchema, openBlob(K!, ids, proofW)); } catch { return c.fail('PROOF_OPEN_FAILED'); }
+      const issuerCard = cardIdHex(plain.issuer.scid);
+      if (!logs.has(issuerCard)) { const l = await this.logOf(c, issuerCard); if (l) logs.set(issuerCard, l); }
+      const proof = verifyProofPart({ K: K!, net, card: ids.card, version: e.version, proofBlob: proofW, expectedBlobHash: unhex(e.blob, 32), keys: this.keysFrom(logs) });
+      if (proof.updater_ref.card !== updaterCard) c.fail('UPDATER_MISMATCH');
+
+      // 3. permission: only now may the requester learn why a request is refused
+      const pol = await this.policyOf(c, proof.policy);
+      const isHolder = updaterCard === card, isIssuer = updaterCard === issuerCard;
+      const named = pol.policy.parties.updaters?.some((r) => r.card === updaterCard) ?? false;
+      const perms = permissionsOf(pol.policy, updaterCard, true);
+      if (!isHolder && !isIssuer && !named && !perms.revoke) c.fail('NOT_PERMITTED');
+      if (!isHolder && !isIssuer && !named && !(proof.revoked)) c.fail('NOT_PERMITTED');
+      c.authed = true;
+
+      // 4. position in the history
+      if (!head) { if (e.version !== 0 || e.prev !== ZERO_PREV) c.fail('VERSION_CONFLICT'); }
+      else {
+        if (e.version === 0) c.fail('SCID_IN_USE');
+        if (e.version !== head.version + 1 || e.prev !== head.entry_digest) c.fail('VERSION_CONFLICT');
+      }
+      if (proof.prev !== e.prev) c.fail('INNER_PREV_MISMATCH');
+      const trustReducing = proof.revoked;
+      const time = await this.timeFor(c, trustReducing);
+
+      // 5. DID log: valid, extends the certified one by at most one entry, matches the registry entry
+      const sub = req.did_log;
+      if (stored) {
+        vr = verifyDidLog(sub, { now: c.now, expectedCard: card });
+        if (!vr.ok) c.fail('DID_LOG_INVALID', vr.errors[0]);
+        if (!logExtends(stored, sub)) c.fail('DID_LOG_NOT_EXTENDING');
+        if (sub.length - stored.length > 1) c.fail('DID_LOG_TOO_MANY_ENTRIES');
+      } else if (sub.length !== 1) c.fail('DID_LOG_V0_LENGTH');
+      const info = vr!.entries[vr!.entries.length - 1]!;
+      if (hex(didLogHash(sub[sub.length - 1]!.versionId, unhex(e.blob, 32))) !== e.did_log) c.fail('DID_LOG_MISMATCH');
+
+      // 6. the non-reader checks (signature of the header, hashes, padding, fetch key and allowed list hashes)
+      const contentW = req.content_blob ? { headerBytes: unb64u(req.content_blob.header), ciphertext: unb64u(req.content_blob.ciphertext) } : null;
+      const allowNonce = unb64u(req.allow_list.nonce), allowEntries = req.allow_list.entries.map((x) => unb64u(x));
+      const fetchPk = unb64u(req.fetch_public_key);
+      pressCheckUpdate({ entry: e, header, headerSignature: req.header_signature, proofBlob: proofW, contentBlob: contentW, updaterKey: upKey!, fetchPublicKey: fetchPk,
+        allowEntries, allowNonce, net, now: c.now });
+
+      // 7. reader checks
+      const cres = checkContent(K!, proof, ids, contentW, { isLatest: true, deletionCertified: false });
+      if (cres.kind !== 'ok') c.fail('CONTENT_MISSING');
+      if (!fetchKeyDerivesFrom(K!, fetchPk)) c.fail('FETCH_KEY_MISMATCH');
+      if (!head && !mayIssue(pol.policy, issuerCard) && !(issuerCard === card)) c.fail('NOT_AN_ISSUER');
+      const issuerLog = logs.get(issuerCard) ?? sub;
+      const issuerInfo = issuerCard === card ? info : verifyDidLog(issuerLog).entries.at(-1)!;
+      if (isNoneRecovery(issuerInfo) || issuerInfo.state.recoveryReceivingKeyHash === NONE_RECOVERY_KEM_HASH) c.fail('RECOVERY_KEY_MISSING');
+      checkProofRecoveryFields(info, proof, kemHashHex);
+
+      let prev: ProofPart | null = null;
+      if (head) {
+        const pw = await c.tx.get<WireBlob>(`c/${card}/p/${pad10(head.version)}`);
+        const pk = this.openSealed(req.prev_sealed_key, card, head.version, parseHeaderCore(unb64u(pw!.header)).header.nonce);
+        for (const k of [K!, pk]) {
+          if (!k) continue;
+          try { prev = verifyProofPart({ K: k, net, card: ids.card, version: head.version, proofBlob: fromWire(pw!), expectedBlobHash: unhex(head.blob, 32), keys: this.keysFrom(logs) }); break; } catch { /* try next key */ }
+        }
+        if (!prev) c.fail('PREV_KEY_REQUIRED');
+        checkBlockEqualsV0(prev!.issuance_block, proof.issuance_block);
+        if (prev!.issuer.scid !== proof.issuer.scid || prev!.policy.scid !== proof.policy.scid) c.fail('POLICY_OR_ISSUER_CHANGED');
+        checkEpochStep(prev!.subcard_epoch, proof.subcard_epoch);
+      }
+      // key change: previous card key (or recovery key) signs, new keys are proven (PCF 3.2, 4.0 H7)
+      if (stored && sub.length > stored.length) {
+        const prevInfo = verifyDidLog(stored).entries.at(-1)!;
+        authoriseKeyChange(prevInfo, info, { net, card, version: e.version, message: signedBody(proof), signature: unb64u(proof.updater_signature), signer: 'current', keyPossession: proof.key_possession });
+      }
+      checkRotationFields(proof, false);
+      if (!head && (proof.revoked)) c.fail('REVOKED_AT_ISSUANCE');
+
+      // revocation and freeze rules
+      const newRevocation = proof.revoked && !(prev?.revoked ?? false);
+      if (prev?.revoked) checkUpdateOfRevoked(prev, proof, { updaterIsHolder: isHolder, updaterAllowedByPolicy: isIssuer || named });
+      if (newRevocation) {
+        if (!(isIssuer || perms.revoke || isHolder)) c.fail('REVOCATION_NOT_ALLOWED');
+        if (isHolder) checkRevoker('self_daily', { usedAsPolicyRootOrIssuer: st.issuing || issuerCard === card, hasRecoveryKey: !isNoneRecovery(info) });
+        const fz0 = st.freeze;
+        checkRevocationDate({ certTime: time, effective: Date.parse(proof.revoked_at!), signer: isHolder ? 'self' : isIssuer ? 'date_setting_daily' : 'named_party',
+          cardIssuedOthers: st.issuing, isRoot: false, endedFreezeByNamedParty: !!fz0 && fz0.signer_card !== updaterCard && !isIssuer });
+      }
+      if (st.freeze && !newRevocation) c.fail('CARD_FROZEN');
+      if (st.revoked && !proof.revoked) c.fail('REVOKED_FINAL');
+
+      // envelopes and allowed-recipient list: recomputed by the reader (R3-H1, R3-H4)
+      const revokedOf = async (x: string) => (x === card ? st.revoked : ((await c.tx.get<CardState>(`c/${x}/st`))?.revoked ?? false));
+      const recipients = new Map<string, Uint8Array>();
+      recipients.set(card, kemKeyOfState(info.state));
+      if (!(await revokedOf(issuerCard))) recipients.set(issuerCard, kemKeyOfState(issuerInfo.state));
+      for (const r of [...pol.policy.key_recipients, ...(pol.auditors ?? [])]) {
+        if (await revokedOf(r.card)) continue;
+        const l = r.card === card ? sub : await this.logOf(c, r.card);
+        if (!l) c.fail('RECIPIENT_UNKNOWN');
+        recipients.set(r.card, kemKeyOfState(lastState(l!)));
+      }
+      checkRequiredEnvelopes(proofW.envelopes, K!, { net, card: ids.card, version: e.version, nonce: hdr.nonce }, [...recipients.values()]);
+      const revokedSet = new Set<string>(); for (const x of [issuerCard, ...pol.policy.key_recipients.map((r) => r.card)]) if (await revokedOf(x)) revokedSet.add(x);
+      checkAllowListComplete(allowEntries, allowNonce, requiredRecipientCards(pol.policy, issuerCard, pol.auditors ?? [], (x) => revokedSet.has(x)).map((x) => unhex(x, 32)));
+      // ancestors named in the proof part must exist, open under the listed key and match (tests 12, 89)
+      const anc = new Map<string, { blobHash: Uint8Array; proofBlob: ReturnType<typeof fromWire> }>();
+      for (const a of proof.ancestors) {
+        const ent = await c.tx.get<{ entry: RegistryEntry }>(`c/${a.card}/e/${pad10(a.version)}`); const w = await c.tx.get<WireBlob>(`c/${a.card}/p/${pad10(a.version)}`);
+        if (ent && w) anc.set(`${a.card}/${a.version}`, { blobHash: unhex(ent.entry.blob, 32), proofBlob: fromWire(w) });
+      }
+      verifyAncestors(proof, { get: (cd, v) => anc.get(`${cd}/${v}`) ?? null }, net);
+
+      // 8. commit: entry, certificate, blobs, log, keys, state; the freeze ends when the revoked version is certified
+      const cert = await certify(c, 'card', e, e.version, time);
+      const wireProof: WireBlob = { header: req.proof_blob.header, ciphertext: req.proof_blob.ciphertext, envelopes: req.proof_blob.envelopes ?? [] };
+      await c.tx.put(`c/${card}/e/${pad10(e.version)}`, { entry: e, cert });
+      await c.tx.put(`c/${card}/p/${pad10(e.version)}`, wireProof);
+      await c.tx.put(`c/${card}/k/${pad10(e.version)}`, req.content_blob);
+      await c.tx.put(`c/${card}/did`, sub);
+      await c.tx.put(`c/${card}/fetch`, { pk: req.fetch_public_key, version: e.version });
+      await c.tx.put(`c/${card}/allow`, sealAllow(cfg.storageKey, card, req.allow_list));
+      const nh: Head = { version: e.version, entry_digest: hex(entryDigest(e)), blob: e.blob, time: cert.time, updater: updaterCard };
+      await c.tx.put(`c/${card}/head`, nh);
+      if (proof.revoked) { st.revoked = true; if (st.freeze) await endFreeze(c, card, st, time, false); }
+      if (issuerCard === card) st.issuing = true;
+      else { const ist = (await c.tx.get<CardState>(`c/${issuerCard}/st`)) ?? freshState(); if (!ist.issuing) { ist.issuing = true; await c.tx.put(`c/${issuerCard}/st`, ist); } }
+      await c.tx.put(`c/${card}/st`, st);
+      return { certificate: cert, attestation: await attestation(c, e, c.now) };
+    });
+  }
+
+
+  /** Open the stored proof part of one version with a content key; loads the DID logs the signatures need. */
+  private async openVersion(c: Ctx, card: string, version: number, K: Uint8Array) {
+    const ent = await c.tx.get<{ entry: RegistryEntry }>(`c/${card}/e/${pad10(version)}`);
+    const pw = await c.tx.get<WireBlob>(`c/${card}/p/${pad10(version)}`);
+    if (!ent || !pw) c.fail('NO_SUCH_VERSION');
+    const blob = fromWire(pw!), ids = { net: this.cfg.net, card: unhex(card, 32), version };
+    const plain = schema.parseObject<ProofPart>(proofPartSchema, openBlob(K, ids, blob));
+    const logs = new Map<string, DidLog>();
+    for (const x of [card, cardIdHex(plain.issuer.scid), plain.updater_ref.card]) { const l = await this.logOf(c, x); if (l) logs.set(x, l); }
+    const proof = verifyProofPart({ K, net: this.cfg.net, card: ids.card, version, proofBlob: blob, expectedBlobHash: unhex(ent!.entry.blob, 32), keys: this.keysFrom(logs) });
+    return { proof, ids, entry: ent!.entry };
+  }
+  private nonceOf(pw: WireBlob) { return parseHeaderCore(unb64u(pw.header)).header.nonce; }
+  private async sealedFor(c: Ctx, card: string, version: number, env: Env | undefined): Promise<Uint8Array> {
+    const pw = await c.tx.get<WireBlob>(`c/${card}/p/${pad10(version)}`);
+    if (!pw) c.fail('NO_SUCH_VERSION');
+    const K = this.openSealed(env, card, version, this.nonceOf(pw!));
+    if (!K) c.fail('SEALED_KEY_INVALID');
+    return K!;
+  }
+  /** Common time rules of a signed order: at most 2 minutes ahead, valid at most 10 minutes, id remembered (PCF 7.2 item 1). */
+  private async orderTime(c: Ctx, id: string, signed_at: string | null, expires_at: string, maxLifeMs = 10 * MIN) {
+    const exp = Date.parse(expires_at), signed = signed_at ? Date.parse(signed_at) : null;
+    if (signed !== null && signed > c.now + 2 * MIN) c.failPublic('CLOCK_SKEW');
+    if (signed !== null && exp - signed > maxLifeMs) c.fail('ORDER_TOO_LONG');
+    if (!Number.isFinite(exp) || c.now > exp || (signed !== null && signed < c.now - 10 * MIN)) c.fail('ORDER_EXPIRED');
+    const seen = await c.tx.get<{ until: number }>(`ord/${id}`);
+    if (seen && seen.until > c.now) c.fail('ORDER_REPLAY');
+    return exp;
+  }
+  private async rememberOrder(c: Ctx, id: string, exp: number) { await c.tx.put(`ord/${id}`, { until: Math.max(exp + 10 * MIN, c.now + 30 * MIN) }); }
+
+  // =====================================================================================================================
+  // Freeze (PCF 7.2): a revocation order freezes the card; the press keeps no content key
+  // =====================================================================================================================
+  async revocationOrder(o: RevocationOrder): Promise<Res<{ frozen_since: string; frozen_until: string; renewed: boolean }>> {
+    return this.exec(async (c) => {
+      const cfg = this.cfg, lim = c.limits();
+      if (!o || o.kind !== 'revocation-order' || o.net !== cfg.net || !HEX64.test(o.card) || !HEX64.test(o.signer_card) || !HEX32.test(o.order_id) || !Number.isInteger(o.version)) c.fail('BAD_REQUEST');
+      const head = await c.tx.get<Head>(`c/${o.card}/head`);
+      if (!head) c.fail('NO_SUCH_CARD');
+      const sk = currentKeyFor(await this.logOf(c, o.signer_card), o.key_ref);
+      if (!sk || !checkRevocationOrder(o, sk)) c.fail('ORDER_SIGNATURE_INVALID');
+      // the signature is good: the reader opens version V with the key sealed to it and applies the authority rule, then discards the key
+      const K = await this.sealedFor(c, o.card, o.version, o.sealed_keys.find((x) => x.press === cfg.pressId)?.sealed);
+      const { proof } = await this.openVersion(c, o.card, o.version, K);
+      const pol = await this.policyOf(c, proof.policy);
+      const issuerCard = cardIdHex(proof.issuer.scid), isIssuer = o.signer_card === issuerCard;
+      const signerSt = await c.tx.get<CardState>(`c/${o.signer_card}/st`);
+      if (!(isIssuer || permissionsOf(pol.policy, o.signer_card, true).freeze) || signerSt?.revoked) c.fail('NOT_PERMITTED');
+      c.authed = true;
+      const exp = await this.orderTime(c, o.order_id, o.signed_at, o.expires_at);
+      const n = await c.bump(`lim/ord/${o.signer_card}/${Math.floor(c.now / HOUR)}`, HOUR); // counted after the signature check
+      if (n > lim.orders_per_signer_per_hour) c.fail('ORDER_RATE_LIMIT');
+      const st = await loadState(c, o.card);
+      if (st.revoked) c.fail('ALREADY_REVOKED');
+      let renewed = false;
+      if (st.freeze) {
+        if (st.freeze.signer_card !== o.signer_card) c.fail('CARD_FROZEN');           // a second order cannot replace the freeze
+        if (st.freeze.renewals >= 1) c.fail('FREEZE_RENEWAL_USED');
+        st.freeze.until = Math.max(st.freeze.until, st.freeze.since + lim.freeze_max_days * DAY); // never shorter
+        st.freeze.renewals = 1; renewed = true;
+      } else {
+        if ((isIssuer ? (st.cooldown_by[o.signer_card] ?? 0) : st.cooldown_card) > c.now) c.fail('FREEZE_COOLDOWN');
+        if ((await c.tx.list(`fz/${o.signer_card}/`)).length >= lim.max_freezes_per_signer) c.fail('FREEZE_LIMIT');
+        const f: Freeze = { signer_card: o.signer_card, signer_key_ref: o.key_ref, order_id: o.order_id, since: secs(c.now), until: secs(c.now) + lim.freeze_days * DAY, renewals: 0,
+          order_hash: hex(H('mcp/revocation/v1/order-hash', canonBytes(o))) };
+        st.freeze = f;
+        await c.tx.put(`fz/${o.signer_card}/${o.card}`, { since: f.since });
+        await notice(c, o.card, st, 'card_frozen', { frozen_since: iso(f.since), freeze_until: iso(f.until) });
+      }
+      await c.tx.put(`c/${o.card}/st`, st);
+      await this.rememberOrder(c, o.order_id, exp);
+      return { frozen_since: iso(st.freeze!.since), frozen_until: iso(st.freeze!.until), renewed };
+    });
+  }
+
+  async freezeCancel(o: FreezeCancel): Promise<Res<{ cooldown_until: string }>> {
+    return this.exec(async (c) => {
+      if (!o || o.kind !== 'freeze-cancel' || o.net !== this.cfg.net || !HEX64.test(o.card) || !HEX32.test(o.order_id)) c.fail('BAD_REQUEST');
+      const st = await loadState(c, o.card);
+      const f = st.freeze;
+      if (!f || f.order_id !== o.order_id) c.fail('NO_SUCH_FREEZE');
+      const sk = currentKeyFor(await this.logOf(c, f!.signer_card), o.key_ref);
+      if (!sk || !checkFreezeCancel(o, sk)) c.fail('ORDER_SIGNATURE_INVALID');
+      c.authed = true;
+      await this.orderTime(c, 'cancel-' + o.order_id, o.signed_at, o.expires_at);
+      await endFreeze(c, o.card, st, c.now, true);
+      await notice(c, o.card, st, 'freeze_cancelled');
+      await c.tx.put(`c/${o.card}/st`, st);
+      return { cooldown_until: iso(st.cooldown_by[f!.signer_card] ?? 0) };
+    });
+  }
+
+  // =====================================================================================================================
+  // Deletion (PCF 6.1, 6.2, 4.3)
+  // =====================================================================================================================
+  async deletionOrder(req: { order: DeletionOrder; sealed_key?: Env; version_keys?: Record<string, Env> }): Promise<Res<{ certificate: Certificate; receipt: { order_digest: string; versions: number[]; deleted_at: string; press: string; signature: string } }>> {
+    return this.exec(async (c) => {
+      const cfg = this.cfg, o = req.order;
+      if (!o || o.kind !== 'deletion' || o.net !== cfg.net || !HEX64.test(o.card) || !HEX64.test(o.requester) || !HEX32.test(o.order_id) || !Array.isArray(o.versions)
+        || o.versions.length === 0 || o.versions.length > 64 || !o.versions.every((v) => Number.isInteger(v) && v >= 0) || !/^[a-z0-9_]{1,64}$/.test(o.reason)) c.fail('BAD_REQUEST');
+      const head = await c.tx.get<Head>(`c/${o.card}/head`);
+      if (!head) c.fail('NO_SUCH_CARD');
+      // a revoked card's last key still signs its holder's deletion orders (PCF 6.2, R3-L4): only "current key" is required, not "not revoked"
+      const sk = currentKeyFor(await this.logOf(c, o.requester), o.key_ref);
+      if (!sk || !checkDeletionOrderSig(o, sk)) c.fail('ORDER_SIGNATURE_INVALID');
+      const Kh = await this.sealedFor(c, o.card, head!.version, req.sealed_key);
+      const { proof: hp } = await this.openVersion(c, o.card, head!.version, Kh);
+      const pol = await this.policyOf(c, hp.policy);
+      const issuerCard = cardIdHex(hp.issuer.scid);
+      const role = o.requester === o.card ? 'holder' : o.requester === issuerCard ? 'issuer' : pol.deletion?.named?.includes(o.requester) ? 'named_party' : null;
+      if (!role) c.fail('NOT_PERMITTED');
+      c.authed = true;
+      const exp = await this.orderTime(c, o.order_id, null, o.expires_at, 365 * DAY);
+      const st = await loadState(c, o.card);
+      const vs = [...new Set(o.versions)].sort((a, b) => a - b);
+      for (const v of vs) {   // refused whole: every version is checked before anything is changed
+        if (v > head!.version) c.fail('DELETION_NO_SUCH_VERSION');
+        if (v === head!.version) c.fail('DELETION_LATEST_VERSION');
+        if (!(await c.tx.get(`c/${o.card}/e/${pad10(v)}`))) c.fail('DELETION_NO_SUCH_VERSION');
+        if (role === 'holder') {
+          const cw = await c.tx.get<WireBlob>(`c/${o.card}/k/${pad10(v)}`);
+          const holderMay = pol.deletion?.holder_may;
+          if (!cw) { checkDeletionOrder({ requester: 'holder', holderCard: o.card, content: emptyContent(), version: v, latestVersion: head!.version, policyLetsHolderDelete: holderMay, frozen: !!st.freeze }); continue; }
+          const Kv = req.version_keys?.[String(v)] ? this.openSealed(req.version_keys[String(v)], o.card, v, this.nonceOf((await c.tx.get<WireBlob>(`c/${o.card}/p/${pad10(v)}`))!)) : null;
+          if (!Kv) c.fail('DELETION_KEYS_REQUIRED');
+          const { proof, ids } = await this.openVersion(c, o.card, v, Kv!);
+          const cr = checkContent(Kv!, proof, ids, { headerBytes: unb64u(cw.header), ciphertext: unb64u(cw.ciphertext) }, { isLatest: false, deletionCertified: false });
+          if (cr.kind !== 'ok') c.fail('CONTENT_MISSING');
+          checkDeletionOrder({ requester: 'holder', holderCard: o.card, content: (cr as { content: ReturnType<typeof emptyContent> }).content, version: v, latestVersion: head!.version, policyLetsHolderDelete: holderMay, frozen: !!st.freeze });
+        }
+      }
+      for (const v of vs) { await c.tx.delete(`c/${o.card}/k/${pad10(v)}`); if (!st.deletions.includes(v)) st.deletions.push(v); }
+      await c.tx.put(`c/${o.card}/st`, st);
+      const entry: DeletionEntry = { kind: 'deletion', net: cfg.net, obj: deletionObjId(o.card, o.order_id), order_hash: orderHash(o), prev: ZERO_PREV };
+      const time = await this.timeFor(c, true);
+      const cert = await certify(c, 'deletion', entry, 0, time);
+      await c.tx.put(`o/${entry.obj}`, { entry, cert });
+      await c.tx.put(`c/${o.card}/delord/${o.order_id}`, { order: o, obj: entry.obj, time: cert.time, versions: vs });
+      await this.rememberOrder(c, o.order_id, exp);
+      const rb = { order_digest: hex(entryDigest(entry)), versions: vs, deleted_at: cert.time, press: cfg.pressId };
+      return { certificate: cert, receipt: { ...rb, signature: b64u(signObject('mcp/deletion/v1/receipt', rb, cfg.certKey.secretKey)) } };
+    });
+  }
+
+  async envelopeDeletionOrder(req: { order: EnvelopeDeletionOrder }): Promise<Res<{ certificate: Certificate }>> {
+    return this.exec(async (c) => {
+      const o = req.order;
+      if (!o || o.kind !== 'envelope-deletion' || o.net !== this.cfg.net || !HEX64.test(o.card) || !HEX64.test(o.requester) || !HEX32.test(o.order_id) || !Array.isArray(o.versions) || o.versions.length === 0) c.fail('BAD_REQUEST');
+      const head = await c.tx.get<Head>(`c/${o.card}/head`);
+      if (!head) c.fail('NO_SUCH_CARD');
+      const sk = currentKeyFor(await this.logOf(c, o.requester), o.key_ref);
+      if (!sk || !checkEnvelopeDeletionSig(o, sk)) c.fail('ORDER_SIGNATURE_INVALID');
+      // who may order: the holder (needs the issuer's agreement) or the issuer. The issuer is named by the card's own version 0.
+      const v0 = await c.tx.get<WireBlob>(`c/${o.card}/p/${pad10(0)}`);
+      const issuerCard = await c.tx.get<string>(`c/${o.card}/issuer`);
+      if (!v0 || !issuerCard) c.fail('NO_SUCH_CARD');
+      const role = o.requester === o.card ? 'holder' : o.requester === issuerCard ? 'issuer' : null;
+      if (!role) c.fail('NOT_PERMITTED');
+      c.authed = true;
+      const exp = await this.orderTime(c, o.order_id, null, o.expires_at, 365 * DAY);
+      let agreed = false;
+      if (role === 'holder' && o.issuer_agreement) {
+        const ik = currentKeyFor(await this.logOf(c, issuerCard!), o.issuer_agreement.key_ref);
+        agreed = !!ik && checkAgreement(o.order_id, o.issuer_agreement.signature, ik);
+      }
+      checkEnvelopeDeletion({ requester: role as 'holder' | 'issuer', versions: o.versions, latestVersion: head!.version, issuerAgreement: agreed });
+      for (const v of o.versions) if (!(await c.tx.get(`c/${o.card}/p/${pad10(v)}`))) c.fail('DELETION_NO_SUCH_VERSION');
+      for (const v of o.versions) { const w = (await c.tx.get<WireBlob>(`c/${o.card}/p/${pad10(v)}`))!; await c.tx.put(`c/${o.card}/p/${pad10(v)}`, { ...w, envelopes: [], envelopes_deleted: true }); }
+      const entry: DeletionEntry = { kind: 'envelope-deletion', net: this.cfg.net, obj: deletionObjId(o.card, o.order_id), order_hash: orderHash(o), prev: ZERO_PREV };
+      const cert = await certify(c, 'envelope-deletion', entry, 0, await this.timeFor(c, true));
+      await c.tx.put(`o/${entry.obj}`, { entry, cert });
+      await this.rememberOrder(c, o.order_id, exp);
+      return { certificate: cert };
+    });
+  }
+
+  // =====================================================================================================================
+  // Reading: head and status, blob against a fetch proof, DID log, header against a challenge
+  // =====================================================================================================================
+  private async checkProof(c: Ctx, card: string, p: FetchProofWire | undefined, purpose: 'blob' | 'status') {
+    const rec = await c.tx.get<{ pk: string }>(`c/${card}/fetch`);
+    const code = (x: string): never => { throw new Refuse(x); };
+    if (!rec || !p) code('FETCH_SIGNATURE_INVALID');   // same answer for a card that is not here and a bad signature: no existence oracle
+    try {
+      const f = checkFetchProof(p!.proof, p!.signature, { net: this.cfg.net, press: this.cfg.pressId, card, purpose, now: c.now, publicKey: unb64u(rec!.pk) });
+      if (purpose === 'blob') {
+        const key = `nonce/${card}/${f.nonce}`;
+        if (await c.tx.get(key)) code('FETCH_REPLAY');
+        await c.tx.put(key, { exp: c.now + 5 * MIN });
+      }
+    } catch (e) { if (e instanceof FormatError) code(e.code); throw e; }
+  }
+
+  /** Combined status lookup (PR 7): one request, many cards, counted once. Heads are public; the pending answer needs a fetch proof. */
+  async getStatus(req: { cards: { card: string; proof?: FetchProofWire }[]; client?: string }) {
+    return this.exec(async (c) => {
+      const lim = c.limits();
+      const n = await c.bump(`lim/addr/${req.client ?? ''}/status/${Math.floor(c.now / HOUR)}`, HOUR);
+      if (n > lim.status_per_addr_per_hour) throw new Refuse('RATE_LIMITED');
+      const out: { card: string; head: { entry: RegistryEntry; certificate: Certificate; attestation: HeadAttestation } | null; pending: PendingAnswer | 'unavailable' }[] = [];
+      for (const r of req.cards.slice(0, 16)) {
+        if (!HEX64.test(r.card)) continue;
+        const head = await c.tx.get<Head>(`c/${r.card}/head`);
+        if (!head) { out.push({ card: r.card, head: null, pending: 'unavailable' }); continue; }
+        const rec = (await c.tx.get<{ entry: RegistryEntry; cert: Certificate }>(`c/${r.card}/e/${pad10(head.version)}`))!;
+        const st = await loadState(c, r.card);
+        let pending: PendingAnswer | 'unavailable' = 'unavailable';
+        try { await this.checkProofNoNonce(c, r.card, r.proof); pending = pendingAnswer(c, r.card, st.freeze); } catch { /* no valid proof: unavailable */ }
+        out.push({ card: r.card, head: { entry: rec.entry, certificate: rec.cert, attestation: await attestation(c, rec.entry, c.now) }, pending });
+      }
+      return { results: out };
+    });
+  }
+  private async checkProofNoNonce(c: Ctx, card: string, p?: FetchProofWire) {
+    const rec = await c.tx.get<{ pk: string }>(`c/${card}/fetch`);
+    if (!rec || !p) throw new Refuse('FETCH_SIGNATURE_INVALID');
+    try { checkFetchProof(p.proof, p.signature, { net: this.cfg.net, press: this.cfg.pressId, card, purpose: 'status', now: c.now, publicKey: unb64u(rec.pk) }); }
+    catch (e) { if (e instanceof FormatError) throw new Refuse(e.code); throw e; }
+  }
+
+  /** Serve the encrypted card only against a fetch proof, by card id, never by blob hash; never in a URL. */
+  async getBlob(req: { card: string; version?: number; proof: FetchProofWire; client?: string; url?: string }) {
+    return this.exec(async (c) => {
+      if (req.url && urlCarriesFetchProof(req.url)) throw new Refuse('PROOF_IN_URL');
+      if (!HEX64.test(req.card)) throw new Refuse('REFUSED');
+      const n = await c.bump(`lim/addr/${req.client ?? ''}/blob/${Math.floor(c.now / HOUR)}`, HOUR);
+      if (n > c.limits().status_per_addr_per_hour) throw new Refuse('RATE_LIMITED');
+      await this.checkProof(c, req.card, req.proof, 'blob');
+      const head = (await c.tx.get<Head>(`c/${req.card}/head`))!;
+      const v = req.version ?? head.version;
+      const rec = await c.tx.get<{ entry: RegistryEntry; cert: Certificate }>(`c/${req.card}/e/${pad10(v)}`);
+      if (!rec) throw new Refuse('NO_SUCH_VERSION');
+      const proof_blob = (await c.tx.get<WireBlob>(`c/${req.card}/p/${pad10(v)}`))!;
+      const content = await c.tx.get<WireBlob>(`c/${req.card}/k/${pad10(v)}`);
+      const st = await loadState(c, req.card);
+      const content_status = content ? 'present' : st.deletions.includes(v) ? 'deleted' : 'missing';
+      return { entry: rec.entry, certificate: rec.cert, proof_blob, content_blob: content ?? null, content_status, did_log: (await this.logOf(c, req.card))! };
+    });
+  }
+
+  /** The DID log is public: anyone with the DID may get it and check signatures (PCF 6.3). */
+  async getDidLog(card: string): Promise<DidLog | null> { return (await this.store.get<DidLog>(`c/${card}/did`)) ?? null; }
+  async getEntry(card: string, version: number) { const r = await this.store.get<{ entry: RegistryEntry; cert: Certificate }>(`c/${card}/e/${pad10(version)}`); return r ? { entry: r.entry, certificate: r.cert } : null; }
+  /** The public log: every certificate, in order. A scan of it shows no DID, no content and no freeze (tests 1, 13, 154). */
+  async getPublicLog(from = 0, limit = 1000): Promise<Certificate[]> {
+    return (await this.store.list<Certificate>('log/c/')).slice(from, from + limit).map(([, v]) => v);
+  }
+  async getDeletionOrder(req: { card: string; order_id: string; proof: FetchProofWire }) {
+    return this.exec(async (c) => {
+      await this.checkProof(c, req.card, req.proof, 'blob');
+      const d = await c.tx.get<{ order: DeletionOrder; obj: string; time: string }>(`c/${req.card}/delord/${req.order_id}`);
+      if (!d) throw new Refuse('NO_SUCH_ORDER');
+      return { order: d.order, obj: d.obj, time: d.time };
+    });
+  }
+  async getNotices(card: string) { return (await this.store.list<Record<string, unknown>>(`n/${card}/`)).map(([, v]) => v); }
+  async getAlarms() { return (await this.store.list<Record<string, unknown>>('alarm/')).map(([, v]) => v); }
+
+  /** Header-only fetch (PCF 4.3, M13): only an allowed recipient, or the signer of a valid freeze, gets the header and envelopes. */
+  async getHeader(req: { card: string; challenge: HeaderChallengeWire; client?: string }) {
+    return this.exec(async (c) => {
+      const lim = c.limits(), hour = Math.floor(c.now / HOUR);
+      const ch = req.challenge.challenge as { card: string; requester: string; press: string; nonce: string; time: string; net: string; signer: string };
+      const generic = (): never => { throw new Refuse('REFUSED'); };
+      try { schema.validate(headerChallengeSchema, ch); } catch { generic(); }
+      if (ch.card !== req.card || ch.press !== this.cfg.pressId || ch.net !== this.cfg.net || ch.signer !== 'current' || Math.abs(c.now - Date.parse(ch.time)) > 60_000) generic();
+      const head = await c.tx.get<Head>(`c/${req.card}/head`);
+      const key = currentKeyOfLog(await this.logOf(c, ch.requester));
+      let ok = !!head && !!key;
+      if (ok) { try { ok = verifyObject(CTX.headerChallenge, ch, unb64u(req.challenge.signature), key!); } catch { ok = false; } }
+      let allowed = false;
+      if (ok) {
+        const st = await loadState(c, req.card);
+        const rec = await c.tx.get<{ nonce: string; commitment: string; ct: string }>(`c/${req.card}/allow`);
+        const list = rec ? openAllow(this.cfg.storageKey, req.card, rec) : null;
+        const want = b64u(allowEntry(unb64u(list?.nonce ?? ''), unhex(ch.requester, 32)));
+        allowed = !!list && (list.entries.includes(want) || st.freeze?.signer_card === ch.requester);
+      }
+      if (!allowed) {   // a refused request uses no allowance of the card; only the address counter moves
+        const n = await c.bump(`lim/addr/${req.client ?? ''}/hdr/${hour}`, HOUR); void n;
+        generic();
+      }
+      const n = await c.bump(`lim/card/${req.card}/hdr/${hour}`, HOUR);
+      if (n > lim.header_per_card_per_hour) throw new Refuse('HEADER_RATE_LIMIT');
+      const pw = (await c.tx.get<WireBlob>(`c/${req.card}/p/${pad10(head!.version)}`))!;
+      return { version: head!.version, header: pw.header, envelopes: pw.envelopes ?? [] };
+    });
+  }
+
+  // =====================================================================================================================
+  // Checkpoints on a fixed cadence (PR 3.2): never because of what was logged
+  // =====================================================================================================================
+  async tick() {
+    return this.exec(async (c) => {
+      const t = await currentTree(c.tx);
+      const last = (await c.tx.get<{ tree_size: number; at: number }>('meta/cp_last')) ?? { tree_size: 0, at: 0 };
+      const due = (t.tree_size > last.tree_size && c.now - last.at >= 60_000) || c.now - last.at >= HOUR;
+      let checkpoint: unknown = null;
+      if (due) {
+        const body = { v: 1 as const, kind: 'checkpoint' as const, net: this.cfg.net, press: this.cfg.pressId, tree_size: t.tree_size, root: t.root, issued_at: iso(c.now) };
+        checkpoint = { ...body, signature: b64u(signObject(CTX.checkpoint, body, this.cfg.certKey.secretKey)) };
+        const n = ((await c.tx.get<number>('meta/cp_seq')) ?? 0) + 1;
+        await c.tx.put('meta/cp_seq', n); await c.tx.put(`cp/${pad10(n)}`, checkpoint); await c.tx.put('meta/cp_last', { tree_size: t.tree_size, at: c.now });
+      }
+      for (const prefix of ['ord/', 'nonce/', 'lim/']) for (const [k, v] of await c.tx.list<{ until?: number; exp?: number }>(prefix)) if ((v.until ?? v.exp ?? Infinity) < c.now) await c.tx.delete(k);
+      return { checkpoint };
+    });
+  }
+  async getCheckpoints() { return (await this.store.list<unknown>('cp/')).map(([, v]) => v); }
+}
+
+function currentKeyOfLog(log: DidLog | undefined): Uint8Array | null { return log ? currentKeyOfEntry(lastState(log)) : null; }
+const emptyContent = () => ({ v: 1 as const, net: '', scid: '', version: 0, salt: '', fields: {}, authors: {}, notes: [] as { id: string; author: string; text: string }[], padding: '' });
+
+/** Replay a journal (in order) into a store: restore. A tombstone replays successfully and writes nothing (PR 10.1). */
+export async function applyJournal(tx: Tx, rows: Array<{ seq: number; ops: Array<{ k: string; v?: unknown; del?: true; tombstone?: true }> }>) {
+  let last = 0;
+  for (const r of rows) {
+    for (const o of r.ops) { if (o.tombstone) continue; if (o.del) await tx.delete(o.k); else await tx.put(o.k, o.v); }
+    last = r.seq;
+  }
+  await tx.put('meta/jseq', last);
+}
+
+function currentKeyOfEntry(state: EntryInfo['state']): Uint8Array { return sigKeyOfStateLocal(state); }

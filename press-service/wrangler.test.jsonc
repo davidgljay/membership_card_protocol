@@ -1,0 +1,14 @@
+{
+  "name": "press-service-test",
+  "main": "test/worker.ts",
+  "compatibility_date": "2026-06-29",
+  "durable_objects": { "bindings": [{ "name": "PRESS", "class_name": "TestPressDO" }, { "name": "PROD", "class_name": "PressDO" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["TestPressDO", "PressDO"] }],
+  "vars": {
+    "PRESS_ID": "press-alpha-1", "NET": "mcp-test-net",
+    "PRESS_CERT_SEED": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+    "PRESS_ATTEST_SEED": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+    "PRESS_SEAL_SEED": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c",
+    "PRESS_STORAGE_KEY": "0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d"
+  }
+}

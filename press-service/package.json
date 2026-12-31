@@ -1,0 +1,26 @@
+{
+  "name": "@membership-card-protocol/press-service",
+  "version": "0.0.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "description": "Press service (step 5.2): n=1, f=0 press as a Cloudflare Durable Object and a Node adapter, sharing one core built on press-core",
+  "scripts": {
+    "test": "vitest run",
+    "test:node": "vitest run --project node",
+    "test:do": "vitest run --project do",
+    "typecheck": "tsc -p ."
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-pool-workers": "0.23.0",
+    "@cloudflare/workers-types": "^5.20261229.1",
+    "@types/better-sqlite3": "^9.6.0",
+    "@types/node": "^22",
+    "@vitest/runner": "^4.1.0",
+    "@vitest/snapshot": "^4.1.0",
+    "better-sqlite3": "^13.2.0",
+    "typescript": "^5",
+    "vitest": "^4.1.0",
+    "wrangler": "^4.177.0"
+  }
+}

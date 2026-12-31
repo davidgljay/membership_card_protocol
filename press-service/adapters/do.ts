@@ -1,0 +1,76 @@
+/// <reference types="@cloudflare/workers-types" />
+// SPDX-License-Identifier: Apache-2.0
+// Cloudflare Durable Object adapter: one DO is the whole alpha press (n = 1, f = 0). The DO's single thread plus
+// storage.transaction() give the atomic read-check-write the core relies on. No outbound call inside a transaction.
+import { DurableObject } from 'cloudflare:workers';
+import { PressService } from '../src/press.js';
+import { configFromSeeds, type Seeds } from '../src/config.js';
+import type { Storage, Tx } from '../src/storage.js';
+import type { Hooks, PolicyProvider } from '../src/types.js';
+
+type DoTx = { get(k: string): Promise<unknown>; put(k: string, v: unknown): Promise<void>; delete(k: string): Promise<unknown>; list(o: { prefix: string }): Promise<Map<string, unknown>> };
+const wrap = (t: DoTx): Tx => ({
+  get: (k) => t.get(k) as Promise<never>,
+  put: (k, v) => t.put(k, v),
+  delete: async (k) => { await t.delete(k); },
+  list: async (p) => [...(await t.list({ prefix: p })).entries()] as never,
+});
+export class DOStorage implements Storage {
+  private base: Tx;
+  constructor(private st: DurableObjectStorage) { this.base = wrap(st as unknown as DoTx); }
+  get = <T>(k: string) => this.base.get<T>(k);
+  put = (k: string, v: unknown) => this.base.put(k, v);
+  delete = (k: string) => this.base.delete(k);
+  list = <T>(p: string) => this.base.list<T>(p);
+  /** Atomic: the closure runs against the DO's own storage; throwing rolls back. */
+  transaction<T>(fn: (tx: Tx) => Promise<T>): Promise<T> { return this.st.transaction((t) => fn(wrap(t as unknown as DoTx))); }
+}
+
+export interface Env extends Seeds { PRESS: DurableObjectNamespace }
+
+/** Production policy source. Policies are read from the cards that carry them (via the ancestor keys in a proof part); that reader is
+ *  not built yet (SPEC-QUESTIONS Q-policy-source), so the production default fails closed: POLICY_UNKNOWN. */
+export const failClosedPolicies: PolicyProvider = () => null;
+
+export class PressDO extends DurableObject<Env> {
+  protected hooks: Hooks = { now: () => Date.now(), outside: () => [] };
+  protected store: DOStorage;
+  protected svc: PressService;
+  constructor(ctx: DurableObjectState, env: Env, policies: PolicyProvider = failClosedPolicies, debug = false) {
+    super(ctx, env);
+    this.store = new DOStorage(ctx.storage);
+    this.svc = new PressService(configFromSeeds(env, this.hooks, policies, debug), this.store);
+  }
+  publicKeys() { return this.svc.publicKeys(); }
+  submitUpdate(...a: Parameters<PressService['submitUpdate']>) { return this.svc.submitUpdate(...a); }
+  revocationOrder(...a: Parameters<PressService['revocationOrder']>) { return this.svc.revocationOrder(...a); }
+  freezeCancel(...a: Parameters<PressService['freezeCancel']>) { return this.svc.freezeCancel(...a); }
+  deletionOrder(...a: Parameters<PressService['deletionOrder']>) { return this.svc.deletionOrder(...a); }
+  envelopeDeletionOrder(...a: Parameters<PressService['envelopeDeletionOrder']>) { return this.svc.envelopeDeletionOrder(...a); }
+  getStatus(...a: Parameters<PressService['getStatus']>) { return this.svc.getStatus(...a); }
+  getBlob(...a: Parameters<PressService['getBlob']>) { return this.svc.getBlob(...a); }
+  getDidLog(card: string) { return this.svc.getDidLog(card); }
+  getEntry(card: string, v: number) { return this.svc.getEntry(card, v); }
+  getPublicLog(from?: number, limit?: number) { return this.svc.getPublicLog(from, limit); }
+  getDeletionOrder(...a: Parameters<PressService['getDeletionOrder']>) { return this.svc.getDeletionOrder(...a); }
+  getNotices(card: string) { return this.svc.getNotices(card); }
+  getAlarms() { return this.svc.getAlarms(); }
+  getHeader(...a: Parameters<PressService['getHeader']>) { return this.svc.getHeader(...a); }
+  tick() { return this.svc.tick(); }
+  getCheckpoints() { return this.svc.getCheckpoints(); }
+  exportJournal(from?: number, limit?: number) { return this.svc.exportJournal(from, limit); }
+  /** The cadence: every 60 seconds, whatever was logged (PR 3.2). */
+  async alarm() { await this.svc.tick(); await this.ctx.storage.setAlarm(Date.now() + 60_000); }
+  async startCadence() { if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now() + 60_000); }
+}
+
+// Minimal Worker front door: all traffic for the alpha press goes to ONE named DO. HTTP routing of the methods above is the
+// wallet-service/relay adapter's job (phase 6); only the public key route is here.
+export default {
+  async fetch(req: Request, env: Env) {
+    const stub = env.PRESS.get(env.PRESS.idFromName('alpha-press')) as unknown as PressDO;
+    const u = new URL(req.url);
+    if (u.pathname === '/v1/press') return Response.json(await stub.publicKeys());
+    return new Response('not found', { status: 404 });
+  },
+};

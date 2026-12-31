@@ -1,0 +1,29 @@
+/// <reference types="@cloudflare/workers-types" />
+// Test entry for the DO project: the production class plus a subclass with test hooks (clock, outside time, policies, raw access, wipe).
+// Spec item 13-11 / test 125: these hooks are NOT on the production class (test/suite.ts checks it).
+import { PressDO } from '../adapters/do.js';
+import type { PolicyView } from '../src/types.js';
+
+export { PressDO };
+const registry = new Map<string, Map<string, PolicyView>>();
+export class TestPressDO extends PressDO {
+  private offset: number | null = null;
+  private outsideList: number[] = [];
+  constructor(ctx: DurableObjectState, env: import('../adapters/do.js').Env) {
+    const name = ctx.id.toString();
+    super(ctx, env, (p) => registry.get(name)?.get(`${p.scid}/${p.version}`) ?? null, true);
+    this.hooks.now = () => this.offset ?? Date.now();
+    this.hooks.outside = () => this.outsideList;
+    registry.set(name, registry.get(name) ?? new Map());
+  }
+  async setClock(ms: number | null) { this.offset = ms; }
+  async setOutside(list: number[]) { this.outsideList = list; }
+  async setPolicy(scid: string, version: number, view: PolicyView) { registry.get(this.ctx.id.toString())!.set(`${scid}/${version}`, view); }
+  async rawGet(k: string) { return this.store.get(k); }
+  async rawPut(k: string, v: unknown) { return this.store.put(k, v); }
+  async rawList(p: string) { return this.store.list(p); }
+  async rawJournalReplay(rows: never[]) { const { applyJournal } = await import('../src/press.js'); await this.store.transaction((tx) => applyJournal(tx, rows)); }
+  async wipe() { await this.ctx.storage.deleteAll(); }
+  async hasHook(name: string) { return name in this; }
+}
+export default { async fetch() { return new Response('test worker'); } };

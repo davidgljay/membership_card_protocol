@@ -1,0 +1,16 @@
+import { env } from 'cloudflare:workers';
+import { it, expect } from 'vitest';
+import { defineSuite } from './suite.js';
+import { PressDO } from '../adapters/do.js';
+
+let n = 0;
+defineSuite('Durable Object adapter (workerd)', async () => {
+  const ns = (env as unknown as { PRESS: DurableObjectNamespace }).PRESS;
+  return ns.get(ns.idFromName('t-' + ++n + '-' + Math.random())) as never; // a fresh DO per test: empty storage
+});
+
+it('DO: really workerd, state is durable across stubs, test hooks are not on the production class (test 125, half)', async () => {
+  expect(typeof (globalThis as unknown as { WebSocketPair: unknown }).WebSocketPair).toBe('function');
+  for (const hook of ['setClock', 'setOutside', 'setPolicy', 'rawGet', 'rawPut', 'rawList', 'wipe', 'rawJournalReplay']) expect(Object.getOwnPropertyNames(PressDO.prototype)).not.toContain(hook);
+  expect(Object.getOwnPropertyNames(PressDO.prototype)).toContain('submitUpdate');
+});

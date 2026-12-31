@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: Apache-2.0
+// Node adapter: SQLite storage (better-sqlite3) with a promise-chain mutex and BEGIN IMMEDIATE, around the same PressService.
+import Database from 'better-sqlite3';
+import { PressService } from '../src/press.js';
+import { configFromSeeds, type Seeds } from '../src/config.js';
+import type { Storage, Tx } from '../src/storage.js';
+import type { Hooks, PolicyProvider, PolicyView } from '../src/types.js';
+
+/** better-sqlite3 is synchronous, so a promise-chain mutex serialises whole transactions (the core's closures are async). Values are JSON text. */
+export class SqliteStorage implements Storage {
+  private db: Database.Database;
+  private chain: Promise<unknown> = Promise.resolve();
+  constructor(path = ':memory:') {
+    this.db = new Database(path);
+    this.db.exec('CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL) WITHOUT ROWID');
+  }
+  private raw: Tx = {
+    get: async <T>(k: string) => { const r = this.db.prepare('SELECT v FROM kv WHERE k=?').get(k) as { v: string } | undefined; return r ? (JSON.parse(r.v) as T) : undefined; },
+    put: async (k, v) => { this.db.prepare('INSERT OR REPLACE INTO kv(k,v) VALUES(?,?)').run(k, JSON.stringify(v)); },
+    delete: async (k) => { this.db.prepare('DELETE FROM kv WHERE k=?').run(k); },
+    list: async <T>(p: string) => (this.db.prepare('SELECT k,v FROM kv WHERE substr(k,1,?)=? ORDER BY k').all(p.length, p) as Array<{ k: string; v: string }>).map(({ k, v }) => [k, JSON.parse(v) as T] as [string, T]),
+  };
+  private locked<T>(fn: () => Promise<T>): Promise<T> { const run = this.chain.then(fn, fn); this.chain = run.catch(() => undefined); return run; }
+  get = <T>(k: string) => this.locked(() => this.raw.get<T>(k));
+  put = (k: string, v: unknown) => this.locked(() => this.raw.put(k, v));
+  delete = (k: string) => this.locked(() => this.raw.delete(k));
+  list = <T>(p: string) => this.locked(() => this.raw.list<T>(p));
+  transaction<T>(fn: (tx: Tx) => Promise<T>): Promise<T> {
+    return this.locked(async () => {
+      this.db.exec('BEGIN IMMEDIATE');
+      try { const r = await fn(this.raw); this.db.exec('COMMIT'); return r; } catch (e) { this.db.exec('ROLLBACK'); throw e; }
+    });
+  }
+  wipe() { this.db.exec('DELETE FROM kv'); }
+  close() { this.db.close(); }
+}
+
+export const failClosedPolicies: PolicyProvider = () => null;
+
+/** The production Node press: no test hooks. */
+export class NodePress extends PressService {
+  constructor(seeds: Seeds, path = ':memory:', hooks: Hooks = { now: () => Date.now(), outside: () => [] }, policies: PolicyProvider = failClosedPolicies, protected sqlite = new SqliteStorage(path), debug = false) {
+    super(configFromSeeds(seeds, hooks, policies, debug), sqlite);
+  }
+}
+
+/** Test-only subclass: injectable clock and outside time, policies, raw store access, wipe. Not on the production class. */
+export class TestNodePress extends NodePress {
+  private offset: number | null = null; private outsideList: number[] = []; private policies = new Map<string, PolicyView>();
+  constructor(seeds: Seeds, path = ':memory:') {
+    let self: TestNodePress;
+    super(seeds, path, { now: () => self.offset ?? Date.now(), outside: () => self.outsideList }, (p) => self.policies.get(`${p.scid}/${p.version}`) ?? null, new SqliteStorage(path), true);
+    self = this;
+  }
+  async setClock(ms: number | null) { this.offset = ms; }
+  async setOutside(list: number[]) { this.outsideList = list; }
+  async setPolicy(scid: string, version: number, view: PolicyView) { this.policies.set(`${scid}/${version}`, view); }
+  rawGet(k: string) { return this.sqlite.get(k); }
+  rawPut(k: string, v: unknown) { return this.sqlite.put(k, v); }
+  rawList(p: string) { return this.sqlite.list(p); }
+  async rawJournalReplay(rows: never[]) { const { applyJournal } = await import('../src/press.js'); await this.sqlite.transaction((tx) => applyJournal(tx, rows)); }
+  async wipe() { this.sqlite.wipe(); }
+  async hasHook(name: string) { return name in this; }
+}
