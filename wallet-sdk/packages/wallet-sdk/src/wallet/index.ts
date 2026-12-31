@@ -192,3 +192,10 @@ export {
   type PreviouslyActiveSubCard,
   type SubCardDeregistrationOutcome,
 } from './subCardDeregistration.js';
+
+export {
+  TrafficScheduler,
+  type TrafficSchedulerOptions,
+  type ScheduledTask,
+} from './trafficScheduler.js';
+export { replaceSyncedPasskeyAfterRecovery, type ReplaceSyncedPasskeyOptions, type ReplaceSyncedPasskeyOutcome } from './replaceSyncedPasskey.js';
