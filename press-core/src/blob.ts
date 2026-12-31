@@ -11,7 +11,7 @@ export const BLOB_VERSION = 1;
 export type BlobLabel = 'proof' | 'content';
 
 export interface BlobHeader {
-  ver: number; label: BlobLabel; nonce: Uint8Array; keyCommitment: Uint8Array; envelopesHash?: Uint8Array;
+  ver: number; label: BlobLabel; nonce: Uint8Array; keyCommitment: Uint8Array; envelopesHash?: Uint8Array | undefined;
 }
 
 /** header core: ver (1) || lp(label) || nonce (24) || key_commitment (32) [|| envelopes_hash (32) for the proof blob]. */

@@ -211,7 +211,7 @@ export function verifyListWitness(w: ListWitness, holderPk: Uint8Array): boolean
 
 export interface Evidence {
   /** the independent holder's receipt, if the client has one */
-  witness?: RecordWitness | null;
+  witness?: RecordWitness | null | undefined;
   /** when this client first saw the record; `builtIn` records count as seen long ago (a new install does not start its own 21 days) */
   firstSeen?: number; builtIn?: boolean;
 }

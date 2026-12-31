@@ -89,7 +89,7 @@ export function checkDocumentFields(d: SubCardDocument, c: { net: string; now: n
 }
 
 // ---- policy scope (R8) -----------------------------------------------------------------------------------------------------------------
-export interface SubcardPolicy { subcard_capabilities?: string[]; subcard_max_validity_days?: number; max_active_subcards?: number; accept_t1?: boolean }
+export interface SubcardPolicy { subcard_capabilities?: string[]; subcard_max_validity_days?: number; max_active_subcards?: number; accept_t1?: boolean | undefined }
 /** Capabilities within the policy's list (a policy that lists none allows none); validity within `subcard_max_validity_days` when the policy sets it (absent: no limit). */
 export function checkSubcardScope(d: SubCardDocument, p: SubcardPolicy, now: number): void {
   const allowed = new Set(p.subcard_capabilities ?? []);
@@ -167,7 +167,7 @@ export function checkAppForDocument(d: SubCardDocument, entry: AppEntry | undefi
   if (branch === 'login' && d.app.scid !== d.holder.scid) throw new FormatError('LOGIN_SERVICE_SCOPE');
 }
 /** R11: T2 needs a proof the injected verifier accepts for this document's binding; T1 only if the policy accepts it; S1 only in server shape. */
-export function checkAttestationLevel(d: SubCardDocument, p: { accept_t1?: boolean }, verifyProof: (d: SubCardDocument) => boolean): void {
+export function checkAttestationLevel(d: SubCardDocument, p: { accept_t1?: boolean | undefined }, verifyProof: (d: SubCardDocument) => boolean): void {
   const bad = (): never => { throw new FormatError('ATTESTATION_LEVEL_INSUFFICIENT'); };
   if (d.attestation_level === 'S1') { if (d.purpose !== 'server') bad(); return; }
   if (d.purpose === 'server') bad();

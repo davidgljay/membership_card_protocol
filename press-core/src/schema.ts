@@ -5,10 +5,10 @@ import { FormatError, unb64u } from './bytes.js';
 import { type Json, parseCanonical } from './jcs.js';
 
 export type S =
-  | { t: 'str'; max?: number } | { t: 'int'; min?: number; max?: number } | { t: 'bool' }
-  | { t: 'hex'; n: number } | { t: 'date' } | { t: 'b64u'; n?: number }
+  | { t: 'str'; max?: number | undefined } | { t: 'int'; min?: number | undefined; max?: number | undefined } | { t: 'bool' }
+  | { t: 'hex'; n: number } | { t: 'date' } | { t: 'b64u'; n?: number | undefined }
   | { t: 'null' } | { t: 'lit'; v: string | number | boolean | null } | { t: 'enum'; v: (string | number)[] }
-  | { t: 'nullable'; s: S } | { t: 'arr'; s: S; max?: number } | { t: 'obj'; f: Record<string, S> }
+  | { t: 'nullable'; s: S } | { t: 'arr'; s: S; max?: number | undefined } | { t: 'obj'; f: Record<string, S> }
   | { t: 'any' } | { t: 'oneOf'; s: S[] } | { t: 'opt'; s: S } | { t: 're'; re: RegExp; max: number } | { t: 'zeros' };
 
 export const str = (max?: number): S => ({ t: 'str', max });

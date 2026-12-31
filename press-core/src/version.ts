@@ -33,7 +33,7 @@ export type ContentPart = {
 export type ProofBody = Omit<ProofPart, 'content_ct_hash' | 'updater_signature' | 'issuer_signature' | 'padding'>;
 
 /** Resolve the public key a signature names: (card id hex, key_ref). Null when unknown. */
-export type KeyResolver = (card: string, keyRef: string, signer?: { signer: 'current' | 'recovery'; recovery_public_key?: string }) => Uint8Array | null;
+export type KeyResolver = (card: string, keyRef: string, signer?: { signer: 'current' | 'recovery'; recovery_public_key?: string | undefined }) => Uint8Array | null;
 
 export const signedBody = (p: ProofPart | (ProofBody & Partial<ProofPart>)): Uint8Array => {
   const { content_ct_hash: _a, updater_signature: _b, issuer_signature: _c, padding: _d, ...rest } = p as ProofPart; void _a; void _b; void _c; void _d;
@@ -67,7 +67,7 @@ export function signIssuanceDirect(terms: Terms, issuerSk: Uint8Array, issuerKey
   };
 }
 
-export interface IssuanceCheck { keys: KeyResolver; /** was the issuer key valid when version 0 was certified? Default: yes. */ issuerKeyValidAtV0?: (issuerCard: string, keyRef: string) => boolean }
+export interface IssuanceCheck { keys: KeyResolver; /** was the issuer key valid when version 0 was certified? Default: yes. */ issuerKeyValidAtV0?: ((issuerCard: string, keyRef: string) => boolean) | undefined }
 
 export function verifyIssuanceBlock(block: IssuanceBlock, ctx: { net: string; scid: string; policy: { scid: string; version: number }; issuer: { scid: string }; subcard_epochAtIssuance?: number }, chk: IssuanceCheck): void {
   const bad = (c: string): never => { throw new FormatError(c, 'issuance block'); };
@@ -155,7 +155,7 @@ export interface VerifyInput {
   K: Uint8Array; net: string; card: Uint8Array; version: number;
   proofBlob: { headerBytes: Uint8Array; ciphertext: Uint8Array; envelopes: Envelope[] };
   expectedBlobHash: Uint8Array;
-  keys: KeyResolver; issuerKeyValidAtV0?: IssuanceCheck['issuerKeyValidAtV0'];
+  keys: KeyResolver; issuerKeyValidAtV0?: IssuanceCheck['issuerKeyValidAtV0'] | undefined;
   /** Does this version's policy require the issuer's signature on the proof body? Default false. */
   issuerSignatureRequired?: boolean;
 }

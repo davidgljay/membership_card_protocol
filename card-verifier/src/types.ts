@@ -78,7 +78,7 @@ export interface CardResult {
   result: Result;
   /** reason code inside the result (`CHAIN_NOT_TRUSTED`, `ISSUED_AFTER_ISSUER_REVOKED`, ...) */
   reason?: string;
-  card: string; version?: number; as_of: string;
+  card: string; version?: number | undefined; as_of: string;
   revoked?: { at: string; code: number };
   /** informational: for example a frozen ancestor (`ANCESTOR_FROZEN_NOTE`), a press since removed */
   notes: string[];
