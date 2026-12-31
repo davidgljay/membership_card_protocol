@@ -307,6 +307,12 @@ These rows close gaps G1 to G4 and G7 of section 6. They are **added in Phase 4,
 | 285 | Time sources: three unrelated HTTPS providers required, the `Date` header of a HEAD request, a hard overall deadline, a stalled or silent source adds nothing | PR §10, W99 | node | unit | 5 | none |
 | 286 | A press with a missing setting does not start (`MISSING_SETTINGS`), on Node and in the Durable Object | PR §10.0, W95 | DO | unit | 5 | none |
 | 287 | Verifier: a holder's revocation does not erase the card's earlier `valid_until` | §7.1, W100 | ver | unit | 6 | BV |
+| 288 | G4, G6: while `DEGRADED` a deregistration is dated by the press clock; a press clock 20 days ahead does not move the stored time (deregistration, recertification); a restarted production press takes no ordinary write before its first health test | PR §10, W101, W102 | both | unit | 6 | none |
+| 289 | G5: a press clock ahead of the wallet returns the press time on `UPDATE_EXPIRED` and `ORDER_EXPIRED`; one retry works | PR §10, W103 | both | unit | 6 | none |
+| 290 | No-backdating rule with a 6 hour old card (fails against the mutated rule); a shipment counts only with the holder's acknowledgement (fails against the mutated rule) | PR §10, W96, W99 | both | unit | 6 | none |
+| 291 | G7: a revocation with a new key needs the earlier `valid_until` (press); an unreadable earlier version is never read as valid (verifier) | §7.1, W104 | both, ver | unit | 6 | BV |
+| 292 | G2, G3, G8, G9: late manifests do not use up numbers, a hung put is cut off, the manifest stays bounded over 600 and 4,000 shipments, a compacted backup restores, a stray manifest is skipped, a head the rows do not reach is refused, `init` is refused over a copy | PR §10.1, W105 | both | unit | 6 | none |
+| 293 | G1: a gap record from any other committee, without the operator's `gap` command, with an empty range or without `lost_private` is refused; the right one reopens, the lost freeze reaches the issuer's security queue | PR §10.1, W106 | both | unit | 6 | none |
 
 ### Load test pass/fail targets (G7)
 

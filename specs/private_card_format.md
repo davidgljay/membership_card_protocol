@@ -1,8 +1,17 @@
 # Private Card Format — Exploratory Proposal
 
-**Version:** 0.15 (draft)
+**Version:** 0.16 (draft)
 **Date:** 2026-12-31
 **Status:** Exploratory. For review. Nothing here is built.
+
+**Changes in 0.16 (sixth code review, targeted check of the press state redesign; rule changes W101 to W106; details in `plans/private-card-format/security-fix-log.md`, table "Round 6 findings"). The rules marked provisional rest on conservative defaults the owner has not confirmed (`press-service/SPEC-QUESTIONS.md`).**
+
+- **A certificate is dated by the press clock in every state (W101, G4, G6; provisional).** While the press is not `OPEN` a deregistration or a recovery gets the press time, never the last certified time hours back (the verifier reads a deregistration as dated by its certificate). Only an `OPEN` press moves the stored last certified time forward, and a certificate is never dated below it, so a wrong press clock cannot push later certificates into the future.
+- **A restarted press trusts no stored `OPEN` (W102, G6).** Until its first health test has run, the press acts as `DEGRADED`.
+- **Every refusal caused by the press clock returns the press time (W103, G5).** `UPDATE_EXPIRED`, `ORDER_EXPIRED` and `SUBCARD_STALE_REQUEST` carry `press_time`, as the date refusals did, so one retry works when the press clock is ahead too.
+- **A revocation with a new content key must carry the earlier `valid_until` (W104, G7).** The press refuses it with `VALID_UNTIL_REQUIRED` and the date to use when the card had one and the revoked version names none or a later one. The verifier answers `was_valid_at = false` when it cannot read the earlier version and the revoked version names no date.
+- **The backup stays usable and bounded (W105, G2, G3, G8, G9).** Every off-site call has a limit and the next manifest number is above every manifest the store lists; the manifest is bounded (partial segments are filled, old ones merged to at most 10,000 rows, at most about 64 segments) and none is written when nothing is new; a restore uses the newest manifest that is valid and whose rows run from 1 to its head; `init` is refused while the off-site copy holds a manifest (`BACKUP_NOT_EMPTY`).
+- **A gap record never reopens a closed press silently (W106, G1; provisional).** It needs the operator's signed `gap` command and the committee of the press's own governance chain, refuses an empty range, and when the restore ended before the holder's signed head the record carries `lost_private` (the lost journal rows and the cards whose freeze may be lost). The press tells each affected issuer (`freeze_lost`, security queue) and every issuer (`journal_rows_lost`) to send her orders again.
 
 **Changes in 0.15 (fifth code review, "Press state redesign"; rule changes W95 to W100; details in `plans/private-card-format/security-fix-log.md`, table "Press state redesign")**
 
@@ -558,7 +567,7 @@ Blob size, version count, DID log length and update rates are capped (`press_reg
 
 ### 4.7 Wire format changes in 0.5, 0.6, 0.7, 0.8, 0.9 and 0.10
 
-Every change to bytes or schemas made in 0.5 (W1 to W19), 0.6 (W20 to W34), 0.7 (W35 to W48) 0.8 (W49 to W58), 0.9 (W59), 0.10 (W60 to W66), 0.11 (W67 to W78), 0.12 (W79 to W84), 0.13 (W85 to W88), 0.14 (W89 to W94) and 0.15 (W95 to W100), in one list. **This is the one place where byte and schema changes are settled.** **They must be settled before any test vector is generated** (review-2 §8). Implementations built from 0.4 text must be revised.
+Every change to bytes or schemas made in 0.5 (W1 to W19), 0.6 (W20 to W34), 0.7 (W35 to W48) 0.8 (W49 to W58), 0.9 (W59), 0.10 (W60 to W66), 0.11 (W67 to W78), 0.12 (W79 to W84), 0.13 (W85 to W88), 0.14 (W89 to W94), 0.15 (W95 to W100) and 0.16 (W101 to W106), in one list. **This is the one place where byte and schema changes are settled.** **They must be settled before any test vector is generated** (review-2 §8). Implementations built from 0.4 text must be revised.
 
 | # | Change | Where | Finding |
 |---|---|---|---|
@@ -662,6 +671,12 @@ Every change to bytes or schemas made in 0.5 (W1 to W19), 0.6 (W20 to W34), 0.7 
 | W98 | The backup is append-only: new names for segments and numbered manifests, never replaced; one shipment at a time; no manifest with a gap or going back | `press_registry.md §10.1` | B1 |
 | W99 | Outside time: `Date` header of three unrelated HTTPS providers, median, 5 minutes; no NTP or Roughtime in the alpha | `press_registry.md §10` | owner decision B |
 | W100 | `was_valid_at` of a revoked card uses the earlier `valid_until` of the revoked version and the version before it | §7.1 | R3 |
+| W101 | A certificate is dated by the press clock in every state; only an `OPEN` press moves the stored last certified time (provisional) | `press_registry.md §10` | G4, G6 |
+| W102 | A restarted press acts as `DEGRADED` until its first health test has run | `press_registry.md §10.0` | G6 |
+| W103 | `UPDATE_EXPIRED`, `ORDER_EXPIRED` and `SUBCARD_STALE_REQUEST` carry the press time | `press_registry.md §10` | G5 |
+| W104 | A revocation with a new content key carries the earlier `valid_until` (`VALID_UNTIL_REQUIRED`); `was_valid_at` is false when the earlier version cannot be read and the revoked one names no date | §7.1, `press_registry.md §5` | G7 |
+| W105 | Backup: call limits, manifest numbers above the store's, bounded manifest, newest valid manifest, rows reach the head, `init` refused over a copy (`BACKUP_NOT_EMPTY`) | `press_registry.md §10.1` | G2, G3, G8, G9 |
+| W106 | Gap record: operator `gap` command, the press's own committee, no empty range, `lost_private` when private rows are lost, notices `freeze_lost` and `journal_rows_lost` (provisional) | `press_registry.md §10.1` | G1 |
 
 ### 4.8 Schemas of the signed and encrypted objects (R4-M9)
 
