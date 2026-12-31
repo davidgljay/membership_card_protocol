@@ -165,6 +165,30 @@ export function defineReviewSuite(name: string, make: () => Promise<Press>) {
         const none = await (await fresh()).restoreFromFiles(files(), hexOf(KEY), null, undefined, holder.journalHead(PRESS_ID));
         expect([none.closed, none.reason]).toEqual([true, 'CHECKPOINT_REQUIRED']);
       });
+      it('B1 (code review 5): overlapping shipments lose no rows, and a manifest with a gap is never recorded', async () => {
+        const a = w.member('A', 10), b = w.member('B', 11); await ok(w.submit(a)); await ok(w.submit(b)); await w.advance(1000);
+        const off = new MemoryOffsite(); let release: () => void = () => {}, started: () => void = () => {};
+        const gate = new Promise<void>((r) => { release = r; }), entered = new Promise<void>((r) => { started = r; });
+        let first = true; const realPut = off.put.bind(off);
+        off.put = async (n, bytes) => { if (n === 'manifest' && first) { first = false; started(); await gate; } return realPut(n, bytes); };
+        const backup = new Backup(press as never, off, KEY, NET, PRESS_ID, certSecret);
+        await w.advance(61_000); await press.tick();
+        const cp = (await press.getCheckpoints()).at(-1) as Checkpoint;
+        const slow = backup.ship(w.now); await entered;                          // the regular shipment is stuck writing its manifest
+        await ok(press.revocationOrder(w.freezeOrder(a, w.issuer)));
+        const second = backup.ship(w.now);                                       // the freeze starts a second one
+        await new Promise((r) => setTimeout(r, 100)); release(); expect(await slow).toBe(true); expect(await second).toBe(true);
+        const holder = new IndependentHolder(NET, undefined, () => w.now);
+        const pk = await press.publicKeys();
+        expect(holder.recordJournalHead(PRESS_ID, Buffer.from(pk.cert, 'base64url'), await press.journalHeadNote())).toBe(true);
+        const p2 = await make(); await p2.setClock(w.now);
+        const r = await p2.restoreFromFiles([...off.files.entries()] as [string, Uint8Array][], hexOf(KEY), cp, undefined, holder.journalHead(PRESS_ID));
+        expect([r.closed, r.reason]).toEqual([false, undefined]);
+        // a manifest whose segments leave a gap below the shipped position is refused by the press
+        const st = await press.backupState(); const m = st.manifest as { segments: { from: number; to: number }[] };
+        const gapped = { ...m, segments: [{ ...m.segments[0]!, from: 3 }] };
+        expect(await press.backupRecord({ shipped: st.head + 1, manifest: gapped, failing: null }).then(() => null, (e: Error) => String(e))).toMatch(/BACKUP_MANIFEST_GAP/);
+      });
       it('C9 (code review 3): a refused restore leaves the store closed, whatever the refusal', async () => {
         const a = w.member('A', 10); await ok(w.submit(a)); await w.advance(1000);
         const off = new MemoryOffsite(), backup = new Backup(press as never, off, KEY, NET, PRESS_ID, certSecret);

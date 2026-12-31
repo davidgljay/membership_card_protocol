@@ -1076,6 +1076,12 @@ export class PressService {
   async backupRecord(m: { shipped: number; manifest: unknown; failing: { since: number } | null; cleanedDirty?: number[] }) {
     await this.store.transaction(async (tx) => {
       const cur = (await tx.get<BackupMeta>('meta/backup')) ?? { shipped: 0, manifest: null, failing: null };
+      // security-review-code-5 (B1): a manifest is recorded only if its segments run without a gap up to the shipped position and it does not go back
+      if (m.manifest && !m.failing) {
+        const segs = (m.manifest as { segments?: { from: number; to: number }[] }).segments ?? [];
+        let expect = 1; for (const s of segs) { if (s.from !== expect) throw new Error(`BACKUP_MANIFEST_GAP:${expect}:${s.from}`); expect = s.to + 1; }
+        if (expect - 1 !== m.shipped || m.shipped < cur.shipped) throw new Error(`BACKUP_MANIFEST_GAP:${expect - 1}:${m.shipped}`);
+      }
       await tx.put('meta/backup', { shipped: Math.max(cur.shipped, m.shipped), manifest: m.manifest ?? cur.manifest, failing: m.failing, ...(m.failing ? {} : {}) });
       if (m.cleanedDirty?.length) await tx.put('meta/backup_dirty', ((await tx.get<number[]>('meta/backup_dirty')) ?? []).filter((x) => !m.cleanedDirty!.includes(x)));
       const t = await tx.get<{ seq: number; at: number }>('meta/backup_trust');

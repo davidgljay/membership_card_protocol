@@ -33,8 +33,16 @@ export const dropClaimDetail = (rows: Row[], retainSeq = 0): Row[] => rows.map((
 export class Backup {
   constructor(private svc: Pick<PressService, 'backupState' | 'backupRecord' | 'exportJournal'>, private offsite: OffsiteStore, private key: Uint8Array, private net: string, private press: string, private certSecret: Uint8Array, private opts: { claimRetainSeq?: () => number } = {}) {}
 
+  private chain: Promise<unknown> = Promise.resolve();
+  /** One shipment at a time (security-review-code-5, B1): an older manifest must never replace a newer one. */
+  ship(now: number): Promise<boolean> {
+    const run = this.chain.then(() => this.shipOnce(now), () => this.shipOnce(now));
+    this.chain = run.catch(() => undefined);
+    return run;
+  }
+
   /** Ship everything not yet shipped, and re-ship segments that hold a scrubbed row. Returns false when the off-site store cannot be reached. */
-  async ship(now: number): Promise<boolean> {
+  private async shipOnce(now: number): Promise<boolean> {
     const st = await this.svc.backupState();
     const man: Manifest = (st.manifest as Manifest | null) ?? { v: 1, kind: 'backup-manifest', net: this.net, press: this.press, head: 0, at: iso(now), segments: [] };
     try {
