@@ -119,11 +119,13 @@ async function verifyIssuerSignature(
   offer: { issuer_signature: string } & Record<string, unknown>,
   issuerCard: string,
   keys: CardKeyResolver,
-  embeddedPubkey?: string
+  embeddedPubkey?: string,
+  issuerScid?: string
 ): Promise<OfferRejection | null> {
   let issuerKey: Uint8Array | null;
   try {
-    issuerKey = await keys.signingKey(issuerCard);
+    // M1: a DID log is read with the DID itself, never by card id alone (the app-sdk resolver takes it as a third argument)
+    issuerKey = await (keys.signingKey as (c: string, r?: string, a?: { scid: string }) => Promise<Uint8Array | null>).call(keys, issuerCard, undefined, issuerScid ? { scid: issuerScid } : undefined);
   } catch (err) {
     return rejection('verification_error', `issuer key lookup failed: ${err instanceof Error ? err.message : String(err)}`);
   }
@@ -162,7 +164,7 @@ export async function reviewTargetedOffer(
     return rejection('issuer_binding_mismatch', 'the card id of bundle.issuer_chain[0] does not match issuer_card.');
   }
 
-  const sig = await verifyIssuerSignature(offer, named, options.keys);
+  const sig = await verifyIssuerSignature(offer, named, options.keys, undefined, first.scid);
   if (sig) return sig;
 
   const chainResult = await verifyIssuerChainAndPress(named, offer.press_card, options);

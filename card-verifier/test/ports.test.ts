@@ -11,21 +11,21 @@ describe('CardKeyResolver (6.2 port): the signing key of a card from its DID log
     const s = await scene(); const m = await s.member('Alice', 61);
     const kr = new CardKeyResolver(s.cfg, { registry: s.registry, blobs: s.blobs });
     const first = m.p.keyRef, firstKey = m.p.sig.publicKey;
-    expect(await kr.signingKey(m.p.card)).toEqual(firstKey);
+    expect(await kr.signingKey(m.p.card, undefined, { scid: m.p.scid })).toEqual(firstKey);
     await s.w.advance(1000); expect((await s.w.rotateKeys(m)).ok).toBe(true);
-    expect(await kr.signingKey(m.p.card)).toEqual(m.p.sig.publicKey);
+    expect(await kr.signingKey(m.p.card, undefined, { scid: m.p.scid })).toEqual(m.p.sig.publicKey);
     expect(m.p.sig.publicKey).not.toEqual(firstKey);
-    expect(await kr.signingKey(m.p.card, first)).toEqual(firstKey);        // an old statement still checks against its own key
-    expect(await kr.signingKey(m.p.card, m.p.keyRef)).toEqual(m.p.sig.publicKey);
+    expect(await kr.signingKey(m.p.card, first, { scid: m.p.scid })).toEqual(firstKey);        // an old statement still checks against its own key
+    expect(await kr.signingKey(m.p.card, m.p.keyRef, { scid: m.p.scid })).toEqual(m.p.sig.publicKey);
   });
   it('is null for an unknown card, an unknown key reference, and a DID log that does not match the registry head', async () => {
     const s = await scene(); const m = await s.member('Alice', 61);
     const kr = new CardKeyResolver(s.cfg, { registry: s.registry, blobs: s.blobs });
     expect(await kr.signingKey('ab'.repeat(32))).toBeNull();
-    expect(await kr.signingKey(m.p.card, '9-QmNoSuchVersion')).toBeNull();
+    expect(await kr.signingKey(m.p.card, '9-QmNoSuchVersion', { scid: m.p.scid })).toBeNull();
     await s.w.advance(1000); await s.w.rotateKeys(m);
-    const shortened = { getBlob: s.blobs.getBlob.bind(s.blobs), getDidLog: async (c: string) => (await s.blobs.getDidLog(c))!.slice(0, 1) };
-    expect(await new CardKeyResolver(s.cfg, { registry: s.registry, blobs: shortened }).signingKey(m.p.card)).toBeNull();
+    const shortened = { getBlob: s.blobs.getBlob.bind(s.blobs), getDidLog: async (c: string) => (await s.blobs.getDidLog(c, { scid: m.p.scid }))!.slice(0, 1) };
+    expect(await new CardKeyResolver(s.cfg, { registry: s.registry, blobs: shortened }).signingKey(m.p.card, undefined, { scid: m.p.scid })).toBeNull();
   });
 });
 
@@ -33,8 +33,8 @@ describe('C1 (code review): entries served after the certified one are never tru
   // the thief appends one unsigned entry that carries his own signing key
   const forge = (s: Awaited<ReturnType<typeof scene>>, thief: Uint8Array) => ({
     getBlob: s.blobs.getBlob.bind(s.blobs),
-    getDidLog: async (c: string) => {
-      const log = (await s.blobs.getDidLog(c))! as unknown as { versionId: string; state: { verificationMethod: { id: string; publicKeyMultibase: string }[] } }[];
+    getDidLog: async (c: string, a?: never) => {
+      const log = (await s.blobs.getDidLog(c, a))! as unknown as { versionId: string; state: { verificationMethod: { id: string; publicKeyMultibase: string }[] } }[];
       const last = structuredClone(log[log.length - 1]!); last.versionId = '99-QmForged';
       last.state.verificationMethod = last.state.verificationMethod.map((v) => (v.id.startsWith('#sig-') ? { ...v, id: '#sig-forged', publicKeyMultibase: toMultikey(thief) } : v));
       return [...log, last] as never;
@@ -44,12 +44,12 @@ describe('C1 (code review): entries served after the certified one are never tru
     const s = await scene(); const m = await s.member('Alice', 61); s.keys.set(m, m.K);
     const thief = sigKeygen();
     const bad = forge(s, thief.publicKey);
-    expect(await new CardKeyResolver(s.cfg, { registry: s.registry, blobs: bad }).signingKey(m.p.card)).toEqual(m.p.sig.publicKey);
+    expect(await new CardKeyResolver(s.cfg, { registry: s.registry, blobs: bad }).signingKey(m.p.card, undefined, { scid: m.p.scid })).toEqual(m.p.sig.publicKey);
     const v = s.verifierWithBlobs(bad as never);
     const r = await v.verifyCard(m.p.card);
     expect(r.result).toBe('valid');
     const pr = await v.didLogOf(m.p.card);
-    expect('log' in pr && pr.log.length).toBe((await s.blobs.getDidLog(m.p.card))!.length);   // the forged tail is gone
+    expect('log' in pr && pr.log.length).toBe((await s.blobs.getDidLog(m.p.card, { scid: m.p.scid }))!.length);   // the forged tail is gone
   });
 });
 
@@ -90,8 +90,8 @@ describe('HttpPress: the verifier reads a press over HTTP and gets the same resu
     expect((await http.entries(m.p.card, 0)).length).toBe(1);
     expect((await http.entry(m.p.card, 0))?.entry.version).toBe(0);
     expect(await http.entry(m.p.card, 5)).toBeNull();
-    expect((await http.getDidLog(m.p.card))!.length).toBeGreaterThan(0);
-    expect(await http.getDidLog('ab'.repeat(32))).toBeNull();
+    expect(((await http.getDidLog(m.p.card, { scid: m.p.scid })) as unknown[]).length).toBeGreaterThan(0);
+    expect(await http.getDidLog('ab'.repeat(32), { scid: 'QmNobody' })).toBeNull();
     expect(await http.subHead('ab'.repeat(32))).toBeNull();
     expect(await http.appList()).toBeNull();
     expect((await http.publicKeys())!.press).toBe(s.cfg.pressId);

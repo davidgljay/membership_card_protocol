@@ -72,8 +72,8 @@ export function defineHttpSuite(name: string, make: () => Promise<HttpRig>) {
       const e1 = await press.getEntry(m.p.card, 1);
       expect(e1!.entry.version).toBe(1);
       expect(await press.getEntry(m.p.card, 9)).toBeNull();
-      expect((await press.getDidLog(m.p.card))!.length).toBeGreaterThan(0);
-      expect(await press.getDidLog('ab'.repeat(32))).toBeNull();
+      expect((await press.getDidLog({ card: m.p.card, scid: m.p.scid }))!.length).toBeGreaterThan(0);
+      expect(await press.getDidLog({ card: 'ab'.repeat(32), scid: 'QmNobody' })).toBeNull();
       const all = await press.getObjEntries(m.p.card, 0);
       expect(all.map((x: any) => x.entry.version)).toEqual([0, 1]);
       expect((await press.getObjEntries(m.p.card, 1)).map((x: any) => x.entry.version)).toEqual([1]);

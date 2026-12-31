@@ -28,7 +28,7 @@ export async function verifyLink(vf: CardVerifier, oldCard: string, newCard: str
   if (link.net !== vf.cfg.net || link.old_card !== oldCard || link.old_version !== sOld.main.version) return claimed('LINK_BODY_MISMATCH', { old });
   // signed by the issuer's current key (or its recovery key above the daily limit), and that key was current when the old card's entry was certified
   const issuerCard = cardIdHex(sOld.main.proof.issuer.scid);
-  const il = await vf.didLogOf(issuerCard);
+  const il = await vf.didLogOf(issuerCard, sOld.main.proof.issuer.scid);
   if ('code' in il) return claimed('LINK_SIGNER_LOG_' + il.code, { old });
   const { signature, ...body } = link;
   let key: Uint8Array | null = null;

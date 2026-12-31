@@ -118,5 +118,17 @@ export function defineReviewSuite(name: string, make: () => Promise<Press>) {
         expect((await press.exportJournal()).head).toBe(before);
       });
     });
+
+    describe('M1 (provisional owner-delegate decision 1): a DID log is read with a proof or with the DID itself, never by card id alone', () => {
+      it('the card id from the public log gives nothing; the DID or a fetch proof does', async () => {
+        const m = w.member('A', 10); await ok(w.submit(m));
+        const other = w.member('B', 11); await ok(w.submit(other));
+        expect(await press.getDidLog({ card: m.p.card } as never)).toBeNull();                                     // a scan of /v1/log
+        expect(await press.getDidLog({ card: m.p.card, scid: other.p.scid } as never)).toBeNull();                 // another DID
+        expect(await press.getDidLog({ card: m.p.card, proof: w.fetchProof(other, 'status') } as never)).toBeNull(); // another card's proof
+        expect((await press.getDidLog({ card: m.p.card, scid: m.p.scid } as never))!.length).toBe(1);
+        expect((await press.getDidLog({ card: m.p.card, proof: w.fetchProof(m, 'status') } as never))!.length).toBe(1);
+      });
+    });
   });
 }

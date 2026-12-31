@@ -3,7 +3,7 @@
 // interfaces in `app-sdk/src/press/interfaces.ts` and `wallet-service/src/press/interfaces.ts`. Structured results only.
 import { CardVerifier, type Deps } from './card.js';
 import { checkAttestation, checkCertificate, checkDidLog, currentKey, keyAt } from './trust.js';
-import type { BlobReader, RegistryReader } from './interfaces.js';
+import type { BlobReader, DidAuth, RegistryReader } from './interfaces.js';
 import type { VerifierConfig } from './types.js';
 
 /**
@@ -14,7 +14,7 @@ import type { VerifierConfig } from './types.js';
  */
 export class CardKeyResolver {
   constructor(private cfg: VerifierConfig, private deps: { registry: RegistryReader; blobs: BlobReader }) {}
-  async signingKey(card: string, keyRef?: string): Promise<Uint8Array | null> {
+  async signingKey(card: string, keyRef?: string, auth?: DidAuth): Promise<Uint8Array | null> {
     let st;
     try { st = await this.deps.registry.status({ cards: [{ card }] }); } catch { return null; }
     if (!st.ok) return null;
@@ -23,7 +23,7 @@ export class CardKeyResolver {
     if (checkCertificate(head.certificate, this.cfg, head.entry)) return null;
     if (checkAttestation(head.attestation, head.entry, this.cfg, this.cfg.maxHeadAgeMs ?? 60_000)) return null;
     let served;
-    try { served = await this.deps.blobs.getDidLog(card); } catch { return null; }
+    try { served = await this.deps.blobs.getDidLog(card, auth); } catch { return null; }
     const log = checkDidLog(head.entry, served, this.cfg);
     if (!log.ok) return null;
     try { return keyRef === undefined ? currentKey(log.value.log) : keyAt(log.value.log, keyRef); } catch { return null; }

@@ -41,7 +41,7 @@ it('the app-sdk client and the wallet-service readers (built from PRESS_URL, wit
   expect(readers.opener).toBeDefined();
   const face = await readers.opener!.open({ card: m.p.card, key: m.K, deps: { registry: readers.registry, blobs: readers.blobs } });
   expect(face).toMatchObject({ fields: { name: 'Alice', tier: 'gold' }, issuer: { scid: st.s.w.issuer.p.scid } });
-  expect(await readers.cardKeys!.signingKey(m.p.card)).toEqual(m.p.sig.publicKey);
+  expect(await readers.cardKeys!.signingKey(m.p.card, undefined, { scid: m.p.scid })).toEqual(m.p.sig.publicKey);
   // wallet-sdk (6.2 call site): readCard reads a card's face through the same interfaces over HTTP
   const { readCard } = await import('../../../wallet-sdk/packages/wallet-sdk/src/cards/readCard.js');
   const rc = await readCard(m.p.card, { registry: app as never, blobs: app as never, keys: { keyFor: async (c: string) => (c === m.p.card ? m.K : null) }, opener: new CardOpener(st.s.cfg) as never });

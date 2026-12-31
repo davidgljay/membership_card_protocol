@@ -38,13 +38,14 @@ export interface BlobReader {
   getBlob(req: { card: string; version?: number; proof: FetchProofWire }): Promise<PressOk<{
     entry: RegistryCardEntry; certificate: Certificate; proof_blob: WireBlob; content_blob: WireBlob | null; content_status: string; did_log: unknown;
   }> | PressFail>;
-  getDidLog(card: string): Promise<unknown | null>;
+  /** M1: against the DID itself (`scid`) or a fetch proof, never by card id alone */
+  getDidLog(card: string, auth?: { scid: string } | { proof: FetchProofWire }): Promise<unknown | null>;
 }
 export interface ContentKeySource { keyFor(card: string): Promise<Uint8Array | null> }
 export interface PressClient { reportNonCompliance(report: unknown): Promise<{ ok: boolean }> }
 
 /** Resolves a card's signing key from its DID log (read through `BlobReader.getDidLog`, checked against the registry head). Supplied by the card-verifier. */
-export interface CardKeyResolver { signingKey(card: string, keyRef?: string): Promise<Uint8Array | null> }
+export interface CardKeyResolver { signingKey(card: string, keyRef?: string, auth?: { scid: string }): Promise<Uint8Array | null> }
 /** Opens a card the caller holds the key for (its fields). Supplied by the card-verifier. */
 export interface CardOpener {
   open(args: { card: string; key: Uint8Array; deps: { registry: RegistryReader; blobs: BlobReader } }): Promise<{ fields: Record<string, unknown>; policy: { scid: string; version: number } | null; issuer: { scid: string } | null } | { code: string }>;

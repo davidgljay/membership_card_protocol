@@ -91,8 +91,8 @@ describe('DID rules at the verifier', () => {
   it('16 (verifier side), 206: a shortened or substituted DID log is refused; entries a thief appended after the certified one are ignored', async () => {
     const s = await scene(); const m = await s.member('Alice', 61); s.keys.set(m, m.K);
     await s.w.advance(1000); expect((await s.w.rotateKeys(m)).ok).toBe(true);
-    const full = (await s.blobs.getDidLog(m.p.card))!; expect(full.length).toBe(2);
-    const wrap = (log: DidLog) => s.verifierWithBlobs({ getDidLog: async (c: string) => (c === m.p.card ? log : s.blobs.getDidLog(c)), getBlob: async (r: any) => { const x = await s.blobs.getBlob(r) as any; return x.ok && r.card === m.p.card ? { ...x, did_log: log } : x; } });
+    const full = (await s.blobs.getDidLog(m.p.card, { scid: m.p.scid }))!; expect(full.length).toBe(2);
+    const wrap = (log: DidLog) => s.verifierWithBlobs({ getDidLog: async (c: string, a?: never) => (c === m.p.card ? log : s.blobs.getDidLog(c, a)), getBlob: async (r: any) => { const x = await s.blobs.getBlob(r) as any; return x.ok && r.card === m.p.card ? { ...x, did_log: log } : x; } });
     expect((await wrap(full.slice(0, 1)).verifyCard(m.p.card)).reason).toBe('DID_LOG_SHORTENED_OR_WRONG');
     expect((await wrap(full).verifyCard(m.p.card)).result).toBe('valid');
     const forged = structuredClone(full); forged[1]!.versionId = '2-QmForgedVersion000000000000000000000000000000';

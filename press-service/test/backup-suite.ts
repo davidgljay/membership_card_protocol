@@ -68,7 +68,7 @@ export function defineBackupSuite(name: string, make: () => Promise<Press>) {
       expect({ only_restored: [...m1.keys()].filter((k) => !m0.has(k)), only_original: [...m0.keys()].filter((k) => !m1.has(k)), differ: [...m0.keys()].filter((k) => m1.has(k) && m1.get(k) !== m0.get(k)) }).toEqual({ only_restored: [], only_original: [], differ: [] });
       // verifier-visible: the public log, every DID log, the head of every card, the checkpoint root
       expect(await second.getPublicLog()).toEqual(await press.getPublicLog());
-      for (const m of [a, b, c, d, e]) expect(await second.getDidLog(m.p.card)).toEqual(await press.getDidLog(m.p.card));
+      for (const m of [a, b, c, d, e]) expect(await second.getDidLog({ card: m.p.card, scid: m.p.scid })).toEqual(await press.getDidLog({ card: m.p.card, scid: m.p.scid }));
       const t = await ok(second.tick()); void t;
       const cps = await second.getCheckpoints(); expect(cps.at(-1).root).toBe(cp.root);
       const sA = await ok(second.getStatus({ cards: [{ card: a.p.card, proof: w2.fetchProof(a, 'status') }] })), pA = await ok(press.getStatus({ cards: [{ card: a.p.card, proof: w.fetchProof(a, 'status') }] }));

@@ -3,8 +3,9 @@
 // Runtime-neutral (standard `fetch`, no Node API). The caller supplies `fetch`, so a deployment routes it through the OHTTP gateway or Tor;
 // this class opens no connection of its own, adds no proxy and sends no identifier: only what the route needs.
 // Structured results only: a refusal is `{ ok: false, code }`, a press that cannot be reached is `PRESS_UNREACHABLE`.
+import type { DidLog } from '../../press-core/src/index.js';
 import type {
-  BlobReader, EntryRecord, FetchProofWire, NonComplianceReport, PressClient, RegistryReader, StatusResult, SubHeadRecord, Fail, Ok,
+  BlobReader, DidAuth, EntryRecord, FetchProofWire, NonComplianceReport, PressClient, RegistryReader, StatusResult, SubHeadRecord, Fail, Ok,
 } from './interfaces.js';
 
 export class PressHttpError extends Error { constructor(readonly code: string, readonly status: number) { super(code); } }
@@ -58,7 +59,12 @@ export class HttpPress implements RegistryReader, BlobReader, PressClient {
     if (r.status === 200 && r.body?.ok === true) return r.body;
     return { ok: false, code: String(r.body?.code ?? 'PRESS_ERROR') };
   }
-  async getDidLog(card: string) { return this.read<any>(`/v1/card/${this.id(card)}/did`); }
+  async getDidLog(card: string, auth?: DidAuth): Promise<DidLog | null> {
+    const r = await this.send('POST', `/v1/card/${this.id(card)}/did`, { body: auth ?? {} });
+    if (r.status === 404 && r.body?.code === 'NOT_FOUND') return null;
+    if (r.status !== 200) throw new PressHttpError(String(r.body?.code ?? 'PRESS_ERROR'), r.status);
+    return r.body as never;
+  }
 
   // ---- PressClient ------------------------------------------------------------------------------------------------------------
   async reportNonCompliance(report: NonComplianceReport): Promise<{ ok: boolean }> {

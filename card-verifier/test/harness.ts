@@ -4,7 +4,7 @@ import { TestNodePress } from '../../press-service/adapters/node.js';
 import { Person, PRESS_ID, ROOT_POLICY, SEEDS, World, type CardCtx, type Press } from '../../press-service/test/world.js';
 import { CTX, POLICY_FIELD, b64u, entryDigest, hex, signObject, unb64u, type DidLog } from '../../press-core/src/index.js';
 import { iso } from '../../press-service/src/util.js';
-import type { BlobReader, ContentKeySource, EntryRecord, FetchProofWire, NonComplianceReport, PressClient, RegistryReader, StatusResult, SubHeadRecord } from '../src/interfaces.js';
+import type { BlobReader, ContentKeySource, DidAuth, EntryRecord, FetchProofWire, NonComplianceReport, PressClient, RegistryReader, StatusResult, SubHeadRecord } from '../src/interfaces.js';
 import { CardVerifier } from '../src/index.js';
 import type { VerifierConfig } from '../src/types.js';
 
@@ -47,7 +47,7 @@ export class PressBlobs implements BlobReader {
     const r = await this.press.getBlob(req as never);
     return r.ok ? (r as never) : { ok: false as const, code: (r as { code: string }).code };
   }
-  async getDidLog(card: string): Promise<DidLog | null> { return this.press.getDidLog(card); }
+  async getDidLog(card: string, auth?: DidAuth): Promise<DidLog | null> { return this.press.getDidLog({ card, ...(auth ?? {}) } as never); }
 }
 export class Keys implements ContentKeySource {
   map = new Map<string, Uint8Array>();

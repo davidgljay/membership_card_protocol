@@ -44,13 +44,17 @@ export interface RegistryReader {
   appList(): Promise<AppList | null>;
 }
 
+export type DidAuth = { scid: string } | { proof: FetchProofWire };
 /** Blobs and DID logs, served only against a fetch proof (PCF 6.3). */
 export interface BlobReader {
   getBlob(req: { card: string; version?: number; proof: FetchProofWire }): Promise<Ok<{
     entry: CardEntry; certificate: Certificate; proof_blob: WireBlob; content_blob: WireBlob | null; content_status: string; did_log: DidLog;
   }> | Fail>;
-  /** The DID log is public (PCF 6.3). */
-  getDidLog(card: string): Promise<DidLog | null>;
+  /**
+   * The DID log is served against the DID itself (`scid`, whose hash is the card id) or a fetch proof for the card, never by card id alone (M1, PCF 6.3, 8).
+   * Null when the card is unknown or the authorisation does not fit.
+   */
+  getDidLog(card: string, auth?: DidAuth): Promise<DidLog | null>;
 }
 
 /** Content keys the verifier holds: opened from sealed keys in a presentation, or collected (PCF 10.1, 10.2). Never fetched from a press. */

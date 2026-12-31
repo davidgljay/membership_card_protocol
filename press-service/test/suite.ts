@@ -60,7 +60,7 @@ export function defineSuite(name: string, make: () => Promise<Press>) {
         const b = await ok(press.getBlob({ card: m.p.card, proof: w.fetchProof(m, 'blob') }));
         expect(b.entry.version).toBe(1);
         expect(b.content_status).toBe('present');
-        expect(await press.getDidLog(m.p.card)).toEqual(m.p.log);
+        expect(await press.getDidLog({ card: m.p.card, scid: m.p.scid })).toEqual(m.p.log);
         // the log is an append-only Merkle log: the receipt root equals the root recomputed from the leaves
         const log = await press.getPublicLog();
         expect(log.length).toBe(4); // issuer, moderator, v0, v1
@@ -174,7 +174,7 @@ export function defineSuite(name: string, make: () => Promise<Press>) {
       it('refused on submission; a served log that no longer recomputes the registry value is detected; entries a thief appended are ignored', async () => {
         const m = w.member('Alice'); await ok(w.submit(m));
         await w.advance(1000); await ok(w.rotateKeys(m));
-        expect((await press.getDidLog(m.p.card))!.length).toBe(2);
+        expect((await press.getDidLog({ card: m.p.card, scid: m.p.scid }))!.length).toBe(2);
         await w.advance(1000);
         // a holder (current key) resubmits a shortened log: refused with the specific code
         const short = m.p.log.slice(0, 1);
@@ -545,7 +545,7 @@ export function defineSuite(name: string, make: () => Promise<Press>) {
         await w.advance(1000); await ok(w.rotateKeys(m));
         expect(m.p.keyRef).not.toBe(oldRef);
         await w.advance(1000); await ok(w.submit(m, { fields: { name: 'new key' }, authors: { name: m.p.card } }));
-        expect((await press.getDidLog(m.p.card))!.length).toBe(2);
+        expect((await press.getDidLog({ card: m.p.card, scid: m.p.scid }))!.length).toBe(2);
       });
       it('a key change without proof of possession, or two log entries at once, is refused', async () => {
         const m = w.member('Alice'); await ok(w.submit(m));

@@ -27,7 +27,7 @@ export const ROUTES: RouteSpec[] = [
   { name: 'getSealingKeys', verb: 'GET', path: '/v1/press/sealing-keys' },
   { name: 'getStatus', verb: 'GET', path: '/v1/card/:card/status' },
   { name: 'getEntry', verb: 'GET', path: '/v1/card/:card/entry/:version', args: ['card', 'version'], nullIs404: true },
-  { name: 'getDidLog', verb: 'GET', path: '/v1/card/:card/did', args: ['card'], nullIs404: true },
+  
   { name: 'getObjEntries', verb: 'GET', path: '/v1/obj/:obj/entries', args: ['obj', 'from'], ints: ['from'] },
   { name: 'getSubHead', verb: 'GET', path: '/v1/obj/:obj/head', args: ['obj'] },
   { name: 'getAppList', verb: 'GET', path: '/v1/app-list' },
@@ -38,6 +38,8 @@ export const ROUTES: RouteSpec[] = [
   { name: 'listOffers', verb: 'GET', path: '/v1/issuer/:issuerCard/offers', args: ['issuerCard'] },
   // reads that carry a proof or a signed challenge in the body
   { name: 'getBlob', verb: 'POST', path: '/v1/card/:card/blob' },
+  // M1: the DID log, against the DID (`scid`) or a fetch proof in the body; never by card id alone
+  { name: 'getDidLog', verb: 'POST', path: '/v1/card/:card/did', nullIs404: true },
   { name: 'getDeletionOrder', verb: 'POST', path: '/v1/card/:card/deletion-order' },
   { name: 'getHeader', verb: 'POST', path: '/v1/card/:card/header' },
   { name: 'getKeyNotices', verb: 'POST', path: '/v1/card/:card/key-notices' },

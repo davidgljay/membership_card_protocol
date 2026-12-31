@@ -62,7 +62,7 @@ export async function verifySubcard(vf: CardVerifier, inp: SubcardInput): Promis
   if (!(st.holder === d.holder.scid || st.sub_obj === so)) return fail('V3b', 'STATEMENT_HOLDER_MISMATCH');
   pass('V3b');
   // V4: the three document signatures, each under the key its key_ref names in that card's DID log (historic keys accepted)
-  const hl = await vf.didLogOf(holderCard), al = await vf.didLogOf(cardIdHex(d.app.scid));
+  const hl = await vf.didLogOf(holderCard, d.holder.scid), al = await vf.didLogOf(cardIdHex(d.app.scid), d.app.scid);
   if ('code' in hl || 'code' in al) return fail('V4', 'KEY_REF_UNKNOWN');
   const hk = keyAt(hl.log, d.holder.key_ref), ak = keyAt(al.log, d.app.key_ref);
   if (!hk || !ak) return fail('V4', 'KEY_REF_UNKNOWN');

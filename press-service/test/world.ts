@@ -33,7 +33,7 @@ export interface Press {
   envelopeDeletionOrder(r: { order: ReturnType<typeof signEnvelopeDeletion> }): Promise<Res<{ certificate: Certificate }>>;
   getStatus(r: { cards: { card: string; proof?: FetchProofWire }[]; client?: string }): Promise<Res<{ results: { card: string; head: { entry: RegistryEntry; certificate: Certificate; attestation: HeadAttestation } | null; pending: any }[] }>>;
   getBlob(r: { card: string; version?: number; proof: FetchProofWire; client?: string; url?: string }): Promise<Res<{ entry: RegistryEntry; certificate: Certificate; proof_blob: WireBlob; content_blob: WireBlob | null; content_status: string; did_log: DidLog }>>;
-  getDidLog(card: string): Promise<DidLog | null>;
+  getDidLog(req: { card: string; scid?: string; proof?: FetchProofWire }): Promise<DidLog | null>;
   getEntry(card: string, v: number): Promise<{ entry: RegistryEntry; certificate: Certificate } | null>;
   getPublicLog(from?: number, limit?: number): Promise<Certificate[]>;
   getDeletionOrder(r: { card: string; order_id: string; proof: FetchProofWire }): Promise<Res<{ order: any; obj: string; time: string }>>;

@@ -87,8 +87,8 @@ export function defineE2E(name: string, makeRig: () => Promise<Rig>) {
       const kr = new CardKeyResolver(s.cfg, { registry: http, blobs: http });
       const oldRef = m.p.keyRef, oldKey = m.p.sig.publicKey;
       await s.w.advance(1000); expect(code(await s.w.rotateKeys(m))).toBe('OK');
-      expect(await kr.signingKey(m.p.card)).toEqual(m.p.sig.publicKey);
-      expect(await kr.signingKey(m.p.card, oldRef)).toEqual(oldKey);
+      expect(await kr.signingKey(m.p.card, undefined, { scid: m.p.scid })).toEqual(m.p.sig.publicKey);
+      expect(await kr.signingKey(m.p.card, oldRef, { scid: m.p.scid })).toEqual(oldKey);
       const oldK = m.K, newK = randomBytes(32);
       await s.w.advance(1000); expect(code(await s.w.submit(m, { newK, fields: { name: 'Alice C' }, authors: { name: m.p.card } }))).toBe('OK');
       const past = await s.verifier.verifyCard(m.p.card, { key: oldK });
@@ -200,7 +200,7 @@ export function defineE2E(name: string, makeRig: () => Promise<Rig>) {
       const verifier = new CardVerifier({ registry: http, blobs: http, keys: s.keys, press: http }, cfg);
       const snapshot = async () => {
         const blob = await ok(press.getBlob({ card: m.p.card, version: 0, proof: w.fetchProof(m, 'blob') }));
-        return JSON.stringify({ entry: await http.entry(m.p.card, 0), did: await http.getDidLog(m.p.card), proof_blob: blob.proof_blob, content_blob: blob.content_blob });
+        return JSON.stringify({ entry: await http.entry(m.p.card, 0), did: await http.getDidLog(m.p.card, { scid: m.p.scid }), proof_blob: blob.proof_blob, content_blob: blob.content_blob });
       };
       const before = await snapshot();
       expect((await verifier.verifyCard(m.p.card)).result).toBe('valid');

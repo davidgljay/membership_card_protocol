@@ -60,7 +60,12 @@ export class HttpPress implements RegistryReader, BlobReader, PressClient {
     if (r.status === 200 && r.body?.ok === true) return r.body;
     return { ok: false, code: String(r.body?.code ?? 'PRESS_ERROR') };
   }
-  async getDidLog(card: string) { return this.read<any>(`/v1/card/${this.id(card)}/did`); }
+  async getDidLog(card: string, auth?: { scid: string } | { proof: FetchProofWire }) {
+    const r = await this.send('POST', `/v1/card/${this.id(card)}/did`, { body: auth ?? {} });
+    if (r.status === 404 && r.body?.code === 'NOT_FOUND') return null;
+    if (r.status !== 200) throw new PressHttpError(String(r.body?.code ?? 'PRESS_ERROR'), r.status);
+    return r.body as any;
+  }
 
   // ---- PressClient ------------------------------------------------------------------------------------------------------------
   async reportNonCompliance(report: unknown): Promise<{ ok: boolean }> {

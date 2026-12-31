@@ -35,7 +35,8 @@ export interface BlobReader {
   getBlob(req: { card: string; version?: number; proof: FetchProofWire }): Promise<PressOk<{
     entry: RegistryCardEntry; certificate: Certificate; proof_blob: WireBlob; content_blob: WireBlob | null; content_status: string; did_log: unknown;
   }> | PressFail>;
-  getDidLog(card: string): Promise<unknown | null>;
+  /** M1: against the DID itself (`scid`) or a fetch proof, never by card id alone */
+  getDidLog(card: string, auth?: { scid: string } | { proof: FetchProofWire }): Promise<unknown | null>;
 }
 
 /** Content keys the caller holds (opened from sealed keys or collected). Never fetched from a press. */
@@ -63,7 +64,7 @@ export interface PressDeps { registry: RegistryReader; blobs: BlobReader; keys: 
  * Resolves a card's signing key from its DID log (read through `BlobReader.getDidLog`, checked against the registry head). The card-verifier
  * supplies the implementation: an SDK has no DID code of its own. Returns null when the card, the log or the key reference is unknown.
  */
-export interface CardKeyResolver { signingKey(card: string, keyRef?: string): Promise<Uint8Array | null> }
+export interface CardKeyResolver { signingKey(card: string, keyRef?: string, auth?: { scid: string }): Promise<Uint8Array | null> }
 
 /** A reader of the card's own content (its face). The card-verifier supplies it; the SDK passes only the card id and the keys it holds. */
 export interface CardOpener {

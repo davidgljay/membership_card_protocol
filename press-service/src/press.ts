@@ -869,7 +869,20 @@ export class PressService {
   }
 
   /** The DID log is public: anyone with the DID may get it and check signatures (PCF 6.3). */
-  async getDidLog(card: string): Promise<DidLog | null> { return (await this.store.get<DidLog>(`c/${card}/did`)) ?? null; }
+  /**
+   * M1 (provisional owner-delegate decision 1): the DID log is read with the DID itself (its hash is the card id) or with a fetch proof for the card,
+   * never by card id alone, so a scan of the public log cannot map entries to DIDs (PCF 8). Anything else is null, with no reason.
+   */
+  async getDidLog(req: { card: string; scid?: string; proof?: FetchProofWire }): Promise<DidLog | null> {
+    if (!req || !HEX64.test(String(req.card))) return null;
+    const r = await this.exec(async (c) => {
+      let allowed = false;
+      if (typeof req.scid === 'string') { try { allowed = cardIdHex(req.scid) === req.card; } catch { allowed = false; } }
+      else if (req.proof) { try { await this.checkProofNoNonce(c, req.card, req.proof); allowed = true; } catch { allowed = false; } }
+      return { did_log: allowed ? ((await c.tx.get<DidLog>(`c/${req.card}/did`)) ?? null) : null };
+    });
+    return r.ok ? r.did_log : null;
+  }
   async getEntry(card: string, version: number) { const r = await this.store.get<{ entry: RegistryEntry; cert: Certificate }>(`c/${card}/e/${pad10(version)}`); return r ? { entry: r.entry, certificate: r.cert } : null; }
   /** The public log: every certificate, in order. A scan of it shows no DID, no content and no freeze (tests 1, 13, 154). */
   async getPublicLog(from = 0, limit = 1000): Promise<Certificate[]> {

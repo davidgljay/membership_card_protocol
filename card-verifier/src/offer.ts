@@ -41,7 +41,7 @@ export async function verifyOfferPackage(vf: CardVerifier, input: { k: Uint8Arra
   const issuerCard = (await import('../../press-core/src/index.js')).cardIdHex(core.issuer.scid);
   const issuer = await vf.verifyCard(issuerCard, { key: unb64u(first.key) });
   if (issuer.result !== 'valid') return fail('ISSUER_' + issuer.result.toUpperCase(), issuer);
-  const pk = await new CardKeyResolver(vf.cfg, vf.deps).signingKey(issuerCard, core.issuer.key_ref);
+  const pk = await new CardKeyResolver(vf.cfg, vf.deps).signingKey(issuerCard, core.issuer.key_ref, { scid: core.issuer.scid });
   if (!pk || !verifyOfferCore(core, pk)) return fail('OFFER_SIGNATURE_INVALID', issuer);
   let head;
   try { head = await vf.deps.registry.subHead(input.obj); } catch { return fail('OFFER_HEAD_UNAVAILABLE', issuer); }

@@ -5,7 +5,7 @@ import {
   signFetchProof, unb64u, unhex, verifyProofPart, openBlob, proofPartSchema, schema, pickResult,
   type ContentPart, type PolicyDocument, type ProofPart, type Result,
 } from '../../press-core/src/index.js';
-import type { BlobReader, CardEntry, Certificate, ContentKeySource, EntryRecord, HeadAttestation, HeadRecord, PendingAnswer, PressClient, RegistryReader, StatusResult, WireBlob } from './interfaces.js';
+import type { BlobReader, CardEntry, DidAuth, Certificate, ContentKeySource, EntryRecord, HeadAttestation, HeadRecord, PendingAnswer, PressClient, RegistryReader, StatusResult, WireBlob } from './interfaces.js';
 import { MemoryNonces, MemorySeen } from './memory.js';
 import { keyHashOf, openSealedKey, statementHashOf, verifyPresentationSignature } from './presentation.js';
 import { checkAttestation, checkCertificate, checkDidLog, checkPending, committers, currentKey, govState, keyAt, keyValidAt, type CardLog } from './trust.js';
@@ -43,6 +43,8 @@ const isFail = (x: Loaded | Fail): x is Fail => 'fail' in x;
 const UNREADABLE_CODES = new Set(['KEY_COMMITMENT_MISMATCH', 'AEAD_FAILED']);
 
 class Run {
+  /** card id -> DID identifier, learned from the ancestor list and the issuer reference: what a DID log is asked for with (M1) */
+  scids = new Map<string, string>();
   heads = new Map<string, StatusResult | null>(); logs = new Map<string, CardLog | { code: string }>(); entries = new Map<string, EntryRecord[]>();
 }
 interface Node {
@@ -80,7 +82,9 @@ export class CardVerifier {
     let out: CardLog | { code: string };
     if (!st?.head) out = { code: 'CARD_NOT_FOUND' };
     else {
-      const c = checkDidLog(st.head.entry, await this.deps.blobs.getDidLog(card), this.cfg);
+      const scid = run.scids.get(card); const K = scid ? null : await this.deps.keys.keyFor(card);
+      const auth: DidAuth | undefined = scid ? { scid } : K ? { proof: this.proofFor(card, 'status', K) } : undefined;
+      const c = checkDidLog(st.head.entry, await this.deps.blobs.getDidLog(card, auth), this.cfg);
       out = c.ok ? c.value : { code: c.code };
     }
     run.logs.set(card, out); return out;
@@ -112,6 +116,7 @@ export class CardVerifier {
       return UNREADABLE_CODES.has(code) || code === 'DECRYPT_FAILED' ? { fail: 'unreadable', reason: 'CANNOT_OPEN', detail: code } : { fail: 'invalid', reason: code };
     }
     const issuerCard = cardIdHex(pre.issuer.scid);
+    run.scids.set(issuerCard, pre.issuer.scid); for (const a of pre.ancestors) run.scids.set(a.card, a.scid);
     const need = new Set([pre.updater_ref.card, issuerCard]);
     for (const c of need) if (c !== card) { const l = await this.logOf(run, c); if ('code' in l) return { fail: 'invalid', reason: l.code, detail: c }; }
     const logs = (c: string) => (c === card ? dl.value.log : (run.logs.get(c) as CardLog | undefined)?.log);
@@ -410,7 +415,7 @@ export class CardVerifier {
   /** All registry entries of a card, in order. */
   async entriesOf(card: string) { return this.entriesCached(new Run(), card); }
   /** A DID log checked against the card's registry head. */
-  async didLogOf(card: string) { return this.logOf(new Run(), card); }
+  async didLogOf(card: string, scid?: string) { const run = new Run(); if (scid) run.scids.set(card, scid); return this.logOf(run, card); }
 
   // ---- V0 and the statement of a primary card (PCF 2.2, 2.3 steps 1 and 2) ------------------------------------------------------------
   /** Check a presentation of a primary card: V0, open the card with the sealed key, check the signature with the card's current key. */

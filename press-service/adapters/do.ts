@@ -70,7 +70,7 @@ export class PressDO extends DurableObject<Env> {
   envelopeDeletionOrder(...a: Parameters<PressService['envelopeDeletionOrder']>) { return this.svc.envelopeDeletionOrder(...a); }
   getStatus(...a: Parameters<PressService['getStatus']>) { return this.svc.getStatus(...a); }
   getBlob(...a: Parameters<PressService['getBlob']>) { return this.svc.getBlob(...a); }
-  getDidLog(card: string) { return this.svc.getDidLog(card); }
+  getDidLog(...a: Parameters<PressService['getDidLog']>) { return this.svc.getDidLog(...a); }
   getEntry(card: string, v: number) { return this.svc.getEntry(card, v); }
   getPublicLog(from?: number, limit?: number) { return this.svc.getPublicLog(from, limit); }
   getDeletionOrder(...a: Parameters<PressService['getDeletionOrder']>) { return this.svc.getDeletionOrder(...a); }
