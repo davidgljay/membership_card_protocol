@@ -40,7 +40,8 @@ export interface Press {
   getNotices(card: string): Promise<Record<string, unknown>[]>;
   getAlarms(): Promise<Record<string, unknown>[]>;
   getHeader(r: { card: string; challenge: { challenge: unknown; signature: string }; client?: string }): Promise<Res<{ version: number; header: string; envelopes: { tag: string; sealed: string }[] }>>;
-  tick(): Promise<Res<{ checkpoint: any }>>;
+  tick(): Promise<Res<{ checkpoint: any; sealing?: any }>>;
+  getSealingKeys(): Promise<Res<{ set: import('../../press-core/src/index.js').SealingKeySet }>>;
   adoptRecord(p: any): Promise<Res<{ version: number }>>;
   getGovernance(): Promise<Res<{ chain: any[]; adopted: number }>>;
   acceptWitness(w: any): Promise<Res<{}>>;
@@ -306,6 +307,8 @@ export class World {
     for (const v of versions) version_keys[String(v)] = this.sealFor(target.ks!.get(v)!, target.p.card, v, nonce(v));
     return { order, sealed_key: this.sealFor(target.K, target.p.card, target.version, nonce(target.version)), version_keys };
   }
+  /** Seal to the newest published sealing key (after the press rotated). */
+  async useNewestSealingKey() { const r = await this.press.getSealingKeys(); if (r.ok) this.sealingPk = unb(r.set.keys[r.set.keys.length - 1]!.key); }
   async advance(ms: number) { this.now += ms; await this.press.setClock(this.now); }
 }
 export interface CardCtx { history?: Map<number, BuiltVersion>; ks?: Map<number, Uint8Array> }

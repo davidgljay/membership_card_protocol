@@ -14,6 +14,7 @@ import {
 import type { BackupMeta } from './types.js';
 import { aeadSeal, randomBytes, sealEnvelope } from '../../press-core/src/index.js';
 import { leafHashOf } from './verify.js';
+import { ensureSealing, latestSet, rotateSealing } from './sealing.js';
 import { Overlay, applyOps, type Storage, type Tx } from './storage.js';
 import { appendLeaf, currentTree, mth } from './merkle.js';
 import {
@@ -46,10 +47,11 @@ export class PressService {
   }
 
   // ---- transaction wrapper: buffer, journal, refusal mapping ------------------------------------------------------------
-  protected async exec<T extends object>(fn: (c: Ctx) => Promise<T>, o: { closedOk?: boolean } = {}): Promise<Res<T>> {
+  async exec<T extends object>(fn: (c: Ctx) => Promise<T>, o: { closedOk?: boolean } = {}): Promise<Res<T>> {
     const now = this.cfg.hooks.now();
     return this.store.transaction(async (tx) => {
       const ov = new Overlay(tx), c = new Ctx(ov, now, this.cfg, await tx.get<number>('gov/adopted'));
+      c.sealKeys = await ensureSealing(tx, this.cfg, now);
       let out: Res<T>, ops: ReturnType<Overlay['successOps']>;
       // a restored press whose journal is shorter than the latest published checkpoint serves nothing until the gap record (PR 10.1)
       if (!o.closedOk && (await tx.get('meta/closed'))) return { ok: false, code: 'PRESS_CLOSED', press_time: iso(now) } as Res<T>;
@@ -111,12 +113,12 @@ export class PressService {
 
   // ---- clock -------------------------------------------------------------------------------------------------------------
   /** PR 10: ordinary writes are refused when the press clock differs from the outside time sources by more than 5 minutes. */
-  private skewed(c: Ctx): boolean {
+  /** @internal */ skewed(c: Ctx): boolean {
     const outs = this.cfg.hooks.outside();
     return outs.length > 0 && outs.some((o) => Math.abs(c.now - o) > 5 * MIN);
   }
   /** Trust-reducing writes clamp to the last certified time and raise an alarm instead of refusing. */
-  private async timeFor(c: Ctx, trustReducing: boolean): Promise<number> {
+  /** @internal */ async timeFor(c: Ctx, trustReducing: boolean): Promise<number> {
     const skew = this.skewed(c);
     if (skew && !trustReducing) c.failPublic('CLOCK_SKEW');
     if (skew) { await c.alarm('clock_skew_clamped'); const last = (await c.tx.get<number>('meta/last_time')) ?? c.now; return last; }
@@ -124,12 +126,12 @@ export class PressService {
   }
 
   // ---- helpers ------------------------------------------------------------------------------------------------------------
-  private async logOf(c: Ctx, card: string) { return c.tx.get<DidLog>(`c/${card}/did`); }
+  /** @internal */ async logOf(c: Ctx, card: string) { return c.tx.get<DidLog>(`c/${card}/did`); }
   /**
    * Key lookup for signatures: the key of the DID log entry `ref` names. A recovery-signed proof names the entry BEFORE the recovery
    * entry and carries the recovery public key, which counts only if it hashes to position 0 of that entry's next-key hashes (PCF 3.2, 4.0).
    */
-  private keysFrom(logs: Map<string, DidLog>) {
+  /** @internal */ keysFrom(logs: Map<string, DidLog>) {
     return (card: string, ref: string, signer?: { signer: 'current' | 'recovery'; recovery_public_key?: string }): Uint8Array | null => {
       const l = logs.get(card); const e = l?.find((x) => x.versionId === ref); if (!e) return null;
       try {
@@ -142,11 +144,20 @@ export class PressService {
       } catch { return null; }
     };
   }
-  private openSealed(env: Env | undefined, card: string, version: number, nonce: Uint8Array): Uint8Array | null {
+  /** @internal Opens a key sealed to one of this press's live sealing keys; records which key (an expired one is for trust-reducing requests only). */
+  openSealed(env: Env | undefined, card: string, version: number, nonce: Uint8Array, c?: Ctx): Uint8Array | null {
     if (!env) return null;
-    try { return openEnvelope(decEnv(env), this.cfg.sealing, { net: this.cfg.net, card: unhex(card, 32), version, nonce }); } catch { return null; }
+    const keys = c?.sealKeys.length ? [...c.sealKeys].sort((a, b) => b.seq - a.seq) : [{ seq: 1, pub: '', sec: b64u(this.cfg.sealing.secretKey), valid_from: 0, valid_until: Infinity }];
+    for (const k of keys) {
+      try {
+        const K = openEnvelope(decEnv(env), { publicKey: unb64u(k.pub || b64u(this.cfg.sealing.publicKey)), secretKey: unb64u(k.sec) }, { net: this.cfg.net, card: unhex(card, 32), version, nonce });
+        if (K) { if (c) c.sealUsed = { seq: k.seq, expired: c.now > k.valid_until && c.sealKeys.some((x) => x.seq > k.seq) }; return K; }
+      } catch { /* next key */ }
+    }
+    if (c && env.seq !== undefined && c.sealKeys.length && env.seq < Math.max(...c.sealKeys.map((k) => k.seq))) throw new Refuse('SEALING_KEY_STALE', 'a newer set of sealing keys is published', iso(c.now));
+    return null;
   }
-  private async policyOf(c: Ctx, p: { scid: string; version: number }) {
+  /** @internal */ async policyOf(c: Ctx, p: { scid: string; version: number }) {
     const v = await this.cfg.policies(p);
     if (!v) c.fail('POLICY_UNKNOWN');
     return v;
@@ -194,7 +205,7 @@ export class PressService {
       // 2. open the content key sealed to this press, then the proof part
       const proofW = fromWire(req.proof_blob);
       const hdr = parseHeaderCore(proofW.headerBytes).header;
-      const K = this.openSealed(req.sealed_key, card, e.version, hdr.nonce);
+      const K = this.openSealed(req.sealed_key, card, e.version, hdr.nonce, c);
       if (!K) c.fail('SEALED_KEY_INVALID');
       const ids = { net, card: unhex(card, 32), version: e.version };
       let plain: ProofPart;
@@ -216,6 +227,7 @@ export class PressService {
       if (!isHolder && !isIssuer && !named && !(proof.revoked)) c.fail('NOT_PERMITTED');
       c.authed = true;
       await govGate(c, proof.revoked ? 'trust_reducing' : recov ? 'recovery_rotation' : 'trust_adding');
+      if (c.sealUsed?.expired && !(proof.revoked || recov)) c.fail('SEALING_KEY_STALE');
 
       // 4. position in the history
       if (!head) { if (e.version !== 0 || e.prev !== ZERO_PREV) c.fail('VERSION_CONFLICT'); }
@@ -258,7 +270,7 @@ export class PressService {
       let prev: ProofPart | null = null, prevKeySame = false;
       if (head) {
         const pw = await c.tx.get<WireBlob>(`c/${card}/p/${pad10(head.version)}`);
-        const pk = this.openSealed(req.prev_sealed_key, card, head.version, parseHeaderCore(unb64u(pw!.header)).header.nonce);
+        const pk = this.openSealed(req.prev_sealed_key, card, head.version, parseHeaderCore(unb64u(pw!.header)).header.nonce, c);
         for (const k of [K!, pk]) {
           if (!k) continue;
           try {
@@ -272,6 +284,11 @@ export class PressService {
         checkBlockEqualsV0(prev!.issuance_block, proof.issuance_block);
         if (prev!.issuer.scid !== proof.issuer.scid || prev!.policy.scid !== proof.policy.scid) c.fail('POLICY_OR_ISSUER_CHANGED');
         checkEpochStep(prev!.subcard_epoch, proof.subcard_epoch);
+        if (!isHolder && proof.subcard_epoch !== prev!.subcard_epoch) c.fail('EPOCH_HOLDER_ONLY');   // E2: only the holder or the recovery key changes it
+        if (proof.subcard_epoch > prev!.subcard_epoch && proof.rotation_kind !== 'routine') {   // E4: a bump for compromise needs a key rotation since the last bump (Q-epoch-e4)
+          const lb = (await c.tx.get<{ len: number }>(`c/${card}/ebump`))?.len ?? 1;
+          if (sub.length <= lb) c.fail('EPOCH_ROTATION_REQUIRED');
+        }
         if (selfRecov && proof.subcard_epoch !== prev!.subcard_epoch + 1) c.fail('RECOVERY_EPOCH_REQUIRED');
       }
       // key change: previous card key (or recovery key) signs, new keys are proven (PCF 3.2, 4.0 H7)
@@ -400,6 +417,7 @@ export class PressService {
       await c.tx.put(`c/${card}/p/${pad10(e.version)}`, wireProof);
       await c.tx.put(`c/${card}/k/${pad10(e.version)}`, req.content_blob);
       await c.tx.put(`c/${card}/did`, sub);
+      if (head && proof.subcard_epoch > (prev?.subcard_epoch ?? 0)) await c.tx.put(`c/${card}/ebump`, { len: sub.length });
       if (keyChange) await this.keyChangeNotice(c, card, lastState(stored!), sub[sub.length - 1]!.versionId, e.version, proof.rotation_kind);
       await c.tx.put(`c/${card}/issuer`, issuerCard);
       await c.tx.put(`c/${card}/fetch`, { pk: req.fetch_public_key, version: e.version });
@@ -439,7 +457,7 @@ export class PressService {
 
 
   /** Open the stored proof part of one version with a content key; loads the DID logs the signatures need. */
-  private async openVersion(c: Ctx, card: string, version: number, K: Uint8Array) {
+  /** @internal */ async openVersion(c: Ctx, card: string, version: number, K: Uint8Array) {
     const ent = await c.tx.get<{ entry: RegistryEntry }>(`c/${card}/e/${pad10(version)}`);
     const pw = await c.tx.get<WireBlob>(`c/${card}/p/${pad10(version)}`);
     if (!ent || !pw) c.fail('NO_SUCH_VERSION');
@@ -450,16 +468,16 @@ export class PressService {
     const proof = verifyProofPart({ K, net: this.cfg.net, card: ids.card, version, proofBlob: blob, expectedBlobHash: unhex(ent!.entry.blob, 32), keys: this.keysFrom(logs) });
     return { proof, ids, entry: ent!.entry };
   }
-  private nonceOf(pw: WireBlob) { return parseHeaderCore(unb64u(pw.header)).header.nonce; }
-  private async sealedFor(c: Ctx, card: string, version: number, env: Env | undefined): Promise<Uint8Array> {
+  /** @internal */ nonceOf(pw: WireBlob) { return parseHeaderCore(unb64u(pw.header)).header.nonce; }
+  /** @internal */ async sealedFor(c: Ctx, card: string, version: number, env: Env | undefined): Promise<Uint8Array> {
     const pw = await c.tx.get<WireBlob>(`c/${card}/p/${pad10(version)}`);
     if (!pw) c.fail('NO_SUCH_VERSION');
-    const K = this.openSealed(env, card, version, this.nonceOf(pw!));
+    const K = this.openSealed(env, card, version, this.nonceOf(pw!), c);
     if (!K) c.fail('SEALED_KEY_INVALID');
     return K!;
   }
   /** Common time rules of a signed order: at most 2 minutes ahead, valid at most 10 minutes, id remembered (PCF 7.2 item 1). */
-  private async orderTime(c: Ctx, id: string, signed_at: string | null, expires_at: string, maxLifeMs = 10 * MIN) {
+  /** @internal */ async orderTime(c: Ctx, id: string, signed_at: string | null, expires_at: string, maxLifeMs = 10 * MIN) {
     const exp = Date.parse(expires_at), signed = signed_at ? Date.parse(signed_at) : null;
     if (signed !== null && signed > c.now + 2 * MIN) c.failPublic('CLOCK_SKEW');
     if (signed !== null && exp - signed > maxLifeMs) c.fail('ORDER_TOO_LONG');
@@ -468,7 +486,7 @@ export class PressService {
     if (seen && seen.until > c.now) c.fail('ORDER_REPLAY');
     return exp;
   }
-  private async rememberOrder(c: Ctx, id: string, exp: number) { await c.tx.put(`ord/${id}`, { until: Math.max(exp + 10 * MIN, c.now + 30 * MIN) }); }
+  /** @internal */ async rememberOrder(c: Ctx, id: string, exp: number) { await c.tx.put(`ord/${id}`, { until: Math.max(exp + 10 * MIN, c.now + 30 * MIN) }); }
 
   // =====================================================================================================================
   // Freeze (PCF 7.2): a revocation order freezes the card; the press keeps no content key
@@ -670,7 +688,7 @@ export class PressService {
           const cw = await c.tx.get<WireBlob>(`c/${o.card}/k/${pad10(v)}`);
           const holderMay = pol.deletion?.holder_may;
           if (!cw) { checkDeletionOrder({ requester: 'holder', holderCard: o.card, content: emptyContent(), version: v, latestVersion: head!.version, policyLetsHolderDelete: holderMay, frozen: !!st.freeze }); continue; }
-          const Kv = req.version_keys?.[String(v)] ? this.openSealed(req.version_keys[String(v)], o.card, v, this.nonceOf((await c.tx.get<WireBlob>(`c/${o.card}/p/${pad10(v)}`))!)) : null;
+          const Kv = req.version_keys?.[String(v)] ? this.openSealed(req.version_keys[String(v)], o.card, v, this.nonceOf((await c.tx.get<WireBlob>(`c/${o.card}/p/${pad10(v)}`))!), c) : null;
           if (!Kv) c.fail('DELETION_KEYS_REQUIRED');
           const { proof, ids } = await this.openVersion(c, o.card, v, Kv!);
           const cr = checkContent(Kv!, proof, ids, { headerBytes: unb64u(cw.header), ciphertext: unb64u(cw.ciphertext) }, { isLatest: false, deletionCertified: false });
@@ -859,10 +877,13 @@ export class PressService {
         await c.tx.put('meta/cp_seq', n); await c.tx.put(`cp/${pad10(n)}`, checkpoint); await c.tx.put('meta/cp_last', { tree_size: t.tree_size, at: c.now });
       }
       await raiseAlerts(c);
+      const sealing = await rotateSealing(c.tx.inner, this.cfg, c.now);
       for (const prefix of ['ord/', 'nonce/', 'lim/']) for (const [k, v] of await c.tx.list<{ until?: number; exp?: number }>(prefix)) if ((v.until ?? v.exp ?? Infinity) < c.now) await c.tx.delete(k);
-      return { checkpoint };
+      return { checkpoint, sealing };
     });
   }
+  /** GET /v1/press/sealing-keys: the press's published sealing keys, signed by its certificate key (PR 8.1, R4-H4). */
+  async getSealingKeys() { return this.exec(async (c) => ({ set: (await latestSet(c.tx.inner))! })); }
   /** What the off-site shipper needs: the journal head, what is shipped, rows whose shipped copy is stale. Read outside any transaction. */
   async backupState() {
     const bk = (await this.store.get<BackupMeta>('meta/backup')) ?? { shipped: 0, manifest: null, failing: null };
@@ -930,6 +951,7 @@ export class PressService {
         await c.tx.put(`pend/${cert.obj}/${pad10(cert.version)}`, { index: cert.log[0]!.leaf_index, leaf: leafHashOf(cert), digest: cert.entry_digest });
         const st = await loadState(c, cert.obj); st.unconfirmed = 'RECERTIFICATION_PENDING'; await c.tx.put(`c/${cert.obj}/st`, st); pending++;
       }
+      await rotateSealing(c.tx.inner, this.cfg, c.now, true);   // the standby publishes a fresh set before it serves anything (PR 8.1, 8.2; test 218)
       await c.tx.put('meta/takeover', { swap_version: pkg.record.version, from: fc.tree_size, at: c.now, removed: sw!.remove });
       await c.alarm('takeover_started', { swap_version: pkg.record.version, pending });
       return { pending, final_tree_size: fc.tree_size };

@@ -86,6 +86,7 @@ export function defineGovSuite(name: string, make: () => Promise<Press>) {
         // the renewal is the one record accepted after expiry
         const renew = nextRecord(g, { not_before: new Date(w.now - DAY).toISOString().replace('.000Z', 'Z'), expires_at: new Date(w.now + 60 * DAY).toISOString().replace('.000Z', 'Z') });
         await ok(press.adoptRecord({ record: renew, witness: [] })); await cosign();
+        await w.useNewestSealingKey();
         expect(code(await w.submit(other, { fields: { name: 'Z' }, authors: { name: other.p.card } }))).toBe('OK');
       });
     });

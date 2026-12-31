@@ -7,15 +7,20 @@ import {
 import { Overlay, type Tx } from './storage.js';
 import { appendLeaf, currentTree } from './merkle.js';
 import { CTX_APPROVAL, CTX_COMMIT, leafHashOf } from './verify.js';
-import { DEFAULT_LIMITS, type CardState, type Certificate, type DeletionEntry, type Freeze, type HeadAttestation, type Limits, type PendingAnswer, type PressConfig, type RegistryEntry } from './types.js';
+import { DEFAULT_LIMITS, type OfferEntryT, type SubcardEntryT, type CardState, type Certificate, type DeletionEntry, type Freeze, type HeadAttestation, type Limits, type PendingAnswer, type PressConfig, type RegistryEntry } from './types.js';
 import { DAY, HOUR, MIN, iso, pad10, secs } from './util.js';
 
+export interface SealKey { seq: number; pub: string; sec: string; valid_from: number; valid_until: number }
 export class Refuse extends Error {
   constructor(public readonly code: string, public readonly detail?: string, public readonly pressTime?: string, public real?: string) { super(code); }
 }
 /** Request context: the write buffer, the press time, and whether the requester has passed the permission check (PCF 7.2 item 12). */
 export class Ctx {
   authed = false;
+  /** the sealing keys of this press, loaded at the start of the request (design: monthly rotation) */
+  sealKeys: SealKey[] = [];
+  /** which key opened the last sealed key: used to refuse an expired key for an ordinary request */
+  sealUsed: { seq: number; expired: boolean } | null = null;
   /** the adopted governance version (PR 8.2): certificates and attestations name it */
   govVersion: number;
   constructor(readonly tx: Overlay, readonly now: number, readonly cfg: PressConfig, govVersion?: number) { this.govVersion = govVersion ?? cfg.govVersion; }
@@ -101,7 +106,7 @@ export async function certTime(c: Ctx, trustReducing: boolean): Promise<number> 
   if (trustReducing && last > c.now) { await c.alarm('clock_behind_last_certified', { last: iso(last) }); }
   return Math.max(secs(c.now), last);
 }
-export async function certify(c: Ctx, kind: Certificate['kind'], entry: RegistryEntry | DeletionEntry, version: number, time: number, re?: { original_leaf: string; time: string }): Promise<Certificate> {
+export async function certify(c: Ctx, kind: Certificate['kind'], entry: RegistryEntry | DeletionEntry | SubcardEntryT | OfferEntryT, version: number, time: number, re?: { original_leaf: string; time: string }): Promise<Certificate> {
   const cfg = c.cfg, clock = iso(time), digest = hex(entryDigest(entry));
   const sig = (ctx: string, o: unknown) => b64u(signObject(ctx, o, cfg.certKey.secretKey));
   const cert: Certificate = {
@@ -117,9 +122,9 @@ export async function certify(c: Ctx, kind: Certificate['kind'], entry: Registry
   await c.tx.put(`log/c/${pad10(leaf.leaf_index)}`, cert);
   return cert;
 }
-export async function attestation(c: Ctx, entry: RegistryEntry, as_of: number): Promise<HeadAttestation> {
+export async function attestation(c: Ctx, entry: RegistryEntry | SubcardEntryT | OfferEntryT, as_of: number): Promise<HeadAttestation> {
   const t = await currentTree(c.tx);
-  const body = { v: 1 as const, net: c.cfg.net, kind: 'card' as const, obj: entry.obj, version: entry.version, entry_digest: hex(entryDigest(entry)), as_of: iso(as_of),
+  const body = { v: 1 as const, net: c.cfg.net, kind: entry.kind, obj: entry.obj, version: entry.version, entry_digest: hex(entryDigest(entry)), as_of: iso(as_of),
     gov_version: c.govVersion, press: c.cfg.pressId, tree_size: t.tree_size, root: t.root };
   return { ...body, signature: b64u(signObject(CTX.head, body, c.cfg.attestKey.secretKey)) };
 }

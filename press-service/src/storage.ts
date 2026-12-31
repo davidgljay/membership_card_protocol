@@ -22,7 +22,7 @@ export const DELETED = Symbol('deleted');
 export class Overlay implements Tx {
   readonly ov = new Map<string, unknown | typeof DELETED>();
   readonly sticky = new Map<string, unknown | typeof DELETED>();
-  constructor(private inner: Tx) {}
+  constructor(readonly inner: Tx) {}
   async get<T>(k: string): Promise<T | undefined> {
     if (this.ov.has(k)) { const v = this.ov.get(k); return v === DELETED ? undefined : (structuredClone(v) as T); }
     return this.inner.get<T>(k);

@@ -63,6 +63,7 @@ export class PressDO extends DurableObject<Env> {
   getAlarms() { return this.svc.getAlarms(); }
   getHeader(...a: Parameters<PressService['getHeader']>) { return this.svc.getHeader(...a); }
   tick() { return this.svc.tick(); }
+  getSealingKeys() { return this.svc.getSealingKeys(); }
   adoptRecord(...a: Parameters<PressService['adoptRecord']>) { return this.svc.adoptRecord(...a); }
   getGovernance() { return this.svc.getGovernance(); }
   acceptWitness(...a: Parameters<PressService['acceptWitness']>) { return this.svc.acceptWitness(...a); }

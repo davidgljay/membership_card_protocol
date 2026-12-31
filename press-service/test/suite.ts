@@ -561,7 +561,7 @@ export function defineSuite(name: string, make: () => Promise<Press>) {
         const j = await press.exportJournal();
         const second = await make();
         await second.rawJournalReplay(j.rows as never);
-        const strip = (l: Array<[string, unknown]>) => l.filter(([k]) => !k.startsWith('j/') && !k.startsWith('jb/') && !k.startsWith('meta/backup')).map(([k, v]) => [k, JSON.stringify(v)]);
+        const strip = (l: Array<[string, unknown]>) => l.filter(([k]) => !k.startsWith('j/') && !k.startsWith('jb/') && !k.startsWith('ss/') && !k.startsWith('meta/backup')).map(([k, v]) => [k, JSON.stringify(v)]);
         expect(strip(await second.rawList(''))).toEqual(strip(await press.rawList('')));
         expect(JSON.stringify(j)).toContain('"tombstone":true');
       });

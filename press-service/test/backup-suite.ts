@@ -12,7 +12,7 @@ const code = (r: { ok: boolean }) => (r.ok ? 'OK' : (r as unknown as { code: str
 const KEY = backupKeyFrom(randomBytes(32));
 const certSecret = sigKeygen(unhex(SEEDS.PRESS_CERT_SEED, 32)).secretKey;
 const canon = (v: unknown): string => JSON.stringify(v, (_k, x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1))) : x));
-const volatile = (k: string) => k.startsWith('j/') || k.startsWith('jb/') || k.startsWith('meta/backup') || k === 'meta/closed' || k.startsWith('alarm/') || k === 'meta/alarm_seq';
+const volatile = (k: string) => k.startsWith('j/') || k.startsWith('jb/') || k.startsWith('meta/backup') || k === 'meta/closed' || k.startsWith('ss/') || k.startsWith('alarm/') || k === 'meta/alarm_seq';
 
 export function defineBackupSuite(name: string, make: () => Promise<Press>) {
   describe(name, () => {

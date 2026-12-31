@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { DidLog, GovRecord, PolicyParties, Recipient, SigKey, UpdateHeader } from '../../press-core/src/index.js';
 
-export type Env = { tag: string; sealed: string };
+export type Env = { tag: string; sealed: string; /** hint: the sequence of the sealing-key set the key was sealed to (Q-sealing-seq-hint) */ seq?: number };
 /** A blob on the wire: header core bytes, ciphertext, envelopes (proof blob only), all base64url. */
 export interface WireBlob { header: string; ciphertext: string; envelopes?: Env[]; envelopes_deleted?: boolean }
 export type Fail = { ok: false; code: string; detail?: string; press_time?: string; debug_real?: string };
 export type Res<T> = ({ ok: true } & T) | Fail;
 
 export interface RegistryEntry { kind: 'card'; net: string; obj: string; version: number; blob: string; did_log: string; prev: string }
+export type SubcardEntryT = import('../../press-core/src/index.js').SubcardEntry;
+export type OfferEntryT = import('../../press-core/src/index.js').OfferEntry;
 export interface DeletionEntry { kind: 'deletion' | 'envelope-deletion'; net: string; obj: string; order_hash: string; prev: string }
 
 export interface UpdateRequest {
@@ -24,15 +26,15 @@ export interface UpdateRequest {
 }
 
 export interface Certificate {
-  v: 1; net: string; gov_version: number; kind: 'card' | 'deletion' | 'envelope-deletion'; obj: string; version: number;
-  entry: RegistryEntry | DeletionEntry; entry_digest: string; round: 0;
+  v: 1; net: string; gov_version: number; kind: 'card' | 'subcard' | 'offer' | 'deletion' | 'envelope-deletion'; obj: string; version: number;
+  entry: RegistryEntry | DeletionEntry | SubcardEntryT | OfferEntryT; entry_digest: string; round: 0;
   commits: { press: string; alg: 'ML-DSA-44'; clock: string; sig: string }[];
   approvals: { press: string; alg: 'ML-DSA-44'; sig: string }[];
   time: string; recertified: boolean; original_leaf: string | null;
   log: { press: string; tree_size: number; leaf_index: number; root: string; sig: string }[];
 }
 export interface HeadAttestation {
-  v: 1; net: string; kind: 'card'; obj: string; version: number; entry_digest: string; as_of: string; gov_version: number; press: string;
+  v: 1; net: string; kind: 'card' | 'subcard' | 'offer'; obj: string; version: number; entry_digest: string; as_of: string; gov_version: number; press: string;
   tree_size: number; root: string; signature: string;
 }
 export interface PendingAnswer {
@@ -78,7 +80,10 @@ export interface FetchProofWire { proof: unknown; signature: string }
 export interface HeaderChallengeWire { challenge: unknown; signature: string }
 
 /** What the press needs from a policy. `null` from the provider means unknown: fail closed. */
-export interface PolicyView { policy: PolicyParties; auditors?: { card: string; scid: string }[]; deletion?: { holder_may?: boolean; named?: string[] } }
+export interface PolicyView extends PolicyView2 { policy: PolicyParties; auditors?: { card: string; scid: string }[]; deletion?: { holder_may?: boolean; named?: string[] } }
+/** Policy members of the sub-card and open-offer design that a reader needs (design 1.13, 2.10). Tests inject them like the rest of the view (Q-policy-source). */
+export interface PolicyOffers { allow_open_offers?: boolean; open_offer_limits?: Partial<import('../../press-core/src/index.js').OfferLimits>; field_definitions?: string[] }
+export interface PolicyView2 { subcard?: import('../../press-core/src/index.js').SubcardPolicy; offers?: PolicyOffers; dns_admin?: boolean }
 export type PolicyProvider = (policy: { scid: string; version: number }) => PolicyView | null | Promise<PolicyView | null>;
 
 export interface Limits {
@@ -118,6 +123,10 @@ export interface PressConfig {
   policies: PolicyProvider; limits?: Partial<Limits>; hooks: Hooks;
   /** the built-in version 1 of the governance record. Without it the press runs ungoverned (gov_version is the constant above). */
   genesis?: GovRecord;
+  /** T2 attestation proof check (the platform formats are not defined here); fails closed when absent (Q-attest-proof) */
+  attestVerify?: (doc: import('../../press-core/src/index.js').SubCardDocument) => boolean;
+  /** tests only: called after the stateless checks of a claim and before its transaction (test 71) */
+  afterPrecheck?: () => Promise<void>;
   /** tests only: refusals carry the real reason in `debug_real` (production: never) */
   debug?: boolean;
 }
