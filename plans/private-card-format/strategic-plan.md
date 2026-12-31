@@ -49,3 +49,7 @@ Sources: `specs/private_card_format.md` v0.3, `specs/press_registry.md` v0.2, an
 - Work is done on branches off `press-registry-spec`, with PRs back into it. Pushes go to the session's `claude/` branch until you say otherwise.
 - Phases run on Sonnet (`wallet-builder`); the security review and security-critical steps get an Opus reviewer (`wallet-reviewer`).
 - Domains (DNS) stay out of scope. Notary read-gating and the earlier per-version deletion proposal stay out; the §6 deletion order is in.
+
+## Open questions
+
+The seven intake questions are answered above. Still open from the spec itself (spec §11) and to be settled during the review: fetch-token requirement, dependence on a draft did:webvh, who owns the DID host address, visibility of update timing to anyone who knows a DID, whether a revoked card can be revived, and the sub-card and open-offer design (now in scope).
