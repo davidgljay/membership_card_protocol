@@ -368,10 +368,10 @@ export class PressService {
       if (prev?.revoked) checkUpdateOfRevoked(prev, proof, { updaterIsHolder: isHolder, updaterAllowedByPolicy: isIssuer || named || otherRecov || successorBy === 'policy_party', successorSetBy: successorBy, dateCorrection: { authorised: otherRecov } });
       if (newRevocation) {
         if (!(isIssuer || perms.revoke || isHolder)) c.fail('REVOCATION_NOT_ALLOWED');
-        if (isHolder) checkRevoker('self_daily', { usedAsPolicyRootOrIssuer: st.issuing || issuerCard === card, hasRecoveryKey: !isNoneRecovery(info) });
+        if (isHolder) checkRevoker(selfRecov ? 'self_recovery' : 'self_daily', { usedAsPolicyRootOrIssuer: st.issuing || issuerCard === card, hasRecoveryKey: !isNoneRecovery(info) });
         const fz0 = st.freeze;
         const isDateSetter = dateSetter !== 'committee' && dateSetter.card === updaterCard;
-        checkRevocationDate({ certTime: time, effective: Date.parse(proof.revoked_at!), signer: isHolder ? 'self' : isDateSetter ? 'date_setting_daily' : 'named_party',
+        checkRevocationDate({ certTime: time, effective: Date.parse(proof.revoked_at!), signer: isHolder ? (selfRecov ? 'self_recovery' : 'self') : isDateSetter ? 'date_setting_daily' : 'named_party',
           cardIssuedOthers: st.issuing, isRoot: false, endedFreezeByNamedParty: !!fz0 && fz0.signer_card !== updaterCard && !isDateSetter });
       }
       // a date before version 0 of the card has no meaning (C3), for a new revocation and for a correction

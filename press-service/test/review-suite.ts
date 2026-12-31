@@ -130,5 +130,15 @@ export function defineReviewSuite(name: string, make: () => Promise<Press>) {
         expect((await press.getDidLog({ card: m.p.card, proof: w.fetchProof(m, 'status') } as never))!.length).toBe(1);
       });
     });
+
+    describe('M3: a card used as an issuer can be revoked by its own recovery key, without backdating', () => {
+      it('the daily key is refused, the recovery key is accepted, a backdated recovery revocation is not', async () => {
+        const sub = await subIssuer(); const m = memberOf(sub, 'Member'); await ok(w.submit(m)); await w.advance(1000);
+        expect(real(await w.submit(sub, { revoke: {} }))).toBe('SELF_REVOCATION_NOT_ALLOWED');                    // daily key of an issuing card
+        expect(real(await w.recover(sub, { revoke: { at: w.now - 3 * HOUR } }))).toBe('BACKDATE_NOT_ALLOWED');     // recovery key may not backdate
+        await w.advance(1000);
+        expect(real(await w.recover(sub, { revoke: {} }))).toBe('OK');
+      });
+    });
   });
 }
