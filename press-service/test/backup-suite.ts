@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Step 5.3 rows: off-site journal backup and the restore drill (118, 121, 123, 149, 194, 201).
 import { describe, it, expect, beforeEach } from 'vitest';
-import { randomBytes, sigKeygen, unhex, unb64u, signGapRecord, b64u, type Checkpoint } from '../../press-core/src/index.js';
+import { canonBytes, randomBytes, sigKeygen, signObject, unhex, unb64u, signGapRecord, b64u, type Checkpoint } from '../../press-core/src/index.js';
 import { NET, PRESS_ID, SEEDS, World, sealingKeyOf, type Press } from './world.js';
 import { committee, genesis, pressEntry } from './govworld.js';
-import { Backup, MemoryOffsite, backupKeyFrom } from '../src/backup.js';
+import { Backup, CTX_MANIFEST, MemoryOffsite, backupKeyFrom } from '../src/backup.js';
 import { IndependentHolder, gapCards } from '../src/holder.js';
 import { leafHashOf } from '../src/verify.js';
 
@@ -125,14 +125,11 @@ export function defineBackupSuite(name: string, make: () => Promise<Press>) {
       off.files.delete(seg);
       expect((await (await make()).restoreFromFiles(files(), hexOf(KEY), cp, undefined, 1)).error).toMatch(/SEGMENT_MISSING/);
       off.files.set(seg, orig);
-      const other = new Backup(press as never, new MemoryOffsite(), KEY, NET, PRESS_ID, sigKeygen().secretKey);
-      void other;
-      const forged = new MemoryOffsite(); const b2 = new Backup(press as never, forged, KEY, NET, PRESS_ID, sigKeygen().secretKey);
-      await press.backupRecord({ shipped: 0, manifest: null, failing: null });
       // a manifest signed with the wrong key is rejected
-      const st0 = await press.backupState(); void st0;
-      await b2.ship(w.now);
-      expect((await (await make()).restoreFromFiles([...forged.files.entries()] as never, hexOf(KEY), cp, undefined, 1)).error).toMatch(/MANIFEST_SIGNATURE/);
+      const forged = new Map(files()); const mname = [...forged.keys()].filter((k) => k.startsWith('manifest-')).sort().at(-1)!;
+      const { signature: _s, ...body } = JSON.parse(new TextDecoder().decode(forged.get(mname)!)); void _s;
+      forged.set(mname, canonBytes({ ...body, signature: b64u(signObject(CTX_MANIFEST, body, sigKeygen().secretKey)) } as never));
+      expect((await (await make()).restoreFromFiles([...forged.entries()] as never, hexOf(KEY), cp, undefined, 1)).error).toMatch(/MANIFEST_SIGNATURE/);
     });
 
     it('149, 194: a journal shorter than the checkpoint closes the press; the committee gap record names the exact cards from the holder copy, and reopens it', async () => {

@@ -154,6 +154,27 @@ describe('R2 (code review 3): every outside call has a time limit, and one silen
   });
 });
 
+describe('round 6, G8: `init` is refused while the off-site copy holds a manifest (or cannot be asked)', () => {
+  it('a signed init by mistake over a lost store does not start a shorter history; with an empty copy it works', async () => {
+    const { TestNodePress } = await import('../../adapters/node.js');
+    const { NET: N, PRESS_ID: P, T0 } = await import('../world.js');
+    const p = new TestNodePress(SEEDS); await p.setClock(T0);
+    await p.setInitGuard(async () => true);
+    expect(code(await p.init(operatorCommand('init', N, P, T0)))).toBe('BACKUP_NOT_EMPTY'); expect(await p.pressState()).toBe('CLOSED'); expect(await p.rawList('')).toEqual([]);
+    await p.setInitGuard(async () => { throw new Error('OFFSITE_DOWN'); });
+    expect(code(await p.init(operatorCommand('init', N, P, T0)))).toBe('BACKUP_NOT_EMPTY');
+    expect(code(await p.init(operatorCommand('init', N, P, T0, sigKeygen().secretKey)))).toMatch(/^OPERATOR_/);   // the signature is checked first
+    await p.setInitGuard(async () => false);
+    expect(code(await p.init(operatorCommand('init', N, P, T0)))).toBe('OK');
+  });
+  it('the production wiring asks the off-site store: a manifest in it makes hasManifest true', async () => {
+    const { Backup, MemoryOffsite, backupKeyFrom } = await import('../../src/backup.js');
+    const off = new MemoryOffsite(); const b = new Backup({} as never, off, backupKeyFrom(randomBytes(32)), 'n', 'p', randomBytes(32));
+    expect(await b.hasManifest()).toBe(false); await off.put('seg-0000000001-0000000001-g0-abcd', new Uint8Array(1)); expect(await b.hasManifest()).toBe(false);
+    await off.put('manifest-0000000001', new Uint8Array(1)); expect(await b.hasManifest()).toBe(true);
+  });
+});
+
 describe('round 6 (vacuous test): a shipment counts for the health test only with the holder\'s acknowledgement', () => {
   const base = { journalHeadNote: async () => ({}) as never, raiseAlarm: async () => undefined };
   it('the holder says no, or never answers: the backup alone is not noted; both: noted', async () => {

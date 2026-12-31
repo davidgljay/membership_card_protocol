@@ -32,6 +32,11 @@ export interface Manifest { v: 1; kind: 'backup-manifest'; net: string; press: s
 const SEG = 200;
 const aadOf = (net: string, press: string, from: number, to: number, gen: number) => utf8(`${net}|${press}|${from}|${to}|${gen}`);
 const manifestName = (seq: number) => `manifest-${pad10(seq)}`;
+const MANIFEST_NAME = /^manifest-(\d{10})$/;
+/** Round 6 (G3): the manifest holds at most about this many segments (older ones are merged into larger ones, up to MAX_SPAN rows each), so one stored value cannot grow with the number of shipments. */
+const COMPACT_AT = 64, MAX_SPAN = 10_000;
+/** Round 6 (G2): every off-site call has a limit; a manifest number counts above what the store lists, within this bound of the last recorded one (a stray name far above is ignored). */
+const OFFSITE_CALL_LIMIT_MS = 20_000, STRAY_MANIFEST_BOUND = 1000;
 
 /** The key that encrypts segments is NOT the storage key and is not kept with the store (M10): the operator holds it with the off-site credentials. */
 export const backupKeyFrom = (seed: Uint8Array): Uint8Array => H('mcp/backup/v1/key', seed);
@@ -39,8 +44,13 @@ export const backupKeyFrom = (seed: Uint8Array): Uint8Array => H('mcp/backup/v1/
 /** Claim detail is dropped from the journal once it is no longer needed (PR 13): rows of `claim/` keys older than the retry window are removed before shipping. */
 export const dropClaimDetail = (rows: Row[], retainSeq = 0): Row[] => rows.map((r) => ({ ...r, ops: r.ops.filter((o) => !(o.k.startsWith('claim/') && r.seq <= retainSeq)) }));
 
+/** a segment as planned for this shipment: `name` set = already off-site and unchanged; otherwise it is written now, replacing the segments in `supersedes` */
+interface Ent { from: number; to: number; gen: number; name?: string; hash?: string; supersedes: string[] }
+
+export interface BackupOptions { claimRetainSeq?: () => number; /** limit of one off-site call (ms) */ limitMs?: number; /** rows of a new segment */ seg?: number; /** merge segments when more than this many */ compactAt?: number; /** most rows of a merged segment */ maxSpan?: number }
+
 export class Backup {
-  constructor(private svc: Pick<PressService, 'backupState' | 'backupRecord' | 'exportJournal'>, private offsite: OffsiteStore, private key: Uint8Array, private net: string, private press: string, private certSecret: Uint8Array, private opts: { claimRetainSeq?: () => number } = {}) {}
+  constructor(private svc: Pick<PressService, 'backupState' | 'backupRecord' | 'exportJournal'>, private offsite: OffsiteStore, private key: Uint8Array, private net: string, private press: string, private certSecret: Uint8Array, private opts: BackupOptions = {}) {}
 
   private chain: Promise<unknown> = Promise.resolve();
   /** One shipment at a time (security-review-code-5, B1): an older manifest must never replace a newer one. */
@@ -48,6 +58,14 @@ export class Backup {
     const run = this.chain.then(() => this.shipOnce(now), () => this.shipOnce(now));
     this.chain = run.catch(() => undefined);
     return run;
+  }
+  /** Round 6 (G8): does the off-site store already hold a manifest? `init` refuses a press whose copy is not empty (a signed init by mistake must not start a shorter history beside it). */
+  async hasManifest(): Promise<boolean> { return (await this.limited(this.offsite.list())).some((n) => MANIFEST_NAME.test(n)); }
+
+  /** one off-site call with a limit: a store that answers late cannot hold the shipment line (G2). The call may still land later; every name is create-only, so a late write cannot harm. */
+  private limited<T>(p: Promise<T>): Promise<T> {
+    let t: ReturnType<typeof setTimeout>;
+    return Promise.race([p, new Promise<never>((_, rej) => { t = setTimeout(() => rej(new Error('OFFSITE_TIMEOUT')), this.opts.limitMs ?? OFFSITE_CALL_LIMIT_MS); })]).finally(() => clearTimeout(t));
   }
 
   /**
@@ -59,35 +77,61 @@ export class Backup {
     if (st.state === 'CLOSED' || st.head === 0) return false;
     const prior = st.manifest as Manifest | null;
     const man: Manifest = prior ?? { v: 1, kind: 'backup-manifest', net: this.net, press: this.press, seq: 0, head: 0, at: iso(now), segments: [] };
+    const seg = this.opts.seg ?? SEG, compactAt = this.opts.compactAt ?? COMPACT_AT, maxSpan = this.opts.maxSpan ?? MAX_SPAN;
     try {
-      const plan: { from: number; to: number; gen: number }[] = [];
-      for (const s of man.segments) if (st.dirty.some((d) => d >= s.from && d <= s.to)) plan.push({ from: s.from, to: s.to, gen: s.gen + 1 });
-      for (let from = st.shipped + 1; from <= st.head; from += SEG) plan.push({ from, to: Math.min(st.head, from + SEG - 1), gen: 0 });
-      const segs = [...man.segments], superseded: string[] = [];
-      for (const p of plan) {
-        const { rows } = await this.svc.exportJournal(p.from, p.to - p.from + 1);
-        const part = dropClaimDetail(rows.filter((r) => r.seq >= p.from && r.seq <= p.to) as Row[], this.opts.claimRetainSeq?.() ?? 0);
-        const plain = canonBytes({ v: 1, net: this.net, press: this.press, from: p.from, to: p.to, rows: part } as never);
-        const sealed = aeadSeal(this.key, 'backup', aadOf(this.net, this.press, p.from, p.to, p.gen), plain);
+      // 1. plan: which segments are rewritten (scrubbed rows), which new ones are cut, which old ones are merged (G3)
+      let ents: Ent[] = man.segments.map((s) => ({ ...s, supersedes: [] }));
+      ents = ents.map((e) => (st.dirty.some((d) => d >= e.from && d <= e.to) ? { from: e.from, to: e.to, gen: e.gen + 1, supersedes: [e.name!] } : e));
+      if (st.head > st.shipped) {
+        let next = st.shipped + 1; const last = ents.at(-1);
+        if (last && last.to === st.shipped && last.to - last.from + 1 < seg) {   // fill the partial last segment instead of adding one per shipment
+          const to = Math.min(st.head, last.from + seg - 1);
+          ents[ents.length - 1] = { from: last.from, to, gen: last.gen + 1, supersedes: [...last.supersedes, ...(last.name ? [last.name] : [])] }; next = to + 1;
+        }
+        for (let from = next; from <= st.head; from += seg) ents.push({ from, to: Math.min(st.head, from + seg - 1), gen: 0, supersedes: [] });
+      }
+      while (ents.length > compactAt) {
+        let i = 0; while (i + 1 < ents.length && ents[i + 1]!.to - ents[i]!.from + 1 > maxSpan) i++;   // the first neighbours that fit together
+        if (i + 1 >= ents.length) break;
+        let j = i + 1; while (j + 1 < ents.length && ents[j + 1]!.to - ents[i]!.from + 1 <= maxSpan) j++;
+        const run = ents.slice(i, j + 1);
+        ents.splice(i, run.length, { from: run[0]!.from, to: run.at(-1)!.to, gen: Math.max(...run.map((e) => e.gen)) + 1, supersedes: run.flatMap((e) => [...e.supersedes, ...(e.name ? [e.name] : [])]) });
+      }
+      // 2. nothing new and the last shipment recorded: probe that the store answers, write no manifest (G3)
+      if (!ents.some((e) => !e.name) && prior && !st.failing && st.head === st.shipped) { await this.limited(this.offsite.list()); return true; }
+      // 3. write the new segments (create-only, new names)
+      const segs: Manifest['segments'] = [], superseded: string[] = [];
+      for (const e of ents) {
+        if (e.name) { segs.push({ name: e.name, from: e.from, to: e.to, hash: e.hash!, gen: e.gen }); continue; }
+        const rows: Row[] = [];
+        for (let from = e.from; from <= e.to;) {
+          const got = (await this.svc.exportJournal(from, Math.min(1000, e.to - from + 1))).rows as Row[];
+          if (!got.length) break;
+          rows.push(...got.filter((r) => r.seq >= e.from && r.seq <= e.to)); from = got.at(-1)!.seq + 1;
+        }
+        const part = dropClaimDetail(rows, this.opts.claimRetainSeq?.() ?? 0);
+        const plain = canonBytes({ v: 1, net: this.net, press: this.press, from: e.from, to: e.to, rows: part } as never);
+        const sealed = aeadSeal(this.key, 'backup', aadOf(this.net, this.press, e.from, e.to, e.gen), plain);
         const bytes = canonBytes({ nonce: b64u(sealed.nonce), commitment: b64u(sealed.commitment), ct: b64u(sealed.ciphertext) } as never);
         const hash = hex(H('mcp/backup/v1/seg', bytes));
         // a new name every time: a failed shipment leaves unused segments behind, never a segment that something else has to replace
-        const name = `seg-${pad10(p.from)}-${pad10(p.to)}-g${p.gen}-${hash.slice(0, 8)}`;
-        await this.offsite.put(name, bytes);
-        const entry = { name, from: p.from, to: p.to, hash, gen: p.gen };
-        const i = segs.findIndex((x) => x.from === p.from && x.to === p.to);
-        if (i >= 0) { superseded.push(segs[i]!.name); segs[i] = entry; } else segs.push(entry);
+        const name = `seg-${pad10(e.from)}-${pad10(e.to)}-g${e.gen}-${hash.slice(0, 8)}`;
+        await this.limited(this.offsite.put(name, bytes));
+        segs.push({ name, from: e.from, to: e.to, hash, gen: e.gen }); superseded.push(...e.supersedes);
       }
-      let seq = Math.max(st.mseq ?? 0, man.seq ?? 0) + 1, manifest: Manifest | null = null;
+      // 4. the manifest, numbered above every manifest the store lists (G2): attempts whose answer was late and unrecorded cannot use up the numbers
+      const base = Math.max(st.mseq ?? 0, man.seq ?? 0);
+      const listed = (await this.limited(this.offsite.list())).map((n) => MANIFEST_NAME.exec(n)).filter((m): m is RegExpExecArray => !!m).map((m) => Number(m[1])).filter((n) => n <= base + STRAY_MANIFEST_BOUND);
+      let seq = Math.max(base, ...listed) + 1, manifest: Manifest | null = null;
       for (let tries = 0; tries < 8 && !manifest; tries++, seq++) {
-        const body: Manifest = { v: 1, kind: 'backup-manifest', net: this.net, press: this.press, seq, head: st.head, at: iso(now), segments: [...segs].sort((a, b) => a.from - b.from) };
+        const body: Manifest = { v: 1, kind: 'backup-manifest', net: this.net, press: this.press, seq, head: st.head, at: iso(now), segments: segs };
         const signed = { ...body, signature: b64u(signObject(CTX_MANIFEST, body as never, this.certSecret)) };
-        try { await this.offsite.put(manifestName(seq), canonBytes(signed as never)); manifest = signed; }
-        catch (e) { if (!/OFFSITE_EXISTS/.test(String((e as Error).message))) throw e; }   // a manifest of an earlier, unrecorded attempt: take the next number
+        try { await this.limited(this.offsite.put(manifestName(seq), canonBytes(signed as never))); manifest = signed; }
+        catch (e) { if (!/OFFSITE_EXISTS/.test(String((e as Error).message))) throw e; }   // a manifest of an earlier, unrecorded attempt that landed late: take the next number
       }
       if (!manifest) throw new Error('MANIFEST_NUMBER');
       await this.svc.backupRecord({ shipped: st.head, manifest, failing: null, cleanedDirty: st.dirty });
-      for (const n of superseded) { try { await this.offsite.remove?.(n); } catch { /* a segment that stays is old ciphertext; the next shipment tries again */ } }
+      for (const n of superseded) { try { await this.limited(this.offsite.remove?.(n) ?? Promise.resolve()); } catch { /* a segment that stays is old ciphertext */ } }
       return true;
     } catch {
       await this.svc.backupRecord({ shipped: st.shipped, manifest: st.manifest, failing: st.failing ?? { since: now } });
@@ -130,24 +174,16 @@ export async function restoreFromOffsite(store: Storage, offsite: OffsiteStore, 
 }
 
 async function restoreBody(store: Storage, offsite: OffsiteStore, key: Uint8Array, id: { net: string; press: string; certPublicKey: Uint8Array }, latest: Checkpoint, witnessedHead: number, cmd: OperatorCommand): Promise<RestoreResult> {
-  const names = (await offsite.list()).filter((n) => /^manifest-\d{10}$/.test(n)).sort();
-  const newest = names.at(-1);
-  if (!newest) throw new Error('NO_MANIFEST');
-  const mraw = await offsite.get(newest);
-  if (!mraw) throw new Error('NO_MANIFEST');
-  const man = JSON.parse(new TextDecoder().decode(mraw)) as Manifest;
-  const { signature, ...body } = man;
-  if (!signature || man.net !== id.net || man.press !== id.press || !verifyObject(CTX_MANIFEST, body as never, unb64u(signature), id.certPublicKey)) throw new Error('MANIFEST_SIGNATURE');
-  const rows: Row[] = []; let expect = 1;
-  for (const s of man.segments) {
-    if (s.from !== expect) throw new Error(`SEGMENT_GAP:${expect}:${s.from}`);
-    const bytes = await offsite.get(s.name); if (!bytes) throw new Error('SEGMENT_MISSING:' + s.name);
-    if (hex(H('mcp/backup/v1/seg', bytes)) !== s.hash) throw new Error('SEGMENT_HASH:' + s.name);
-    const w = JSON.parse(new TextDecoder().decode(bytes)) as { nonce: string; commitment: string; ct: string };
-    const plain = aeadOpen(key, 'backup', aadOf(id.net, id.press, s.from, s.to, s.gen), { nonce: unb64u(w.nonce), commitment: unb64u(w.commitment), ciphertext: unb64u(w.ct) });
-    const seg = JSON.parse(new TextDecoder().decode(plain)) as { rows: Row[] };
-    rows.push(...seg.rows); expect = s.to + 1;
+  // Round 6 (G8, G9): the newest manifest that is valid counts. A stray or damaged file with a higher number is skipped; every manifest is checked against its own segments, and the rows
+  // must run from 1 to the manifest's head (the head a signed manifest names is not trusted without them). A press behind the holder's head still closes (below).
+  const names = (await offsite.list()).filter((n) => MANIFEST_NAME.test(n)).sort().reverse();
+  if (!names.length) throw new Error('NO_MANIFEST');
+  let man: Manifest | undefined, rows: Row[] = [], firstError: Error | undefined;
+  for (const name of names) {
+    try { const got = await loadManifest(offsite, key, id, name); man = got.man; rows = got.rows; break; }
+    catch (e) { firstError ??= e as Error; }
   }
+  if (!man) throw firstError ?? new Error('NO_MANIFEST');
   const { rootFromLeaves } = await import('./merkle.js');
   const cmdId = commandHash(cmd);
   return store.transaction(async (tx) => {
@@ -174,5 +210,26 @@ async function restoreBody(store: Storage, offsite: OffsiteStore, key: Uint8Arra
     await tx.put('meta/state', (closed ? { state: 'CLOSED', since: at, reason } : { state: 'DEGRADED', since: at, reason: 'restore' }) satisfies StoredState);
     return { rows: rows.length, head: man.head, treeSize: f.size, closed, reason } as RestoreResult;
   });
+}
+/** Read one manifest and the rows of its segments, or throw. The signature, every segment's hash and key, and the rows' first and last number are checked. */
+async function loadManifest(offsite: OffsiteStore, key: Uint8Array, id: { net: string; press: string; certPublicKey: Uint8Array }, name: string): Promise<{ man: Manifest; rows: Row[] }> {
+  const mraw = await offsite.get(name);
+  if (!mraw) throw new Error('NO_MANIFEST');
+  const man = JSON.parse(new TextDecoder().decode(mraw)) as Manifest;
+  const { signature, ...body } = man;
+  if (!signature || man.net !== id.net || man.press !== id.press || !verifyObject(CTX_MANIFEST, body as never, unb64u(signature), id.certPublicKey)) throw new Error('MANIFEST_SIGNATURE');
+  const rows: Row[] = []; let expect = 1;
+  for (const s of man.segments) {
+    if (s.from !== expect) throw new Error(`SEGMENT_GAP:${expect}:${s.from}`);
+    const bytes = await offsite.get(s.name); if (!bytes) throw new Error('SEGMENT_MISSING:' + s.name);
+    if (hex(H('mcp/backup/v1/seg', bytes)) !== s.hash) throw new Error('SEGMENT_HASH:' + s.name);
+    const w = JSON.parse(new TextDecoder().decode(bytes)) as { nonce: string; commitment: string; ct: string };
+    const plain = aeadOpen(key, 'backup', aadOf(id.net, id.press, s.from, s.to, s.gen), { nonce: unb64u(w.nonce), commitment: unb64u(w.commitment), ciphertext: unb64u(w.ct) });
+    const seg = JSON.parse(new TextDecoder().decode(plain)) as { rows: Row[] };
+    rows.push(...seg.rows); expect = s.to + 1;
+  }
+  // G9: the head the manifest names must be what the rows reach: the first row is number 1, they run without a gap, and the last is the head
+  if (!Number.isInteger(man.head) || rows.length !== man.head || (rows.length > 0 && (rows[0]!.seq !== 1 || rows.at(-1)!.seq !== man.head)) || expect - 1 !== man.head) throw new Error('MANIFEST_HEAD_MISMATCH');
+  return { man, rows };
 }
 void unhex; void L;

@@ -108,6 +108,11 @@ export class PressService {
    */
   async init(cmd: OperatorCommand): Promise<Res<{ state: PressState }>> {
     const now = this.cfg.hooks.now();
+    // round 6 (G8): an `init` over an off-site copy that holds manifests would start a shorter history beside it; the operator restores instead. Unreachable is refused too.
+    if (this.cfg.initGuard && !checkOperatorCommand(cmd, 'init', { net: this.cfg.net, press: this.cfg.pressId }, this.cfg.operatorKey, now)) {
+      let held = true; try { held = await this.cfg.initGuard(); } catch { held = true; }
+      if (held) return { ok: false, code: 'BACKUP_NOT_EMPTY', press_time: iso(now) };
+    }
     return this.store.transaction(async (tx) => {
       const bad = checkOperatorCommand(cmd, 'init', { net: this.cfg.net, press: this.cfg.pressId }, this.cfg.operatorKey, now);
       if (bad) return { ok: false, code: bad, press_time: iso(now) } as Res<{ state: PressState }>;

@@ -52,7 +52,7 @@ export interface ProductionControls {
   /** refreshes `outside` (called by the cadence, before the health test) */
   refreshOutside?: () => Promise<void>;
   /** the off-site shipper; also run after every trust-reducing action (C9) */
-  backup?: { ship(now: number): Promise<boolean> };
+  backup?: { ship(now: number): Promise<boolean>; /** G8: does the off-site copy hold a manifest? `init` refuses then */ hasManifest?(): Promise<boolean> };
   /** the link that hands the independent holder the journal head after every shipment and every trust-reducing action (C9) */
   holder?: HolderEndpoint;
   /** the independent holder's public key: its signed head is an input of the restore */
@@ -87,13 +87,14 @@ export class NodePress extends PressService {
       const inner = ctl.backup, holder = ctl.holder;
       const run = (now: number) => (shipper ??= new Shipper(self!, inner, holder)).ship(now);
       hooks = { ...hooks, onTrustReducing: () => { void run(hooks.now()).then(() => self!.assess()).catch(() => undefined); } };
-      ctl = { ...ctl, backup: { ship: run } };
+      ctl = { ...ctl, backup: { ship: run, ...(inner.hasManifest ? { hasManifest: () => inner.hasManifest!() } : {}) } };
     }
     super(configFromSeeds(seeds, hooks, policies, debug), sqlite);
     self = this;
     if (debug) return;
     const genesis = ctl.genesis ?? genesisFromSeeds(seeds);
     if (genesis) this.cfg.genesis = genesis;
+    if (ctl.backup?.hasManifest) this.cfg.initGuard = () => ctl.backup!.hasManifest!();
     this.cfg.outsideRequired = true; this.cfg.minSources = 2; this.cfg.shipRequired = true; this.cfg.holderKey = ctl.holderKey;
     this.cycleNow = async () => { await Promise.allSettled([ctl.refreshOutside?.(), this.tick()]); await ctl.backup!.ship(hooks.now()); };
     const tickMs = ctl.tickMs ?? 60_000;
@@ -127,6 +128,7 @@ export class TestNodePress extends NodePress {
   async setGenesis(r: import('../../press-core/src/index.js').GovRecord | null) { this.cfg.genesis = r ?? undefined; }
   async setLimits(l: Partial<import('../src/types.js').Limits>) { this.cfg.limits = l; }
   async setGateways(list: string[]) { this.cfg.gatewayAddrs = list; }
+  async setInitGuard(fn: (() => Promise<boolean>) | null) { this.cfg.initGuard = fn ?? undefined; }
   /** test 71: an update runs between the stateless check of a claim and its transaction */
   async setRace(req: import('../src/types.js').UpdateRequest | null) { this.cfg.afterPrecheck = req ? async () => { this.cfg.afterPrecheck = undefined; const r = await this.submitUpdate(req); if (!r.ok) throw new Error('race update failed ' + JSON.stringify(r)); } : undefined; }
   async setPolicy(scid: string, version: number, view: PolicyView) { this.policies.set(`${scid}/${version}`, view); }

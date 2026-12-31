@@ -145,6 +145,8 @@ export interface PressConfig {
   minSources?: number;
   /** production: a shipment with the holder's acknowledgement must have worked within SHIP_FRESH_MS for the press to be OPEN */
   shipRequired?: boolean;
+  /** round 6 (G8): true when the off-site copy already holds a manifest. `init` is refused then (a signed init by mistake must not start a shorter history beside the copy); a guard that throws refuses too. */
+  initGuard?: () => Promise<boolean>;
   /** tests only: refusals carry the real reason in `debug_real` (production: never) */
   debug?: boolean;
 }

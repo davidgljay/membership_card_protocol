@@ -54,6 +54,7 @@ export class PressDO extends DurableObject<Env> {
     const missing = [...(genesis ? [] : ['genesis']), ...(env.OPERATOR_PUBLIC_KEY ? [] : ['operator_key']), ...w.missing];
     if (missing.length) throw new Error('MISSING_SETTINGS:' + missing.join(','));
     this.shipper = w.shipper; this.clock = w.clock; this.restoreKit = w.restoreKit;
+    this.svc.cfg.initGuard = w.initGuard;
     this.svc.cfg.outsideRequired = true; this.svc.cfg.minSources = 2; this.svc.cfg.shipRequired = true; this.svc.cfg.holderKey = w.restoreKit?.holderKey;
     this.hooks.outside = () => this.clock?.times() ?? [];
     // C9: ship and hand the holder the head at once after a trust-reducing action (bounded: every outside call and the shipper have a time limit, R2); then the health test

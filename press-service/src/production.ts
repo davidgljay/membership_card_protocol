@@ -108,7 +108,7 @@ export interface ProductionEnv {
 }
 /** the pieces the restore ceremony needs, from the same environment */
 export interface RestoreKit { offsite: OffsiteStore; key: Uint8Array; holderKey: Uint8Array }
-export interface Wiring { clock?: OutsideClock; shipper?: Shipper; restoreKit?: RestoreKit; missing: string[] }
+export interface Wiring { clock?: OutsideClock; shipper?: Shipper; restoreKit?: RestoreKit; /** for `PressConfig.initGuard` (G8) */ initGuard?: () => Promise<boolean>; missing: string[] }
 /** the number of unrelated time providers a production press needs; the median of fewer cannot outvote one false source */
 export const MIN_TIME_PROVIDERS = 3;
 /** Build what the environment allows; each part that is not fully configured is named in `missing`, and the adapter then refuses to start (there is no half-configured state). */
@@ -127,6 +127,6 @@ export function wireProduction(env: ProductionEnv, svc: Pick<PressService, 'jour
   let holder: HolderLink | undefined, holderKey: Uint8Array | undefined;
   try { if (okUrl(env.HOLDER_URL) && env.HOLDER_PUBLIC_KEY) { const pk = unb64u(env.HOLDER_PUBLIC_KEY); if (pk.length === HOLDER_KEY_BYTES) { holder = new HolderLink(env.HOLDER_URL!, pk, id.net, fetchFn); holderKey = pk; } } } catch { /* bad key */ }
   if (!holder) missing.push('holder_link');
-  return { ...(clock ? { clock } : {}), ...(offsite && bkey && holderKey ? { restoreKit: { offsite, key: bkey, holderKey } } : {}), ...(backup && holder ? { shipper: new Shipper(svc, backup, holder, 2 * (opts.timeoutMs ?? OUTSIDE_CALL_TIMEOUT_MS)) } : {}), missing };
+  return { ...(clock ? { clock } : {}), ...(offsite && bkey && holderKey ? { restoreKit: { offsite, key: bkey, holderKey } } : {}), ...(backup ? { initGuard: () => backup!.hasManifest() } : {}), ...(backup && holder ? { shipper: new Shipper(svc, backup, holder, 2 * (opts.timeoutMs ?? OUTSIDE_CALL_TIMEOUT_MS)) } : {}), missing };
 }
 void b64u; void canonBytes; void hex;

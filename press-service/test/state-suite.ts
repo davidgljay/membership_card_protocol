@@ -305,7 +305,8 @@ export function defineStateSuite(name: string, make: () => Promise<Press>) {
         const first = new Map([...off.files.entries()].map(([k, v]) => [k, hexOf(v)]));
         await ok(w.submit(w.member('B', 11))); await w.advance(1000);
         expect(await backup.ship(w.now)).toBe(true);
-        for (const [k, v] of first) expect(hexOf(off.files.get(k)!), k).toBe(v);                 // the first shipment is untouched
+        // nothing is overwritten: a file of the first shipment is either byte for byte the same or, for the partial last segment that the second shipment filled up (round 6, G3), replaced under a NEW name and removed
+        for (const [k, v] of first) { if (k.startsWith('manifest-')) expect(hexOf(off.files.get(k)!), k).toBe(v); else if (off.files.has(k)) expect(hexOf(off.files.get(k)!), k).toBe(v); }
         expect([...off.files.keys()].filter((k) => k.startsWith('manifest-')).sort()).toEqual(['manifest-0000000001', 'manifest-0000000002']);
         await expect(off.put('manifest-0000000001', new Uint8Array(1))).rejects.toThrow('OFFSITE_EXISTS');
         await expect(off.remove!('manifest-0000000002')).rejects.toThrow('OFFSITE_APPEND_ONLY');
