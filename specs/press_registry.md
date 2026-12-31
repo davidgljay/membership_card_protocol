@@ -1,8 +1,13 @@
 # Press-Hosted Registry — Exploratory Spec
 
-**Version:** 0.12 (draft) — uses the private card format 0.12
+**Version:** 0.13 (draft) — uses the private card format 0.13
 **Date:** 2026-12-31
 **Status:** Exploratory. For review. Nothing here is built, and no code should be written from it until David approves it.
+
+**Changes in 0.13 (third code review; rule changes W85 to W88 in `private_card_format.md`, "Changes in 0.13")**
+
+- **Outside services (§10, W87).** Every call to the outside clock, the backup and the holder has a 5 second limit; the holder hand-over and the shipment run at once. A silent outside clock does not close the press: ordinary writes are refused (`CLOCK_UNVERIFIED`), freezes, revocations and other trust-reducing writes commit at the last certified time and raise `clock_unverified_clamped`.
+- **Restore and start (§10.1, W88).** A refused restore leaves the store closed. The press serves only after one shipment and one holder acknowledgement have worked since it started (`startup_check`).
 
 **Changes in 0.12 (second code review; wire changes W79 to W84 in `private_card_format.md`, "Changes in 0.12")**
 
@@ -82,7 +87,7 @@
 
 - The full design for option H in `plans/chain-risk-decision.md`, which builds on option G ("no chain").
 - An alternative to the gossip design in `off_chain_registry_migration.md`. That design catches conflicting updates afterwards. This one prevents them, within the limits in §4.
-- `private_card_format.md` (0.12) is the companion document. It covers the DID, the content key, deletion and the chain of trust. This one covers the press network. Together they are option H. **Where the two disagree on a hash input, `private_card_format.md §4.0` wins.**
+- `private_card_format.md` (0.13) is the companion document. It covers the DID, the content key, deletion and the chain of trust. This one covers the press network. Together they are option H. **Where the two disagree on a hash input, `private_card_format.md §4.0` wins.**
 - `plans/private-card-format/design-subcards-open-offers.md` (revision 7) is authoritative for sub-cards and open offers.
 - Would replace `object_specs/registry_contract.md` if adopted. That contract stays the system of record until then.
 

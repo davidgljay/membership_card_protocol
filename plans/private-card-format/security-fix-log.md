@@ -506,3 +506,20 @@ Source: `security-review-code-2.md`. Branch `claude/fixes-6-5`, one commit per f
 | N2 `GET /bindings` dropped `scid` | Fixed | column `scid`, `envelopeToRow`, `rowToEnvelope` | W84 | `wallet-service/test/binding.test.ts` |
 
 **Open:** the deployment of the holder (an endpoint answering with the signed acknowledgement) and of the HTTP backup store is not in this repository; the DO test for the wiring only checks that the press stays closed when the clock has not answered.
+
+## Third code review (round 0.13)
+
+Source: `security-review-code-3.md`. Branch `claude/fixes-6-5`, one commit per group, test first. Specs go from 0.12 to 0.13, rule changes W85 to W88. Condition 3 below was a coordinator-chosen stopgap while the owner was away.
+
+> **[OWNER] PROVISIONAL, LOUD: `all_under_policy` is switched off in the alpha.** The owner decided that any range of cards may be revokers, including all cards under the policy (PCF §4.3, test 242). Until the updater's DID can be read by a verifier, the press refuses the rule (`POLICY_ALL_UNDER_POLICY_UNSUPPORTED_ALPHA`) at publication and in evaluation, and the verifier marks such a card invalid. **This temporarily narrows the owner's decision.** It should be **restored together with the `updater_ref` format change** (the updater's DID in `updater_ref`). The schema support (`revokers: "all_under_policy"`, `permissionsOf`'s old branch in git history) is kept, not deleted: `usesAllUnderPolicy` and the one constant are the switch. Communities name issuers and revokers explicitly in the meantime.
+
+| Condition | Status | Change | Spec | Tests |
+|---|---|---|---|---|
+| 1 R1 compiling a pattern hangs the press | Fixed | cost worked out before building (an empty group counts), nesting 12, 200 atoms, 20,000 build steps; `((((){9999}){9999}){9999}){9999}` is refused in under 100 ms | W86 | `safe-regex.test.ts`, `review-suite.ts` (R1) |
+| 2 C6 total matching work for a card | Fixed | classes as sorted ranges, one budget of 2,000,000 steps per card, `FIELD_BUDGET_EXCEEDED`; the 40 field case takes about 30 ms (was 30.9 s) | W86 | `policy-regex.test.ts` |
+| 3 N1 `all_under_policy` | **Provisional [OWNER]**, refused | see the box above | W85 | `policy.test.ts`, `review-suite.ts`, `policy-regex.test.ts` |
+| 4 R2 time limits, silent clock | Fixed | `withTimeout` on every outside call (5 s), shipper runs both halves at once, a source keeps its answer 5 minutes, alarm cadence cannot be stopped, `CLOCK_UNVERIFIED` for ordinary writes, trust-reducing writes clamp | W87 | `unit/production.test.ts`, `review-suite.ts` (R2) |
+| 5 C9 refused restore, C8 startup | Fixed | every refusal and error writes `meta/closed`; head 0 refused; `startup_check` until one shipment and one acknowledgement worked; holder key length checked | W88 | `review-suite.ts` (C9), `unit/production.test.ts`, `do.test.ts` |
+| R4 `[]a]`, `[^]a]` | Fixed (with condition 1) | refused as an empty class | W86 | `safe-regex.test.ts` |
+
+**Not done (outside the five conditions):** R3 (a holder's self-revocation without `valid_until`), the signed acknowledgement in place of a typed head for restores, and the holder service, HTTP backup store and production restore command, which are not in this repository.

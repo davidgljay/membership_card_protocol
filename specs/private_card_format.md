@@ -1,8 +1,15 @@
 # Private Card Format — Exploratory Proposal
 
-**Version:** 0.12 (draft)
+**Version:** 0.13 (draft)
 **Date:** 2026-12-31
 **Status:** Exploratory. For review. Nothing here is built.
+
+**Changes in 0.13 (third code review; rule changes W85 to W88; details in `plans/private-card-format/security-fix-log.md`, table "Third code review")**
+
+- **[OWNER] PROVISIONAL, alpha only: `parties.revokers: "all_under_policy"` is refused (W85, N1).** A press refuses to publish a policy that uses the rule and refuses any request under a policy that does (`POLICY_ALL_UNDER_POLICY_UNSUPPORTED_ALPHA`); the verifier marks a card under such a policy `invalid` (`POLICY_VIOLATION`, first code the same). Communities name their issuers and revokers explicitly. **This temporarily narrows the owner's decision (§4.3, test 242) that any range of cards may be revokers, all-under-policy included.** The schema still accepts the value and nothing is deleted; the rule is restored together with the format change that puts the updater's DID in `updater_ref`, so that a verifier can read such a revocation.
+- **Bounded compiling and one matching budget per card (W86, R1, C6, §4.8).** A pattern is refused if it nests groups deeper than 12, has more than 200 atoms, expands to more than 2048 states (an empty group counts, so `(((){999}){999}){99}` is refused at once) or needs more than 20,000 build steps. Classes are matched as sorted ranges. `[]` and `[^]` are refused (JavaScript reads them as empty classes). The verifier draws all matching for one card from one budget of 2,000,000 steps; past it the card fails with `FIELD_BUDGET_EXCEEDED`.
+- **Outside services and the clock (W87, R2, PR §10).** Every call to the outside clock, the backup and the holder has a limit of 5 seconds; the shipper runs the holder and the backup at once. An outside source that fails keeps its earlier answer for 5 minutes. When the outside clock is wired and has no fresh answer, ordinary writes are refused (`CLOCK_UNVERIFIED`) and trust-reducing writes commit at the last certified time with the alarm `clock_unverified_clamped`; the press no longer closes.
+- **Restore and start (W88, C9, C8).** A refused restore, for any reason, leaves the store closed (`meta/closed`); a head of 0 is no acknowledgement. The press serves only after one backup shipment and one holder acknowledgement have worked since it started (control `startup_check`); a holder key of the wrong length is not wired.
 
 **Changes in 0.12 (second code review; wire and rule changes W79 to W84; details in `plans/private-card-format/security-fix-log.md`, table "Second code review")**
 
@@ -533,7 +540,7 @@ Blob size, version count, DID log length and update rates are capped (`press_reg
 
 ### 4.7 Wire format changes in 0.5, 0.6, 0.7, 0.8, 0.9 and 0.10
 
-Every change to bytes or schemas made in 0.5 (W1 to W19), 0.6 (W20 to W34), 0.7 (W35 to W48) 0.8 (W49 to W58), 0.9 (W59), 0.10 (W60 to W66), 0.11 (W67 to W78) and 0.12 (W79 to W84), in one list. **This is the one place where byte and schema changes are settled.** **They must be settled before any test vector is generated** (review-2 §8). Implementations built from 0.4 text must be revised.
+Every change to bytes or schemas made in 0.5 (W1 to W19), 0.6 (W20 to W34), 0.7 (W35 to W48) 0.8 (W49 to W58), 0.9 (W59), 0.10 (W60 to W66), 0.11 (W67 to W78), 0.12 (W79 to W84) and 0.13 (W85 to W88), in one list. **This is the one place where byte and schema changes are settled.** **They must be settled before any test vector is generated** (review-2 §8). Implementations built from 0.4 text must be revised.
 
 | # | Change | Where | Finding |
 |---|---|---|---|
@@ -621,6 +628,10 @@ Every change to bytes or schemas made in 0.5 (W1 to W19), 0.6 (W20 to W34), 0.7 
 | W82 | `VALID_UNTIL_EXTENDED` (holder), `ISSUER_EXPIRED` (new card under an expired issuer) | §4.8, §7.1 | Q2, Q3 |
 | W83 | The DID of a named revoker or updater comes from the policy party lists | §7.1 | N1 |
 | W84 | `holder_link` control; the outside clock must have answered; routing table keeps `scid` | `press_registry.md §10` | C8, N2 |
+| W85 | **[OWNER] provisional:** `parties.revokers: "all_under_policy"` refused in the alpha: `POLICY_ALL_UNDER_POLICY_UNSUPPORTED_ALPHA` at publication and in evaluation (press), `POLICY_VIOLATION` (verifier); schema unchanged | §4.3, §4.8 | N1 (third review) |
+| W86 | Pattern limits (nesting 12, 200 atoms, 2048 states, 20,000 build steps), `[]` refused, card matching budget, `FIELD_BUDGET_EXCEEDED` | §4.8 | R1, C6, R4 |
+| W87 | 5 second limit on outside calls, `CLOCK_UNVERIFIED`, alarm `clock_unverified_clamped`, a source's answer kept 5 minutes | `press_registry.md §10`, §10.1 | R2 |
+| W88 | Refused restore leaves the store closed, head 0 is no acknowledgement, `startup_check` control | `press_registry.md §10.1` | C9, C8 |
 
 ### 4.8 Schemas of the signed and encrypted objects (R4-M9)
 
