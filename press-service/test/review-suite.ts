@@ -96,6 +96,22 @@ export function defineReviewSuite(name: string, make: () => Promise<Press>) {
       });
     });
 
+    describe('M11: a restored log longer than the checkpoint must still agree with the checkpoint root', () => {
+      it('a different history of the same prefix closes the press', async () => {
+        const a = w.member('A', 10); await ok(w.submit(a)); await w.advance(61_000); await press.tick();
+        const cp = (await press.getCheckpoints()).at(-1) as Checkpoint;
+        const b = w.member('B', 11); await ok(w.submit(b)); await w.advance(1000);
+        const off = new MemoryOffsite(), backup = new Backup(press as never, off, KEY, NET, PRESS_ID, certSecret);
+        expect(await backup.ship(w.now)).toBe(true);
+        const files = () => [...off.files.entries()] as [string, Uint8Array][];
+        const fresh = async () => { const p = await make(); await p.setClock(w.now); return p; };
+        const good = await (await fresh()).restoreFromFiles(files(), hexOf(KEY), cp);
+        expect(good.treeSize).toBeGreaterThan(cp.tree_size); expect(good.closed).toBe(false);
+        const bad = await (await fresh()).restoreFromFiles(files(), hexOf(KEY), { ...cp, root: cp.root.replace(/^./, (x) => (x === '0' ? '1' : '0')) });
+        expect([bad.closed, bad.reason]).toEqual([true, 'ROOT_DIFFERS_FROM_CHECKPOINT']);
+      });
+    });
+
     describe('C5: a network address is not kept in the store, the journal or the backup', () => {
       it('status calls with a known address leave no trace of it, add no journal rows, and are still limited', async () => {
         const ADDR = '203.0.113.77';

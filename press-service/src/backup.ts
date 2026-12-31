@@ -99,10 +99,11 @@ export async function restoreFromOffsite(
   // C9: a freeze or hold is in no public log, so the tree size cannot show it was lost; the head the holder was given can
   if (witnessedHead !== undefined && witnessedHead !== null && man.head < witnessedHead) { closed = true; reason = 'JOURNAL_BEHIND_HOLDER'; }
   else if (latest && f.size < latest.tree_size) { closed = true; reason = 'JOURNAL_SHORTER_THAN_CHECKPOINT'; }
-  else if (latest && f.size === latest.tree_size) {
-    const { currentTree } = await import('./merkle.js');
-    const t = await store.transaction((tx) => currentTree(tx));
-    if (t.root !== latest.root) { closed = true; reason = 'ROOT_DIFFERS_FROM_CHECKPOINT'; }
+  else if (latest) {
+    // M11: the log may be longer than the checkpoint; the root of its first `tree_size` leaves must still equal the checkpoint root
+    const { rootFromLeaves } = await import('./merkle.js');
+    const leaves = (await store.transaction((tx) => tx.list<string>('log/leaf/'))).map(([, v]) => v).slice(0, latest.tree_size);
+    if (rootFromLeaves(leaves) !== latest.root) { closed = true; reason = 'ROOT_DIFFERS_FROM_CHECKPOINT'; }
   }
   if (closed) await store.put('meta/closed', { reason, restored_size: f.size, need: latest.tree_size, checkpoint: latest });
   return { rows: rows.length, head: man.head, treeSize: f.size, closed, reason };

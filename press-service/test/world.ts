@@ -138,8 +138,8 @@ export class World {
   now = T0;
   constructor(public press: Press, public sealingPk: Uint8Array) {}
   static async create(press: Press) {
-    const w = new World(press, unb(sealingKeyOf(await press.getSealingKeys())));
     await press.setClock(T0);
+    const w = new World(press, unb(sealingKeyOf(await press.getSealingKeys())));
     return w;
   }
   issuer!: CardCtx; moderator!: CardCtx; pk!: { cert: Uint8Array; attest: Uint8Array };
