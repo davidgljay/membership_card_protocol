@@ -246,6 +246,21 @@ export function defineSubcardSuite(name: string, make: () => Promise<Press>) {
       await w.advance(1000); await ok(press.deregisterSubcard(dereg(d, sub)));
       await noPrivate(d);
     });
+    it('J5: no stored row (any prefix, notices included) links a holder to a sub-card or its purpose: the notices carry no object name and no purpose; the only row with the holder card is a bare count and the notices', async () => {
+      const a = doc(), b = doc(); await ok(press.registerSubcard(request(a.d))); await ok(press.registerSubcard(request(b.d)));
+      await w.advance(1000); await ok(press.deregisterSubcard(dereg(a.d, a.sub))); await ok(press.deregisterSubcard(dereg(b.d, b.sub, { role: 'holder' })));
+      const objs = [subObj(holder.p.scid, a.sub.publicKey), subObj(holder.p.scid, b.sub.publicKey)];
+      const all = await press.rawList('');
+      for (const [k, v] of all) {
+        const text = k + ' ' + JSON.stringify(v);
+        if (k.startsWith('j/')) continue;                                  // the journal row of an event holds the keys it wrote side by side (stated in the spec, W113)
+        for (const o of objs) if (text.includes(o) && text.includes(holder.p.card)) throw new Error('row links holder and sub-card: ' + k);
+        if (k.startsWith('n/' + holder.p.card + '/')) { expect(text).not.toContain('purpose'); expect(text).not.toContain('"obj"'); for (const o of objs) expect(text).not.toContain(o); }
+      }
+      const kinds = (await press.getNotices(holder.p.card)).filter((n) => /^subcard_/.test(String(n.kind)));
+      expect(kinds.map((n) => n.kind)).toEqual(['subcard_registered', 'subcard_registered', 'subcard_deregistered', 'subcard_deregistered']);
+      expect(kinds.every((n) => !('obj' in n) && !('purpose' in n))).toBe(true);
+    });
     it('R7-2: the same holds for every role and for a device sub-card', async () => {
       const a = doc(), b = doc(), c = doc();
       for (const x of [a, b, c]) await ok(press.registerSubcard(request(x.d)));

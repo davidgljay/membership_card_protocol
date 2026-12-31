@@ -89,7 +89,7 @@ export async function registerSubcard(svc: PressService, req: SubCardRegisterReq
     await c.tx.put(`sc/${obj}/head`, { version: 0, entry_digest: hex(entryDigest(entry)), blob: entry.doc, time: cert.time, updater: 'register' } satisfies Head);   // W107: no holder card, no private row
     await c.tx.put(`scc/${holderCard}`, active + 1);
     await c.tx.put(`sc/req/${rd}`, { obj });
-    await notice(c, holderCard, st, 'subcard_registered', { obj, purpose: d.purpose }, 'security');
+    await notice(c, holderCard, st, 'subcard_registered', {}, 'security');   // J5 (W113, provisional): no object name, no purpose; the holder's wallet counts its own orders
     await c.tx.put(`c/${holderCard}/st`, st);
     return { certificate: cert, attestation: await attestation(c, entry, c.now) };
   });
@@ -136,7 +136,7 @@ export async function deregisterSubcard(svc: PressService, order: Deregistration
     await c.tx.put(`sc/${order.obj}/dd`, od);
     await c.tx.put(`scc/${holderCard}`, Math.max(0, ((await c.tx.get<number>(`scc/${holderCard}`)) ?? 1) - 1));
     const st = (await c.tx.get<ReturnType<typeof freshState>>(`c/${holderCard}/st`)) ?? freshState();
-    await notice(c, holderCard, st, order.role === 'app' ? 'subcard_deregistered_by_app' : 'subcard_deregistered', { obj: order.obj, role: order.role, reason: order.reason });
+    await notice(c, holderCard, st, order.role === 'app' ? 'subcard_deregistered_by_app' : 'subcard_deregistered', { role: order.role, reason: order.reason });   // J5: no object name
     await c.tx.put(`c/${holderCard}/st`, st);
     return { certificate: cert, attestation: await attestation(c, next, c.now) };
   });
