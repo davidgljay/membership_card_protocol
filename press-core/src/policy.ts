@@ -86,6 +86,14 @@ export function findPolicyAncestor(ancestors: AncestorKey[], ref: { scid: string
   return m[0]!;
 }
 
+/**
+ * PROVISIONAL, ALPHA ONLY (security-review-code-3 N1, SPEC-QUESTIONS [OWNER]): the rule `revokers: "all_under_policy"` is refused at publication and in
+ * evaluation until `updater_ref` carries the updater's DID, so that a verifier can read such a revocation. The schema still accepts the rule.
+ * This temporarily narrows the owner's decision that any range of cards may be revokers, all-under-policy included.
+ */
+export const POLICY_ALL_UNDER_POLICY_UNSUPPORTED_ALPHA = 'POLICY_ALL_UNDER_POLICY_UNSUPPORTED_ALPHA';
+export const usesAllUnderPolicy = (doc: unknown): boolean => (doc as { parties?: { revokers?: unknown } } | null)?.parties?.revokers === 'all_under_policy';
+
 export interface PublishCheck { isRevoked?: (card: string) => boolean; auditors?: PartyRef[] }
 /**
  * A policy used to issue is refused when published unless revokers is the rule "all_under_policy" or lists at least two
@@ -99,7 +107,7 @@ export function checkPolicyPublishable(p: PolicyParties, c: PublishCheck = {}): 
   if (FIXED_ENVELOPES + p.key_recipients.length + (c.auditors?.length ?? 0) > MAX_HEADER_ENVELOPES) throw new FormatError('TOO_MANY_ENVELOPES');
   const warnings: string[] = [];
   const rv = p.parties.revokers;
-  if (rv === 'all_under_policy') warnings.push('ALL_UNDER_POLICY_REVOKERS'); // wallet warns on publish (test 242)
+  if (rv === 'all_under_policy') throw new FormatError(POLICY_ALL_UNDER_POLICY_UNSUPPORTED_ALPHA);
   else {
     const ok = rv.filter((r) => !isRevoked(r.card) && p.key_recipients.some((k) => k.card === r.card));
     if (new Set(ok.map((r) => r.card)).size < 2) throw new FormatError('POLICY_REVOKERS_MISSING');
@@ -115,8 +123,10 @@ const has = (l: PartyRef[], card: string) => l.some((r) => r.card === card);
  */
 export function permissionsOf(p: PolicyParties, card: string, underPolicy: boolean): Permissions {
   const rv = p.parties.revokers;
-  const listedRevoker = Array.isArray(rv) && has(rv, card);
-  const revoke = listedRevoker || (rv === 'all_under_policy' && underPolicy);
+  if (rv === 'all_under_policy') throw new FormatError(POLICY_ALL_UNDER_POLICY_UNSUPPORTED_ALPHA);
+  void underPolicy;       // only the all_under_policy rule used it; kept so callers do not change when the rule returns
+  const listedRevoker = has(rv, card);
+  const revoke = listedRevoker;
   return {
     revoke, freeze: listedRevoker && has(p.key_recipients, card), issue: has(p.parties.issuers, card),
     signLink: has(p.parties.link_signers, card), updatePolicy: p.parties.updaters !== null && has(p.parties.updaters, card),

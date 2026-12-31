@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Checking a card (PCF 2.3, 7.1, 10.1, 10.2; process_specs/card_validation.md 0.6 Stages 3 to 5). Structured results only.
 import {
-  FormatError, RESULTS, recoveryKeyMatches, verifyDidLog, offerObj, cardId, b64u, cardIdHex, checkContent, decodeEnvelope, findPolicyAncestor, hex, mayIssue, parsePolicyDocument, policyFromContent, randomBytes,
+  FormatError, RESULTS, recoveryKeyMatches, verifyDidLog, offerObj, cardId, b64u, cardIdHex, checkContent, decodeEnvelope, findPolicyAncestor, hex, mayIssue, usesAllUnderPolicy, POLICY_ALL_UNDER_POLICY_UNSUPPORTED_ALPHA, parsePolicyDocument, policyFromContent, randomBytes,
   signFetchProof, unb64u, unhex, verifyProofPart, openBlob, proofPartSchema, schema, pickResult,
   type ContentPart, type PolicyDocument, type ProofPart, type Result,
 } from '../../press-core/src/index.js';
@@ -320,6 +320,7 @@ export class CardVerifier {
         if (!pol) add('issuance_policy_unavailable', 'POLICY_UNKNOWN');
         else {
           const failed: string[] = [];
+          if (usesAllUnderPolicy(pol.doc)) failed.push(POLICY_ALL_UNDER_POLICY_UNSUPPORTED_ALPHA);   // provisional, alpha only (code review 3, N1)
           if (!mayIssue({ key_recipients: pol.doc.key_recipients, parties: pol.doc.parties }, cardIdHex(main.issuer.scid))) failed.push('NOT_AN_ISSUER');
           if (lv.content && !chainUntrusted && !unreadAncestor) failed.push(...checkFieldDefinitions(pol.doc.field_definitions, lv.content.fields as Record<string, unknown>));
           // cards issued under a policy that broke the creation rules above it inherit the flag (Stage 5a)

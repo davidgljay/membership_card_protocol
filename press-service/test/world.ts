@@ -145,7 +145,7 @@ export class World {
   issuer!: CardCtx; moderator!: CardCtx; pk!: { cert: Uint8Array; attest: Uint8Array };
   async init(opts: { moderator?: boolean } = {}) {
     const keys = await this.press.publicKeys(); this.pk = { cert: unb(keys.cert), attest: unb(keys.attest) };
-    await this.press.setPolicy(ROOT_POLICY.scid, ROOT_POLICY.version, { policy: { key_recipients: [], parties: { issuers: [], revokers: 'all_under_policy', updaters: null, link_signers: [], new_cards_per_day: 200 } } });
+    await this.press.setPolicy(ROOT_POLICY.scid, ROOT_POLICY.version, { policy: { key_recipients: [], parties: { issuers: [], revokers: [], updaters: null, link_signers: [], new_cards_per_day: 200 } } });
     this.issuer = await this.registerRoot('Issuer', 1);
     if (opts.moderator) this.moderator = await this.registerRoot('Moderator', 2);
     await this.setPolicies();
@@ -162,7 +162,7 @@ export class World {
       deletion: { holder_may: true }, ...this.extra,
     };
     await this.press.setPolicy(POLICY.scid, POLICY.version, view);
-    await this.press.setPolicy(ROOT_POLICY.scid, ROOT_POLICY.version, { policy: { key_recipients: [], parties: { issuers: [ref(this.issuer)], revokers: 'all_under_policy', updaters: null, link_signers: [], new_cards_per_day: 200 } } });
+    await this.press.setPolicy(ROOT_POLICY.scid, ROOT_POLICY.version, { policy: { key_recipients: [], parties: { issuers: [ref(this.issuer)], revokers: [], updaters: null, link_signers: [], new_cards_per_day: 200 } } });
   }
   async registerRoot(name: string, seq: number): Promise<CardCtx> {
     const p = Person.create('example.com', seq);

@@ -4,7 +4,12 @@
 import { describe, it, expect, vi } from 'vitest';
 import { scene, policyDoc } from './harness.js';
 
-const flag = globalThis as unknown as { __anyRegex?: boolean };
+const flag = globalThis as unknown as { __anyRegex?: boolean; __anyRule?: boolean };
+vi.mock('../../press-core/src/policy.js', async (orig) => {
+  const m = await orig<typeof import('../../press-core/src/policy.js')>();
+  return { ...m, usesAllUnderPolicy: (d: unknown) => (flag.__anyRule ? false : m.usesAllUnderPolicy(d)),
+    permissionsOf: (p: Parameters<typeof m.permissionsOf>[0], c: string, u: boolean) => m.permissionsOf(flag.__anyRule ? { ...p, parties: { ...p.parties, revokers: [] } } : p, c, u) };
+});
 vi.mock('../../press-core/src/subcard.js', async (orig) => {
   const m = await orig<typeof import('../../press-core/src/subcard.js')>();
   return { ...m, isLinearTimeRegex: (s: string) => (flag.__anyRegex ? true : m.isLinearTimeRegex(s)) };
@@ -64,5 +69,15 @@ describe('C6 (code review 3): the work for a whole card is budgeted', () => {
     const defs = Array.from({ length: 40 }, (_, i) => ({ name: 'f' + i, type: 'text', regex: '^[a-z]+$' }));
     const fields = Object.fromEntries(defs.map((d) => [d.name, 'abc']));
     expect(checkFieldDefinitions(defs, fields)).toEqual([]);
+  });
+});
+
+describe('N1 (code review 3), provisional: revokers all_under_policy is not accepted in the alpha', () => {
+  it('a card under such a policy is invalid with POLICY_VIOLATION and the distinct code in the policy check', async () => {
+    flag.__anyRule = true; let s, m;     // the press would refuse this policy, so it is built with the press check off
+    try { s = await scene({ doc: (w) => policyDoc(w, { parties: { issuers: [{ card: w.issuer.p.card, scid: w.issuer.p.scid }], revokers: 'all_under_policy', updaters: null, link_signers: [], new_cards_per_day: 200 } }) });     m = await s.member('M', 61, { role: 'x' }); s.keys.set(m, m.K); } finally { flag.__anyRule = false; }
+    const r = await s.verifier.verifyCard(m.p.card);
+    expect([r.result, r.reason]).toEqual(['invalid', 'POLICY_VIOLATION']);
+    expect(JSON.stringify(r)).toContain('POLICY_ALL_UNDER_POLICY_UNSUPPORTED_ALPHA');
   });
 });

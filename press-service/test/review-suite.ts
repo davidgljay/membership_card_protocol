@@ -114,6 +114,16 @@ export function defineReviewSuite(name: string, make: () => Promise<Press>) {
         expect(real(await w.submit(mk(1, [{ name: 'role', type: 'text', regex: '^(a+)+$' }])))).toBe('POLICY_PATTERN_UNSAFE');
         expect(real(await w.submit(mk(2, [{ name: 'role', type: 'text', regex: '^(student|audit)$' }])))).toBe('OK');
       });
+      it('N1 (code review 3), provisional: a policy with revokers all_under_policy is refused at publication with its own code', async () => {
+        const ref = (c: CardCtx) => ({ card: c.p.card, scid: c.p.scid }), revokers = [ref(w.issuer), ref(w.moderator)];
+        const pp = Person.create('example.com', 95), pc = w.newCard(pp, pp, ROOT_POLICY, [], {}); pc.authors = {};
+        pc.fields = { [POLICY_FIELD]: { v: 1, key_recipients: revokers, parties: { issuers: [ref(w.issuer)], revokers: 'all_under_policy', updaters: null, link_signers: [], new_cards_per_day: 200 } } } as never;
+        expect(real(await w.submit(pc))).toBe('POLICY_ALL_UNDER_POLICY_UNSUPPORTED_ALPHA');
+      });
+      it('N1 (code review 3), provisional: a card under a policy view that uses the rule is refused in evaluation', async () => {
+        await press.setPolicy(POLICY.scid, POLICY.version, { policy: { key_recipients: [], parties: { issuers: [{ card: w.issuer.p.card, scid: w.issuer.p.scid }], revokers: 'all_under_policy', updaters: null, link_signers: [], new_cards_per_day: 200 } } });
+        expect(real(await w.submit(w.member('Z', 99)))).toBe('POLICY_ALL_UNDER_POLICY_UNSUPPORTED_ALPHA');
+      });
       it('R1 (code review 3): an update whose pattern repeats an empty group nested deep is refused fast', async () => {
         const ref = (c: CardCtx) => ({ card: c.p.card, scid: c.p.scid }), revokers = [ref(w.issuer), ref(w.moderator)];
         const doc = (defs: unknown[]) => ({ v: 1, key_recipients: revokers, parties: { issuers: [ref(w.issuer)], revokers, updaters: null, link_signers: [ref(w.issuer)], new_cards_per_day: 200 }, field_definitions: defs });

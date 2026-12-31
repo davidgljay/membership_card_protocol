@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, it, expect } from 'vitest';
 import { cardIdHex } from '../src/hash.js';
-import { POLICY_FIELD, findPolicyAncestor, parsePolicyDocument, policyFromContent, MAX_KEY_RECIPIENTS, checkPolicyPublishable, linkSigningDecision, mayIssue, mayUpdatePolicy, parsePolicyParties, permissionsOf, requiredRecipientCards, type PartyRef, type PolicyParties } from '../src/policy.js';
+import { POLICY_ALL_UNDER_POLICY_UNSUPPORTED_ALPHA, usesAllUnderPolicy, POLICY_FIELD, findPolicyAncestor, parsePolicyDocument, policyFromContent, MAX_KEY_RECIPIENTS, checkPolicyPublishable, linkSigningDecision, mayIssue, mayUpdatePolicy, parsePolicyParties, permissionsOf, requiredRecipientCards, type PartyRef, type PolicyParties } from '../src/policy.js';
 
 const code = (f: () => unknown) => { try { f(); } catch (e) { return (e as { code?: string }).code ?? (e as Error).message; } return 'NO_ERROR'; };
 const ref = (name: string): PartyRef => ({ card: cardIdHex(name), scid: name });
@@ -26,8 +26,10 @@ describe('policy parties (tests 236, 241, 153, 220, 242, 243, 199, 170)', () => 
     expect(code(() => checkPolicyPublishable(policy({ revokers: [A, C] })))).toBe('POLICY_REVOKERS_MISSING');
     expect(code(() => checkPolicyPublishable(policy({ revokers: [A, A] })))).toBe('POLICY_REVOKERS_MISSING'); // one card twice is one
   });
-  it('220: the rule all_under_policy is accepted; a revoked card is not counted', () => {
-    expect(checkPolicyPublishable(policy({ revokers: 'all_under_policy' })).warnings).toEqual(['ALL_UNDER_POLICY_REVOKERS']);
+  it('220: the rule all_under_policy is refused in the alpha (provisional, security-review-code-3 N1); a revoked card is not counted', () => {
+    expect(code(() => checkPolicyPublishable(policy({ revokers: 'all_under_policy' })))).toBe('POLICY_ALL_UNDER_POLICY_UNSUPPORTED_ALPHA');
+    expect(usesAllUnderPolicy({ parties: { revokers: 'all_under_policy' } })).toBe(true); expect(usesAllUnderPolicy({ parties: { revokers: [] } })).toBe(false); expect(usesAllUnderPolicy(null)).toBe(false);
+    expect(POLICY_ALL_UNDER_POLICY_UNSUPPORTED_ALPHA).toBe('POLICY_ALL_UNDER_POLICY_UNSUPPORTED_ALPHA');
     expect(code(() => checkPolicyPublishable(policy(), { isRevoked: (c) => c === B.card }))).toBe('POLICY_REVOKERS_MISSING');
   });
   it('199: more than six key_recipients or three auditors refused; no card needs over 12 envelopes', () => {
@@ -35,7 +37,7 @@ describe('policy parties (tests 236, 241, 153, 220, 242, 243, 199, 170)', () => 
     expect(code(() => checkPolicyPublishable(policy({ revokers: 'all_under_policy' }, many)))).toBe('TOO_MANY_KEY_RECIPIENTS');
     expect(code(() => checkPolicyPublishable(policy({ revokers: 'all_under_policy' }), { auditors: [A, B, C, D] }))).toBe('TOO_MANY_AUDITORS');
     const six = many.slice(0, MAX_KEY_RECIPIENTS);
-    expect(() => checkPolicyPublishable(policy({ revokers: 'all_under_policy' }, six), { auditors: [A, B, C] })).not.toThrow(); // 3 + 6 + 3 = 12
+    expect(() => checkPolicyPublishable(policy({ revokers: [A, B] }, six.length >= 2 ? [A, B, ...six.slice(2)] : six), { auditors: [A, B, C] })).not.toThrow(); // 3 + 6 + 3 = 12
   });
   it('241: a range of cards may update the policy; updaters null defers upward', () => {
     expect(mayUpdatePolicy(policy({ updaters: [A, C] }), C.card, () => false)).toBe(true);
@@ -48,15 +50,14 @@ describe('policy parties (tests 236, 241, 153, 220, 242, 243, 199, 170)', () => 
     expect(permissionsOf(p, A.card, true)).toMatchObject({ revoke: true, freeze: true, envelope: true });
     expect(permissionsOf(p, C.card, true)).toMatchObject({ revoke: false, freeze: false, envelope: false });
     const rule = policy({ revokers: 'all_under_policy' });
-    expect(permissionsOf(rule, C.card, true)).toMatchObject({ revoke: true, freeze: false, issue: false, signLink: false, envelope: false });
-    expect(permissionsOf(rule, C.card, false).revoke).toBe(false);
+    expect(code(() => permissionsOf(rule, C.card, true))).toBe('POLICY_ALL_UNDER_POLICY_UNSUPPORTED_ALPHA');   // refused in evaluation too, until updater_ref carries the DID
     // revoker not in key_recipients: may revoke but not freeze
     expect(permissionsOf(policy({ revokers: [A, B, C] }), C.card, true)).toMatchObject({ revoke: true, freeze: false });
   });
-  it('242: all_under_policy has no per-signer cap; wallet warns on publish', () => {
-    const rule = policy({ revokers: 'all_under_policy' });
-    for (let i = 0; i < 500; i++) expect(permissionsOf(rule, cardIdHex('Qm' + i), true).revoke).toBe(true);
-    expect(checkPolicyPublishable(rule).warnings).toContain('ALL_UNDER_POLICY_REVOKERS');
+  it('242: a list of revokers has no per-signer cap; all_under_policy is parked for the alpha', () => {
+    const many = Array.from({ length: 64 }, (_, i) => ref('Qm' + i)); const rule = policy({ revokers: many });
+    for (const m of many) expect(permissionsOf(rule, m.card, true).revoke).toBe(true);
+    expect(code(() => checkPolicyPublishable(policy({ revokers: 'all_under_policy' })))).toBe('POLICY_ALL_UNDER_POLICY_UNSUPPORTED_ALPHA');
   });
   it('243: a revoker that is not a link signer cannot sign a link or issue; link signer above the limit uses recovery', () => {
     const p = policy({ link_signers: [C] });
