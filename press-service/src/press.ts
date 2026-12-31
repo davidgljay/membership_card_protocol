@@ -23,7 +23,7 @@ import { appendLeaf, currentTree, mth } from './merkle.js';
 import {
   Ctx, Refuse, sigKeyOfState as sigKeyOfStateLocal, attestation, certTime, certify, currentKeyFor, endFreeze, freshState, kemKeyOfState, lastState, loadState, notice, openAllow, pendingAnswer, sealAllow,
 } from './core.js';
-import { acceptWitness, adopt, currentRecord, govGate, loadChain, raiseAlerts } from './govstate.js';
+import { acceptWitness, adopt, currentRecord, activeVersion, govGate, loadChain, raiseAlerts } from './govstate.js';
 import type { CheckpointWitness } from './holder.js';
 import { checkAgreement, checkDeletionOrderSig, checkEnvelopeDeletionSig, checkFreezeCancel, checkRevocationOrder, deletionObjId, orderHash } from './orders.js';
 import type {
@@ -62,7 +62,7 @@ export class PressService {
     if (!o.unconfiguredOk && this.configGaps().length) return { ok: false, code: 'PRESS_NOT_CONFIGURED', press_time: iso(now) } as Res<T>;
     let trustCommitted = false;
     const result = await this.store.transaction(async (tx) => {
-      const ov = new Overlay(tx), c = new Ctx(ov, now, this.cfg, await tx.get<number>('gov/adopted'));
+      const ov = new Overlay(tx), c = new Ctx(ov, now, this.cfg, await activeVersion(tx, this.cfg, now));
       c.sealKeys = await ensureSealing(tx, this.cfg, now);
       let out: Res<T>, ops: ReturnType<Overlay['successOps']>;
       // a restored press whose journal is shorter than the latest published checkpoint serves nothing until the gap record (PR 10.1)

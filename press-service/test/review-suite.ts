@@ -7,6 +7,10 @@ import { POLICY_FIELD, randomBytes, sigKeygen, unhex, type Checkpoint } from '..
 import { NET, PRESS_ID, SEEDS } from './world.js';
 import { Backup, MemoryOffsite, backupKeyFrom } from '../src/backup.js';
 import { IndependentHolder } from '../src/holder.js';
+import { genesis, nextRecord, pressEntry } from './govworld.js';
+import { unb64u, recordHash } from '../../press-core/src/index.js';
+import { iso } from '../src/util.js';
+import { leafHashOf } from '../src/verify.js';
 
 const real = (r: { ok: boolean }) => (r.ok ? 'OK' : ((r as unknown as { debug_real?: string }).debug_real ?? (r as unknown as { code: string }).code).split(':')[0]!);
 const KEY = backupKeyFrom(randomBytes(32));
@@ -138,6 +142,35 @@ export function defineReviewSuite(name: string, make: () => Promise<Press>) {
         expect(real(await w.recover(sub, { revoke: { at: w.now - 3 * HOUR } }))).toBe('BACKDATE_NOT_ALLOWED');     // recovery key may not backdate
         await w.advance(1000);
         expect(real(await w.recover(sub, { revoke: {} }))).toBe('OK');
+      });
+    });
+
+    describe('M4: a governance record is witnessed late, and counts only from its active time', () => {
+      it('a stranger posting a record first does not block the witnessed copy; the press names the new record only when it is active', async () => {
+        const holder = new IndependentHolder(NET, undefined, () => w.now);
+        const k = await press.publicKeys(); const pk = { cert: unb64u(k.cert), attest: unb64u(k.attest) };
+        const g = genesis({ presses: [pressEntry(PRESS_ID, pk)], holderPk: holder.publicKey, days: 90 });
+        await press.setGenesis(g);
+        const k2 = { cert: sigKeygen(), attest: sigKeygen() };
+        const r2 = nextRecord(g, { presses: [pressEntry(PRESS_ID, pk), pressEntry('press-two', { cert: k2.cert.publicKey, attest: k2.attest.publicKey })], f: 0, not_before: iso(w.now + 20 * DAY), expires_at: iso(w.now + 100 * DAY) });
+        const m = w.member('A', 10); expect((await ok(w.submit(m))).certificate.gov_version).toBe(1);
+        // a stranger posts the record first, with no witness; a forged witness (another key) is not kept either
+        expect((await ok(press.adoptRecord({ record: r2, witness: [] }))).version).toBe(2);
+        const bogus = new IndependentHolder(NET, undefined, () => w.now).witnessRecord(r2);
+        expect(real(await press.adoptRecord({ record: r2, witness: [bogus] }))).toBe('GOV_VERSION_KNOWN');
+        expect(((await ok(press.getGovernance())).chain[1] as { witness: unknown[] }).witness.length).toBe(0);
+        // the witnessed copy is added to the one we have
+        const good = holder.witnessRecord(r2);
+        expect((await ok(press.adoptRecord({ record: r2, witness: [good] }))).version).toBe(2);
+        expect(((await ok(press.getGovernance())).chain[1] as { witness: unknown[] }).witness.length).toBe(1);
+        // the record adds a press: until its active time (not_before, 20 days away) certificates keep naming version 1
+        await w.advance(1000);
+        expect((await ok(w.submit(m, { fields: { name: 'B' }, authors: { name: m.p.card } }))).certificate.gov_version).toBe(1);
+        expect((await ok(press.getGovernance())).adopted).toBe(1);
+        await w.advance(21 * DAY); await press.setClock(w.now);
+        const cp = ((await press.tick()) as { checkpoint: Checkpoint | null }).checkpoint;      // the holder keeps counter-signing
+        if (cp) { const r = holder.submit(PRESS_ID, pk.cert, cp, (await press.getPublicLog()).map(leafHashOf)); if (r.ok) await ok(press.acceptWitness(r.witness)); }
+        expect((await ok(w.submit(m, { fields: { name: 'C' }, authors: { name: m.p.card } }))).certificate.gov_version).toBe(2);
       });
     });
   });

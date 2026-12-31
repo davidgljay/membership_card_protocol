@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // The press's view of governance (PR 8): the chain it has adopted, expiry gating, alerts, the holder's counter-signatures.
 import {
-  FormatError, activeGovernance, allowedUnderRecord, expiryAlerts, recordHash, unb64u, verifyRecordAgainst, isExpired,
+  FormatError, activeGovernance, verifyRecordWitness, allowedUnderRecord, expiryAlerts, recordHash, unb64u, verifyRecordAgainst, isExpired,
   type ActionClass, type GovRecord, type RecordPackage, type Evidence,
 } from '../../press-core/src/index.js';
 import type { Ctx } from './core.js';
@@ -20,6 +20,17 @@ export const currentRecord = async (c: Ctx): Promise<GovRecord | null> => {
   const ch = await loadChain(c); const v = c.govVersion;
   return ch.find((r) => r.pkg.record.version === v)?.pkg.record ?? (ch.length ? ch[ch.length - 1]!.pkg.record : null);
 };
+/**
+ * M4: the version certificates name. The latest record whose trust-adding part is already active (not_before, the holder's witness plus its delay, or the
+ * fallback delay), never merely the latest adopted one. Without a stored chain, the built-in version.
+ */
+export async function activeVersion(tx: { get<T>(k: string): Promise<T | undefined> }, cfg: { genesis?: GovRecord; govVersion: number }, now: number): Promise<number> {
+  const stored = await tx.get<StoredRecord[]>('gov/chain');
+  if (!stored || stored.length < 2) return stored?.[0]?.pkg.record.version ?? cfg.govVersion;
+  try {
+    return activeGovernance(stored.map((x) => ({ pkg: x.pkg, ev: x.ev })), now, recordHash(stored[0]!.pkg.record), (r) => { const i = stored.findIndex((x) => x.pkg.record.version === r.version); return holderKeyOf(stored[i]?.pkg.record); }).record.version;
+  } catch { return (await tx.get<number>('gov/adopted')) ?? cfg.govVersion; }
+}
 export const holderKeyOf = (r: GovRecord | undefined): Uint8Array | null => (r && r.auditors[0] ? unb64u(r.auditors[0].public_key) : null);
 
 /** Expired record: only trust-reducing actions and recovery-key rotations pass (PR 8.5, tests 120, 144, 217). The caller has passed the permission check. */
@@ -45,13 +56,23 @@ export async function adopt(c: Ctx, pkg: RecordPackage): Promise<{ version: numb
   const rec = pkg.record;
   const same = chain.find((x) => x.pkg.record.version === rec.version);
   if (same) {
-    if (recordHash(same.pkg.record) !== recordHash(rec)) await c.alarm('governance_two_records_same_version', { version: rec.version });
+    if (recordHash(same.pkg.record) !== recordHash(rec)) { await c.alarm('governance_two_records_same_version', { version: rec.version }); throw new Refuse('GOV_VERSION_KNOWN'); }
+    // M4: the same record again. A copy posted first without the holder's witness does not block the witnessed one: a valid witness is added
+    const idx = chain.indexOf(same); const before = chain[idx - 1]?.pkg.record; const hk = holderKeyOf(before);
+    const have = same.pkg.witness[0]; const got = pkg.witness.find((w) => hk && verifyRecordWitness(w, same.pkg.record, hk));
+    if (got && !(have && hk && verifyRecordWitness(have, same.pkg.record, hk))) {
+      chain[idx] = { pkg: { ...same.pkg, witness: [got] }, ev: { ...same.ev, witness: got } };
+      await c.tx.put('gov/chain', chain);
+      return { version: rec.version };
+    }
     throw new Refuse('GOV_VERSION_KNOWN');
   }
   const prev = chain[chain.length - 1]!.pkg.record;
   try { verifyRecordAgainst(prev, rec); } catch (e) { throw new Refuse(e instanceof FormatError ? e.code : 'GOV_INVALID'); }
-  const ev: Evidence = { firstSeen: c.now, witness: pkg.witness[0] ?? null };
-  chain.push({ pkg, ev });
+  // M4: only a witness that verifies against the holder named in the previous record is kept
+  const hk = holderKeyOf(prev); const good = pkg.witness.find((w) => hk && verifyRecordWitness(w, rec, hk));
+  const ev: Evidence = { firstSeen: c.now, witness: good ?? null };
+  chain.push({ pkg: { ...pkg, witness: good ? [good] : [] }, ev });
   await c.tx.put('gov/chain', chain);
   await c.tx.put('gov/adopted', rec.version);
   if (!(await c.tx.get('gov/since'))) await c.tx.put('gov/since', c.now);
