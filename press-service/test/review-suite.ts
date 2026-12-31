@@ -91,5 +91,32 @@ export function defineReviewSuite(name: string, make: () => Promise<Press>) {
         expect([none.closed, none.reason]).toEqual([true, 'CHECKPOINT_REQUIRED']);
       });
     });
+
+    describe('C5: a network address is not kept in the store, the journal or the backup', () => {
+      it('status calls with a known address leave no trace of it, add no journal rows, and are still limited', async () => {
+        const ADDR = '203.0.113.77';
+        await press.setLimits({ status_per_addr_per_hour: 3 });
+        const before = (await press.exportJournal()).head;
+        const codes: string[] = [];
+        for (let i = 0; i < 5; i++) codes.push(((await press.getStatus({ cards: [], client: ADDR })) as { ok: boolean; code?: string }).code ?? 'OK');
+        expect(codes).toEqual(['OK', 'OK', 'OK', 'RATE_LIMITED', 'RATE_LIMITED']);          // the limit still works
+        expect((await press.exportJournal()).head).toBe(before);                              // nothing journaled, so nothing in the backup
+        const dump = JSON.stringify([await press.rawList(''), (await press.exportJournal()).rows]);
+        expect(dump).not.toContain(ADDR);
+        // a second address is counted on its own
+        expect(((await press.getStatus({ cards: [], client: '203.0.113.78' })) as { ok: boolean }).ok).toBe(true);
+        // an hour later the counter is gone
+        await w.advance(2 * HOUR); await press.tick();
+        expect(JSON.stringify(await press.rawList('lim/addr/'))).toBe('[]');
+      });
+      it('the fetch-proof nonces are not journaled either, and replay is still refused', async () => {
+        const m = w.member('A', 10); await ok(w.submit(m));
+        const before = (await press.exportJournal()).head;
+        const proof = w.fetchProof(m, 'blob');
+        await ok(press.getBlob({ card: m.p.card, proof }));
+        expect(((await press.getBlob({ card: m.p.card, proof })) as { ok: boolean; code?: string }).ok).toBe(false);
+        expect((await press.exportJournal()).head).toBe(before);
+      });
+    });
   });
 }

@@ -36,6 +36,8 @@ const fromWire = (w: WireBlob) => ({ headerBytes: unb64u(w.header), ciphertext: 
 /** Writes that reduce trust: a revocation, a freeze, a deletion, a key-change notice (a key change). Their loss is the costly one. */
 const isTrustReducing = (k: string, v: unknown) => /^fz\//.test(k) || /\/delord\//.test(k) || /^kn\//.test(k) || (/^c\/[0-9a-f]{64}\/st$/.test(k) && (v as { revoked?: boolean } | undefined)?.revoked === true);
 const isTrustReducingOp = (o: { k: string; v?: unknown; del?: true }) => !o.del && isTrustReducing(o.k, o.v);
+/** keys kept outside the journal and the backup (C5) */
+const VOLATILE_KEY = /^(lim\/addr\/|nonce\/)/;
 const OP_KEY_CONTENT = /^c\/[0-9a-f]{64}\/k\/\d{10}$/;
 const kemHashHex = (pk: Uint8Array) => hex(recoveryKemHash(pk));
 
@@ -92,8 +94,15 @@ export class PressService {
     return { ...body, signature: b64u(signObject(CTX_JOURNAL_HEAD, body, this.cfg.certKey.secretKey)) };
   }
 
+  /** C5: an address is counted under a keyed hash whose key changes every day, so the store never holds the address itself */
+  /** @internal */ addrKey(c: Ctx, client?: string): string {
+    return hex(H('mcp/addr/v1', this.cfg.storageKey, new TextEncoder().encode(String(Math.floor(c.now / DAY))), new TextEncoder().encode(client ?? ''))).slice(0, 32);
+  }
   /** The journal: every state change in order, as the ordered write set of the transaction (PR 10.1). Replayable by `applyJournal`. */
   private async commit(tx: Tx, ops: Array<{ k: string; v?: unknown; del?: true }>, now: number): Promise<boolean> {
+    // C5: counters per network address and fetch-proof nonces are working memory, not state: they are never journaled, so never backed up
+    const volatileOps = ops.filter((o) => VOLATILE_KEY.test(o.k));
+    if (volatileOps.length) { await applyOps(tx, volatileOps); ops = ops.filter((o) => !VOLATILE_KEY.test(o.k)); }
     if (ops.length === 0) return false;
     const seq = ((await tx.get<number>('meta/jseq')) ?? 0) + 1;
     await tx.put('meta/jseq', seq);
@@ -122,8 +131,10 @@ export class PressService {
     await tx.delete(`jb/${key}`);
   }
   async exportJournal(fromSeq = 1, limit = 1000): Promise<{ rows: Array<{ seq: number; time: string; ops: unknown[] }>; head: number }> {
-    const all = await this.store.list<{ seq: number; time: string; ops: unknown[] }>('j/');
-    return { rows: all.map(([, v]) => v).filter((r) => r.seq >= fromSeq).slice(0, limit), head: (await this.store.get<number>('meta/jseq')) ?? 0 };
+    const head = (await this.store.get<number>('meta/jseq')) ?? 0;
+    const rows: Array<{ seq: number; time: string; ops: unknown[] }> = [];
+    for (let s = Math.max(1, fromSeq); s <= head && rows.length < limit; s++) { const r = await this.store.get<{ seq: number; time: string; ops: unknown[] }>(`j/${pad10(s)}`); if (r) rows.push(r); }
+    return { rows, head };
   }
 
   // ---- clock -------------------------------------------------------------------------------------------------------------
@@ -810,7 +821,7 @@ export class PressService {
   async getStatus(req: { cards: { card: string; proof?: FetchProofWire }[]; client?: string }) {
     return this.exec(async (c) => {
       const lim = c.limits();
-      const n = await c.bump(`lim/addr/${req.client ?? ''}/status/${Math.floor(c.now / HOUR)}`, HOUR);
+      const n = await c.bump(`lim/addr/${this.addrKey(c, req.client)}/status/${Math.floor(c.now / HOUR)}`, HOUR);
       if (n > lim.status_per_addr_per_hour) throw new Refuse('RATE_LIMITED');
       const out: { card: string; chain_unconfirmed?: string; head: { entry: RegistryEntry; certificate: Certificate; attestation: HeadAttestation } | null; pending: PendingAnswer | 'unavailable' }[] = [];
       for (const r of req.cards.slice(0, 16)) {
@@ -838,7 +849,7 @@ export class PressService {
     return this.exec(async (c) => {
       if (req.url && urlCarriesFetchProof(req.url)) throw new Refuse('PROOF_IN_URL');
       if (!HEX64.test(req.card)) throw new Refuse('REFUSED');
-      const n = await c.bump(`lim/addr/${req.client ?? ''}/blob/${Math.floor(c.now / HOUR)}`, HOUR);
+      const n = await c.bump(`lim/addr/${this.addrKey(c, req.client)}/blob/${Math.floor(c.now / HOUR)}`, HOUR);
       if (n > c.limits().status_per_addr_per_hour) throw new Refuse('RATE_LIMITED');
       await this.checkProof(c, req.card, req.proof, 'blob');
       const head = (await c.tx.get<Head>(`c/${req.card}/head`))!;
@@ -858,7 +869,10 @@ export class PressService {
   async getEntry(card: string, version: number) { const r = await this.store.get<{ entry: RegistryEntry; cert: Certificate }>(`c/${card}/e/${pad10(version)}`); return r ? { entry: r.entry, certificate: r.cert } : null; }
   /** The public log: every certificate, in order. A scan of it shows no DID, no content and no freeze (tests 1, 13, 154). */
   async getPublicLog(from = 0, limit = 1000): Promise<Certificate[]> {
-    return (await this.store.list<Certificate>('log/c/')).slice(from, from + limit).map(([, v]) => v);
+    // read by range (C5): the keys are the padded leaf indices, so a call reads at most `limit` entries, never the whole log
+    const out: Certificate[] = []; const n = Math.min(Math.max(0, limit), 1000);
+    for (let i = Math.max(0, from); i < Math.max(0, from) + n; i++) { const v = await this.store.get<Certificate>(`log/c/${pad10(i)}`); if (!v) break; out.push(v); }
+    return out;
   }
   async getDeletionOrder(req: { card: string; order_id: string; proof: FetchProofWire }) {
     return this.exec(async (c) => {
@@ -899,7 +913,7 @@ export class PressService {
         allowed = recov || (!!list && (list.entries.includes(want) || st.freeze?.signer_card === ch.requester));
       }
       if (!allowed) {   // a refused request uses no allowance of the card; only the address counter moves
-        const n = await c.bump(`lim/addr/${req.client ?? ''}/hdr/${hour}`, HOUR); void n;
+        const n = await c.bump(`lim/addr/${this.addrKey(c, req.client)}/hdr/${hour}`, HOUR); void n;
         generic();
       }
       const n = await c.bump(`lim/card/${req.card}/${recov ? 'rhdr' : 'hdr'}/${hour}`, HOUR);
@@ -970,7 +984,7 @@ export class PressService {
       const r = req.report as { v?: unknown; net?: unknown; entry?: unknown; certificate?: unknown; failed?: unknown } | null;
       if (!r || typeof r !== 'object' || r.v !== 1 || r.net !== this.cfg.net || !r.entry || !r.certificate || !Array.isArray(r.failed)) throw new Refuse('REFUSED');
       if (JSON.stringify(r).length > 64 * 1024) throw new Refuse('REFUSED');
-      if ((await c.bump(`lim/addr/${req.client ?? ''}/report/${Math.floor(c.now / HOUR)}`, HOUR)) > c.limits().status_per_addr_per_hour) throw new Refuse('RATE_LIMITED');
+      if ((await c.bump(`lim/addr/${this.addrKey(c, req.client)}/report/${Math.floor(c.now / HOUR)}`, HOUR)) > c.limits().status_per_addr_per_hour) throw new Refuse('RATE_LIMITED');
       const seq = ((await c.tx.get<number>('meta/report_seq')) ?? 0) + 1;
       await c.tx.put('meta/report_seq', seq); await c.tx.put(`report/${pad10(seq % 1000)}`, { seq, at: iso(c.now), report: r });
       return { received: seq };
