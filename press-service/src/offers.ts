@@ -237,7 +237,7 @@ export async function claimOffer(svc: PressService, req: ClaimRequest): Promise<
     // idempotence: the same signed claim gets the same answer without touching the counter (2.7, test 69)
     const dig = claimDigest(req);
     const prior = await c.tx.get<ClaimResult>(`claim/${obj}/${dig}`);
-    if (prior) return prior as unknown as ClaimResult;
+    if (prior) { const { until: _u, ...rest } = prior as unknown as ClaimResult & { until?: number }; void _u; return rest as unknown as ClaimResult; }
     if (req.offer.epoch !== priv!.epoch) c.fail('OFFER_EPOCH_STALE');
     if (priv!.state === 'revoked') c.fail('OFFER_REVOKED');
     if (priv!.frozen) c.fail('OFFER_FROZEN', priv!.frozen);
@@ -246,8 +246,10 @@ export async function claimOffer(svc: PressService, req: ClaimRequest): Promise<
     // token bucket of the offer (burst 200, refill rate per minute): signed claims count, junk never reached this line
     const b = priv!.bucket, refill = ((c.now - b.at) / MIN) * priv!.rate_per_min;
     const tokens = Math.min(BURST, b.tokens + refill);
-    if (tokens < 1) { await c.tx.putSticky(`of/${obj}/bucket`, { tokens, at: c.now }); c.fail('OFFER_RATE_LIMIT', `retry_after=${Math.ceil(((1 - tokens) / priv!.rate_per_min) * 60)}`); }
+    if (tokens < 1) { await c.tx.putSticky(`of/${obj}/priv`, { ...priv!, bucket: { tokens, at: c.now } }); c.fail('OFFER_RATE_LIMIT', `retry_after=${Math.ceil(((1 - tokens) / priv!.rate_per_min) * 60)}`); }
     priv!.bucket = { tokens: tokens - 1, at: c.now };
+    // M6: a signed claim uses its token even when a later check refuses it (the bucket is saved before the checks, and survives the refusal)
+    await c.tx.putSticky(`of/${obj}/priv`, priv);
     if (priv!.max !== null && priv!.claims >= priv!.max) c.fail('OFFER_FULL');
     const hook: OfferHook = {
       async check(cc, i) {
@@ -269,7 +271,7 @@ export async function claimOffer(svc: PressService, req: ClaimRequest): Promise<
     const out: ClaimResult = { ...res, receipt };
     const issuerNow = (await c.tx.get<Head>(`c/${priv!.issuer}/head`))?.entry_digest ?? null;
     if (issuerBefore !== null && issuerNow !== issuerBefore) out.revalidated = true;
-    await c.tx.put(`claim/${obj}/${dig}`, out);
+    await c.tx.put(`claim/${obj}/${dig}`, { ...out, until: exp + 10 * MIN });   // M5: kept only for retries of this signed claim
     return out;
   });
 }

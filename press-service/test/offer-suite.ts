@@ -215,6 +215,28 @@ export function defineOfferSuite(name: string, make: () => Promise<Press>) {
       expect(await press.getEntry(m.p.card, 0)).not.toBeNull();
     });
 
+    it('M6 (code review): a signed claim that fails a later check still uses a token; after the burst of 200 the next one is limited', async () => {
+      const off = await publish({ max: 5, rate: 1 });
+      let last = '';
+      for (let i = 0; i < 201; i++) {
+        const m = newMember(undefined, off); m.policy = { scid: 'QmSomeOtherPolicy', version: 9 };      // fails after the token is taken
+        last = real(await claim(m, off));
+        if (i < 200) { expect(last).not.toBe('OK'); expect(last).not.toBe('OFFER_RATE_LIMIT'); }
+      }
+      expect(last).toBe('OFFER_RATE_LIMIT');
+    }, 300_000);
+
+    it('M5 (code review): the row that links an offer to a new member is deleted after the retry window, and so is its journal copy', async () => {
+      const off = await publish({ max: 5 });
+      const m = newMember(undefined, off); await ok(claim(m, off));
+      expect((await press.rawList('claim/')).length).toBe(1);
+      const inJournal = async () => JSON.stringify((await press.exportJournal()).rows).includes(`"k":"claim/${off.obj}/`) && JSON.stringify((await press.exportJournal()).rows).match(new RegExp(`"k":"claim/${off.obj}/[0-9a-f]+","v"`)) !== null;
+      expect(await inJournal()).toBe(true);
+      await w.advance(2 * HOUR); await press.tick();
+      expect((await press.rawList('claim/')).length).toBe(0);
+      expect(await inJournal()).toBe(false);                                   // replaced by a tombstone in the journal rows too
+    });
+
     it('53: an offer over the policy limits is refused at publish; publish rate limits answer with retry-after', async () => {
       expect(real(await press.publishOffer(make1({ max: 5000 }).req))).toBe('OFFER_LIMIT_EXCEEDED');
       expect(real(await press.publishOffer(make1({ max: null, expiresIn: null }).req))).toBe('OFFER_LIMIT_EXCEEDED');

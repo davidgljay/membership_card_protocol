@@ -38,7 +38,8 @@ const isTrustReducing = (k: string, v: unknown) => /^fz\//.test(k) || /\/delord\
 const isTrustReducingOp = (o: { k: string; v?: unknown; del?: true }) => !o.del && isTrustReducing(o.k, o.v);
 /** keys kept outside the journal and the backup (C5) */
 const VOLATILE_KEY = /^(lim\/addr\/|nonce\/)/;
-const OP_KEY_CONTENT = /^c\/[0-9a-f]{64}\/k\/\d{10}$/;
+/** keys whose journal copy is replaced by a tombstone when the key is deleted: content blobs and, after the retry window, claim rows (M5) */
+const OP_KEY_CONTENT = /^(c\/[0-9a-f]{64}\/k\/\d{10}|claim\/[0-9a-f]{64}\/[0-9a-f]+)$/;
 const kemHashHex = (pk: Uint8Array) => hex(recoveryKemHash(pk));
 
 /** The envelope nonce of the issuer's index item `seq`: derived, so the issuer recomputes it (PCF 3.5). */
@@ -957,7 +958,7 @@ export class PressService {
       }
       await raiseAlerts(c);
       const sealing = await rotateSealing(c.tx.inner, this.cfg, c.now);
-      for (const prefix of ['ord/', 'nonce/', 'lim/']) for (const [k, v] of await c.tx.list<{ until?: number; exp?: number }>(prefix)) if ((v.until ?? v.exp ?? Infinity) < c.now) await c.tx.delete(k);
+      for (const prefix of ['ord/', 'nonce/', 'lim/', 'claim/']) for (const [k, v] of await c.tx.list<{ until?: number; exp?: number }>(prefix)) if ((v.until ?? v.exp ?? Infinity) < c.now) await c.tx.delete(k);
       return { checkpoint, sealing };
     }, { unconfiguredOk: true });
   }
