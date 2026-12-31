@@ -64,6 +64,26 @@ describe('C8, press state redesign: a production press does not start without it
   });
 });
 
+describe('round 6, G6: a production press that restarts with a stored OPEN takes no ordinary write before its first health test has run', () => {
+  it('the stored OPEN is not trusted until the first cycle ends; a clock far ahead then leaves it DEGRADED', async () => {
+    const { SqliteStorage } = await import('../../adapters/node.js');
+    const store = new SqliteStorage(':memory:');
+    await store.transaction(async (tx) => { await tx.put('meta/state', { state: 'OPEN', since: '2026-01-01T00:00:00Z' }); await tx.put('meta/jseq', 1); });
+    const far = Date.now() + 20 * 86_400_000;
+    let release!: () => void; const slow = new Promise<void>((r) => { release = r; });
+    const ctl = { genesis: G(), outside: () => [Date.now(), Date.now()], refreshOutside: () => slow, backup: shipper, holder, holderKey: sigKeygen().publicKey, tickMs: 3_600_000 };
+    const p = new NodePress(real(), ':memory:', { now: () => far, outside: () => [] }, undefined, store, false, ctl);
+    try {
+      expect(await p.pressState()).toBe('OPEN');                                   // stored
+      expect(code(await p.publishOffer({} as never))).toBe('PRESS_DEGRADED');       // but not trusted yet: an ordinary write waits for the first health test
+      expect(code(await p.getStatus({ cards: [] }))).toBe('OK');                    // reads and protective operations are served
+      release(); expect(await p.ready).toBe(false);                                 // the first test ran: the clock is 20 days off the sources
+      expect(await p.pressState()).toBe('DEGRADED');
+      expect(code(await p.publishOffer({} as never))).toBe('PRESS_DEGRADED');
+    } finally { p.stop(); }
+  });
+});
+
 import { wireProduction, type Fetch } from '../../src/production.js';
 describe('C8, C9 (code review 2): the environment wires the clock, the backup and the holder link, and only a complete set starts the press', () => {
   const svc = { journalHeadNote: async () => ({}) as never, raiseAlarm: async () => undefined };

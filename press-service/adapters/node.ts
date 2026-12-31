@@ -99,7 +99,8 @@ export class NodePress extends PressService {
     const tickMs = ctl.tickMs ?? 60_000;
     this.timer = setInterval(() => { void this.cycle().catch(() => undefined); }, tickMs);
     (this.timer as { unref?: () => void }).unref?.();
-    this.ready = this.cycle().then((s) => s === 'OPEN', () => false);
+    this.startupHold = true;   // round 6 (G6): a stored OPEN is not trusted until the first health test has run
+    this.ready = this.cycle().then((s) => s === 'OPEN', () => false).finally(() => { this.startupHold = false; });
   }
   /** stop the timer (tests, shutdown) */
   stop() { if (this.timer) { clearInterval(this.timer); this.timer = null; } }

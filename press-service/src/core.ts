@@ -123,7 +123,7 @@ export async function certify(c: Ctx, kind: Certificate['kind'], entry: Registry
   const leaf = await appendLeaf(c.tx, leafHashOf(cert));
   cert.log.push({ press: cfg.pressId, tree_size: leaf.tree_size, leaf_index: leaf.leaf_index, root: leaf.root,
     sig: sig(CTX.receipt, { net: cfg.net, press: cfg.pressId, tree_size: leaf.tree_size, leaf_index: leaf.leaf_index, root: leaf.root }) });
-  await c.tx.put('meta/last_time', time);
+  if (c.state === 'OPEN') await c.tx.put('meta/last_time', time);   // a press that is not OPEN never moves it (round 6, G6)
   await c.tx.put(`log/c/${pad10(leaf.leaf_index)}`, cert);
   return cert;
 }

@@ -73,7 +73,12 @@ export function defineTakeoverSuite(name: string, make: () => Promise<Press>) {
       // the wallet sends the key again, sealed to the standby; a wrong key, and a version not pending, are refused
       expect(code(await S.recertify({ card: b.p.card, version: 0, sealed_key: wS.sealFor(randomBytes(32), b.p.card, 0, b.history!.get(0)!.proofBlob.header.nonce) }))).toBe('REFUSED');
       expect(code(await S.recertify({ card: b0.p.card, version: 0, sealed_key: keyFor(wS, b0, 0) }))).toBe('REFUSED');
+      // round 6 (G6): a recertification while DEGRADED with a press clock 20 days ahead does not move the stored certificate time
+      const lastBefore = await S.rawGet('meta/last_time');
+      await S.setClock(w.now + 20 * DAY); await S.setOutside([w.now]); expect((await S.getState()).state).toBe('DEGRADED');
       const r = await ok(S.recertify({ card: b.p.card, version: 0, sealed_key: keyFor(wS, b, 0) }));
+      expect(await S.rawGet('meta/last_time')).toBe(lastBefore);
+      await S.setClock(w.now); await S.setOutside([]);
       expect(r.certificate.recertified).toBe(true); expect(r.certificate.original_leaf).toMatch(/^[0-9a-f]{64}$/); expect(r.certificate.gov_version).toBe(2);
       const original = (await press.getEntry(b.p.card, 0))!.certificate;
       expect(r.certificate.time).toBe(original.time);                                          // the original time is kept

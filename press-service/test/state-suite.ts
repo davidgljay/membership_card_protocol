@@ -178,14 +178,15 @@ export function defineStateSuite(name: string, make: () => Promise<Press>) {
         expect(real(wrong)).toBe('REVOCATION_DATE_IN_FUTURE');
         await ok(w.submit(a, { updater: w.issuer.p, revoke: { at: Date.parse(wrong.press_time!) } }));
       });
-      it('while DEGRADED the certificate time stays at the last certified time; once OPEN it moves again', async () => {
+      it('round 6 (G4): while DEGRADED the certificate time is the press time, never an older certified time; the stored time moves only while OPEN', async () => {
         const a = w.member('A', 10), b = w.member('B', 11); await ok(w.submit(a)); await ok(w.submit(b)); await w.advance(1000);
         const last = (await press.rawGet('meta/last_time')) as number;
         await press.setOutside([w.now + 10 * MIN]); await w.advance(2 * MIN);
         const r = await ok(w.submit(a, { updater: w.issuer.p, revoke: {} }));
-        expect(r.certificate.time).toBe(iso(last)); expect(Date.parse(r.certificate.time)).toBeLessThan(w.now - MIN);
+        expect(Date.parse(r.certificate.time)).toBeGreaterThanOrEqual(w.now - 1000); expect((await press.rawGet('meta/last_time')) as number).toBe(last);
         await press.setOutside([]); await press.setOutside([w.now]);
         const r2 = await ok(w.submit(b, { updater: w.issuer.p, revoke: {} })); expect(Date.parse(r2.certificate.time)).toBeGreaterThanOrEqual(w.now - 1000);
+        expect((await press.rawGet('meta/last_time')) as number).toBeGreaterThan(last);
       });
       it('a change of the date of a revocation waits for OPEN', async () => {
         const a = w.member('A', 10); await ok(w.submit(a)); await w.advance(HOUR);
@@ -231,12 +232,13 @@ export function defineStateSuite(name: string, make: () => Promise<Press>) {
           expect(state, label).toBe(label === 'honest' || label === 'one false of three' ? 'OPEN' : 'DEGRADED');
         }
       });
-      it('a false source cannot make the certificate time run ahead or back: it never leaves the last certified time while DEGRADED', async () => {
+      it('a false source cannot make the certificate time run ahead: the stored time does not move while DEGRADED, and the certificate is the press time', async () => {
         const a = w.member('A', 10), b = w.member('B', 11); await ok(w.submit(a)); await ok(w.submit(b)); await w.advance(1000);
         const last = (await press.rawGet('meta/last_time')) as number;
         await press.setOutside([w.now + 5 * 24 * HOUR]);
         const r = await ok(w.submit(a, { updater: w.issuer.p, revoke: {} }));
-        expect(Date.parse(r.certificate.time)).toBe(last);
+        expect(Date.parse(r.certificate.time)).toBeGreaterThanOrEqual(last); expect(Date.parse(r.certificate.time)).toBeLessThan(w.now + HOUR);
+        expect((await press.rawGet('meta/last_time')) as number).toBe(last);
         await press.setOutside([w.now]);
         expect(await press.pressState()).toBe('OPEN');
         expect(Date.parse((await ok(w.submit(b, { updater: w.issuer.p, revoke: {} }))).certificate.time)).toBeLessThan(w.now + HOUR);

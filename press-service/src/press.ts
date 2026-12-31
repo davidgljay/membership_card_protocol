@@ -50,6 +50,8 @@ export const CTX_JOURNAL_HEAD = 'mcp/backup/v1/journal-head';
 export interface JournalHeadNote { v: 1; kind: 'journal-head'; net: string; press: string; head: number; at: string; signature: string }
 export class PressService {
   constructor(readonly cfg: PressConfig, readonly store: Storage) {}
+  /** Round 6 (G6): a restarted press does not trust a stored OPEN until its first health test has run; until then it acts as DEGRADED (set by the production adapter). */
+  protected startupHold = false;
 
   publicKeys() {
     return { press: this.cfg.pressId, net: this.cfg.net, cert: b64u(this.cfg.certKey.publicKey), attest: b64u(this.cfg.attestKey.publicKey) };
@@ -66,7 +68,8 @@ export class PressService {
     const now = this.cfg.hooks.now();
     let trustCommitted = false;
     const result = await this.store.transaction(async (tx) => {
-      const state = ((await tx.get<StoredState>('meta/state'))?.state) ?? 'CLOSED';
+      let state = ((await tx.get<StoredState>('meta/state'))?.state) ?? 'CLOSED';
+      if (this.startupHold && state === 'OPEN') state = 'DEGRADED';
       // `update` is classified by its content inside the body (c.gate); at the door it needs only a press that is not CLOSED
       const door = op === 'update' || op === 'claim_offer' ? 'protective' : OP_CLASS[op];
       if (!o.closedOk && !allowed(state, door)) return { ok: false, code: refusalCode(state), press_time: iso(now) } as Res<T>;
@@ -221,10 +224,11 @@ export class PressService {
   }
 
   // ---- time: ONE rule ---------------------------------------------------------------------------------------------------------
-  // Dates are always checked against the press's own clock (`c.now`). The outside sources only decide OPEN or DEGRADED (`assess`). While the press is not OPEN the
-  // certificate time stays at the last certified time, so a wrong press clock cannot push later certificates forward.
+  // Dates are always checked against the press's own clock (`c.now`). The outside sources only decide OPEN or DEGRADED (`assess`). Round 6 (G4, G6, provisional, unconfirmed):
+  // a certificate is dated by the press clock in every state, never by an older certified time (a deregistration is read as dated by its certificate, so the old time backdated it).
+  // Only an OPEN press moves the stored last certified time forward (`certify`), so a wrong press clock cannot push later certificates into the future. The time never goes below it.
   /** @internal */ async timeFor(c: Ctx, trustReducing: boolean): Promise<number> {
-    if (c.state !== 'OPEN') return (await c.tx.get<number>('meta/last_time')) ?? secs(c.now);
+    if (c.state !== 'OPEN') return Math.max(secs(c.now), (await c.tx.get<number>('meta/last_time')) ?? 0);
     return certTime(c, trustReducing);
   }
 

@@ -77,6 +77,34 @@ export function defineSubcardSuite(name: string, make: () => Promise<Press>) {
       expect((await ok(press.getAppList())).list.apps[0].scid).toBe(app.p.scid);
     });
 
+    // ---- round 6 (G4, G6): a deregistration while DEGRADED gets the press time; a wrong press clock does not move the stored time ----
+    it('G4: while DEGRADED only because the backup failed, a deregistration is dated by the press clock, not by the last certified time hours back', async () => {
+      const { d, sub } = doc(); await ok(press.registerSubcard(request(d)));
+      await w.advance(3 * 3_600_000);                                   // a quiet period: nothing certified for 3 hours
+      await press.setShipOk(false); expect((await press.getState()).reason).toBe('no_shipment');
+      const r = await ok(press.deregisterSubcard(dereg(d, sub)));
+      expect(r.certificate.time).toBe(iso(Math.floor(w.now / 1000) * 1000));
+    });
+    it('G4: while DEGRADED because a source is false, the deregistration still gets the press time (provisional rule: nobody backdates)', async () => {
+      const { d, sub } = doc(); await ok(press.registerSubcard(request(d)));
+      await w.advance(3 * 3_600_000); await press.setOutside([w.now + 10 * 60_000]); expect((await press.getState()).state).toBe('DEGRADED');
+      const r = await ok(press.deregisterSubcard(dereg(d, sub)));
+      expect(Date.parse(r.certificate.time)).toBeGreaterThanOrEqual(w.now - 1000);
+    });
+    it('G6: a press clock 20 days ahead, while DEGRADED, does not move the stored certificate time: later certificates are not pushed into the future', async () => {
+      const { d, sub } = doc(); await ok(press.registerSubcard(request(d)));
+      const last = (await press.rawGet('meta/last_time')) as number;
+      await press.setClock(w.now + 20 * 86_400_000); await press.setOutside([w.now]);                       // the press clock is the odd one out
+      expect((await press.getState()).state).toBe('DEGRADED');
+      const dd = signDeregOrder({ v: 1, kind: 'subcard-dereg', net: NET, obj: subObj(holder.p.scid, sub.publicKey), doc: docHash(d), version: 0, role: 'holder', key_ref: holder.p.keyRef, reason: 801, ordered_at: iso(w.now + 20 * 86_400_000) }, holder.p.sig.secretKey, true);
+      await ok(press.deregisterSubcard(dd));
+      expect((await press.rawGet('meta/last_time')) as number).toBe(last);
+      await press.setClock(w.now); await press.setOutside([w.now]); expect((await press.getState()).state).toBe('OPEN');
+      const n = w.member('N', 40); const r = await ok(w.submit(n));
+      expect(Date.parse(r.certificate.time)).toBeLessThan(w.now + 3_600_000);
+      await ok(w.submit(n, { updater: w.issuer.p, revoke: {} }));                                       // revoking it today is not BACKDATE_NOT_ALLOWED
+    });
+
     it('29: deregistration is permanent: SUBCARD_TERMINAL for a second entry, same order is idempotent, the certificate is conclusive', async () => {
       const { d, sub } = doc(); await ok(press.registerSubcard(request(d)));
       const o = dereg(d, sub), r = await ok(press.deregisterSubcard(o));
