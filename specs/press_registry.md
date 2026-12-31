@@ -8,6 +8,7 @@
 
 - The full design for option H in `plans/chain-risk-decision.md`, which builds on option G ("no chain").
 - An alternative to the gossip design in `off_chain_registry_migration.md`. That design catches conflicting updates afterwards. This one prevents them, within the limits in §4.
+- `private_card_format.md` proposes a different card format on top of this network: DIDs, a separate content key and press-hosted cards. This document describes the network with **today's** card format. If both are adopted, `private_card_format.md §9` lists what changes here.
 - Would replace `object_specs/registry_contract.md` if adopted. That contract stays the system of record until then.
 
 ---
@@ -245,7 +246,7 @@ They check:
 
 For comparison, one bad press can do this alone today: the contract does not check community policy or the holder's signature.
 
-A separate content key per card would let every press check signatures without reading content. `off_chain_registry_migration.md §11.2` sketches that. It is a later option.
+A separate content key per card would let every press check signatures without reading content. `private_card_format.md` proposes that.
 
 ### 6.5 Wallet behavior
 

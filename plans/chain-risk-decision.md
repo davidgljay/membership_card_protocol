@@ -250,6 +250,8 @@ Added 2026-12-30 from a discussion with the owner. Explore only: it does not cha
 - **To add back later: domains (DNS).** The eight domain operations are left out for now and must return before H could replace the contract. Tracked in `plans/TODO.md`.
 - **Dropped:** gas, press sequence numbers, per-policy press authorization and separate verifier upgrades.
 
+**Related proposal.** `specs/private_card_format.md` (2026-12-30) changes the card format for this network: a DID per card, one separate content key, hashes only in the registry, and cards hosted by presses so they can be deleted. H does not depend on it.
+
 **Main risks**
 
 1. **Operators.** It needs five or six independent ones; the owner expects that many in year one. If more than two of six are offline, nothing can be certified, revocations included. Two dishonest presses out of six can break it.
