@@ -1,8 +1,17 @@
 # Private Card Format — Exploratory Proposal
 
-**Version:** 0.14 (draft)
+**Version:** 0.15 (draft)
 **Date:** 2026-12-31
 **Status:** Exploratory. For review. Nothing here is built.
+
+**Changes in 0.15 (fifth code review, "Press state redesign"; rule changes W95 to W100; details in `plans/private-card-format/security-fix-log.md`, table "Press state redesign")**
+
+- **One stored press state and one table of operation classes (W95, S4, PR §10.0).** `CLOSED`, `DEGRADED`, `OPEN`; an empty store is `CLOSED`; reads and protective operations work while `DEGRADED`; ordinary writes pause. The class of each operation is fixed in a table, not guessed from the keys it writes. Missing settings stop the program at start. New refusal codes `PRESS_CLOSED` and `PRESS_DEGRADED` (with the press time) replace `PRESS_NOT_CONFIGURED`, `CLOCK_UNVERIFIED` and the `CLOCK_SKEW` of an ordinary write; `CLOCK_SKEW` stays for a `signed_at` ahead of the press clock.
+- **One time rule (W96, S1).** Dates are checked against the press's own clock. While the press is not `OPEN`, a revocation must be dated now within 30 seconds whoever signs it, nobody backdates, and a change of a revocation's date waits for `OPEN`. A date refusal returns the press time. The certificate time stays at the last certified time while the press is not `OPEN`. **Owner answers applied (David, 2026-12-31): nobody backdates while the clock is in doubt, not even the issuer (the issuer corrects the date afterwards with her recovery key); ordinary writes pause while the press is `DEGRADED`.**
+- **Empty store and restore ceremony (W97, B2, S5).** An empty store never writes to the off-site copy. Only the operator's signed `init` (once) and `restore` leave `CLOSED`. A restore reads the holder's signed head and the checkpoint from files (no typed number), refuses a store that is not empty except to repeat its own unfinished attempt, and writes the state last.
+- **Append-only backup (W98, B1).** Segments and manifests are never replaced; one shipment at a time; a manifest with a gap is never recorded.
+- **Time sources (W99, owner decision B).** The `Date` header of three unrelated HTTPS providers, median, 5 minutes; no NTP or Roughtime in the alpha (a Worker has no UDP); a signed-time relay may follow in the beta.
+- **A holder's revocation keeps the card's earlier expiry in the verifier (W100, R3).** `was_valid_at` takes the earlier of the `valid_until` of a revoked version and of the version before it, so a holder cannot make statements signed after the expiry look good by revoking.
 
 **Changes in 0.14 (fourth code review; rule changes W89 to W94; details in `plans/private-card-format/security-fix-log.md`, table "Fourth code review")**
 
@@ -549,7 +558,7 @@ Blob size, version count, DID log length and update rates are capped (`press_reg
 
 ### 4.7 Wire format changes in 0.5, 0.6, 0.7, 0.8, 0.9 and 0.10
 
-Every change to bytes or schemas made in 0.5 (W1 to W19), 0.6 (W20 to W34), 0.7 (W35 to W48) 0.8 (W49 to W58), 0.9 (W59), 0.10 (W60 to W66), 0.11 (W67 to W78), 0.12 (W79 to W84), 0.13 (W85 to W88) and 0.14 (W89 to W94), in one list. **This is the one place where byte and schema changes are settled.** **They must be settled before any test vector is generated** (review-2 §8). Implementations built from 0.4 text must be revised.
+Every change to bytes or schemas made in 0.5 (W1 to W19), 0.6 (W20 to W34), 0.7 (W35 to W48) 0.8 (W49 to W58), 0.9 (W59), 0.10 (W60 to W66), 0.11 (W67 to W78), 0.12 (W79 to W84), 0.13 (W85 to W88), 0.14 (W89 to W94) and 0.15 (W95 to W100), in one list. **This is the one place where byte and schema changes are settled.** **They must be settled before any test vector is generated** (review-2 §8). Implementations built from 0.4 text must be revised.
 
 | # | Change | Where | Finding |
 |---|---|---|---|
@@ -639,14 +648,20 @@ Every change to bytes or schemas made in 0.5 (W1 to W19), 0.6 (W20 to W34), 0.7 
 | W84 | `holder_link` control; the outside clock must have answered; routing table keeps `scid` | `press_registry.md §10` | C8, N2 |
 | W85 | **[OWNER] provisional:** `parties.revokers: "all_under_policy"` refused in the alpha: `POLICY_ALL_UNDER_POLICY_UNSUPPORTED_ALPHA` at publication and in evaluation (press), `POLICY_VIOLATION` (verifier); schema unchanged | §4.3, §4.8 | N1 (third review) |
 | W86 | Pattern limits (nesting 12, 200 atoms, 2048 states, 20,000 build steps), `[]` refused, card matching budget, `FIELD_BUDGET_EXCEEDED` | §4.8 | R1, C6, R4 |
-| W87 | 5 second limit on outside calls, `CLOCK_UNVERIFIED`, alarm `clock_unverified_clamped`, a source's answer kept 5 minutes | `press_registry.md §10`, §10.1 | R2 |
-| W88 | Refused restore leaves the store closed, head 0 is no acknowledgement, `startup_check` control | `press_registry.md §10.1` | C9, C8 |
-| W89 | **[OWNER] provisional:** with a silent outside clock, a revocation date is checked against the press clock (tolerance as usual); certificate time stays clamped | `press_registry.md §10` | S1 |
+| W87 | (`CLOCK_UNVERIFIED` and the alarm are replaced by W95 and W96) 5 second limit on outside calls, `CLOCK_UNVERIFIED`, alarm `clock_unverified_clamped`, a source's answer kept 5 minutes | `press_registry.md §10`, §10.1 | R2 |
+| W88 | (`startup_check` is replaced by W95; the closed store by W97) Refused restore leaves the store closed, head 0 is no acknowledgement, `startup_check` control | `press_registry.md §10.1` | C9, C8 |
+| W89 | **Replaced by W96.** **[OWNER] provisional:** with a silent outside clock, a revocation date is checked against the press clock (tolerance as usual); certificate time stays clamped | `press_registry.md §10` | S1 |
 | W90 | The 5 second outside-call limit covers the response body; clock refresh has an overall limit | `press_registry.md §10` | S2 |
 | W91 | One matching budget for all sub-card limitation patterns of a statement, `LIMITATION_BUDGET_EXCEEDED` | §4.8, §1.9 of the sub-card design | S3 |
-| W92 | **[OWNER] provisional:** a press that passed the startup check once holds only ordinary writes after a restart with the backup down | `press_registry.md §10.1` | S4 |
-| W93 | A restore closes the store in the loading transaction and opens it last | `press_registry.md §10.1` | S5 |
+| W92 | **Replaced by W95.** **[OWNER] provisional:** a press that passed the startup check once holds only ordinary writes after a restart with the backup down | `press_registry.md §10.1` | S4 |
+| W93 | **Replaced by W97.** A restore closes the store in the loading transaction and opens it last | `press_registry.md §10.1` | S5 |
 | W94 | `VALID_UNTIL_EXTENDED` does not apply to a revoked version | §7.1 | R3 |
+| W95 | One stored press state `CLOSED`/`DEGRADED`/`OPEN`; an empty store is `CLOSED`; a fixed class for every operation (ordinary, protective, read); health test = outside sources agree and a shipment with the holder's acknowledgement within 5 minutes; ordinary writes pause while `DEGRADED`; `PRESS_CLOSED`, `PRESS_DEGRADED`; missing settings stop the program. **Replaces W87 (clock part), W88 (`startup_check`), W92, and W75's `PRESS_NOT_CONFIGURED`** | `press_registry.md §10.0` | S4, owner Q2 |
+| W96 | One time rule: dates are checked against the press clock; not `OPEN` means a revocation is dated now within 30 seconds, nobody backdates, a date correction waits, a date refusal returns the press time, certificate time stays at the last certified time. **Replaces W89 and the `CLOCK_SKEW` branch of an ordinary write** | `press_registry.md §10` | S1, owner Q1 |
+| W97 | An empty store is `CLOSED` and never writes off-site; only the operator's signed `init` (once) and `restore` leave `CLOSED`; a restore reads the holder's signed head and the checkpoint from files, refuses a non-empty store except its own unfinished attempt, writes the state last. **Replaces W93 and the typed holder head** | `press_registry.md §10.1` | B2, S5, owner Q3 |
+| W98 | The backup is append-only: new names for segments and numbered manifests, never replaced; one shipment at a time; no manifest with a gap or going back | `press_registry.md §10.1` | B1 |
+| W99 | Outside time: `Date` header of three unrelated HTTPS providers, median, 5 minutes; no NTP or Roughtime in the alpha | `press_registry.md §10` | owner decision B |
+| W100 | `was_valid_at` of a revoked card uses the earlier `valid_until` of the revoked version and the version before it | §7.1 | R3 |
 
 ### 4.8 Schemas of the signed and encrypted objects (R4-M9)
 
@@ -994,7 +1009,9 @@ This is about the step **before** any verifier is involved. A revocation is a ne
 | `REFUSED` | Generic refusal before the permission check |
 | `CARD_FROZEN` | Ordinary update or key change while frozen |
 | `FREEZE_COOLDOWN` | A new freeze inside the 30-day cooldown |
-| `CLOCK_SKEW` | The request's clock is wrong; carries the press time |
+| `CLOCK_SKEW` | A `signed_at` is more than 2 minutes ahead of the press clock; carries the press time |
+| `PRESS_CLOSED` | The press is `CLOSED` (empty store, or a restore that left it closed); nothing is served (W95) |
+| `PRESS_DEGRADED` | An ordinary write while the press is `DEGRADED`; carries the press time (W95) |
 | `SCID_IN_USE` | The DID identifier is already registered |
 | `RECOVERY_KEY_MISSING` | A card used to issue, or a policy or root, lacks a recovery commitment or receiving key |
 | `DELETION_LATEST_VERSION` | Deletion of a latest version |
