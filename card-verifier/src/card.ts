@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Checking a card (PCF 2.3, 7.1, 10.1, 10.2; process_specs/card_validation.md 0.6 Stages 3 to 5). Structured results only.
 import {
-  FormatError, RESULTS, cardId, b64u, cardIdHex, checkContent, decodeEnvelope, findPolicyAncestor, hex, mayIssue, parsePolicyDocument, policyFromContent, randomBytes,
+  FormatError, RESULTS, offerObj, cardId, b64u, cardIdHex, checkContent, decodeEnvelope, findPolicyAncestor, hex, mayIssue, parsePolicyDocument, policyFromContent, randomBytes,
   signFetchProof, unb64u, unhex, verifyProofPart, openBlob, proofPartSchema, schema, pickResult,
   type ContentPart, type PolicyDocument, type ProofPart, type Result,
 } from '../../press-core/src/index.js';
@@ -120,7 +120,7 @@ export class CardVerifier {
     const issuerEntries = await this.entriesCached(run, issuerCard);
     let t0: number | null = null;
     if (pre.issuance_block.form === 'direct') t0 = Date.parse((await this.entriesCached(run, card))[0]?.certificate.time ?? '');
-    else { const oe = await this.deps.registry.entries(pre.issuance_block.terms.offer_id ?? '', 0); t0 = oe[0] ? Date.parse(oe[0].certificate.time) : null; }
+    else { const oe = await this.deps.registry.entries(offerObj(pre.issuance_block.terms.offer_id ?? ''), 0); t0 = oe[0] ? Date.parse(oe[0].certificate.time) : null; }   // the offer's registry object id is `offerObj(offer_id)`
     const issuerLog = logs(issuerCard);
     const issuerValid = !!issuerLog && t0 !== null && !Number.isNaN(t0) && keyValidAt(issuerLog, iKeyRef, issuerEntries, t0);
     let proof: ProofPart;

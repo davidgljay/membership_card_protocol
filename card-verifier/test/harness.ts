@@ -75,8 +75,15 @@ export interface Scene {
   /** a verifier over the same press with other blob reads */
   verifierWithBlobs(blobs: BlobReader, over?: Partial<VerifierConfig>): CardVerifier;
 }
-export async function scene(opts: { policyCreation?: unknown; doc?: Record<string, unknown> | ((w: World) => Record<string, unknown>); extra?: Record<string, unknown> } = {}): Promise<Scene> {
-  const press = new TestNodePress(SEEDS);
+export interface SceneOptions {
+  policyCreation?: unknown; doc?: Record<string, unknown> | ((w: World) => Record<string, unknown>); extra?: Record<string, unknown>;
+  /** step 6.3: a press other than the in-process Node adapter, for example the HTTP proxy of the integration suite (same method names plus the test hooks) */
+  press?: TestNodePress;
+  /** step 6.3: readers other than the in-process ones, for example `HttpPress` */
+  clients?: { registry: RegistryReader; blobs: BlobReader; press?: PressClient; now?: () => number };
+}
+export async function scene(opts: SceneOptions = {}): Promise<Scene> {
+  const press = opts.press ?? new TestNodePress(SEEDS);
   const w = await World.create(press as unknown as Press);
   if (opts.extra) w.extra = opts.extra as never;
   await w.init({ moderator: true });
@@ -95,7 +102,8 @@ export async function scene(opts: { policyCreation?: unknown; doc?: Record<strin
     net: 'mcp-test-net', pressId: PRESS_ID, presses: [{ id: PRESS_ID, cert: unb64u(pk.cert), attest: unb64u(pk.attest) }],
     trustedRoots: [w.issuer.p.card], now: () => w.now, verifierId: 'verifier.example',
   };
-  const registry = new PressRegistry(press, () => w.now), blobs = new PressBlobs(press);
+  const registry = (opts.clients?.registry ?? new PressRegistry(press, () => w.now)) as PressRegistry, blobs = (opts.clients?.blobs ?? new PressBlobs(press)) as PressBlobs;
+  if (opts.clients?.press) { const orig = reports.reportNonCompliance.bind(reports); reports.reportNonCompliance = async (r) => { await orig(r); return opts.clients!.press!.reportNonCompliance(r); }; }
   const mk = (over: Partial<VerifierConfig> = {}) => new CardVerifier({ registry, blobs, keys, press: reports }, { ...cfg, ...over });
   const s: Scene = {
     press, w, registry, blobs, keys, reports, cfg, verifier: mk(), policyCard: pc, issuerAnc, policyAnc,

@@ -1,0 +1,14 @@
+{
+  "name": "@membership-card-protocol/private-card-integration",
+  "version": "0.0.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "description": "Step 6.3 and 6.4: end-to-end suite for the private card format, SDK and verifier clients over HTTP against the press Node adapter and the Durable Object adapter (workerd)",
+  "scripts": {
+    "test": "vitest run",
+    "test:node": "vitest run --project node",
+    "test:do": "vitest run --project do",
+    "typecheck": "tsc -p ."
+  }
+}

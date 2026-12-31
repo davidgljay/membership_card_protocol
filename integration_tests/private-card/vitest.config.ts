@@ -1,0 +1,15 @@
+import { defineConfig } from 'vitest/config';
+import { cloudflareTest } from '@cloudflare/vitest-pool-workers';
+
+// Two projects, one suite: the press as the Node adapter behind a real HTTP server, and as the Durable Object adapter in workerd behind the Worker.
+export default defineConfig({
+  test: {
+    projects: [
+      { test: { name: 'node', include: ['test/node.test.ts'], environment: 'node', testTimeout: 120000 } },
+      {
+        plugins: [cloudflareTest({ wrangler: { configPath: '../../press-service/wrangler.test.jsonc' } })],
+        test: { name: 'do', include: ['test/do.test.ts'], testTimeout: 120000 },
+      },
+    ],
+  },
+});
