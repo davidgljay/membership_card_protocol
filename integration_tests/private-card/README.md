@@ -23,6 +23,7 @@ Test hooks (the clock, the app list) are direct calls on the press object or the
 | sub-card registered, statement verified from the attested head, deregistered | 20, 29 (path through the real routes) |
 | issuer with only the DID and the paper keys: recovery header, recovery entry, issued index, header of each issued card with the new key, freeze, revoke, update | 130, 209 |
 | beta path (6.4): a record adds a second press; the card, its DID log, certificate, blobs and the verifier object are unchanged and the card checks before, during the 7-day wait and after | 267 |
+| issue a card through the SDKs: issuer app-sdk signs a targeted offer, holder wallet-sdk reviews, drafts, countersigns and submits to `/v1/update`; a device sub-card on `/v1/subcard/register`; the card checks `valid`; an approval signed by the wrong key, a wrong countersignature, a replayed offer (issuer ledger), an expired offer and a forged offer signature are refused | `test/issue-suite.ts` (node and workerd) |
 | node only: the app-sdk client, the wallet-service readers built from `PRESS_URL` (with the verifier ports set at startup) and the wallet-sdk `readCard` read the same press | 6.2 call sites |
 
 ## 6.4 beta path: what ran and what is not built

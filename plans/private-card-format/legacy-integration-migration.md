@@ -47,7 +47,7 @@ Status of every file in `integration_tests/suites/` after step 6.2 changed `asse
 | notary/eas_anchor | EAS anchoring on the devnode (`--with-notary`) | Gas, chain. Unchanged |
 | notary/rpc_chain | notary host chain clients on the devnode | Chain and gas. Unchanged |
 
-Harnesses: `harnesses/web` and `harnesses/rn` build the same legacy offer (fixed); they smoke-test the SDKs against the legacy stack.
+Harnesses: `harnesses/web` and `harnesses/rn` now issue the card on the new press: `/test/mint` supplies the root issuer and bundle entries, the issuer signs a targeted offer, the wallet-sdk reviews it (`reviewTargetedCardOffer`, keys from a press-based resolver), drafts and countersigns, the press certifies it, the device sub-card goes through `/v1/subcard/register`, and the card-verifier must return `valid`. Not run locally (needs the docker stack and Playwright or jest deps). Limits: press-service has no OHTTP gateway, so that leg is direct; the wallet keyring has no entry for a DID card's several secrets, so the harness keeps them in memory; `setupWallet` and its own device sub-card still use the legacy stack, legacy verifier and a legacy registrar kept in the harness.
 
 ## For David
 
