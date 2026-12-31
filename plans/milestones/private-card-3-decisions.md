@@ -19,3 +19,4 @@ Also: David asked for a SECOND full security review after these changes are appl
 - **Q3** accepted.
 - **Q7 follow-up:** a revoked card stays updatable by the parties its policy allows (not the holder), always remaining revoked; harmful content is removed by a clean update followed by deletion of older versions. Applied to private_card_format §7.1, §6, §14 risk 14, tests 103-104.
 - **Q6** freeze length: explained (the freeze closes a race between the issuer reading the current key and the revoked version arriving); length pending.
+- **Q6** freeze length: 7 days, renewable (David: 'sounds good').
