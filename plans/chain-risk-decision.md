@@ -183,6 +183,8 @@ The owner wants hashes of the registry posted so state can be dated. Options, no
 
 The anchor is for timing and rollback evidence, so a protocol that finds all of these objectionable can use only the log and witness option.
 
+**Owner's answer (2026-12-31):** a chain-based timing anchor is acceptable if it is only a fetch call: the protocol reads or posts a hash with a plain request and holds no gas, funds or contract. That admits OpenTimestamps and similar. It still must not be required for correctness, so the protocol keeps working if the anchor service is unreachable, and verifiers treat a missing anchor as "no timing evidence" not as failure.
+
 **What this removes and what it adds**
 
 | Concern | On chain today | Under G |
@@ -213,7 +215,7 @@ The anchor is for timing and rollback evidence, so a protocol that finds all of 
 
 **Open questions for the owner**
 
-1. Is any chain-based anchor acceptable (OpenTimestamps), or must anchors be non-chain (witnessed log, timestamp authorities)?
+1. ~~Is any chain-based anchor acceptable?~~ **Answered 2026-12-31:** yes, if it is only a fetch call (see "Anchoring without holding gas").
 2. Is a single-organization first deployment acceptable as a stepping stone, given the independence caveat?
 3. Who holds governance keys, and how many independent holders are realistic in year one?
 4. Should the rules program stay Rust and wasm for consistency, or be a separately specified language?
