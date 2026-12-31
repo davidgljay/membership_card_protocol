@@ -3,6 +3,7 @@ import { it, expect } from 'vitest';
 import { defineSuite } from './suite.js';
 import { PressDO } from '../adapters/do.js';
 import { defineGovSuite } from './gov-suite.js';
+import { defineRecoverySuite } from './recovery-suite.js';
 
 let n = 0;
 defineSuite('Durable Object adapter (workerd)', async () => {
@@ -13,6 +14,11 @@ defineSuite('Durable Object adapter (workerd)', async () => {
 defineGovSuite('governance on the Durable Object adapter (workerd)', async () => {
   const ns = (env as unknown as { PRESS: DurableObjectNamespace }).PRESS;
   return ns.get(ns.idFromName('g-' + ++n + '-' + Math.random())) as never;
+});
+
+defineRecoverySuite('recovery requests on the Durable Object adapter (workerd)', async () => {
+  const ns = (env as unknown as { PRESS: DurableObjectNamespace }).PRESS;
+  return ns.get(ns.idFromName('r-' + ++n + '-' + Math.random())) as never;
 });
 
 it('DO: really workerd, state is durable across stubs, test hooks are not on the production class (test 125, half)', async () => {

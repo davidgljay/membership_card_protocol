@@ -8,9 +8,10 @@ import {
   checkRotationFields, checkUpdateOfRevoked, checkFetchProof, contentAuthors, didLogHash, entryDigest, fetchKeyDerivesFrom, hex, isNoneRecovery, logExtends,
   mayIssue, openBlob, openEnvelope, parseHeaderCore, permissionsOf, pressCheckUpdate, proofPartSchema, recoveryKemHash, requiredRecipientCards,
   schema, signedBody, unb64u, unhex, updateHeaderSchema, registryEntrySchema, urlCarriesFetchProof, verifyAncestors, verifyDidLog, verifyObject, verifyProofPart,
-  headerChallengeSchema, allowEntry, signObject, ZERO_PREV,
+  headerChallengeSchema, recoveryHoldSchema, allowEntry, signObject, ZERO_PREV, recoveryKeyMatches,
   type DidLog, type EntryInfo, type Envelope, type ProofPart, type UpdateHeader,
 } from '../../press-core/src/index.js';
+import { aeadSeal, randomBytes, sealEnvelope } from '../../press-core/src/index.js';
 import { Overlay, applyOps, type Storage, type Tx } from './storage.js';
 import { currentTree } from './merkle.js';
 import {
@@ -21,7 +22,7 @@ import type { CheckpointWitness } from './holder.js';
 import { checkAgreement, checkDeletionOrderSig, checkEnvelopeDeletionSig, checkFreezeCancel, checkRevocationOrder, deletionObjId, orderHash } from './orders.js';
 import type {
   CardState, Certificate, DeletionEntry, DeletionOrder, EnvelopeDeletionOrder, Fail, FetchProofWire, Freeze, FreezeCancel, HeaderChallengeWire, Head,
-  HeadAttestation, PendingAnswer, PressConfig, RegistryEntry, Res, RevocationOrder, UpdateRequest, WireBlob, Env,
+  HeadAttestation, PendingAnswer, PressConfig, RecoveryHold, RegistryEntry, Res, RevocationOrder, UpdateRequest, WireBlob, Env,
 } from './types.js';
 import { DAY, HEX32, HEX64, HOUR, MIN, decEnv, encEnv, iso, pad10, secs } from './util.js';
 
@@ -100,10 +101,21 @@ export class PressService {
 
   // ---- helpers ------------------------------------------------------------------------------------------------------------
   private async logOf(c: Ctx, card: string) { return c.tx.get<DidLog>(`c/${card}/did`); }
+  /**
+   * Key lookup for signatures: the key of the DID log entry `ref` names. A recovery-signed proof names the entry BEFORE the recovery
+   * entry and carries the recovery public key, which counts only if it hashes to position 0 of that entry's next-key hashes (PCF 3.2, 4.0).
+   */
   private keysFrom(logs: Map<string, DidLog>) {
-    return (card: string, ref: string): Uint8Array | null => {
+    return (card: string, ref: string, signer?: { signer: 'current' | 'recovery'; recovery_public_key?: string }): Uint8Array | null => {
       const l = logs.get(card); const e = l?.find((x) => x.versionId === ref); if (!e) return null;
-      try { return currentKeyOfEntry(e.state as EntryInfo['state']); } catch { return null; }
+      try {
+        if (signer?.signer === 'recovery') {
+          const pk = unb64u(signer.recovery_public_key!);
+          const info = verifyDidLog(l!).entries.find((x) => x.versionId === ref);
+          return info && recoveryKeyMatches(pk, info) ? pk : null;
+        }
+        return currentKeyOfEntry(e.state as EntryInfo['state']);
+      } catch { return null; }
     };
   }
   private openSealed(env: Env | undefined, card: string, version: number, nonce: Uint8Array): Uint8Array | null {
@@ -126,7 +138,8 @@ export class PressService {
       if (e.kind !== 'card') c.fail('BAD_KIND');
       const card = e.obj, net = cfg.net;
       if (e.net !== net || header.net !== net) c.fail('WRONG_NET');
-      if (header.signer !== 'current') c.fail('RECOVERY_UPDATE_NOT_SUPPORTED');
+      const recov = header.signer === 'recovery';
+      if (recov !== (header.recovery_public_key !== undefined)) c.fail('BAD_REQUEST');
       const head = await c.tx.get<Head>(`c/${card}/head`);
       const stored = await this.logOf(c, card);
       const st = head ? await loadState(c, card) : freshState();
@@ -141,7 +154,14 @@ export class PressService {
       } else logs.set(card, stored);
       const updaterCard = header.updater;
       if (!logs.has(updaterCard)) { const l = await this.logOf(c, updaterCard); if (l) logs.set(updaterCard, l); }
-      const upKey = currentKeyFor(logs.get(updaterCard), header.key_ref);
+      // a recovery-signed request: the committed recovery key, named by the latest certified entry's position 0; the card itself (PCF 3.2, 4.0)
+      let recPk: Uint8Array | null = null, upKey: Uint8Array | null;
+      if (recov) {
+        recPk = unb64u(header.recovery_public_key!);
+        const li = stored ? verifyDidLog(stored).entries.at(-1) : undefined;
+        if (!stored || !li || updaterCard !== card || header.key_ref !== stored[stored.length - 1]!.versionId || !recoveryKeyMatches(recPk, li)) c.fail('KEY_NOT_CURRENT');
+        upKey = recPk;
+      } else upKey = currentKeyFor(logs.get(updaterCard), header.key_ref);
       if (!upKey) c.fail('KEY_NOT_CURRENT');
       if (!verifyObject(CTX.update, header, unb64u(req.header_signature), upKey!)) c.fail('UPDATE_SIGNATURE_INVALID');
 
@@ -157,6 +177,7 @@ export class PressService {
       if (!logs.has(issuerCard)) { const l = await this.logOf(c, issuerCard); if (l) logs.set(issuerCard, l); }
       const proof = verifyProofPart({ K: K!, net, card: ids.card, version: e.version, proofBlob: proofW, expectedBlobHash: unhex(e.blob, 32), keys: this.keysFrom(logs) });
       if (proof.updater_ref.card !== updaterCard) c.fail('UPDATER_MISMATCH');
+      if ((proof.updater_ref.signer === 'recovery') !== recov || proof.updater_ref.recovery_public_key !== header.recovery_public_key) c.fail('UPDATER_MISMATCH');
 
       // 3. permission: only now may the requester learn why a request is refused
       const pol = await this.policyOf(c, proof.policy);
@@ -166,7 +187,7 @@ export class PressService {
       if (!isHolder && !isIssuer && !named && !perms.revoke) c.fail('NOT_PERMITTED');
       if (!isHolder && !isIssuer && !named && !(proof.revoked)) c.fail('NOT_PERMITTED');
       c.authed = true;
-      await govGate(c, proof.revoked ? 'trust_reducing' : 'trust_adding');
+      await govGate(c, proof.revoked ? 'trust_reducing' : recov ? 'recovery_rotation' : 'trust_adding');
 
       // 4. position in the history
       if (!head) { if (e.version !== 0 || e.prev !== ZERO_PREV) c.fail('VERSION_CONFLICT'); }
@@ -175,7 +196,7 @@ export class PressService {
         if (e.version !== head.version + 1 || e.prev !== head.entry_digest) c.fail('VERSION_CONFLICT');
       }
       if (proof.prev !== e.prev) c.fail('INNER_PREV_MISMATCH');
-      const trustReducing = proof.revoked;
+      const trustReducing = proof.revoked || recov;
       const time = await this.timeFor(c, trustReducing);
 
       // 5. DID log: valid, extends the certified one by at most one entry, matches the registry entry
@@ -206,25 +227,31 @@ export class PressService {
       if (isNoneRecovery(issuerInfo) || issuerInfo.state.recoveryReceivingKeyHash === NONE_RECOVERY_KEM_HASH) c.fail('RECOVERY_KEY_MISSING');
       checkProofRecoveryFields(info, proof, kemHashHex);
 
-      let prev: ProofPart | null = null;
+      let prev: ProofPart | null = null, prevKeySame = false;
       if (head) {
         const pw = await c.tx.get<WireBlob>(`c/${card}/p/${pad10(head.version)}`);
         const pk = this.openSealed(req.prev_sealed_key, card, head.version, parseHeaderCore(unb64u(pw!.header)).header.nonce);
         for (const k of [K!, pk]) {
           if (!k) continue;
-          try { prev = verifyProofPart({ K: k, net, card: ids.card, version: head.version, proofBlob: fromWire(pw!), expectedBlobHash: unhex(head.blob, 32), keys: this.keysFrom(logs) }); break; } catch { /* try next key */ }
+          try { prev = verifyProofPart({ K: k, net, card: ids.card, version: head.version, proofBlob: fromWire(pw!), expectedBlobHash: unhex(head.blob, 32), keys: this.keysFrom(logs) }); prevKeySame = k === K; break; } catch { /* try next key */ }
         }
         if (!prev) c.fail('PREV_KEY_REQUIRED');
         checkBlockEqualsV0(prev!.issuance_block, proof.issuance_block);
         if (prev!.issuer.scid !== proof.issuer.scid || prev!.policy.scid !== proof.policy.scid) c.fail('POLICY_OR_ISSUER_CHANGED');
         checkEpochStep(prev!.subcard_epoch, proof.subcard_epoch);
+        if (recov && proof.subcard_epoch !== prev!.subcard_epoch + 1) c.fail('RECOVERY_EPOCH_REQUIRED');
       }
       // key change: previous card key (or recovery key) signs, new keys are proven (PCF 3.2, 4.0 H7)
       if (stored && sub.length > stored.length) {
         const prevInfo = verifyDidLog(stored).entries.at(-1)!;
-        authoriseKeyChange(prevInfo, info, { net, card, version: e.version, message: signedBody(proof), signature: unb64u(proof.updater_signature), signer: 'current', keyPossession: proof.key_possession });
+        authoriseKeyChange(prevInfo, info, { net, card, version: e.version, message: signedBody(proof), signature: unb64u(proof.updater_signature), signer: recov ? 'recovery' : 'current', recoveryPublicKey: recPk ?? undefined, keyPossession: proof.key_possession });
       }
-      checkRotationFields(proof, false);
+      if (recov) {
+        if (!stored || sub.length !== stored.length + 1 || !info.signedByRecovery) c.fail('RECOVERY_ENTRY_REQUIRED');
+        if (proof.rotation_kind === 'routine') c.fail('ROTATION_KIND_REQUIRED');
+      }
+      if (stored && sub.length > stored.length && st.revoked) c.fail('DID_KEYS_FIXED');       // after a revocation the DID keys are fixed (PCF 3.5, 7.1)
+      checkRotationFields(proof, recov);
       if (!head && (proof.revoked)) c.fail('REVOKED_AT_ISSUANCE');
 
       // revocation and freeze rules
@@ -237,7 +264,15 @@ export class PressService {
         checkRevocationDate({ certTime: time, effective: Date.parse(proof.revoked_at!), signer: isHolder ? 'self' : isIssuer ? 'date_setting_daily' : 'named_party',
           cardIssuedOthers: st.issuing, isRoot: false, endedFreezeByNamedParty: !!fz0 && fz0.signer_card !== updaterCard && !isIssuer });
       }
-      if (st.freeze && !newRevocation) c.fail('CARD_FROZEN');
+      const keyChange = !!stored && sub.length > stored.length;
+      if (st.hold && st.hold.until > c.now && !newRevocation && !recov) c.fail('RECOVERY_HOLD');   // a revocation is never delayed by a hold (PCF 3.2, R4-M11)
+      if (st.freeze && !newRevocation) {
+        // the one exception: a recovery-key change with the SAME content key, once per freeze (PCF 7.2 item 6, tests 134, 187)
+        if (!(recov && prevKeySame && !st.freeze.recovery_used)) c.fail('CARD_FROZEN');
+        st.freeze.recovery_used = true;
+      }
+      if (recov) { st.recoveries = (st.recoveries ?? 0) + 1; st.hold = null; }
+      void keyChange;
       if (st.revoked && !proof.revoked) c.fail('REVOKED_FINAL');
 
       // envelopes and allowed-recipient list: recomputed by the reader (R3-H1, R3-H4)
@@ -269,12 +304,23 @@ export class PressService {
       await c.tx.put(`c/${card}/p/${pad10(e.version)}`, wireProof);
       await c.tx.put(`c/${card}/k/${pad10(e.version)}`, req.content_blob);
       await c.tx.put(`c/${card}/did`, sub);
+      if (keyChange) await this.keyChangeNotice(c, card, lastState(stored!), sub[sub.length - 1]!.versionId, e.version, proof.rotation_kind);
       await c.tx.put(`c/${card}/issuer`, issuerCard);
       await c.tx.put(`c/${card}/fetch`, { pk: req.fetch_public_key, version: e.version });
       await c.tx.put(`c/${card}/allow`, sealAllow(cfg.storageKey, card, req.allow_list));
       const nh: Head = { version: e.version, entry_digest: hex(entryDigest(e)), blob: e.blob, time: cert.time, updater: updaterCard };
       await c.tx.put(`c/${card}/head`, nh);
       if (proof.revoked) { st.revoked = true; if (st.freeze) await endFreeze(c, card, st, time, false); }
+      if (keyChange && proof.rotation_kind !== 'routine') {
+        // a rotation declared compromised or by the recovery key ends every freeze this card's older keys made (PCF 7.2 item 8, test 150)
+        for (const [k] of await c.tx.list<unknown>(`fz/${card}/`)) {
+          const target = k.split('/')[2]!; const tst = target === card ? st : ((await c.tx.get<CardState>(`c/${target}/st`)) ?? freshState());
+          if (tst.freeze && tst.freeze.signer_card === card && tst.freeze.signer_key_ref !== sub[sub.length - 1]!.versionId) {
+            await endFreeze(c, target, tst, time, false); await notice(c, target, tst, 'freeze_ended_by_rotation');
+            if (target !== card) await c.tx.put(`c/${target}/st`, tst);
+          }
+        }
+      }
       if (issuerCard === card) st.issuing = true;
       else { const ist = (await c.tx.get<CardState>(`c/${issuerCard}/st`)) ?? freshState(); if (!ist.issuing) { ist.issuing = true; await c.tx.put(`c/${issuerCard}/st`, ist); } }
       await c.tx.put(`c/${card}/st`, st);
@@ -357,6 +403,54 @@ export class PressService {
       await c.tx.put(`c/${o.card}/st`, st);
       await this.rememberOrder(c, o.order_id, exp);
       return { frozen_since: iso(st.freeze!.since), frozen_until: iso(st.freeze!.until), renewed };
+    });
+  }
+
+  /** Every key change posts a notice sealed to the PREVIOUS receiving key, collectable with the PREVIOUS signing key for 30 days (PCF 3.2, test 99). */
+  private async keyChangeNotice(c: Ctx, card: string, prev: EntryInfo['state'], newRef: string, version: number, kind: string) {
+    const seqKey = `kn/${card}/seq`, seq = ((await c.tx.get<number>(seqKey)) ?? 0) + 1;
+    const noticeKey = randomBytes(32), nonce = randomBytes(24);
+    const body = canonBytes({ kind: 'key_changed', card, version, new_key_ref: newRef, rotation_kind: kind, time: iso(c.now) });
+    const sealedBody = aeadSeal(noticeKey, 'notice', unhex(card, 32), body);
+    const env = sealEnvelope(noticeKey, kemKeyOfState(prev), { net: this.cfg.net, card: unhex(card, 32), version: seq, nonce }, 'random');
+    await c.tx.put(seqKey, seq);
+    await c.tx.put(`kn/${card}/${pad10(seq)}`, { time: c.now, expires: c.now + 30 * DAY, prev_sig_pk: b64u(sigKeyOfStateLocal(prev)), version, nonce: b64u(nonce),
+      key: { tag: b64u(env.tag), sealed: b64u(env.sealed) }, body: { nonce: b64u(sealedBody.nonce), commitment: b64u(sealedBody.commitment), ct: b64u(sealedBody.ciphertext) } });
+  }
+  /** Collect key-change notices with a challenge signed by a PREVIOUS signing key of the card, within 30 days. */
+  async getKeyNotices(req: { card: string; challenge: HeaderChallengeWire }) {
+    return this.exec(async (c) => {
+      const ch = req.challenge.challenge as { card: string; requester: string; press: string; net: string; time: string; signer: string };
+      try { schema.validate(headerChallengeSchema, ch); } catch { c.fail('BAD_REQUEST'); }
+      if (ch.card !== req.card || ch.requester !== req.card || ch.press !== this.cfg.pressId || ch.net !== this.cfg.net || ch.signer !== 'current' || Math.abs(c.now - Date.parse(ch.time)) > 60_000) c.fail('BAD_REQUEST');
+      const items = (await c.tx.list<{ time: number; expires: number; prev_sig_pk: string; version: number; nonce: string; key: Env; body: unknown }>(`kn/${req.card}/0`)).map(([, v]) => v);
+      const mine = items.filter((n) => n.expires > c.now && verifyObject(CTX.headerChallenge, ch, unb64u(req.challenge.signature), unb64u(n.prev_sig_pk)));
+      if (mine.length === 0) c.fail('BAD_REQUEST');
+      c.authed = true;
+      return { notices: mine.map((n, i) => ({ seq: i + 1, time: iso(n.time), expires: iso(n.expires), version: n.version, nonce: n.nonce, key: n.key, body: n.body })) };
+    });
+  }
+
+  /** A recovery hold (PCF 3.2): for 10 minutes every other key change and ordinary update is refused so the recovery entry lands on the head that will stand. */
+  async recoveryHold(h: RecoveryHold): Promise<Res<{ hold_until: string }>> {
+    return this.exec(async (c) => {
+      try { schema.validate(recoveryHoldSchema, h); } catch { c.fail('BAD_REQUEST'); }
+      if (h.net !== this.cfg.net) c.fail('BAD_REQUEST');
+      const head = await c.tx.get<Head>(`c/${h.card}/head`), lg = await this.logOf(c, h.card);
+      const li = lg ? verifyDidLog(lg).entries.at(-1) : undefined;
+      const pk = unb64u(h.recovery_public_key);
+      const { signature, ...body } = h;
+      if (!head || !lg || !li || !recoveryKeyMatches(pk, li) || !verifyObject(CTX.recoveryHold, body, unb64u(signature), pk)) c.fail('BAD_REQUEST');
+      c.authed = true;
+      const exp = await this.orderTime(c, h.order_id, h.signed_at, h.expires_at);
+      if (h.version !== head!.version) c.fail('HOLD_STALE_VERSION');
+      const n = await c.bump(`lim/hold/${h.card}`, HOUR);
+      if (n > c.limits().holds_per_card_per_hour) c.fail('HOLD_LIMIT');
+      const st = await loadState(c, h.card);
+      st.hold = { until: c.now + c.limits().hold_minutes * MIN, version: h.version, order_id: h.order_id, at: c.now };
+      await c.tx.put(`c/${h.card}/st`, st);
+      await this.rememberOrder(c, h.order_id, exp);
+      return { hold_until: iso(st.hold.until) };
     });
   }
 
@@ -550,9 +644,16 @@ export class PressService {
       const ch = req.challenge.challenge as { card: string; requester: string; press: string; nonce: string; time: string; net: string; signer: string };
       const generic = (): never => { throw new Refuse('REFUSED'); };
       try { schema.validate(headerChallengeSchema, ch); } catch { generic(); }
-      if (ch.card !== req.card || ch.press !== this.cfg.pressId || ch.net !== this.cfg.net || ch.signer !== 'current' || Math.abs(c.now - Date.parse(ch.time)) > 60_000) generic();
+      const recov = ch.signer === 'recovery';
+      if (recov !== ((ch as { recovery_public_key?: string }).recovery_public_key !== undefined)) generic();
+      if (ch.card !== req.card || ch.press !== this.cfg.pressId || ch.net !== this.cfg.net || Math.abs(c.now - Date.parse(ch.time)) > 60_000) generic();
       const head = await c.tx.get<Head>(`c/${req.card}/head`);
-      const key = currentKeyOfLog(await this.logOf(c, ch.requester));
+      let key: Uint8Array | null;
+      if (recov) {   // the owner with only the DID and the paper keys (PCF 4.3, 13 item 27, test 208): the card's own header, nothing else
+        const lg = await this.logOf(c, req.card), li = lg ? verifyDidLog(lg).entries.at(-1) : undefined;
+        const pk = unb64u((ch as unknown as { recovery_public_key: string }).recovery_public_key);
+        key = lg && li && ch.requester === req.card && recoveryKeyMatches(pk, li) ? pk : null;
+      } else key = currentKeyOfLog(await this.logOf(c, ch.requester));
       let ok = !!head && !!key;
       if (ok) { try { ok = verifyObject(CTX.headerChallenge, ch, unb64u(req.challenge.signature), key!); } catch { ok = false; } }
       let allowed = false;
@@ -561,14 +662,14 @@ export class PressService {
         const rec = await c.tx.get<{ nonce: string; commitment: string; ct: string }>(`c/${req.card}/allow`);
         const list = rec ? openAllow(this.cfg.storageKey, req.card, rec) : null;
         const want = b64u(allowEntry(unb64u(list?.nonce ?? ''), unhex(ch.requester, 32)));
-        allowed = !!list && (list.entries.includes(want) || st.freeze?.signer_card === ch.requester);
+        allowed = recov || (!!list && (list.entries.includes(want) || st.freeze?.signer_card === ch.requester));
       }
       if (!allowed) {   // a refused request uses no allowance of the card; only the address counter moves
         const n = await c.bump(`lim/addr/${req.client ?? ''}/hdr/${hour}`, HOUR); void n;
         generic();
       }
-      const n = await c.bump(`lim/card/${req.card}/hdr/${hour}`, HOUR);
-      if (n > lim.header_per_card_per_hour) throw new Refuse('HEADER_RATE_LIMIT');
+      const n = await c.bump(`lim/card/${req.card}/${recov ? 'rhdr' : 'hdr'}/${hour}`, HOUR);
+      if (n > (recov ? lim.header_recovery_per_card_per_hour : lim.header_per_card_per_hour)) throw new Refuse('HEADER_RATE_LIMIT');
       const pw = (await c.tx.get<WireBlob>(`c/${req.card}/p/${pad10(head!.version)}`))!;
       return { version: head!.version, header: pw.header, envelopes: pw.envelopes ?? [] };
     });

@@ -408,7 +408,7 @@ export function defineSuite(name: string, make: () => Promise<Press>) {
         expect(code(await press.getHeader({ card: m.p.card, challenge: w.challenge(stranger.p, m.p.card) }))).toBe('REFUSED');
         expect(code(await press.getHeader({ card: m.p.card, challenge: w.challenge(w.issuer.p, m.p.card, undefined, w.now - 5 * MIN) }))).toBe('REFUSED');   // an old challenge
         const h = await ok(press.getHeader({ card: m.p.card, challenge: w.challenge(w.issuer.p, m.p.card) }));
-        expect(r.ok).toBe(true); expect(h.envelopes.length).toBe(3);        // issuer, moderator, holder
+        expect(r.ok).toBe(true); expect(h.envelopes.length).toBe(5);        // issuer, moderator, holder, and the two recovery receiving keys (holder's, issuer's)
         const stored = JSON.stringify(await press.rawGet(`c/${m.p.card}/allow`));
         for (const e of (m.lastWire!.allow_list.entries)) expect(stored).not.toContain(e);
         expect(stored).not.toContain(m.lastWire!.allow_list.nonce);

@@ -32,7 +32,7 @@ export type ContentPart = {
 export type ProofBody = Omit<ProofPart, 'content_ct_hash' | 'updater_signature' | 'issuer_signature' | 'padding'>;
 
 /** Resolve the public key a signature names: (card id hex, key_ref). Null when unknown. */
-export type KeyResolver = (card: string, keyRef: string) => Uint8Array | null;
+export type KeyResolver = (card: string, keyRef: string, signer?: { signer: 'current' | 'recovery'; recovery_public_key?: string }) => Uint8Array | null;
 
 export const signedBody = (p: ProofPart | (ProofBody & Partial<ProofPart>)): Uint8Array => {
   const { content_ct_hash: _a, updater_signature: _b, issuer_signature: _c, padding: _d, ...rest } = p as ProofPart; void _a; void _b; void _c; void _d;
@@ -168,7 +168,7 @@ export function verifyProofPart(v: VerifyInput): ProofPart {
   if (!ctEq(cardId(proof.scid), v.card)) throw new FormatError('INNER_CARD_MISMATCH');
   if (proof.version !== v.version) throw new FormatError('INNER_VERSION_MISMATCH');
   const up = proof.updater_ref;
-  const uk = v.keys(up.card, up.key_ref);
+  const uk = v.keys(up.card, up.key_ref, { signer: up.signer, recovery_public_key: up.recovery_public_key });
   if (!uk || !verify(CTX.proof, signedBody(proof), unb64u(proof.updater_signature), uk)) throw new FormatError('SIGNATURE_INVALID');
   if (proof.issuer_signature) {
     const ik = v.keys(cardIdHex(proof.issuer.scid), proof.issuer_signature.key_ref);

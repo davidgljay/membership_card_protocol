@@ -39,11 +39,17 @@ export interface PendingAnswer {
   v: 1; kind: 'revocation-pending'; net: string; card: string; pending: boolean; frozen_since: string | null; freeze_until: string | null;
   press: string; as_of: string; signature: string;
 }
-export interface Freeze { signer_card: string; signer_key_ref: string; order_id: string; since: number; until: number; renewals: number; order_hash: string }
+export interface Freeze { signer_card: string; signer_key_ref: string; order_id: string; since: number; until: number; renewals: number; order_hash: string; recovery_used?: boolean }
 export interface CardState {
   revoked: boolean; issuing: boolean; freeze: Freeze | null;
   /** no new freeze on this card by anyone but the issuer before this time; per-signer for the issuer */
   cooldown_card: number; cooldown_by: Record<string, number>; notice_seq: number; deletions: number[];
+  /** a recovery hold: until this time every other key change and ordinary update is refused (PCF 3.2) */
+  hold?: { until: number; version: number; order_id: string; at: number } | null;
+  /** number of DID log entries signed by the recovery key */
+  recoveries?: number;
+  /** versions and dates used after the first revocation (PCF 4.6) */
+  post_rev?: { versions: number; corrections: number; first_link_used: boolean };
 }
 export interface Head { version: number; entry_digest: string; blob: string; time: string; updater: string }
 
@@ -61,6 +67,7 @@ export interface EnvelopeDeletionOrder {
   v: 1; kind: 'envelope-deletion'; net: string; card: string; versions: number[]; order_id: string; requester: string; key_ref: string;
   expires_at: string; issuer_agreement: { key_ref: string; signature: string } | null; signature: string;
 }
+export interface RecoveryHold { v: 1; kind: 'recovery-hold'; net: string; card: string; version: number; order_id: string; signed_at: string; expires_at: string; recovery_public_key: string; signature: string }
 export interface FetchProofWire { proof: unknown; signature: string }
 export interface HeaderChallengeWire { challenge: unknown; signature: string }
 
@@ -71,10 +78,12 @@ export type PolicyProvider = (policy: { scid: string; version: number }) => Poli
 export interface Limits {
   max_freezes_per_signer: number; orders_per_signer_per_hour: number; header_per_card_per_hour: number; header_per_addr_per_hour: number;
   status_per_addr_per_hour: number; freeze_days: number; freeze_max_days: number; cooldown_days: number;
+  header_recovery_per_card_per_hour: number; holds_per_card_per_hour: number; hold_minutes: number;
 }
 export const DEFAULT_LIMITS: Limits = {
   max_freezes_per_signer: 20, orders_per_signer_per_hour: 100, header_per_card_per_hour: 60, header_per_addr_per_hour: 600,
   status_per_addr_per_hour: 600, freeze_days: 7, freeze_max_days: 14, cooldown_days: 30,
+  header_recovery_per_card_per_hour: 10, holds_per_card_per_hour: 1, hold_minutes: 10,
 };
 
 /** Injected time: the press clock, and the outside time sources used for the 5-minute rule (PR 10). */

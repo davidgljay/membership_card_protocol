@@ -5,3 +5,5 @@ import { SEEDS } from './world.js';
 defineSuite('node adapter (better-sqlite3 + mutex)', async () => new TestNodePress(SEEDS) as never);
 import { defineGovSuite } from './gov-suite.js';
 defineGovSuite('governance on the node adapter', async () => new TestNodePress(SEEDS) as never);
+import { defineRecoverySuite } from './recovery-suite.js';
+defineRecoverySuite('recovery requests on the node adapter', async () => new TestNodePress(SEEDS) as never);

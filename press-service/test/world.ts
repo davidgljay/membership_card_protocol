@@ -25,6 +25,8 @@ export interface Press {
   submitUpdate(r: UpdateRequest): Promise<Res<{ certificate: Certificate; attestation: HeadAttestation }>>;
   revocationOrder(o: ReturnType<typeof signRevocationOrder>): Promise<Res<{ frozen_since: string; frozen_until: string; renewed: boolean }>>;
   freezeCancel(o: ReturnType<typeof signFreezeCancel>): Promise<Res<{ cooldown_until: string }>>;
+  getKeyNotices(r: any): Promise<Res<{ notices: any[] }>>;
+  recoveryHold(h: any): Promise<Res<{ hold_until: string }>>;
   deletionOrder(r: { order: ReturnType<typeof signDeletionOrder>; sealed_key?: unknown; version_keys?: Record<string, unknown> }): Promise<Res<{ certificate: Certificate; receipt: { order_digest: string; versions: number[]; deleted_at: string; press: string; signature: string } }>>;
   envelopeDeletionOrder(r: { order: ReturnType<typeof signEnvelopeDeletion> }): Promise<Res<{ certificate: Certificate }>>;
   getStatus(r: { cards: { card: string; proof?: FetchProofWire }[]; client?: string }): Promise<Res<{ results: { card: string; head: { entry: RegistryEntry; certificate: Certificate; attestation: HeadAttestation } | null; pending: any }[] }>>;
@@ -60,13 +62,14 @@ export class Person {
   static create(host = 'example.com', seq = 0, noRecovery = false): Person {
     const p = new Person();
     p.keys = newDidKeys(); p.nextDaily = sigKeygen();
-    p.recovery = { signing: sigKeygen(), receivingPublicKey: genRecipient().publicKey }; p.noRecovery = noRecovery;
+    p.recKem = genRecipient();
+    p.recovery = { signing: sigKeygen(), receivingPublicKey: p.recKem.publicKey }; p.noRecovery = noRecovery;
     const kem = genRecipient(); p.keys.kemPublicKey = kem.publicKey; p.kem = kem;
     const r = createDidLog({ host, path: ['c', String(seq)], keys: p.keys, nextDaily: p.nextDaily, recovery: noRecovery ? undefined : p.recovery, versionTime: T0 });
     p.log = r.log; p.scid = r.scid; p.card = cardIdHex(r.scid); p.keyRef = r.log[0]!.versionId;
     return p;
   }
-  kem!: Recipient; noRecovery = false;
+  kem!: Recipient; recKem!: Recipient; noRecovery = false;
   get sig() { return this.keys.card; }
   /** A routine key change: a log entry committed by the previous one, new card key and update key, proofs of possession are made by the caller. */
   rotate(at = T0 + 60_000): { log: DidLog; newKeys: DidKeys; nextDaily: SigKey } {
@@ -76,6 +79,14 @@ export class Person {
     return { log: r.log, newKeys, nextDaily };
   }
   adopt(r: { log: DidLog; newKeys: DidKeys; nextDaily: SigKey }) { this.log = r.log; this.keys = r.newKeys; this.nextDaily = r.nextDaily; this.keyRef = r.log[r.log.length - 1]!.versionId; }
+  /** A recovery entry: signed by the committed recovery key, which becomes this entry's update key (PCF 3.2); a new recovery key is committed. */
+  recoverRotate(at = T0 + 60_000): { log: DidLog; newKeys: DidKeys; nextDaily: SigKey; newRecovery: RecoveryKeys } {
+    const newKeys: DidKeys = { updateKey: this.recovery.signing, card: sigKeygen(), kemPublicKey: this.kem.publicKey };
+    const nextDaily = sigKeygen(); const newRecovery: RecoveryKeys = { signing: sigKeygen(), receivingPublicKey: this.recKem.publicKey };
+    const r = updateDidLog(this.log, { signKey: this.recovery.signing, newKeys, nextDaily, newRecovery, versionTime: at });
+    return { log: r.log, newKeys, nextDaily, newRecovery };
+  }
+  adoptRecovery(r: { log: DidLog; newKeys: DidKeys; nextDaily: SigKey; newRecovery: RecoveryKeys }) { this.adopt(r); this.recovery = r.newRecovery; }
   get recoveryCommitment() { return nextKeyHash(toMultikey(this.recovery.signing.publicKey)); }
 }
 
@@ -87,6 +98,7 @@ export interface CardCtx {
 export interface BuildOpts {
   updater?: Person; updaterKeyRef?: string; fields?: Record<string, string>; authors?: Record<string, string>; newK?: Uint8Array; revoke?: { at?: number; code?: number };
   log?: DidLog; keyPossession?: unknown[]; updateCode?: number; extraRecipients?: Person[]; dropRecipients?: Person[]; dropAllow?: string[]; prevK?: Uint8Array;
+  recoverySigner?: Uint8Array; rotationKind?: 'routine' | 'compromised' | 'recovery'; compromisedSince?: string; epochBump?: number; successor?: unknown; replaces?: string; noRecoveryEnvelopes?: boolean;
   signSecret?: Uint8Array; time?: number; keepRevoked?: boolean; versionOverride?: number; prevOverride?: string; notes?: { id: string; author: string; text: string }[];
 }
 
@@ -147,10 +159,10 @@ export class World {
         v: 1, net: NET, scid: c.p.scid, version, prev: o.prevOverride ?? c.digest, policy: c.policy, issuer: { scid: c.issuer.scid }, valid_until: null,
         revoked: !!o.revoke || (!!o.keepRevoked), revoked_at: o.revoke ? iso(o.revoke.at ?? this.now) : (o.keepRevoked ? (c.head!.proof.revoked_at) : null),
         revoked_at_original: null, revocation_code: o.revoke ? (o.revoke.code ?? 801) : (o.keepRevoked ? c.head!.proof.revocation_code : null),
-        subcard_epoch: c.epoch, recovery_commitment: log[log.length - 1]!.parameters.nextKeyHashes ? (log[log.length - 1]!.parameters.nextKeyHashes as string[])[0]! : c.p.recoveryCommitment,
-        recovery_receiving_key: c.p.noRecovery ? null : b64u(c.p.recovery.receivingPublicKey), rotation_kind: 'routine', compromised_since: null, successor: null, replaces: null,
+        subcard_epoch: c.epoch + (o.epochBump ?? 0), recovery_commitment: log[log.length - 1]!.parameters.nextKeyHashes ? (log[log.length - 1]!.parameters.nextKeyHashes as string[])[0]! : c.p.recoveryCommitment,
+        recovery_receiving_key: c.p.noRecovery ? null : b64u(c.p.recovery.receivingPublicKey), rotation_kind: o.rotationKind ?? 'routine', compromised_since: o.compromisedSince ?? null, successor: (o.successor ?? null) as never, replaces: o.replaces ?? null,
         update_code: o.updateCode ?? 300, key_possession: (o.keyPossession ?? []) as never, ancestors: c.ancestors as never, issuance_block: block,
-        updater_ref: { card: updater.card, key_ref: o.updaterKeyRef ?? updater.keyRef, signer: 'current' },
+        updater_ref: o.recoverySigner ? { card: updater.card, key_ref: o.updaterKeyRef ?? updater.keyRef, signer: 'recovery' as const, recovery_public_key: b64u(o.recoverySigner) } : { card: updater.card, key_ref: o.updaterKeyRef ?? updater.keyRef, signer: 'current' as const },
       };
       return body;
     };
@@ -158,6 +170,8 @@ export class World {
     const issuerSelf = c.issuer === c.p;
     const rec = issuerSelf ? [c.p] : [c.issuer, ...c.recipients.filter((x) => x !== c.issuer), c.p];
     const recs = (o.dropRecipients ? rec.filter((x) => !o.dropRecipients!.includes(x)) : rec).concat(o.extraRecipients ?? []);
+    const recKeys = recs.map((x) => x.kem.publicKey);
+    if (!o.noRecoveryEnvelopes) for (const x of [c.p, ...(issuerSelf ? [] : [c.issuer])]) if (!x.noRecovery && !recKeys.some((k) => k.length === x.recKem.publicKey.length && k.every((b, i) => b === x.recKem.publicKey[i]))) recKeys.push(x.recKem.publicKey);
     void recipients;
     const content = { salt: b64u(new Uint8Array(16).fill(7)), fields, authors, notes: o.notes ?? [] };
     const sk = o.signSecret ?? updater.sig.secretKey;
@@ -167,7 +181,7 @@ export class World {
         content, recipients: recs.map((x) => x.kem.publicKey), updaterSk: sk, deterministicSignatures: true }, log[log.length - 1]!.versionId);
       block = signIssuanceDirect({ net: NET, scid: c.p.scid, policy: c.policy, issuer: { scid: c.issuer.scid }, subcard_epoch: 0, content_commit: pass1.proof.content_commit }, c.issuer.sig.secretKey, c.issuer.keyRef, c.p.sig.secretKey, c.p.keyRef, true);
     }
-    const built = buildVersion({ K, body: mk('', block!), content, recipients: recs.map((x) => x.kem.publicKey), updaterSk: sk, deterministicSignatures: true }, log[log.length - 1]!.versionId);
+    const built = buildVersion({ K, body: mk('', block!), content, recipients: recKeys, updaterSk: sk, deterministicSignatures: true }, log[log.length - 1]!.versionId);
     const e = built.entry as RegistryEntry;
     const fetchPk = fetchKeyFor(K).publicKey;
     const allowNonce = randomBytes(16);
@@ -175,7 +189,7 @@ export class World {
     const allowCards = [...new Set(required)].filter((x) => !(o.dropAllow ?? []).includes(x));
     const entries = allowCards.map((x) => allowEntry(allowNonce, unhex(x, 32)));
     const { header, signature } = signUpdateHeader({
-      v: 1, net: NET, kind: 'update', entry_digest: hex(built.entryDigestBytes), updater: updater.card, key_ref: o.updaterKeyRef ?? updater.keyRef, signer: 'current', update_kind: 500,
+      v: 1, net: NET, kind: 'update', entry_digest: hex(built.entryDigestBytes), updater: updater.card, key_ref: o.updaterKeyRef ?? updater.keyRef, signer: o.recoverySigner ? 'recovery' : 'current', ...(o.recoverySigner ? { recovery_public_key: b64u(o.recoverySigner) } : {}), update_kind: 500,
       expires_at: iso((o.time ?? this.now) + 300_000), fetch_pub_hash: hex(fetchPubHash(fetchPk)), allow_list_hash: hex(allowListHash(allowNonce, entries)),
     }, sk, true);
     const nonce = built.proofBlob.header.nonce;
@@ -199,10 +213,22 @@ export class World {
     if (r.ok) {
       c.version = built.entry.version; c.digest = hex(built.entryDigestBytes); c.head = built; c.K = K; c.fields = o.fields ?? c.fields; c.authors = o.authors ?? c.authors;
       if (o.revoke) c.revoked = true;
+      if (o.epochBump) c.epoch += o.epochBump;
       if (o.log) c.p.log = o.log;
       c.lastWire = req; (c.history ??= new Map()).set(built.entry.version, built); (c.ks ??= new Map()).set(built.entry.version, K);
     }
     return r;
+  }
+  /** A recovery hold signed by the committed recovery key (PCF 3.2). */
+  hold(c: CardCtx, o: { at?: number; id?: string; version?: number; sk?: Uint8Array; lifeMs?: number } = {}) {
+    const at = o.at ?? this.now, rec = c.p.recovery.signing;
+    const body = { v: 1 as const, kind: 'recovery-hold' as const, net: NET, card: c.p.card, version: o.version ?? c.version, order_id: o.id ?? hex(randomBytes(32)), signed_at: iso(at), expires_at: iso(at + (o.lifeMs ?? 600_000)), recovery_public_key: b64u(rec.publicKey) };
+    return { ...body, signature: b64u(signObject(CTX.recoveryHold, body, o.sk ?? rec.secretKey, true)) };
+  }
+  /** A header challenge signed by the recovery key (owner with only the DID and the paper keys, PCF 4.3). */
+  recoveryChallenge(p: Person, card: string, o: { requester?: string; sk?: Uint8Array; pk?: Uint8Array } = {}) {
+    const ch = { v: 1 as const, kind: 'header-challenge' as const, net: NET, card, requester: o.requester ?? p.card, press: PRESS_ID, nonce: b64u(randomBytes(16)), time: iso(this.now), signer: 'recovery' as const, recovery_public_key: b64u(o.pk ?? p.recovery.signing.publicKey) };
+    return { challenge: ch, signature: b64u(signObject(CTX.headerChallenge, ch, o.sk ?? p.recovery.signing.secretKey, true)) };
   }
   /** a key change: the holder's card key and update key are replaced; the previous key signs. */
   async rotateKeys(c: CardCtx, o: BuildOpts = {}) {
@@ -212,6 +238,16 @@ export class World {
     const kpSig = signKeyPossession(NET, c.p.card, version, 'sig', rot.newKeys.card, true), kpUpd = signKeyPossession(NET, c.p.card, version, 'update', rot.newKeys.updateKey, true);
     const r = await this.submit(c, { ...o, log: rot.log, keyPossession: [kpSig, kpUpd], updaterKeyRef: oldKeyRef, signSecret: oldSk });
     if (r.ok) c.p.adopt(rot);
+    return r;
+  }
+
+  /** A key change signed by the committed recovery key: same content key unless `newK` is given (PCF 3.2, 3.5, 7.2 item 6). */
+  async recover(c: CardCtx, o: BuildOpts = {}, mutate?: (r: UpdateRequest) => void) {
+    const p = c.p, rot = p.recoverRotate(this.now + 60_000), version = c.version + 1;
+    const oldRec = p.recovery.signing, keyRef = p.log[p.log.length - 1]!.versionId;
+    const kpSig = signKeyPossession(NET, p.card, version, 'sig', rot.newKeys.card, true), kpUpd = signKeyPossession(NET, p.card, version, 'update', rot.newKeys.updateKey, true);
+    const r = await this.submit(c, { rotationKind: 'recovery', epochBump: 1, ...o, log: rot.log, keyPossession: [kpSig, kpUpd], updaterKeyRef: keyRef, signSecret: oldRec.secretKey, recoverySigner: oldRec.publicKey }, mutate);
+    if (r.ok) p.adoptRecovery(rot);
     return r;
   }
 

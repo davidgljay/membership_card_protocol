@@ -64,7 +64,7 @@ export function currentKeyFor(log: DidLog | undefined, keyRef: string): Uint8Arr
 }
 
 // ---- state ------------------------------------------------------------------------------------------------------------
-export const freshState = (): CardState => ({ revoked: false, issuing: false, freeze: null, cooldown_card: 0, cooldown_by: {}, notice_seq: 0, deletions: [] });
+export const freshState = (): CardState => ({ revoked: false, issuing: false, freeze: null, cooldown_card: 0, cooldown_by: {}, notice_seq: 0, deletions: [], hold: null, recoveries: 0, post_rev: { versions: 0, corrections: 0, first_link_used: false } });
 /** Load the card state and settle an expired freeze (the cooldown starts when it ends without a revocation). */
 export async function loadState(c: Ctx, card: string): Promise<CardState> {
   const st = (await c.tx.get<CardState>(`c/${card}/st`)) ?? freshState();
