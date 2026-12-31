@@ -117,7 +117,7 @@ export async function publishOffer(svc: PressService, req: OfferPublishRequest):
 export async function updateOffer(svc: PressService, req: OfferUpdateRequest): Promise<Res<{ certificate: Certificate; attestation: HeadAttestation }>> {
   return svc.exec(async (c) => {
     const cfg = svc.cfg, o = req.order;
-    if (o.kind !== 'offer-update' || o.net !== cfg.net) c.fail('BAD_REQUEST');
+    if (!o || typeof o !== 'object' || !req.signer || o.kind !== 'offer-update' || o.net !== cfg.net) c.fail('BAD_REQUEST');
     const priv = await c.tx.get<OfferPriv>(`of/${o.obj}/priv`);
     if (!priv) c.fail('OFFER_UNKNOWN');
     const signerLog = await svc.logOf(c, req.signer);

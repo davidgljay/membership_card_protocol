@@ -17,6 +17,10 @@ export function defineHttpSuite(name: string, make: () => Promise<HttpRig>) {
     beforeEach(async () => { rig = await make(); press = httpPress(rig.send, rig.hooks, rig.base) as never; w = await World.create(press); await w.init({ moderator: true }); });
     const raw = (path: string, init?: RequestInit) => rig.send(new Request(rig.base + path, init));
 
+    it('L1: an offer update with an empty body is a clean 400, not a 500', async () => {
+      const res = await raw('/v1/offer/update', { method: 'POST', body: '{}' });
+      expect(res.status).toBeLessThan(500); expect(((await res.json()) as { code: string }).code).not.toBe('INTERNAL');
+    });
     it('C4: there is no public route to a card\'s notices; a freeze, a successor link or an offer is not readable by a stranger', async () => {
       const a = w.member('Alice', 20); await ok(w.submit(a)); await w.advance(1000);
       await ok(press.revocationOrder(w.freezeOrder(a, w.issuer)));
