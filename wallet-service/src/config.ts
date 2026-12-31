@@ -97,12 +97,6 @@ export interface WalletServiceConfig {
   FETCH_BLOCKED_DOMAINS: string[];
   /** Bearer token gating the operator-facing /admin/* endpoints (strategic-plan.md §Goal 5: operational transparency). Not for end users or peers. */
   ADMIN_API_KEY: string;
-  /** Arbitrum One JSON-RPC endpoint — used read-only to resolve subcard_hash -> SubCardEntry (sub_card_doc_cid) when verifying signed UUID-registration envelopes (notification_relay.md v0.8 §POST .../uuids). Same registry press/ writes to; wallet-service never submits transactions. */
-  ARBITRUM_RPC_URL: string;
-  /** Arbitrum One registry contract address (same contract press/ writes RegisterSubCard/SubCardEntry to — see specs/subcards.md §Step 5, specs/registry_contract.md). */
-  REGISTRY_CONTRACT_ADDRESS: string;
-  /** IPFS gateway base URL used to fetch SubCardDocument by sub_card_doc_cid. Defaults to the same Filebase gateway press/ uses (documents are pinned there), but any IPFS gateway serving the same CID works. */
-  IPFS_GATEWAY_URL: string;
   /** The Matrix homeserver's own domain name (matrix-implementation-plan.md §Phase 2), used in shadow-account derivation (src/matrix/account-id.ts) and join-attestation verification. Same value the `synapse` container's MATRIX_SERVER_NAME env var carries — see docker-compose.yml. */
   MATRIX_SERVER_NAME: string;
   /** Base URL wallet-service uses to reach Synapse's Client-Server API as the Application Service (Phase 4 Step 15b/15c) — the `synapse` service's internal docker-compose hostname:port (matrix/homeserver.yaml.template's client listener, port 8008), not a publicly exposed address. */
@@ -257,9 +251,6 @@ export function loadConfig(): WalletServiceConfig {
     FETCH_DOH_URL: orExit(() => parseDohUrl(process.env['FETCH_DOH_URL'])),
     FETCH_BLOCKED_DOMAINS: orExit(() => parseBlockedDomains(process.env['FETCH_BLOCKED_DOMAINS'])),
     ADMIN_API_KEY: requireEnv('ADMIN_API_KEY'),
-    ARBITRUM_RPC_URL: requireEnv('ARBITRUM_RPC_URL'),
-    REGISTRY_CONTRACT_ADDRESS: requireEnv('REGISTRY_CONTRACT_ADDRESS'),
-    IPFS_GATEWAY_URL: optionalEnv('IPFS_GATEWAY_URL', 'https://ipfs.filebase.io'),
     MATRIX_SERVER_NAME: optionalEnv('MATRIX_SERVER_NAME', 'matrix.internal'),
     MATRIX_SYNAPSE_URL: optionalEnv('MATRIX_SYNAPSE_URL', 'http://synapse:8008'),
     MATRIX_ENFORCEMENT_USER_ID: optionalEnv('MATRIX_ENFORCEMENT_USER_ID', '@matrix-policy-bot:matrix.internal'),

@@ -1,5 +1,5 @@
 /**
- * Proof of the backup factor for `POST /accounts/{card_hash}/recovery`
+ * Proof of the backup factor for `POST /accounts/{wallet_id}/recovery`
  * (review 3, part 1; spec-change-1.10-review3.md, approved by David as
  * drafted, 2026-12-13; wallet.md §7.4).
  *

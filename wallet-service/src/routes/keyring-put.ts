@@ -1,8 +1,8 @@
 /**
- * Request-orchestration logic for PUT /accounts/{card_hash}/keyring
+ * Request-orchestration logic for PUT /accounts/{wallet_id}/keyring
  * (wallet.md §7.3; wallet_backup_and_recovery.md Processes 1, 3 and the v0.4
  * migration). Framework-agnostic: the plaintext route
- * (server/routes/accounts/[card_hash]/keyring.put.ts) and the OHTTP gateway
+ * (server/routes/accounts/[wallet_id]/keyring.put.ts) and the OHTTP gateway
  * (src/ohttp-router.ts) call this same function.
  *
  * Authorization (step 1.10 security change, approved 2026-12-13):
@@ -19,7 +19,7 @@
  *  - Review 4 (part 1, approved by David as drafted, 2026-12-14): a recovery
  *    approved early (Process 2d) never authorizes a rotation (`403`, prefix
  *    `recovery_approved_early`). It only adds its recovering device, the
- *    same as an immediate device add (`POST /accounts/{card_hash}/devices`
+ *    same as an immediate device add (`POST /accounts/{wallet_id}/devices`
  *    with `recovery_id`, src/routes/transfer.ts). Before, a thief holding one
  *    unlocked phone, with the synced passkey that lives on it, could start a
  *    recovery, approve it at once from the same phone and evict every other
@@ -36,7 +36,7 @@
  *
  * Review 2 (spec-change-1.10-review2.md, approved by David 2026-12-13):
  *  - H1: the recovery records the credential of the device that started it
- *    (`POST /accounts/{card_hash}/recovery`). A rotation's `device` must be
+ *    (`POST /accounts/{wallet_id}/recovery`). A rotation's `device` must be
  *    that credential (and key), or 403: a thief who learns a released
  *    `recovery_id` (the cancellation code every notification carries) cannot
  *    spend the holder's recovery on his own device.
@@ -328,14 +328,14 @@ export async function handleKeyringUpdate(params: {
     }
     if (recovery && backup && backup.holder_id === account.id) {
       // Review 4 (part 1): a recovery approved early (Process 2d) adds its
-      // device (POST /accounts/{card_hash}/devices with recovery_id); only a
+      // device (POST /accounts/{wallet_id}/devices with recovery_id); only a
       // recovery whose 72 hours ran without approval can evict. Refused before
       // anything changes; `consumeRecoveryForRotation` enforces it atomically.
       if (recovery.approved_at) {
         return {
           ok: false,
           statusCode: 403,
-          statusMessage: `${RECOVERY_APPROVED_EARLY}: this recovery was approved early from an existing device, so it adds its device and cannot rotate service_secret. Register the device with POST /accounts/{card_hash}/devices and recovery_id.`,
+          statusMessage: `${RECOVERY_APPROVED_EARLY}: this recovery was approved early from an existing device, so it adds its device and cannot rotate service_secret. Register the device with POST /accounts/{wallet_id}/devices and recovery_id.`,
         };
       }
       const startedBy = recovery.recovering_credential_id;

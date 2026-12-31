@@ -3,11 +3,11 @@
  * §7.11), factored out of the H3 route files so the OHTTP gateway and plain
  * vitest can call it (same convention as keyring-put.ts / create-backup.ts):
  *
- *   PUT    /accounts/{card_hash}/details
- *   GET    /details/{card_hash}
- *   POST   /accounts/{card_hash}/photos
+ *   PUT    /accounts/{wallet_id}/details
+ *   GET    /details/{wallet_id}
+ *   POST   /accounts/{wallet_id}/photos
  *   GET    /photos/{blob_id}
- *   DELETE /accounts/{card_hash}/photos/{blob_id}
+ *   DELETE /accounts/{wallet_id}/photos/{blob_id}
  *
  * This service only ever holds ciphertext. Nothing here logs a requester,
  * IP, session, or card_hash alongside a photo blob_id.

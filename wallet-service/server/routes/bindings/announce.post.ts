@@ -17,6 +17,8 @@ import {
 import { enforceRateLimit } from '../../utils/enforce-rate-limit.js';
 import { kvKeys } from '../../../src/kv.js';
 import { auditLog } from '../../utils/audit-log.js';
+import { loadConfig } from '../../../src/config.js';
+import { getPressReaders } from '../../../src/press/readers.js';
 
 const ANNOUNCE_RATE_LIMIT = 100;
 const ANNOUNCE_RATE_WINDOW_SECONDS = 60;
@@ -27,7 +29,7 @@ export default defineEventHandler(async (event) => {
     throw createError({ statusCode: 400, statusMessage: 'payload and signatures are required.' });
   }
 
-  const verification = verifyAnnouncementEnvelope(envelope);
+  const verification = await verifyAnnouncementEnvelope(envelope, getPressReaders(loadConfig())?.cardKeys);
   if (!verification.ok) {
     auditLog('warn', 'binding_announcement_rejected', {
       card_hash: envelope.payload.card_hash,

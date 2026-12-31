@@ -1,5 +1,5 @@
 /**
- * POST /accounts/{card_hash}/recovery (wallet.md §7.4; Processes 2a, 2b, 2c).
+ * POST /accounts/{wallet_id}/recovery (wallet.md §7.4; Processes 2a, 2b, 2c).
  * Framework-agnostic: the plaintext route and the OHTTP router call it.
  *
  * No session (the holder may have lost every device). The body names the
@@ -10,14 +10,14 @@
  *     assertion        // synced_passkey, yubikey
  *     | paper_proof }  // paper
  *
- * `challenge` comes from `POST /accounts/{card_hash}/security-challenge` with
+ * `challenge` comes from `POST /accounts/{wallet_id}/security-challenge` with
  * `{ kind: 'recovery', target_id: backup_id, webauthn_credential_id }`, so a
  * proof is bound to this card, this backup and this recovering device, and is
  * single use (`src/auth/recovery-proof.ts`).
  *
  * H1 (review 2, approved 2026-12-13): the credential is recorded on the
  * window, and the `service_secret` rotation that spends the recovery must keep
- * exactly that device (`PUT /accounts/{card_hash}/keyring`, wallet.md §7.3).
+ * exactly that device (`PUT /accounts/{wallet_id}/keyring`, wallet.md §7.3).
  *
  * Review 3 (spec-change-1.10-review3.md, approved by David as drafted,
  * 2026-12-13):

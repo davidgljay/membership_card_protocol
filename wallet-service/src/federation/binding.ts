@@ -6,7 +6,7 @@
 
 import { ml_dsa44 } from '@noble/post-quantum/ml-dsa.js';
 import { canonicalize } from '../canonicalize.js';
-import { keccak256OfBase64Url } from '../crypto.js';
+import type { CardKeyResolver } from '../press/interfaces.js';
 import { verifyPeerWalletSignature } from '../auth/peer-wallet-signature.js';
 import { verifyPrimaryCardSignature } from '../auth/primary-card-signature.js';
 import type { BindingType, RoutingTableRow } from '../../server/db/routing.js';
@@ -62,15 +62,25 @@ export function buildRegistrationAnnouncement(
   };
 }
 
-export type VerifyEnvelopeResult = { ok: true } | { ok: false; reason: string };
+export type VerifyEnvelopeResult = { ok: true } | { ok: false; code?: string; reason: string };
 
 /**
  * Verifies all signatures on an announcement envelope per
  * message_routing.md §Binding Announcements: a 'card_registration' needs
  * only a valid 'wallet_service' signature; a 'card_migration' needs both
  * 'wallet_service' and 'cardholder' signatures.
+ *
+ * Step 6.2: the cardholder's key is not bound to `card_hash` by hashing it (a
+ * card id is the hash of a DID identifier, not of a key). The signing key is
+ * resolved from the card's DID log through `keys` (a `CardKeyResolver`
+ * supplied by the card-verifier) and must be the key that signed. Without a
+ * resolver a migration cannot be checked, so it is refused with
+ * `PRESS_NOT_CONFIGURED`, never accepted.
  */
-export function verifyAnnouncementEnvelope(envelope: AnnouncementEnvelope): VerifyEnvelopeResult {
+export async function verifyAnnouncementEnvelope(
+  envelope: AnnouncementEnvelope,
+  keys?: CardKeyResolver
+): Promise<VerifyEnvelopeResult> {
   const { payload, signatures } = envelope;
 
   const walletServiceSig = signatures.find((s) => s.role === 'wallet_service');
@@ -93,10 +103,18 @@ export function verifyAnnouncementEnvelope(envelope: AnnouncementEnvelope): Veri
     if (!cardholderSig) {
       return { ok: false, reason: 'card_migration requires a cardholder signature' };
     }
-    // cardholder signer is verified by keccak256(public_key) === card_hash
-    const claimedCardHash = payload.card_hash.toLowerCase().replace(/^0x/, '');
-    if (keccak256OfBase64Url(cardholderSig.public_key).toLowerCase() !== claimedCardHash) {
-      return { ok: false, reason: 'cardholder public key does not match card_hash' };
+    // The cardholder signer must be the key the card's DID log gives for card_hash.
+    if (!keys) {
+      return { ok: false, code: 'PRESS_NOT_CONFIGURED', reason: 'no card key resolver is wired; a migration cannot be checked' };
+    }
+    let resolvedKey: Uint8Array | null;
+    try {
+      resolvedKey = await keys.signingKey(payload.card_hash.toLowerCase().replace(/^0x/, ''));
+    } catch {
+      return { ok: false, code: 'REGISTRY_UNAVAILABLE', reason: 'card key lookup failed' };
+    }
+    if (!resolvedKey || Buffer.from(resolvedKey).toString('base64url') !== cardholderSig.public_key) {
+      return { ok: false, code: 'CARDHOLDER_KEY_MISMATCH', reason: 'cardholder public key is not the signing key of card_hash' };
     }
     const cardholderValid = verifyPrimaryCardSignature(message, cardholderSig.signature, cardholderSig.public_key);
     if (!cardholderValid) {

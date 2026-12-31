@@ -25,7 +25,7 @@ export const kvKeys = {
   challengeRate: (purpose: string, key: string) => `wallet:rate:challenge:${purpose}:${key}`,
   /** Step 6.1: POST /accounts — 5 per (hashed) IP per hour. */
   accountCreationRate: (hashedIp: string) => `wallet:rate:account-creation:${hashedIp}`,
-  /** Step 6.1: POST /accounts/{card_hash}/recovery — 3 per card per 24 hours, counting only calls with a valid backup-factor proof (review 3). */
+  /** Step 6.1: POST /accounts/{wallet_id}/recovery — 3 per card per 24 hours, counting only calls with a valid backup-factor proof (review 3). */
   /**
    * Recovery initiations with a valid proof: 3 per day per backup of a card
    * (review 4, part 3: per (card_hash, backup_id), so whoever holds one factor

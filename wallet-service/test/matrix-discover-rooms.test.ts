@@ -13,6 +13,8 @@ import {
   InvalidDiscoveryEnvelopeError,
   type CardChainVerifier,
   type RoomPredicateDocument,
+  type PolicyPredicateReader,
+  createPolicyPredicateReader,
 } from '../src/matrix/room-discovery.js';
 import { createCardChainVerifier, CardChainVerifierNotConfiguredError } from '../src/matrix/card-chain-verifier.js';
 // Reused directly from the verifier package's own test suite — same
@@ -33,7 +35,8 @@ const POLICY_A = 'bafyreigh2akiscaildc-community-policy-v1';
 const POLICY_B = 'bafyreiabc123-partner-org-policy-v3';
 const POLICY_C = 'bafyreiznomatch-other-policy';
 
-const IPFS_GATEWAY_URL = 'https://ipfs.example/ipfs';
+/** A predicate reader over an in-memory map: stands in for the policy card read through the press client interfaces (no gateway). */
+const readerOf = (docs: Record<string, RoomPredicateDocument>): PolicyPredicateReader => async (id) => docs[id] ?? null;
 
 function chainWithPolicy(policyId: string, fields: Record<string, unknown> = {}): ChainLink[] {
   return [{ card_address: '0xabc', public_key: 'pk', card_content: { policy_id: policyId, ...fields } }];
@@ -154,18 +157,10 @@ describe('discoverEligibleRooms — orchestration + sender-binding (verifyEnvelo
     },
   };
 
-  function makeFetch() {
-    return vi.fn(async (url: RequestInfo | URL) => {
-      const urlStr = String(url);
-      for (const [cid, doc] of Object.entries(predicateDocs)) {
-        if (urlStr === `${IPFS_GATEWAY_URL}/${cid}`) return jsonResponse(doc);
-      }
-      return jsonResponse({}, false, 404);
-    });
-  }
+  const makeFetch = () => readerOf(predicateDocs);
 
   it('returns the eligible room list for a card issued under POLICY_A (active) and POLICY_B — identical to Step 16b\'s fixture result', async () => {
-    const fetchImpl = makeFetch();
+    const reader = makeFetch();
     const chain: ChainLink[] = [
       { card_address: '0x1', public_key: 'pk1', card_content: { policy_id: POLICY_A, status: 'active' } },
       { card_address: '0x2', public_key: 'pk2', card_content: { policy_id: POLICY_B } },
@@ -176,16 +171,15 @@ describe('discoverEligibleRooms — orchestration + sender-binding (verifyEnvelo
       DUMMY_ENVELOPE,
       '0xexpected',
       roomIndex,
-      IPFS_GATEWAY_URL,
-      cardVerifier,
-      { fetchImpl }
+      reader,
+      cardVerifier
     );
 
     expect(eligible.sort()).toEqual(['!room-a:matrix.internal', '!room-c:matrix.internal']);
   });
 
   it('excludes rooms whose predicate the card does not satisfy at all', async () => {
-    const fetchImpl = makeFetch();
+    const reader = makeFetch();
     const chain = chainWithPolicy(POLICY_C);
     const cardVerifier = makeCardVerifier(chain);
 
@@ -193,9 +187,8 @@ describe('discoverEligibleRooms — orchestration + sender-binding (verifyEnvelo
       DUMMY_ENVELOPE,
       '0xexpected',
       roomIndex,
-      IPFS_GATEWAY_URL,
-      cardVerifier,
-      { fetchImpl }
+      reader,
+      cardVerifier
     );
 
     expect(eligible.sort()).toEqual(['!room-b:matrix.internal', '!room-c:matrix.internal']);
@@ -203,10 +196,8 @@ describe('discoverEligibleRooms — orchestration + sender-binding (verifyEnvelo
   });
 
   it('skips (rather than fails) a room whose predicate document cannot be fetched', async () => {
-    const fetchImpl = vi.fn(async (url: string | URL) => {
-      if (String(url) === `${IPFS_GATEWAY_URL}/cid-room-a`) return jsonResponse(predicateDocs['cid-room-a']);
-      return jsonResponse({}, false, 404);
-    }) as unknown as typeof fetch;
+    // room-b and room-c's predicate documents are unreadable (the reader returns null).
+    const reader = readerOf({ 'cid-room-a': predicateDocs['cid-room-a']! });
     const chain: ChainLink[] = [
       { card_address: '0x1', public_key: 'pk1', card_content: { policy_id: POLICY_A, status: 'active' } },
     ];
@@ -216,9 +207,8 @@ describe('discoverEligibleRooms — orchestration + sender-binding (verifyEnvelo
       DUMMY_ENVELOPE,
       '0xexpected',
       roomIndex,
-      IPFS_GATEWAY_URL,
-      cardVerifier,
-      { fetchImpl }
+      reader,
+      cardVerifier
     );
 
     expect(eligible).toEqual(['!room-a:matrix.internal']);
@@ -228,7 +218,7 @@ describe('discoverEligibleRooms — orchestration + sender-binding (verifyEnvelo
     const cardVerifier = makeCardVerifier(chainWithPolicy(POLICY_A), { signature_valid: false });
 
     await expect(
-      discoverEligibleRooms(DUMMY_ENVELOPE, '0xexpected', roomIndex, IPFS_GATEWAY_URL, cardVerifier)
+      discoverEligibleRooms(DUMMY_ENVELOPE, '0xexpected', roomIndex, readerOf({}), cardVerifier)
     ).rejects.toBeInstanceOf(InvalidDiscoveryEnvelopeError);
   });
 
@@ -236,7 +226,7 @@ describe('discoverEligibleRooms — orchestration + sender-binding (verifyEnvelo
     const cardVerifier = makeCardVerifier(chainWithPolicy(POLICY_A), { signer_card: '0xsomeone-else' });
 
     await expect(
-      discoverEligibleRooms(DUMMY_ENVELOPE, '0xexpected', roomIndex, IPFS_GATEWAY_URL, cardVerifier)
+      discoverEligibleRooms(DUMMY_ENVELOPE, '0xexpected', roomIndex, readerOf({}), cardVerifier)
     ).rejects.toBeInstanceOf(InvalidDiscoveryEnvelopeError);
   });
 });
@@ -394,18 +384,14 @@ describe('discoverEligibleRooms against a real CardVerifier (no mocked verifier 
     const predicateDoc: RoomPredicateDocument = {
       policies: [{ ref_type: 'cid', ref: POLICY_A, field_match: { field: 'status', regex: '^active$' } }],
     };
-    const fetchImpl = vi.fn(async (url: string | URL) => {
-      if (String(url) === `${IPFS_GATEWAY_URL}/cid-real-room`) return jsonResponse(predicateDoc);
-      return jsonResponse({}, false, 404);
-    }) as unknown as typeof fetch;
+    const reader = readerOf({ 'cid-real-room': predicateDoc });
 
     const eligible = await discoverEligibleRooms(
       envelope,
       signerCardHash,
       roomIndex,
-      IPFS_GATEWAY_URL,
-      cardVerifier,
-      { fetchImpl }
+      reader,
+      cardVerifier
     );
 
     expect(eligible).toEqual(['!real-room:matrix.internal']);
@@ -419,18 +405,14 @@ describe('discoverEligibleRooms against a real CardVerifier (no mocked verifier 
     const predicateDoc: RoomPredicateDocument = {
       policies: [{ ref_type: 'cid', ref: POLICY_A, field_match: { field: 'status', regex: '^active$' } }],
     };
-    const fetchImpl = vi.fn(async (url: string | URL) => {
-      if (String(url) === `${IPFS_GATEWAY_URL}/cid-real-room`) return jsonResponse(predicateDoc);
-      return jsonResponse({}, false, 404);
-    }) as unknown as typeof fetch;
+    const reader = readerOf({ 'cid-real-room': predicateDoc });
 
     const eligible = await discoverEligibleRooms(
       envelope,
       signerCardHash,
       roomIndex,
-      IPFS_GATEWAY_URL,
-      cardVerifier,
-      { fetchImpl }
+      reader,
+      cardVerifier
     );
 
     expect(eligible).toEqual([]);
@@ -441,7 +423,7 @@ describe('discoverEligibleRooms against a real CardVerifier (no mocked verifier 
     const cardVerifier: CardChainVerifier = { verifyEnvelope: (env) => verifier.verifyEnvelope(env) };
 
     await expect(
-      discoverEligibleRooms(envelope, '0x' + 'ff'.repeat(32), [], IPFS_GATEWAY_URL, cardVerifier)
+      discoverEligibleRooms(envelope, '0x' + 'ff'.repeat(32), [], readerOf({}), cardVerifier)
     ).rejects.toBeInstanceOf(InvalidDiscoveryEnvelopeError);
   });
 });
@@ -483,5 +465,38 @@ describe('no durable per-card query record (room_discovery.md §3)', () => {
     expect(logicSource).not.toMatch(/from ['"].*db\/matrix-rooms/);
     expect(logicSource).not.toMatch(/from ['"]pg['"]/);
     expect(logicSource).not.toContain('kv-store');
+  });
+});
+
+describe('createPolicyPredicateReader (step 6.2, rows 271 and 273)', () => {
+  const never = async (): Promise<never> => { throw new Error('not used'); };
+  const registry = { status: never, entry: never, entries: never, subHead: never, appList: never };
+  const blobs = { getBlob: never, getDidLog: never };
+  const doc: RoomPredicateDocument = { policies: [{ ref_type: 'cid', ref: POLICY_A }] };
+
+  it('reads a policy card through the interfaces and never opens a network connection (a fetch stub that fails on every call stays unused)', async () => {
+    const stub = vi.fn(async () => { throw new Error('network call attempted'); });
+    vi.stubGlobal('fetch', stub);
+    try {
+      const asked: string[] = [];
+      const keys = { keyFor: async (card: string) => { asked.push(card); return new Uint8Array(32).fill(5); } };
+      const opener = { open: async (a: { card: string }) => { asked.push('open:' + a.card); return { fields: doc as unknown as Record<string, unknown>, policy: null, issuer: null }; } };
+      const read = createPolicyPredicateReader({ registry, blobs, keys, opener });
+      expect(await read('QmPolicyScid')).toEqual(doc);
+      expect(asked[0]).toMatch(/^[0-9a-f]{64}$/);
+      expect(asked[1]).toBe('open:' + asked[0]);
+      expect(stub).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('reads null (the room is skipped, never a throw) when no key is held, the card will not open, or it is not a predicate document', async () => {
+    const closed = { open: async () => ({ code: 'CANNOT_OPEN' }) };
+    expect(await createPolicyPredicateReader({ registry, blobs, keys: { keyFor: async () => null }, opener: closed })('QmPolicyScid')).toBeNull();
+    expect(await createPolicyPredicateReader({ registry, blobs, keys: { keyFor: async () => new Uint8Array(32) }, opener: closed })('QmPolicyScid')).toBeNull();
+    const notDoc = { open: async () => ({ fields: { other: 1 }, policy: null, issuer: null }) };
+    expect(await createPolicyPredicateReader({ registry, blobs, keys: { keyFor: async () => new Uint8Array(32) }, opener: notDoc })('QmPolicyScid')).toBeNull();
+    expect(await createPolicyPredicateReader({ registry, blobs, keys: { keyFor: async () => new Uint8Array(32) }, opener: closed })('not a scid!')).toBeNull();
   });
 });

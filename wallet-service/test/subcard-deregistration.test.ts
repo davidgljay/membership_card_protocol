@@ -1,7 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { Pool } from 'pg';
 import { ml_dsa44 } from '@noble/post-quantum/ml-dsa.js';
-import { keccak_256 } from '@noble/hashes/sha3';
 import {
   handleSubcardDeregistration,
   type RawSubcardDeregistrationBody,
@@ -11,55 +10,29 @@ import { canonicalize } from '../src/canonicalize.js';
 import type { SubcardDeregistrationPayload } from '../src/auth/subcard-deregistration-signature.js';
 import type { UuidRegistrationPayload } from '../src/auth/subcard-uuid-signature.js';
 import type { WalletServiceConfig } from '../src/config.js';
-import type { Hex } from 'viem';
-import type { SubcardRegistryClient, SubCardEntry } from '../src/chain/subcard-registry.js';
+import type { SubcardRegistry } from '../src/auth/subcard-uuid-signature.js';
+import { makeRegistry, subcardKeys, type TestSubcard } from './helpers/subcard-fixtures.js';
 
 const DATABASE_URL =
   process.env['DATABASE_URL'] ?? 'postgres://wallet_service:wallet_service@localhost:5433/wallet_service';
 
 const CONFIG = {
-  IPFS_GATEWAY_URL: 'https://ipfs.example.test',
   RELAY_BASE_URL: 'http://relay.example.test',
 } as unknown as WalletServiceConfig;
 
-function subcardKeys() {
-  const seed = crypto.getRandomValues(new Uint8Array(32));
-  const keys = ml_dsa44.keygen(seed);
-  const subcardHash = '0x' + Buffer.from(keccak_256(keys.publicKey)).toString('hex');
-  const pubkeyB64 = Buffer.from(keys.publicKey).toString('base64url');
-  return { ...keys, subcardHash, pubkeyB64 };
-}
-
-function makeRegistryClient(pubkeyB64: string, overrides: Partial<SubCardEntry> = {}): SubcardRegistryClient {
-  const cid = new TextEncoder().encode('bafyTestCid-' + crypto.randomUUID());
-  vi.stubGlobal(
-    'fetch',
-    vi.fn().mockResolvedValue({
-      ok: true,
-      json: async () => ({ recipient_pubkey: pubkeyB64 }),
-    })
-  );
-  return {
-    getSubCardEntry: vi.fn().mockResolvedValue({
-      primary_card_address: ('0x' + '11'.repeat(32)) as Hex,
-      registration_log_head: new Uint8Array(),
-      sub_card_doc_cid: cid,
-      active: true,
-      registered_at: 0n,
-      deregistered_at: 0n,
-      ...overrides,
-    } satisfies SubCardEntry),
-  };
+function makeRegistryClient(sc: TestSubcard, overrides: { state?: 'active' | 'deregistered' } = {}): SubcardRegistry {
+  return makeRegistry(sc, overrides);
 }
 
 function buildRegistrationPayload(
   cardHash: string,
-  subcardHash: string,
+  sc: TestSubcard,
   overrides: Partial<UuidRegistrationPayload> = {}
 ): UuidRegistrationPayload {
   return {
     card_hash: cardHash,
-    subcard_hash: subcardHash,
+    subcard_hash: sc.subcardHash,
+    subcard_document: sc.document,
     uuids: [crypto.randomUUID()],
     timestamp: new Date().toISOString(),
     nonce: Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url'),
@@ -69,12 +42,13 @@ function buildRegistrationPayload(
 
 function buildDeregistrationPayload(
   cardHash: string,
-  subcardHash: string,
+  sc: TestSubcard,
   overrides: Partial<SubcardDeregistrationPayload> = {}
 ): SubcardDeregistrationPayload {
   return {
     card_hash: cardHash,
-    subcard_hash: subcardHash,
+    subcard_hash: sc.subcardHash,
+    subcard_document: sc.document,
     timestamp: new Date().toISOString(),
     nonce: Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url'),
     ...overrides,
@@ -110,10 +84,10 @@ describe('handleSubcardDeregistration (notification_relay.md v0.9 §Multi-Device
   /** Registers a subcard's UUIDs first so it has history to deregister (subcardHasAnyHistory). */
   async function registerFirst(
     cardHash: string,
-    sc: ReturnType<typeof subcardKeys>,
-    registryClient: SubcardRegistryClient
+    sc: TestSubcard,
+    registryClient: SubcardRegistry
   ): Promise<void> {
-    const payload = buildRegistrationPayload(cardHash, sc.subcardHash);
+    const payload = buildRegistrationPayload(cardHash, sc);
     const rawBody: RawUuidRegistrationBody = { payload, signature: sign(payload, sc.secretKey) };
     const outcome = await handleUuidRegistration({
       pool,
@@ -121,7 +95,7 @@ describe('handleSubcardDeregistration (notification_relay.md v0.9 §Multi-Device
       cardHashParam: cardHash,
       subcardHashParam: sc.subcardHash,
       rawBody,
-      registryClient,
+      registry: registryClient,
     });
     expect(outcome.ok).toBe(true);
     vi.unstubAllGlobals();
@@ -130,10 +104,10 @@ describe('handleSubcardDeregistration (notification_relay.md v0.9 §Multi-Device
   it('accepts a validly signed deregistration request and consumes the UUID pool', async () => {
     const sc = subcardKeys();
     const cardHash = '0xtest-' + crypto.randomUUID();
-    await registerFirst(cardHash, sc, makeRegistryClient(sc.pubkeyB64));
+    await registerFirst(cardHash, sc, makeRegistryClient(sc));
 
-    const registryClient = makeRegistryClient(sc.pubkeyB64);
-    const payload = buildDeregistrationPayload(cardHash, sc.subcardHash);
+    const registryClient = makeRegistryClient(sc);
+    const payload = buildDeregistrationPayload(cardHash, sc);
     const rawBody = deregEnvelopeFor(payload, sc.secretKey);
 
     const outcome = await handleSubcardDeregistration({
@@ -142,7 +116,7 @@ describe('handleSubcardDeregistration (notification_relay.md v0.9 §Multi-Device
       cardHashParam: cardHash,
       subcardHashParam: sc.subcardHash,
       rawBody,
-      registryClient,
+      registry: registryClient,
     });
 
     expect(outcome.ok).toBe(true);
@@ -158,10 +132,10 @@ describe('handleSubcardDeregistration (notification_relay.md v0.9 §Multi-Device
     // depends only on a valid signature, never on SubCardEntry.active.
     const sc = subcardKeys();
     const cardHash = '0xtest-' + crypto.randomUUID();
-    await registerFirst(cardHash, sc, makeRegistryClient(sc.pubkeyB64));
+    await registerFirst(cardHash, sc, makeRegistryClient(sc));
 
-    const registryClient = makeRegistryClient(sc.pubkeyB64, { active: false });
-    const payload = buildDeregistrationPayload(cardHash, sc.subcardHash);
+    const registryClient = makeRegistryClient(sc, { state: 'deregistered' });
+    const payload = buildDeregistrationPayload(cardHash, sc);
     const rawBody = deregEnvelopeFor(payload, sc.secretKey);
 
     const outcome = await handleSubcardDeregistration({
@@ -170,7 +144,7 @@ describe('handleSubcardDeregistration (notification_relay.md v0.9 §Multi-Device
       cardHashParam: cardHash,
       subcardHashParam: sc.subcardHash,
       rawBody,
-      registryClient,
+      registry: registryClient,
     });
 
     expect(outcome.ok).toBe(true);
@@ -180,10 +154,10 @@ describe('handleSubcardDeregistration (notification_relay.md v0.9 §Multi-Device
   it('rejects a request with a missing signature', async () => {
     const sc = subcardKeys();
     const cardHash = '0xtest-' + crypto.randomUUID();
-    await registerFirst(cardHash, sc, makeRegistryClient(sc.pubkeyB64));
+    await registerFirst(cardHash, sc, makeRegistryClient(sc));
 
-    const registryClient = makeRegistryClient(sc.pubkeyB64);
-    const payload = buildDeregistrationPayload(cardHash, sc.subcardHash);
+    const registryClient = makeRegistryClient(sc);
+    const payload = buildDeregistrationPayload(cardHash, sc);
 
     const outcome = await handleSubcardDeregistration({
       pool,
@@ -191,7 +165,7 @@ describe('handleSubcardDeregistration (notification_relay.md v0.9 §Multi-Device
       cardHashParam: cardHash,
       subcardHashParam: sc.subcardHash,
       rawBody: { payload, signature: '' },
-      registryClient,
+      registry: registryClient,
     });
 
     expect(outcome.ok).toBe(false);
@@ -208,10 +182,10 @@ describe('handleSubcardDeregistration (notification_relay.md v0.9 §Multi-Device
     const sc = subcardKeys();
     const attacker = subcardKeys();
     const cardHash = '0xtest-' + crypto.randomUUID();
-    await registerFirst(cardHash, sc, makeRegistryClient(sc.pubkeyB64));
+    await registerFirst(cardHash, sc, makeRegistryClient(sc));
 
-    const registryClient = makeRegistryClient(sc.pubkeyB64); // registry correctly resolves sc's own key
-    const payload = buildDeregistrationPayload(cardHash, sc.subcardHash);
+    const registryClient = makeRegistryClient(sc); // registry correctly resolves sc's own key
+    const payload = buildDeregistrationPayload(cardHash, sc);
     const rawBody = deregEnvelopeFor(payload, attacker.secretKey); // signed by someone else
 
     const outcome = await handleSubcardDeregistration({
@@ -220,7 +194,7 @@ describe('handleSubcardDeregistration (notification_relay.md v0.9 §Multi-Device
       cardHashParam: cardHash,
       subcardHashParam: sc.subcardHash,
       rawBody,
-      registryClient,
+      registry: registryClient,
     });
 
     expect(outcome.ok).toBe(false);
@@ -236,10 +210,10 @@ describe('handleSubcardDeregistration (notification_relay.md v0.9 §Multi-Device
   it('rejects a tampered payload (signature no longer matches)', async () => {
     const sc = subcardKeys();
     const cardHash = '0xtest-' + crypto.randomUUID();
-    await registerFirst(cardHash, sc, makeRegistryClient(sc.pubkeyB64));
+    await registerFirst(cardHash, sc, makeRegistryClient(sc));
 
-    const registryClient = makeRegistryClient(sc.pubkeyB64);
-    const payload = buildDeregistrationPayload(cardHash, sc.subcardHash);
+    const registryClient = makeRegistryClient(sc);
+    const payload = buildDeregistrationPayload(cardHash, sc);
     const signature = sign(payload, sc.secretKey);
     const tampered = { ...payload, nonce: Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url') };
 
@@ -249,7 +223,7 @@ describe('handleSubcardDeregistration (notification_relay.md v0.9 §Multi-Device
       cardHashParam: cardHash,
       subcardHashParam: sc.subcardHash,
       rawBody: { payload: tampered, signature },
-      registryClient,
+      registry: registryClient,
     });
 
     expect(outcome.ok).toBe(false);
@@ -262,11 +236,11 @@ describe('handleSubcardDeregistration (notification_relay.md v0.9 §Multi-Device
   it('rejects an expired timestamp', async () => {
     const sc = subcardKeys();
     const cardHash = '0xtest-' + crypto.randomUUID();
-    await registerFirst(cardHash, sc, makeRegistryClient(sc.pubkeyB64));
+    await registerFirst(cardHash, sc, makeRegistryClient(sc));
 
-    const registryClient = makeRegistryClient(sc.pubkeyB64);
+    const registryClient = makeRegistryClient(sc);
     const staleTimestamp = new Date(Date.now() - 60 * 60 * 1000).toISOString(); // 1 hour ago
-    const payload = buildDeregistrationPayload(cardHash, sc.subcardHash, { timestamp: staleTimestamp });
+    const payload = buildDeregistrationPayload(cardHash, sc, { timestamp: staleTimestamp });
     const rawBody = deregEnvelopeFor(payload, sc.secretKey);
 
     const outcome = await handleSubcardDeregistration({
@@ -275,7 +249,7 @@ describe('handleSubcardDeregistration (notification_relay.md v0.9 §Multi-Device
       cardHashParam: cardHash,
       subcardHashParam: sc.subcardHash,
       rawBody,
-      registryClient,
+      registry: registryClient,
     });
 
     expect(outcome.ok).toBe(false);
@@ -289,10 +263,10 @@ describe('handleSubcardDeregistration (notification_relay.md v0.9 §Multi-Device
   it('rejects a replayed nonce for the same sub-card on a second, otherwise-valid deregistration request', async () => {
     const sc = subcardKeys();
     const cardHash = '0xtest-' + crypto.randomUUID();
-    await registerFirst(cardHash, sc, makeRegistryClient(sc.pubkeyB64));
+    await registerFirst(cardHash, sc, makeRegistryClient(sc));
 
-    const registryClient1 = makeRegistryClient(sc.pubkeyB64);
-    const payload = buildDeregistrationPayload(cardHash, sc.subcardHash);
+    const registryClient1 = makeRegistryClient(sc);
+    const payload = buildDeregistrationPayload(cardHash, sc);
     const rawBody = deregEnvelopeFor(payload, sc.secretKey);
     const first = await handleSubcardDeregistration({
       pool,
@@ -300,19 +274,19 @@ describe('handleSubcardDeregistration (notification_relay.md v0.9 §Multi-Device
       cardHashParam: cardHash,
       subcardHashParam: sc.subcardHash,
       rawBody,
-      registryClient: registryClient1,
+      registry: registryClient1,
     });
     expect(first.ok).toBe(true);
     vi.unstubAllGlobals();
 
-    const registryClient2 = makeRegistryClient(sc.pubkeyB64);
+    const registryClient2 = makeRegistryClient(sc);
     const second = await handleSubcardDeregistration({
       pool,
       config: CONFIG,
       cardHashParam: cardHash,
       subcardHashParam: sc.subcardHash,
       rawBody,
-      registryClient: registryClient2,
+      registry: registryClient2,
     });
 
     expect(second.ok).toBe(false);
@@ -327,10 +301,10 @@ describe('handleSubcardDeregistration (notification_relay.md v0.9 §Multi-Device
     const sc = subcardKeys();
     const cardHash = '0xtest-' + crypto.randomUUID();
     const otherCardHash = '0xtest-' + crypto.randomUUID();
-    await registerFirst(cardHash, sc, makeRegistryClient(sc.pubkeyB64));
+    await registerFirst(cardHash, sc, makeRegistryClient(sc));
 
-    const registryClient = makeRegistryClient(sc.pubkeyB64);
-    const payload = buildDeregistrationPayload(otherCardHash, sc.subcardHash); // signed for a different card_hash
+    const registryClient = makeRegistryClient(sc);
+    const payload = buildDeregistrationPayload(otherCardHash, sc); // signed for a different card_hash
     const rawBody = deregEnvelopeFor(payload, sc.secretKey);
 
     const outcome = await handleSubcardDeregistration({
@@ -339,7 +313,7 @@ describe('handleSubcardDeregistration (notification_relay.md v0.9 §Multi-Device
       cardHashParam: cardHash, // route path says cardHash
       subcardHashParam: sc.subcardHash,
       rawBody,
-      registryClient,
+      registry: registryClient,
     });
 
     expect(outcome.ok).toBe(false);
@@ -354,10 +328,10 @@ describe('handleSubcardDeregistration (notification_relay.md v0.9 §Multi-Device
     const sc = subcardKeys();
     const otherSc = subcardKeys();
     const cardHash = '0xtest-' + crypto.randomUUID();
-    await registerFirst(cardHash, sc, makeRegistryClient(sc.pubkeyB64));
+    await registerFirst(cardHash, sc, makeRegistryClient(sc));
 
-    const registryClient = makeRegistryClient(sc.pubkeyB64);
-    const payload = buildDeregistrationPayload(cardHash, sc.subcardHash); // signed for sc's subcard_hash
+    const registryClient = makeRegistryClient(sc);
+    const payload = buildDeregistrationPayload(cardHash, sc); // signed for sc's subcard_hash
     const rawBody = deregEnvelopeFor(payload, sc.secretKey);
 
     const outcome = await handleSubcardDeregistration({
@@ -366,7 +340,7 @@ describe('handleSubcardDeregistration (notification_relay.md v0.9 §Multi-Device
       cardHashParam: cardHash,
       subcardHashParam: otherSc.subcardHash, // but issued against a different subcard's URL
       rawBody,
-      registryClient,
+      registry: registryClient,
     });
 
     expect(outcome.ok).toBe(false);
@@ -382,8 +356,8 @@ describe('handleSubcardDeregistration (notification_relay.md v0.9 §Multi-Device
     const cardHash = '0xtest-' + crypto.randomUUID();
     // Deliberately do NOT call registerFirst -- this subcard has no history.
 
-    const registryClient = makeRegistryClient(sc.pubkeyB64);
-    const payload = buildDeregistrationPayload(cardHash, sc.subcardHash);
+    const registryClient = makeRegistryClient(sc);
+    const payload = buildDeregistrationPayload(cardHash, sc);
     const rawBody = deregEnvelopeFor(payload, sc.secretKey);
 
     const outcome = await handleSubcardDeregistration({
@@ -392,7 +366,7 @@ describe('handleSubcardDeregistration (notification_relay.md v0.9 §Multi-Device
       cardHashParam: cardHash,
       subcardHashParam: sc.subcardHash,
       rawBody,
-      registryClient,
+      registry: registryClient,
     });
 
     expect(outcome.ok).toBe(false);
@@ -404,8 +378,8 @@ describe('handleSubcardDeregistration (notification_relay.md v0.9 §Multi-Device
 
   it('rejects when card_hash or subcard_hash route params are missing', async () => {
     const sc = subcardKeys();
-    const registryClient = makeRegistryClient(sc.pubkeyB64);
-    const payload = buildDeregistrationPayload('0xsomething', sc.subcardHash);
+    const registryClient = makeRegistryClient(sc);
+    const payload = buildDeregistrationPayload('0xsomething', sc);
     const rawBody = deregEnvelopeFor(payload, sc.secretKey);
 
     const outcome = await handleSubcardDeregistration({
@@ -414,7 +388,7 @@ describe('handleSubcardDeregistration (notification_relay.md v0.9 §Multi-Device
       cardHashParam: undefined,
       subcardHashParam: sc.subcardHash,
       rawBody,
-      registryClient,
+      registry: registryClient,
     });
 
     expect(outcome.ok).toBe(false);
@@ -430,30 +404,30 @@ describe('handleSubcardDeregistration (notification_relay.md v0.9 §Multi-Device
     // and is fully functional.
     const sc = subcardKeys();
     const cardHash = '0xtest-' + crypto.randomUUID();
-    await registerFirst(cardHash, sc, makeRegistryClient(sc.pubkeyB64));
+    await registerFirst(cardHash, sc, makeRegistryClient(sc));
 
-    const deregRegistryClient = makeRegistryClient(sc.pubkeyB64);
-    const deregPayload = buildDeregistrationPayload(cardHash, sc.subcardHash);
+    const deregRegistryClient = makeRegistryClient(sc);
+    const deregPayload = buildDeregistrationPayload(cardHash, sc);
     const deregOutcome = await handleSubcardDeregistration({
       pool,
       config: CONFIG,
       cardHashParam: cardHash,
       subcardHashParam: sc.subcardHash,
       rawBody: deregEnvelopeFor(deregPayload, sc.secretKey),
-      registryClient: deregRegistryClient,
+      registry: deregRegistryClient,
     });
     expect(deregOutcome.ok).toBe(true);
     vi.unstubAllGlobals();
 
-    const reRegistryClient = makeRegistryClient(sc.pubkeyB64);
-    const reRegPayload = buildRegistrationPayload(cardHash, sc.subcardHash);
+    const reRegistryClient = makeRegistryClient(sc);
+    const reRegPayload = buildRegistrationPayload(cardHash, sc);
     const reRegOutcome = await handleUuidRegistration({
       pool,
       config: CONFIG,
       cardHashParam: cardHash,
       subcardHashParam: sc.subcardHash,
       rawBody: { payload: reRegPayload, signature: sign(reRegPayload, sc.secretKey) },
-      registryClient: reRegistryClient,
+      registry: reRegistryClient,
     });
 
     expect(reRegOutcome.ok).toBe(true);

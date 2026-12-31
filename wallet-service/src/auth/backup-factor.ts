@@ -116,7 +116,7 @@ export const SECURITY_ASSERTION_FAILURE_WINDOW_SECONDS = 60 * 60;
 
 /**
  * Backup-factor authorization for the security-action endpoints: the assertion's
- * challenge was issued by `POST /accounts/{card_hash}/security-challenge` FOR
+ * challenge was issued by `POST /accounts/{wallet_id}/security-challenge` FOR
  * this card and `binding` (the same kind, action and target) and has not
  * expired, it has not been spent before (it is spent here, whether or not the
  * assertion then verifies), and the assertion verifies against a live

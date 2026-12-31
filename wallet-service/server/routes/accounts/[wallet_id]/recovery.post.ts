@@ -1,0 +1,22 @@
+/**
+ * POST /accounts/{wallet_id}/recovery — wallet.md §7.4. Starts a recovery of
+ * one backup registration with proof of that backup factor (review 3), and
+ * records the recovering device's credential, which the re-registration's
+ * rotation must keep (H1, review 2). The logic is in
+ * src/routes/recovery-initiate.ts, shared with the OHTTP router. No session
+ * token: this is called by someone who may not have their device.
+ */
+
+import { getPool } from '../../../db/client.js';
+import { handleRecoveryInitiate, type InitiateRecoveryBody } from '../../../../src/routes/recovery-initiate.js';
+import { throwIfFailed, stripOk } from '../../../utils/http-outcome.js';
+
+export default defineEventHandler(async (event) => {
+  const outcome = await handleRecoveryInitiate({
+    pool: getPool(),
+    cardHash: getRouterParam(event, 'wallet_id'),
+    body: await readBody<InitiateRecoveryBody>(event).catch(() => undefined),
+  });
+  throwIfFailed(event, outcome);
+  return stripOk(outcome);
+});

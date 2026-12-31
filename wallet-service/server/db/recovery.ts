@@ -44,7 +44,7 @@ export interface RecoveryWindowRow {
   recovering_public_key: string | null;
 }
 
-/** The device that starts a recovery (POST /accounts/{card_hash}/recovery). */
+/** The device that starts a recovery (POST /accounts/{wallet_id}/recovery). */
 export interface RecoveringDevice {
   credentialId: string;
   publicKey: string;

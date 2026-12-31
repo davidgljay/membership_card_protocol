@@ -97,6 +97,8 @@ import {
   type PolicyMatchConditions,
   type SignedMessageEnvelope,
 } from '@membership-card-protocol/verifier';
+import { cardIdFromScid } from '../press/ids.js';
+import type { CardOpener, PressReaders } from '../press/interfaces.js';
 
 /**
  * Minimal chain-walking interface, mirroring client-sdk's
@@ -164,27 +166,36 @@ export function evaluateRoomPredicate(predicateDocument: RoomPredicateDocument, 
   return false;
 }
 
-export interface DiscoverEligibleRoomsOptions {
-  /** Injectable `fetch`, primarily for testing. Defaults to `globalThis.fetch`. */
-  fetchImpl?: typeof fetch;
-}
+/**
+ * Reads the room predicate document of a room's policy. `null` means it could
+ * not be read (no key held, unreadable, not found, not a predicate document):
+ * the room is skipped, not a failure of the whole discovery call.
+ */
+export type PolicyPredicateReader = (policyId: string) => Promise<RoomPredicateDocument | null>;
 
-function joinUrl(base: string, cid: string): string {
-  return `${base.replace(/\/+$/, '')}/${cid}`;
-}
-
-async function fetchPredicateDocument(
-  policyId: string,
-  ipfsGatewayUrl: string,
-  fetchImpl: typeof fetch
-): Promise<RoomPredicateDocument | null> {
-  try {
-    const response = await fetchImpl(joinUrl(ipfsGatewayUrl, policyId), { method: 'GET' });
-    if (!response.ok) return null;
-    return (await response.json()) as RoomPredicateDocument;
-  } catch {
-    return null;
-  }
+/**
+ * Step 6.2: builds a {@link PolicyPredicateReader} on the press and verifier
+ * client interfaces; there is no IPFS gateway fetch. `policy_id` in the room
+ * index is the policy's DID identifier; its card id is the labelled hash of
+ * it. The policy card is opened by `opener` (supplied by the card-verifier)
+ * with the content key `keys` holds for it. Policy cards are private like any
+ * card, so a policy whose key the service does not hold reads as `null`.
+ */
+export function createPolicyPredicateReader(
+  deps: Pick<PressReaders, 'registry' | 'blobs' | 'keys'> & { opener: CardOpener }
+): PolicyPredicateReader {
+  return async (policyId) => {
+    try {
+      const card = cardIdFromScid(policyId);
+      const key = await deps.keys.keyFor(card);
+      if (!key) return null;
+      const opened = await deps.opener.open({ card, key, deps: { registry: deps.registry, blobs: deps.blobs } });
+      if ('code' in opened) return null;
+      return Array.isArray((opened.fields as { policies?: unknown }).policies) ? (opened.fields as unknown as RoomPredicateDocument) : null;
+    } catch {
+      return null;
+    }
+  };
 }
 
 /**
@@ -198,8 +209,8 @@ async function fetchPredicateDocument(
  *    throws `InvalidDiscoveryEnvelopeError` otherwise.
  * 3. For each `{room_id, policy_id}` entry already read from the room
  *    index (the caller passes these in — see `db/matrix-rooms.ts`'s
- *    `listRoomIndex`), fetch its predicate document from IPFS and
- *    evaluate it against the chain via `evaluateRoomPredicate`.
+ *    `listRoomIndex`), read its predicate document through
+ *    `readPolicyPredicate` and evaluate it against the chain via `evaluateRoomPredicate`.
  * 4. Return the eligible `room_id`s.
  *
  * A predicate document that fails to fetch or parse is skipped (treated
@@ -211,12 +222,9 @@ export async function discoverEligibleRooms(
   envelope: SignedMessageEnvelope,
   expectedCardHash: string,
   roomIndex: RoomIndexEntryLite[],
-  ipfsGatewayUrl: string,
-  cardVerifier: CardChainVerifier,
-  options: DiscoverEligibleRoomsOptions = {}
+  readPolicyPredicate: PolicyPredicateReader,
+  cardVerifier: CardChainVerifier
 ): Promise<string[]> {
-  const fetchImpl = options.fetchImpl ?? fetch;
-
   const verification = await cardVerifier.verifyEnvelope(envelope);
   const signatureResult = verification.signatures[0];
   if (!signatureResult || signatureResult.signature_valid !== true) {
@@ -231,7 +239,7 @@ export async function discoverEligibleRooms(
 
   const eligibleRoomIds: string[] = [];
   for (const entry of roomIndex) {
-    const predicateDocument = await fetchPredicateDocument(entry.policy_id, ipfsGatewayUrl, fetchImpl);
+    const predicateDocument = await readPolicyPredicate(entry.policy_id);
     if (predicateDocument === null) continue;
     if (evaluateRoomPredicate(predicateDocument, chain)) {
       eligibleRoomIds.push(entry.room_id);

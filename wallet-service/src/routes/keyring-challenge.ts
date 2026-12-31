@@ -1,8 +1,8 @@
 /**
- * Request-orchestration logic for POST /accounts/{card_hash}/keyring/challenge
+ * Request-orchestration logic for POST /accounts/{wallet_id}/keyring/challenge
  * (implementation-plan.md §Step 2.4).
  *
- * Factored out of server/routes/accounts/[card_hash]/keyring/challenge.post.ts
+ * Factored out of server/routes/accounts/[wallet_id]/keyring/challenge.post.ts
  * so the OHTTP gateway (server/routes/ohttp/gateway.post.ts) can call the
  * exact same logic the plaintext route calls — same convention already
  * established by accounts-challenge.ts / accounts-create.ts. Setup and

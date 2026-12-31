@@ -18,6 +18,14 @@ function walletServiceKeys() {
   return { ...keys, id };
 }
 
+function resolverFor(c: { cardHash: string; publicKey: Uint8Array }) {
+  return {
+    async signingKey(card: string) {
+      return card === c.cardHash.replace(/^0x/, '') ? c.publicKey : null;
+    },
+  };
+}
+
 function cardholderKeys() {
   const seed = crypto.getRandomValues(new Uint8Array(32));
   const keys = ml_dsa44.keygen(seed);
@@ -26,24 +34,24 @@ function cardholderKeys() {
 }
 
 describe('buildRegistrationAnnouncement / verifyAnnouncementEnvelope', () => {
-  it('builds a self-consistent, independently verifiable registration announcement', () => {
+  it('builds a self-consistent, independently verifiable registration announcement', async () => {
     const ws = walletServiceKeys();
     const envelope = buildRegistrationAnnouncement('0xcardhash', ws.id, 'https://ws.example.com', ws.secretKey);
 
     expect(envelope.payload.type).toBe('card_registration');
-    const result = verifyAnnouncementEnvelope(envelope);
+    const result = await verifyAnnouncementEnvelope(envelope);
     expect(result.ok).toBe(true);
   });
 
-  it('rejects a registration with no wallet_service signature', () => {
+  it('rejects a registration with no wallet_service signature', async () => {
     const ws = walletServiceKeys();
     const envelope = buildRegistrationAnnouncement('0xcardhash', ws.id, 'https://ws.example.com', ws.secretKey);
     const tampered: AnnouncementEnvelope = { ...envelope, signatures: [] };
-    const result = verifyAnnouncementEnvelope(tampered);
+    const result = await verifyAnnouncementEnvelope(tampered);
     expect(result.ok).toBe(false);
   });
 
-  it('rejects when the wallet_service public key does not hash to the claimed wallet_service_id', () => {
+  it('rejects when the wallet_service public key does not hash to the claimed wallet_service_id', async () => {
     const ws = walletServiceKeys();
     const otherWs = walletServiceKeys();
     const envelope = buildRegistrationAnnouncement('0xcardhash', ws.id, 'https://ws.example.com', ws.secretKey);
@@ -60,22 +68,22 @@ describe('buildRegistrationAnnouncement / verifyAnnouncementEnvelope', () => {
         },
       ],
     };
-    const result = verifyAnnouncementEnvelope(forged);
+    const result = await verifyAnnouncementEnvelope(forged);
     expect(result.ok).toBe(false);
   });
 
-  it('rejects a tampered payload (signature no longer matches)', () => {
+  it('rejects a tampered payload (signature no longer matches)', async () => {
     const ws = walletServiceKeys();
     const envelope = buildRegistrationAnnouncement('0xcardhash', ws.id, 'https://ws.example.com', ws.secretKey);
     const tampered: AnnouncementEnvelope = {
       ...envelope,
       payload: { ...envelope.payload, endpoint: 'https://attacker.example.com' },
     };
-    const result = verifyAnnouncementEnvelope(tampered);
+    const result = await verifyAnnouncementEnvelope(tampered);
     expect(result.ok).toBe(false);
   });
 
-  it('requires a cardholder signature for card_migration, matching keccak256(pubkey) == card_hash', () => {
+  it('requires a cardholder signature for card_migration, matching the DID-log signing key', async () => {
     const ws = walletServiceKeys();
     const cardholder = cardholderKeys();
 
@@ -97,7 +105,7 @@ describe('buildRegistrationAnnouncement / verifyAnnouncementEnvelope', () => {
         { public_key: Buffer.from(ws.publicKey).toString('base64url'), role: 'wallet_service', signature: Buffer.from(wsSig).toString('base64url') },
       ],
     };
-    expect(verifyAnnouncementEnvelope(missingCardholder).ok).toBe(false);
+    expect((await verifyAnnouncementEnvelope(missingCardholder, resolverFor(cardholder))).ok).toBe(false);
 
     // valid cardholder signature present
     const cardholderSig = ml_dsa44.sign(message, cardholder.secretKey);
@@ -108,10 +116,13 @@ describe('buildRegistrationAnnouncement / verifyAnnouncementEnvelope', () => {
         { public_key: Buffer.from(cardholder.publicKey).toString('base64url'), role: 'cardholder', signature: Buffer.from(cardholderSig).toString('base64url') },
       ],
     };
-    expect(verifyAnnouncementEnvelope(complete).ok).toBe(true);
+    expect((await verifyAnnouncementEnvelope(complete, resolverFor(cardholder))).ok).toBe(true);
+    const noKeys = await verifyAnnouncementEnvelope(complete);
+    expect(noKeys.ok).toBe(false);
+    expect((noKeys as { code?: string }).code).toBe('PRESS_NOT_CONFIGURED');
   });
 
-  it('rejects a card_migration where the cardholder pubkey does not match card_hash', () => {
+  it('rejects a card_migration where the cardholder pubkey does not match the DID-log key', async () => {
     const ws = walletServiceKeys();
     const cardholder = cardholderKeys();
     const wrongCardholder = cardholderKeys();
@@ -132,7 +143,7 @@ describe('buildRegistrationAnnouncement / verifyAnnouncementEnvelope', () => {
         { public_key: Buffer.from(wrongCardholder.publicKey).toString('base64url'), role: 'cardholder', signature: Buffer.from(ml_dsa44.sign(message, wrongCardholder.secretKey)).toString('base64url') },
       ],
     };
-    expect(verifyAnnouncementEnvelope(envelope).ok).toBe(false);
+    expect((await verifyAnnouncementEnvelope(envelope, resolverFor(cardholder))).ok).toBe(false);
   });
 });
 

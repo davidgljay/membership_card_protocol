@@ -1,7 +1,7 @@
 /**
- * Request-orchestration logic for POST /accounts/{card_hash}/backups
+ * Request-orchestration logic for POST /accounts/{wallet_id}/backups
  * (implementation-plan.md §Step 3.1). Factored out of
- * server/routes/accounts/[card_hash]/backups/index.post.ts so the OHTTP
+ * server/routes/accounts/[wallet_id]/backups/index.post.ts so the OHTTP
  * gateway (server/routes/ohttp/gateway.post.ts) can call the exact same
  * logic the plaintext route calls — same convention as
  * accounts-challenge.ts / keyring-challenge.ts.
@@ -229,7 +229,7 @@ async function withRegistrationLocks<T>(
 }
 
 /**
- * POST /accounts/{card_hash}/backups (wallet.md §7.4; Process 1 steps 13-14).
+ * POST /accounts/{wallet_id}/backups (wallet.md §7.4; Process 1 steps 13-14).
  *
  * Step 1.10 security change (approved 2026-12-13): a device session alone
  * could register a backup factor at once and silently, and that factor could

@@ -138,7 +138,7 @@ function okBody<T extends { ok: true }>(outcome: T): OhttpResponseEnvelope {
   return ok(200, rest);
 }
 
-/** Matches `/cards/{card_hash}/subcards/{subcard_hash}(/uuids)?` and extracts the two hash params. */
+/** Matches `/cards/{wallet_id}/subcards/{subcard_hash}(/uuids)?` and extracts the two hash params. */
 function matchSubcardPath(path: string): { cardHash: string; subcardHash: string; uuids: boolean } | null {
   const match = /^\/cards\/([^/]+)\/subcards\/([^/]+)(\/uuids)?$/.exec(path);
   if (!match) return null;
@@ -151,40 +151,40 @@ function matchKeyringPath(path: string): { keyringId: string } | null {
   return { keyringId: match[1]! };
 }
 
-/** Matches `/accounts/{card_hash}/keyring/challenge`. */
+/** Matches `/accounts/{wallet_id}/keyring/challenge`. */
 function matchKeyringChallengePath(path: string): { cardHash: string } | null {
   const match = /^\/accounts\/([^/]+)\/keyring\/challenge$/.exec(path);
   if (!match) return null;
   return { cardHash: match[1]! };
 }
 
-/** Matches `/accounts/{card_hash}/keyring`. */
+/** Matches `/accounts/{wallet_id}/keyring`. */
 function matchAccountKeyringPath(path: string): { cardHash: string } | null {
   const match = /^\/accounts\/([^/]+)\/keyring$/.exec(path);
   if (!match) return null;
   return { cardHash: match[1]! };
 }
 
-/** Matches `/accounts/{card_hash}/backups`. */
+/** Matches `/accounts/{wallet_id}/backups`. */
 function matchBackupsPath(path: string): { cardHash: string } | null {
   const match = /^\/accounts\/([^/]+)\/backups$/.exec(path);
   if (!match) return null;
   return { cardHash: match[1]! };
 }
 
-/** Matches `/accounts/{card_hash}/details`. */
+/** Matches `/accounts/{wallet_id}/details`. */
 function matchAccountDetailsPath(path: string): { cardHash: string } | null {
   const match = /^\/accounts\/([^/]+)\/details$/.exec(path);
   return match ? { cardHash: match[1]! } : null;
 }
 
-/** Matches `/details/{card_hash}`. */
+/** Matches `/details/{wallet_id}`. */
 function matchDetailsGetPath(path: string): { cardHash: string } | null {
   const match = /^\/details\/([^/]+)$/.exec(path);
   return match ? { cardHash: match[1]! } : null;
 }
 
-/** Matches `/accounts/{card_hash}/photos` and `/accounts/{card_hash}/photos/{blob_id}`. */
+/** Matches `/accounts/{wallet_id}/photos` and `/accounts/{wallet_id}/photos/{blob_id}`. */
 function matchAccountPhotosPath(path: string): { cardHash: string; blobId?: string } | null {
   const match = /^\/accounts\/([^/]+)\/photos(?:\/([^/]+))?$/.exec(path);
   if (!match) return null;

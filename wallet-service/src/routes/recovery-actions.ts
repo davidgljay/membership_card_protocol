@@ -233,7 +233,7 @@ export type RecoveryReleaseOutcome =
       current_keyring_id: string;
       /**
        * Review 4 (part 1): true when the recovery was approved early (Process
-       * 2d). It then adds its device (POST /accounts/{card_hash}/devices with
+       * 2d). It then adds its device (POST /accounts/{wallet_id}/devices with
        * recovery_id) and cannot rotate; false when its 72 hours ran.
        */
       approved_early: boolean;
@@ -279,7 +279,7 @@ export async function handleRecoveryRelease(params: {
   return blob;
 }
 
-// -------------------------------------------- GET /accounts/{card_hash}/recoveries
+// -------------------------------------------- GET /accounts/{wallet_id}/recoveries
 
 /** One open recovery of the account, as a device's wallet app shows it. */
 export interface RecoveryListItem {

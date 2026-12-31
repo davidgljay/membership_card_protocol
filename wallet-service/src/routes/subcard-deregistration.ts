@@ -1,6 +1,6 @@
 /**
  * Request-orchestration logic for DELETE
- * /cards/{card_hash}/subcards/{subcard_hash}
+ * /cards/{wallet_id}/subcards/{subcard_hash}
  * (notification_relay.md v0.9 §Multi-Device Support "Deregistration").
  *
  * Prior to this, DELETE had zero authentication: anyone who knew a
@@ -39,13 +39,14 @@ import {
   verifySubcardDeregistrationEnvelope,
   type SubcardDeregistrationEnvelope,
 } from '../auth/subcard-deregistration-signature.js';
-import type { SubcardRegistryClient } from '../chain/subcard-registry.js';
+import type { SubcardRegistry, SubCardDocument } from '../auth/subcard-uuid-signature.js';
 import { HEX32_RE, TIMESTAMP_WINDOW_MS } from './subcard-uuid-registration.js';
 
 export interface RawSubcardDeregistrationBody {
   payload?: {
     card_hash?: unknown;
     subcard_hash?: unknown;
+    subcard_document?: unknown;
     timestamp?: unknown;
     nonce?: unknown;
   };
@@ -61,28 +62,29 @@ export function parseSubcardDeregistrationEnvelope(
   if (!payload || typeof payload !== 'object' || typeof signature !== 'string' || signature.length === 0) {
     return null;
   }
-  const { card_hash, subcard_hash, timestamp, nonce } = payload;
+  const { card_hash, subcard_hash, subcard_document, timestamp, nonce } = payload;
   if (typeof card_hash !== 'string' || card_hash.length === 0) return null;
   if (typeof subcard_hash !== 'string' || subcard_hash.length === 0) return null;
+  if (!subcard_document || typeof subcard_document !== 'object' || Array.isArray(subcard_document)) return null;
   if (typeof timestamp !== 'string' || timestamp.length === 0) return null;
   if (typeof nonce !== 'string' || nonce.length === 0) return null;
 
   return {
-    payload: { card_hash, subcard_hash, timestamp, nonce },
+    payload: { card_hash, subcard_hash, subcard_document: subcard_document as SubCardDocument, timestamp, nonce },
     signature,
   };
 }
 
 export type SubcardDeregistrationOutcome =
   | { ok: true }
-  | { ok: false; statusCode: 400 | 401 | 403 | 404; statusMessage: string };
+  | { ok: false; statusCode: 400 | 401 | 403 | 404 | 503; statusMessage: string };
 
 /**
  * Runs the signed-envelope verification pipeline and, if it all passes,
  * performs the original deregistration behavior (mark this
  * wallet-service instance's UUID pool for the subcard fully consumed).
  * Pure of any H3/Nitro dependency — takes an already-resolved
- * Pool/config/registryClient so tests can inject fakes/mocks, matching
+ * Pool/config/registry so tests can inject fakes/mocks, matching
  * handleUuidRegistration's shape.
  */
 export async function handleSubcardDeregistration(params: {
@@ -91,9 +93,9 @@ export async function handleSubcardDeregistration(params: {
   cardHashParam: string | undefined;
   subcardHashParam: string | undefined;
   rawBody: RawSubcardDeregistrationBody | null | undefined;
-  registryClient?: SubcardRegistryClient;
+  registry?: SubcardRegistry;
 }): Promise<SubcardDeregistrationOutcome> {
-  const { pool, config, cardHashParam, subcardHashParam, rawBody, registryClient } = params;
+  const { pool, config, cardHashParam, subcardHashParam, rawBody, registry } = params;
 
   if (!cardHashParam || !subcardHashParam) {
     return { ok: false, statusCode: 400, statusMessage: 'card_hash and subcard_hash are required.' };
@@ -108,7 +110,7 @@ export async function handleSubcardDeregistration(params: {
       ok: false,
       statusCode: 400,
       statusMessage:
-        'Request body must be a signed envelope: { payload: { card_hash, subcard_hash, timestamp, nonce }, signature }.',
+        'Request body must be a signed envelope: { payload: { card_hash, subcard_hash, subcard_document, timestamp, nonce }, signature }.',
     };
   }
 
@@ -134,12 +136,14 @@ export async function handleSubcardDeregistration(params: {
     };
   }
 
-  // Resolve on-chain pubkey, confirm keccak256(pubkey) == subcard_hash,
-  // verify the ML-DSA-44 signature. Deliberately does not consult
+  // Resolve the registered pubkey from the document and the registry
+  // entry (route id of the key == subcard_hash), verify the ML-DSA-44 signature. Deliberately does not consult
   // SubCardEntry.active — see this module's top-of-file comment.
-  const verification = await verifySubcardDeregistrationEnvelope(config, envelope, registryClient);
+  const verification = await verifySubcardDeregistrationEnvelope(config, envelope, registry);
   if (!verification.ok) {
-    return { ok: false, statusCode: 401, statusMessage: `Invalid signed envelope: ${verification.reason}.` };
+    // The press could not be read (not wired, or unreachable): the request is not wrong, the service cannot answer yet.
+    const statusCode = verification.code === 'PRESS_NOT_CONFIGURED' || verification.code === 'REGISTRY_UNAVAILABLE' ? 503 : 401;
+    return { ok: false, statusCode, statusMessage: `Invalid signed envelope [${verification.code}]: ${verification.reason}.` };
   }
 
   // Replay protection: nonce, scoped per (subcard_hash, action) — action
