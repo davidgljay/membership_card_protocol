@@ -1,4 +1,5 @@
 import { env, exports } from 'cloudflare:workers';
+import { runInDurableObject } from 'cloudflare:test';
 import { it, expect } from 'vitest';
 import { defineSuite } from './suite.js';
 import { PressDO } from '../adapters/do.js';
@@ -67,6 +68,29 @@ definePolicySuite('policy reader on the Durable Object adapter (workerd)', async
 defineSealingSuite('sealing keys on the Durable Object adapter (workerd)', async () => {
   const ns = (env as unknown as { PRESS: DurableObjectNamespace }).PRESS;
   return ns.get(ns.idFromName('k-' + ++n + '-' + Math.random())) as never;
+});
+
+it('C7 (DO): constructing the production class from the repeated-byte test seeds the test configuration carries throws', async () => {
+  const ns = (env as unknown as { PRESS: DurableObjectNamespace }).PRESS;
+  const stub = ns.get(ns.idFromName('c7-' + Math.random()));
+  await runInDurableObject(stub, async (_inst, state) => {
+    expect(() => new PressDO(state, env as never)).toThrow(/PUBLIC_TEST_SEED/);
+    expect(() => new PressDO(state, { ...(env as object), PRESS_STORAGE_KEY: '0d'.repeat(32), PRESS_CERT_SEED: '0123456789abcdef'.repeat(4) } as never)).toThrow(/PUBLIC_TEST_SEED:PRESS_ATTEST_SEED/);
+  });
+});
+
+it('C8 (DO): a production press built with real keys but no governance, outside clock or backup answers PRESS_NOT_CONFIGURED, and has started its timer', async () => {
+  const ns = (env as unknown as { PRESS: DurableObjectNamespace }).PRESS;
+  const stub = ns.get(ns.idFromName('c8-' + Math.random()));
+  const hex32 = (n: number) => Array.from({ length: 32 }, (_, i) => ((i * 7 + n) & 255).toString(16).padStart(2, '0')).join('');
+  const real = { ...(env as object), PRESS_CERT_SEED: hex32(1), PRESS_ATTEST_SEED: hex32(2), PRESS_SEAL_SEED: hex32(3), PRESS_STORAGE_KEY: hex32(4) } as never;
+  await runInDurableObject(stub, async (_inst, state) => {
+    const p = new PressDO(state, real) as unknown as { getStatus(r: unknown): Promise<{ ok: boolean; code?: string }>; svc: { configGaps(): string[] } };
+    expect(await p.getStatus({ cards: [] })).toMatchObject({ ok: false, code: 'PRESS_NOT_CONFIGURED' });
+    expect(p.svc.configGaps().sort()).toEqual(['backup', 'genesis', 'outside_clock']);   // the timer is running
+    await new Promise((r) => setTimeout(r, 20));
+    expect(await state.storage.getAlarm()).not.toBeNull();
+  });
 });
 
 it('DO: really workerd, state is durable across stubs, test hooks are not on the production class (test 125, half)', async () => {

@@ -1,8 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
-import { genRecipient, sigKeygen, unhex } from '../../press-core/src/index.js';
+import { genRecipient, sigKeygen, unhex, type GovRecord } from '../../press-core/src/index.js';
 import type { Hooks, PolicyProvider, PressConfig } from './types.js';
 
-export interface Seeds { PRESS_ID: string; NET: string; PRESS_CERT_SEED: string; PRESS_ATTEST_SEED: string; PRESS_SEAL_SEED: string; PRESS_STORAGE_KEY: string }
+export interface Seeds { PRESS_ID: string; NET: string; PRESS_CERT_SEED: string; PRESS_ATTEST_SEED: string; PRESS_SEAL_SEED: string; PRESS_STORAGE_KEY: string; /** the built-in governance record, as JSON (production) */ GENESIS?: string }
+/** C7: a seed of one repeated byte (the values in the test configuration, `0a0a...`) is public. A production press refuses it. */
+export function assertNoPublicSeeds(s: Seeds) {
+  for (const k of ['PRESS_CERT_SEED', 'PRESS_ATTEST_SEED', 'PRESS_SEAL_SEED', 'PRESS_STORAGE_KEY'] as const) {
+    const v = unhex(s[k], 32);
+    if (v.every((b) => b === v[0])) throw new Error('PUBLIC_TEST_SEED:' + k);
+  }
+}
+/** The built-in governance record of a production press, from the `GENESIS` variable. */
+export const genesisFromSeeds = (s: Seeds): GovRecord | undefined => (s.GENESIS ? (JSON.parse(s.GENESIS) as GovRecord) : undefined);
 /** Keys come from 32-byte hex seeds (secrets in a real deployment; the vars of wrangler.jsonc are test values). */
 export function configFromSeeds(s: Seeds, hooks: Hooks, policies: PolicyProvider, debug = false): PressConfig {
   return {

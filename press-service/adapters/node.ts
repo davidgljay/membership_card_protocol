@@ -3,7 +3,8 @@
 import Database from 'better-sqlite3';
 import { unhex } from '../../press-core/src/index.js';
 import { PressService } from '../src/press.js';
-import { configFromSeeds, type Seeds } from '../src/config.js';
+import { assertNoPublicSeeds, configFromSeeds, genesisFromSeeds, type Seeds } from '../src/config.js';
+import type { GovRecord } from '../../press-core/src/index.js';
 import type { Storage, Tx } from '../src/storage.js';
 import type { Hooks, PolicyProvider, PolicyView } from '../src/types.js';
 
@@ -39,11 +40,39 @@ export class SqliteStorage implements Storage {
 /** No injected policies: the press reads each policy from the ancestor list of the proof part that names it (PCF 10.1). */
 export const noInjectedPolicies: PolicyProvider = () => null;
 
-/** The production Node press: no test hooks. */
+/** What a production Node press needs besides its keys (C8). Without all four it answers PRESS_NOT_CONFIGURED to every call but `publicKeys`. */
+export interface ProductionControls {
+  /** the built-in governance record (or `GENESIS` in the seeds) */
+  genesis?: GovRecord;
+  /** times from sources outside this machine, for the clock-skew rule */
+  outside?: () => number[];
+  /** the off-site shipper; also run after every trust-reducing action (C9) */
+  backup?: { ship(now: number): Promise<boolean> };
+  /** the cadence in milliseconds (checkpoints, sealing-key rotation, shipping); started in the constructor. 0 = no timer, and the press does not serve */
+  tickMs?: number;
+}
+/** The production Node press: no test hooks. With `debug` false it refuses the public test keys (C7) and serves only when `ctl` is complete (C8). */
 export class NodePress extends PressService {
-  constructor(seeds: Seeds, path = ':memory:', hooks: Hooks = { now: () => Date.now(), outside: () => [] }, policies: PolicyProvider = noInjectedPolicies, protected sqlite = new SqliteStorage(path), debug = false) {
+  private timer: ReturnType<typeof setInterval> | null = null;
+  constructor(seeds: Seeds, path = ':memory:', hooks: Hooks = { now: () => Date.now(), outside: () => [] }, policies: PolicyProvider = noInjectedPolicies, protected sqlite = new SqliteStorage(path), debug = false, ctl: ProductionControls = {}) {
+    if (!debug) assertNoPublicSeeds(seeds);
+    if (!debug && ctl.outside) hooks = { ...hooks, outside: ctl.outside };
+    if (!debug && ctl.backup) hooks = { ...hooks, onTrustReducing: () => { void ctl.backup!.ship(hooks.now()); } };
     super(configFromSeeds(seeds, hooks, policies, debug), sqlite);
+    if (debug) return;
+    const genesis = ctl.genesis ?? genesisFromSeeds(seeds);
+    if (genesis) this.cfg.genesis = genesis;
+    const tickMs = ctl.tickMs ?? 60_000;
+    if (tickMs > 0) {
+      this.timer = setInterval(() => { void this.tick().then(() => ctl.backup?.ship(hooks.now())).catch(() => undefined); }, tickMs);
+      (this.timer as { unref?: () => void }).unref?.();
+    }
+    this.cfg.requireControls = () => [
+      ...(this.cfg.genesis ? [] : ['genesis']), ...(ctl.outside ? [] : ['outside_clock']), ...(ctl.backup ? [] : ['backup']), ...(this.timer ? [] : ['timer']),
+    ];
   }
+  /** stop the timer (tests, shutdown) */
+  stop() { if (this.timer) { clearInterval(this.timer); this.timer = null; } }
 }
 
 /** Test-only subclass: injectable clock and outside time, policies, raw store access, wipe. Not on the production class. */

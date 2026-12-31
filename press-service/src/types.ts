@@ -131,6 +131,8 @@ export interface PressConfig {
   attestVerify?: (doc: import('../../press-core/src/index.js').SubCardDocument) => boolean;
   /** tests only: called after the stateless checks of a claim and before its transaction (test 71) */
   afterPrecheck?: () => Promise<void>;
+  /** production only (C8): returns what is not wired (governance, outside clock, backup, timer); while it is not empty every call but the public keys and the timer is refused */
+  requireControls?: () => string[];
   /** tests only: refusals carry the real reason in `debug_real` (production: never) */
   debug?: boolean;
 }

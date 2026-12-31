@@ -1,14 +1,10 @@
 {
+  // Deployable configuration: no key and no network name is stored here (code review C7).
+  // Set the four keys, the press id, the network name and the built-in governance record as Worker secrets (`wrangler secret put <NAME>`).
+  // The press refuses to start with a key of one repeated byte, and refuses to serve without governance, an outside clock, a backup and its timer (C8).
   "name": "press-service",
   "main": "adapters/do.ts",
   "compatibility_date": "2026-06-29",
   "durable_objects": { "bindings": [{ "name": "PRESS", "class_name": "PressDO" }] },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["PressDO"] }],
-  "vars": {
-    "PRESS_ID": "press-alpha-1", "NET": "mcp-test-net",
-    "PRESS_CERT_SEED": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
-    "PRESS_ATTEST_SEED": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
-    "PRESS_SEAL_SEED": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c",
-    "PRESS_STORAGE_KEY": "0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d"
-  }
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["PressDO"] }]
 }

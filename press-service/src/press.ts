@@ -49,13 +49,17 @@ export interface JournalHeadNote { v: 1; kind: 'journal-head'; net: string; pres
 export class PressService {
   constructor(readonly cfg: PressConfig, readonly store: Storage) {}
 
+  /** C8: what a production deployment has not wired yet; empty in tests and when everything is in place */
+  configGaps(): string[] { return this.cfg.requireControls?.() ?? []; }
   publicKeys() {
     return { press: this.cfg.pressId, net: this.cfg.net, cert: b64u(this.cfg.certKey.publicKey), attest: b64u(this.cfg.attestKey.publicKey), sealing: b64u(this.cfg.sealing.publicKey) };
   }
 
   // ---- transaction wrapper: buffer, journal, refusal mapping ------------------------------------------------------------
-  async exec<T extends object>(fn: (c: Ctx) => Promise<T>, o: { closedOk?: boolean } = {}): Promise<Res<T>> {
+  async exec<T extends object>(fn: (c: Ctx) => Promise<T>, o: { closedOk?: boolean; unconfiguredOk?: boolean } = {}): Promise<Res<T>> {
     const now = this.cfg.hooks.now();
+    // C8: a production press that lacks governance, an outside clock, a backup or its timer serves nothing (fail closed)
+    if (!o.unconfiguredOk && this.configGaps().length) return { ok: false, code: 'PRESS_NOT_CONFIGURED', press_time: iso(now) } as Res<T>;
     let trustCommitted = false;
     const result = await this.store.transaction(async (tx) => {
       const ov = new Overlay(tx), c = new Ctx(ov, now, this.cfg, await tx.get<number>('gov/adopted'));
@@ -942,7 +946,7 @@ export class PressService {
       const sealing = await rotateSealing(c.tx.inner, this.cfg, c.now);
       for (const prefix of ['ord/', 'nonce/', 'lim/']) for (const [k, v] of await c.tx.list<{ until?: number; exp?: number }>(prefix)) if ((v.until ?? v.exp ?? Infinity) < c.now) await c.tx.delete(k);
       return { checkpoint, sealing };
-    });
+    }, { unconfiguredOk: true });
   }
   // ---- step 5.4: sub-card registry entries, app keyring ------------------------------------------------------------------
   registerSubcard(req: import('../../press-core/src/index.js').SubCardRegisterRequest) { return registerSubcard(this, req); }

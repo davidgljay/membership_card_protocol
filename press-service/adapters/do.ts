@@ -5,7 +5,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import { PressService } from '../src/press.js';
 import { handleHttp, type PressApi } from '../src/http.js';
-import { configFromSeeds, type Seeds } from '../src/config.js';
+import { assertNoPublicSeeds, configFromSeeds, genesisFromSeeds, type Seeds } from '../src/config.js';
 import type { Storage, Tx } from '../src/storage.js';
 import type { Hooks, PolicyProvider } from '../src/types.js';
 
@@ -39,10 +39,24 @@ export class PressDO extends DurableObject<Env> {
   protected svc: PressService;
   /** the off-site shipper; set by the deployment with the bucket credentials and the backup key (not in this repository's config) */
   protected backup?: { ship(now: number): Promise<boolean> };
+  /** times from sources outside this machine (the deployment supplies them); without it the clock-skew rule cannot fire and the press does not serve (C8) */
+  protected outsideTimes?: () => number[];
+  private timerStarted = false;
   constructor(ctx: DurableObjectState, env: Env, policies: PolicyProvider = noInjectedPolicies, debug = false) {
     super(ctx, env);
+    if (!debug) assertNoPublicSeeds(env);       // C7
     this.store = new DOStorage(ctx.storage);
     this.svc = new PressService(configFromSeeds(env, this.hooks, policies, debug), this.store);
+    if (debug) return;
+    // C8: production wiring. The cadence starts here, the built-in governance record comes from the environment, and nothing is served until all four are in place.
+    const genesis = genesisFromSeeds(env); if (genesis) this.svc.cfg.genesis = genesis;
+    this.hooks.outside = () => this.outsideTimes?.() ?? [];
+    this.hooks.onTrustReducing = async () => { await this.backup?.ship(Date.now()); };   // C9: ship at once after a trust-reducing action
+    ctx.blockConcurrencyWhile(() => this.startCadence());
+    this.timerStarted = true;
+    this.svc.cfg.requireControls = () => [
+      ...(this.svc.cfg.genesis ? [] : ['genesis']), ...(this.outsideTimes ? [] : ['outside_clock']), ...(this.backup ? [] : ['backup']), ...(this.timerStarted ? [] : ['timer']),
+    ];
   }
   publicKeys() { return this.svc.publicKeys(); }
   submitUpdate(...a: Parameters<PressService['submitUpdate']>) { return this.svc.submitUpdate(...a); }
