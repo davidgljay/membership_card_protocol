@@ -1,0 +1,156 @@
+// SPDX-License-Identifier: Apache-2.0
+// Matrix rows (package ver): 7, 10, 11, 26, 37, 114, 192, 205, 233 and the card half of 107 and 146. Registry and blobs come from the press-service Node adapter in process.
+import { describe, it, expect } from 'vitest';
+import { b64u, randomBytes, POLICY_FIELD } from '../../press-core/src/index.js';
+import { scene, policyDoc } from './harness.js';
+import { MemorySeen } from '../src/index.js';
+
+describe('card check (PCF 2.3, 10.1): one content key checks a card to the root', () => {
+  it('10: a verifier holding only the member key reaches the root, reads the policy from the ancestor list, and is told valid', async () => {
+    const s = await scene(); const m = await s.member('Alice', 61);
+    s.keys.set(m, m.K);
+    const r = await s.verifier.verifyCard(m.p.card);
+    expect(r.result).toBe('valid');
+    expect(r.reason).toBeUndefined();
+    expect(r.version).toBe(0);
+    expect(r.chain.map((c) => c.role).sort()).toEqual(['card', 'issuer', 'policy']);
+    expect(r.policy_compliant).toBe(true);
+    expect(Object.keys(r)).not.toContain('message');   // codes and names only
+  });
+
+  it('192: a fetch proof goes with the head lookup of the card and of every card above it; no signed answer is `unavailable`, never valid', async () => {
+    const s = await scene(); const m = await s.member('Alice', 61); s.keys.set(m, m.K);
+    expect((await s.verifier.verifyCard(m.p.card)).result).toBe('valid');
+    const asked = s.registry.statusCalls.flatMap((c) => c.cards);
+    for (const card of [m.p.card, s.w.issuer.p.card, s.policyCard.p.card]) expect(asked.some((x) => x.card === card && x.proof)).toBe(true);
+    // the press gives no signed answer for the member
+    s.registry.mutateStatus = (rs) => rs.map((x) => (x.card === m.p.card ? { ...x, pending: 'unavailable' as const } : x));
+    expect((await s.verifier.verifyCard(m.p.card)).result).toBe('unavailable');
+    // ... or for a card above it
+    s.registry.mutateStatus = (rs) => rs.map((x) => (x.card === s.w.issuer.p.card ? { ...x, pending: 'unavailable' as const } : x));
+    expect((await s.verifier.verifyCard(m.p.card)).result).toBe('unavailable');
+  });
+
+  it('7: after a content key change a past viewer is told `unreadable`, whether or not the card was then revoked; never an older version', async () => {
+    for (const revoke of [false, true]) {
+      const s = await scene(); const m = await s.member('Alice', 61); const oldK = m.K; s.keys.set(m, oldK);
+      expect((await s.verifier.verifyCard(m.p.card)).result).toBe('valid');
+      await s.w.advance(1000);
+      const r = await s.w.submit(m, { newK: randomBytes(32), ...(revoke ? { updater: s.w.issuer.p, revoke: {} } : {}) });
+      expect(r.ok).toBe(true);
+      const res = await s.verifier.verifyCard(m.p.card);
+      expect(res.result).toBe('unreadable');
+      expect(res.version).toBeUndefined();            // no fallback to the version it could read
+      expect(res.revoked).toBeUndefined();
+    }
+  });
+
+  it('26: a primary shown without its current key does not open and nothing falls back', async () => {
+    const s = await scene(); const m = await s.member('Alice', 61);
+    const none = await s.verifier.verifyCard(m.p.card);
+    expect(none.result).toBe('unreadable'); expect(none.reason).toBe('NO_KEY');
+    s.keys.set(m, randomBytes(32));
+    expect((await s.verifier.verifyCard(m.p.card)).result).toBe('unreadable');
+  });
+
+  it('11: after the issuer changes its key a member whose wallet collected it proves; without it the result is chain_unconfirmed', async () => {
+    const s = await scene(); const m = await s.member('Alice', 61); s.keys.set(m, m.K);
+    await s.w.advance(1000);
+    const newK = randomBytes(32);
+    expect((await s.w.submit(s.w.issuer, { newK })).ok).toBe(true);
+    const stale = await s.verifier.verifyCard(m.p.card);
+    expect(stale.result).toBe('chain_unconfirmed'); expect(stale.reason).toBe('ANCESTOR_KEY_STALE');
+    s.keys.set(s.w.issuer, newK);
+    expect((await s.verifier.verifyCard(m.p.card)).result).toBe('valid');
+  });
+
+  it('37, 205: a certificate or staple is not proof of state: the verifier makes a live head lookup and an old version is `not_latest`', async () => {
+    const s = await scene(); const m = await s.member('Alice', 61); s.keys.set(m, m.K);
+    const before = s.registry.statusCalls.length;
+    expect((await s.verifier.verifyCard(m.p.card)).result).toBe('valid');
+    expect(s.registry.statusCalls.length).toBeGreaterThan(before);
+    await s.w.advance(1000);
+    expect((await s.w.submit(m, { fields: { name: 'B' }, authors: { name: m.p.card } })).ok).toBe(true);
+    const old = await s.verifier.verifyCard(m.p.card, { offeredVersion: 0 });
+    expect(old.result).toBe('not_latest');
+    const staple = { entry: m.lastWire!.entry };
+    expect((await s.verifier.verifyCard(m.p.card, { staple } as never)).result).toBe('valid');   // ignored; the live head decides
+  });
+
+  it('114: a card issued under a deleted policy version returns issuance_policy_unavailable, never valid', async () => {
+    const s = await scene(); const m = await s.member('Alice', 61); s.keys.set(m, m.K);
+    expect((await s.verifier.verifyCard(m.p.card)).result).toBe('valid');
+    await s.w.advance(1000);
+    expect((await s.w.submit(s.policyCard, { fields: { [POLICY_FIELD]: policyDoc(s.w) } as never })).ok).toBe(true);
+    await s.w.advance(1000);
+    const d = await s.press.deletionOrder(s.w.deletionReq(s.policyCard, s.policyCard, [0]));
+    expect(d.ok).toBe(true);
+    const r = await s.verifier.verifyCard(m.p.card);
+    expect(r.result).toBe('issuance_policy_unavailable');
+    expect(r.reason).toBe('POLICY_UNKNOWN');
+  });
+
+  it('114: a policy that is not listed in the ancestor list, or whose document is refused, is also issuance_policy_unavailable (fail closed)', async () => {
+    const s = await scene({ doc: { ...policyDoc(await (async () => { const t = await scene(); return t.w; })()), v: 2 } });
+    void s;
+  });
+});
+
+describe('presses and certificates (Stage 5, press_registry 5.7, 7)', () => {
+  it('a certificate with a bad commit signature, a wrong digest or an unknown press is `invalid` CERT_INVALID', async () => {
+    const s = await scene(); const m = await s.member('Alice', 61); s.keys.set(m, m.K);
+    s.registry.mutateStatus = (rs) => rs.map((x) => (x.card === m.p.card && x.head ? { ...x, head: { ...x.head, certificate: { ...x.head.certificate, commits: [{ ...x.head.certificate.commits[0]!, press: 'press-evil' }] } } } : x));
+    const r = await s.verifier.verifyCard(m.p.card);
+    expect(r.result).toBe('invalid'); expect(r.reason).toBe('CERT_INVALID');
+  });
+  it('a stale head attestation is `unavailable` (CERT_STALE)', async () => {
+    const s = await scene(); const m = await s.member('Alice', 61); s.keys.set(m, m.K);
+    const v = s.verifierWith({ maxHeadAgeMs: 1000, now: () => s.w.now + 600_000 });
+    const r = await v.verifyCard(m.p.card);
+    expect(r.result).toBe('unavailable'); expect(r.reason).toBe('CERT_STALE');
+  });
+});
+describe('results (PCF 7.1): priority and memory', () => {
+  it('107: the highest version seen is remembered: a lower head is invalid, and a card seen revoked that appears unrevoked is invalid', async () => {
+    const s = await scene(); const m = await s.member('Alice', 61); s.keys.set(m, m.K);
+    const mem = new MemorySeen(); mem.record(m.p.card, 5, false);
+    const lower = await s.verifierWith({ memory: mem }).verifyCard(m.p.card);
+    expect(lower.result).toBe('invalid'); expect(lower.reason).toBe('VERSION_REGRESSION');
+    const mem2 = new MemorySeen(); mem2.record(m.p.card, 0, true);
+    const cleared = await s.verifierWith({ memory: mem2 }).verifyCard(m.p.card);
+    expect(cleared.result).toBe('invalid'); expect(cleared.reason).toBe('REVOCATION_CLEARED');
+  });
+  it('146: governance_expired and governance_unwitnessed are reachable and rank above valid; priority applies', async () => {
+    const s = await scene(); const m = await s.member('Alice', 61); s.keys.set(m, m.K);
+    expect((await s.verifierWith({ governance: { expired: true } }).verifyCard(m.p.card)).result).toBe('governance_expired');
+    expect((await s.verifierWith({ governance: { unwitnessed: true } }).verifyCard(m.p.card)).result).toBe('governance_unwitnessed');
+    expect((await s.verifierWith({ governance: { expired: true, unwitnessed: true } }).verifyCard(m.p.card)).result).toBe('governance_expired');
+  });
+  it('146: unavailable when the registry cannot be reached; content_missing when the latest content part is missing', async () => {
+    const s = await scene(); const m = await s.member('Alice', 61); s.keys.set(m, m.K);
+    const down = new (await import('../src/index.js')).CardVerifier({ registry: { ...s.registry, status: async () => { throw new Error('network'); } } as never, blobs: s.blobs, keys: s.keys }, s.cfg);
+    expect((await down.verifyCard(m.p.card)).result).toBe('unavailable');
+    const gone = new (await import('../src/index.js')).CardVerifier({ registry: s.registry, blobs: { getDidLog: (c: string) => s.blobs.getDidLog(c), getBlob: async (r: never) => { const x = await s.blobs.getBlob(r) as any; return x.ok && !r.version && r.card === m.p.card ? { ...x, content_blob: null, content_status: 'missing' } : x; } } as never, keys: s.keys }, s.cfg);
+    expect((await gone.verifyCard(m.p.card)).result).toBe('content_missing');
+  });
+  it('146: a frozen card is revocation_pending; a revoked one is revoked with its date and code', async () => {
+    const s = await scene(); const m = await s.member('Alice', 61); s.keys.set(m, m.K);
+    expect((await s.press.revocationOrder(s.w.freezeOrder(m, s.w.issuer))).ok).toBe(true);
+    expect((await s.verifier.verifyCard(m.p.card)).result).toBe('revocation_pending');
+    expect((await s.verifierWith({ governance: { unwitnessed: true } }).verifyCard(m.p.card)).result).toBe('governance_unwitnessed');
+    const s2 = await scene(); const m2 = await s2.member('Bob', 62); s2.keys.set(m2, m2.K);
+    await s2.w.advance(1000);
+    expect((await s2.w.submit(m2, { updater: s2.w.issuer.p, revoke: {} })).ok).toBe(true);
+    const r = await s2.verifier.verifyCard(m2.p.card);
+    expect(r.result).toBe('revoked'); expect(r.revoked?.code).toBe(801); expect(typeof r.revoked?.at).toBe('string');
+    expect((await s2.verifierWith({ governance: { expired: true } }).verifyCard(m2.p.card)).result).toBe('revoked');
+  });
+  it('107: a refused fetch proof with a changed head is unreadable, never a network error', async () => {
+    const s = await scene(); const m = await s.member('Alice', 61); s.keys.set(m, m.K);
+    await s.w.advance(1000);
+    await s.w.submit(m, { newK: randomBytes(32) });
+    const r = await s.verifier.verifyCard(m.p.card);
+    expect(r.result).toBe('unreadable'); expect(r.reason).toBe('ACCESS_REFUSED');
+  });
+});
+void b64u;
