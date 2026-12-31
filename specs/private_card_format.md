@@ -1,8 +1,18 @@
 # Private Card Format — Exploratory Proposal
 
-**Version:** 0.17 (draft)
+**Version:** 0.18 (draft)
 **Date:** 2026-12-31
 **Status:** Exploratory. For review. Nothing here is built.
+
+**Changes in 0.18 (seventh code review, `plans/private-card-format/security-review-code-7.md`, findings J1 to J8; rule changes W110 to W116; details in `plans/private-card-format/security-fix-log.md`, "Round 7 findings"). Rules marked provisional rest on defaults the owner has not confirmed (`press-service/SPEC-QUESTIONS.md`).**
+
+- **A revocation is in force at once, whatever its date (W110, J2).** The verifier answers `revoked` as soon as the newest version is revoked; a revocation dated in the future (a press clock that was ahead when it was made) adds the note `REVOCATION_DATE_FUTURE`, and the date still places earlier statements. The card's date-setting party may move such a future date back to now with her **daily** key (within 30 seconds of the press clock, the original date kept); any other correction still needs the recovery key. The sentence "a wrong clock delays a revocation by one retry" no longer describes the whole effect.
+- **Expiry dates cannot be used to disown earlier statements (W111, J6, J7).** A `valid_until` earlier than the press time is refused (`VALID_UNTIL_IN_PAST`, with the press time) unless it repeats the date the press already holds. A revocation never moves the stored date later, with the same key or a new one (`VALID_UNTIL_REQUIRED`, with the date). A revocation that changes the content key must carry the earlier date, or **`9999-12-31T23:59:59Z` (`NO_EXPIRY`) when the card never had one**, so the verifier can tell "none" from "unknown". The stored date of a revoked card is the earlier of the two. *(Provisional: the owner may prefer an explicit field in the proof part; the sentinel needs no schema change.)*
+- **A gap record with no named freeze says so (W112, J4; provisional).** `lost_private.freezes: []` is refused (`GAP_NONE_LOST_REQUIRED`) unless the committee-signed record also carries `none_lost: true`; `none_lost` beside a named freeze is refused. The press then alarms (`freeze_lost_unknown`) and every issuer's `journal_rows_lost` notice says `none_lost`. The press is not marked unconfirmed card by card; that, and telling parties who may freeze but do not issue, are open (Q-gap-lost-freeze).
+- **Sub-card notices name no object and no purpose (W113, J5; provisional).** `subcard_registered` and `subcard_deregistered` carry no object id and no purpose. **Stated openly for the alpha:** the journal row of each event still holds `sc/<obj>/...` and `n/<holder card>/...` side by side, and the backup holds the journal; anyone who reads the store or an unencrypted journal can link a holder to a sub-card id (not to its purpose or key). Removing that link needs a separate write for the holder's notice, or a keyed hash of the count.
+- **A replayed registration of a deregistered sub-card is refused (W114, J3).** The repeat of a registration request returns the stored certificate only while the sub-card is active; afterwards `SUBCARD_TERMINAL`. A registration refused for its time (`SUBCARD_STALE_REQUEST`) carries the press time (J8).
+- **A raised `subcard_epoch` resets the active sub-card count (W115, E1).** A recovery (or routine bump) cuts off every older sub-card at the verifier (V7) and at registration (R5); the holder needs none of the old documents. The count of active sub-cards starts again at the bump, and a deregistration of an older-epoch document no longer lowers the new epoch's count (the press keeps the current epoch in the card's state). Without this the old device's sub-cards used up `max_active_subcards` for good.
+- **A backup segment is limited by bytes (W116, J1).** A segment holds at most about 4 MB of rows (not only 200, and a merge at most 10,000 rows **and** that many bytes), rows are read a page at a time, and a merge that fails does not stop the shipment of new rows. Old segments are removed together within one limit.
 
 **Changes in 0.17 (owner request, 2026-12-31: "ideally I'd like to avoid" a private sub-card record; rule changes W107 to W109; details in `plans/private-card-format/security-fix-log.md`, "Owner request: no private sub-card record")**
 
@@ -573,7 +583,7 @@ Blob size, version count, DID log length and update rates are capped (`press_reg
 
 ### 4.7 Wire format changes in 0.5, 0.6, 0.7, 0.8, 0.9 and 0.10
 
-Every change to bytes or schemas made in 0.5 (W1 to W19), 0.6 (W20 to W34), 0.7 (W35 to W48) 0.8 (W49 to W58), 0.9 (W59), 0.10 (W60 to W66), 0.11 (W67 to W78), 0.12 (W79 to W84), 0.13 (W85 to W88), 0.14 (W89 to W94), 0.15 (W95 to W100), 0.16 (W101 to W106) and 0.17 (W107 to W109), in one list. **This is the one place where byte and schema changes are settled.** **They must be settled before any test vector is generated** (review-2 §8). Implementations built from 0.4 text must be revised.
+Every change to bytes or schemas made in 0.5 (W1 to W19), 0.6 (W20 to W34), 0.7 (W35 to W48) 0.8 (W49 to W58), 0.9 (W59), 0.10 (W60 to W66), 0.11 (W67 to W78), 0.12 (W79 to W84), 0.13 (W85 to W88), 0.14 (W89 to W94), 0.15 (W95 to W100), 0.16 (W101 to W106), 0.17 (W107 to W109) and 0.18 (W110 to W116), in one list. **This is the one place where byte and schema changes are settled.** **They must be settled before any test vector is generated** (review-2 §8). Implementations built from 0.4 text must be revised.
 
 | # | Change | Where | Finding |
 |---|---|---|---|
@@ -686,6 +696,13 @@ Every change to bytes or schemas made in 0.5 (W1 to W19), 0.6 (W20 to W34), 0.7 
 | W107 | `DeregistrationOrder` carries the signed `document`; the press keeps no `sc/<obj>/priv` record and checks `H(document) == order.doc == head.doc` (`SUBCARD_DOC_MISMATCH`) | §1.5/§1.6 of the design, `press_registry.md §5` | owner request |
 | W108 | The sub-card head row names no holder card | `press_registry.md §5` | owner request |
 | W109 | App role refused for `purpose: device` at deregistration, from the document | design 1.6 D3 | owner request |
+| W110 | A revoked newest version reads `revoked` at once whatever its date; the date-setting party's daily key moves a future revocation date back to now | §7.1, `press_registry.md §10.0` | J2 |
+| W111 | No `valid_until` in the past except to repeat the stored one (`VALID_UNTIL_IN_PAST`); a revocation never moves it later; a revocation with a new content key carries the earlier date or `NO_EXPIRY` | §4.8, §7.1, `press_registry.md §5` | J6, J7 |
+| W112 | Gap record `lost_private.none_lost: true` required with `freezes: []` (`GAP_NONE_LOST_REQUIRED`) | §10.1, `press_registry.md §10.1` | J4 |
+| W113 | `subcard_registered` and `subcard_deregistered` notices carry no object id and no purpose | design 1.11, `press_registry.md §5` | J5 |
+| W114 | Replay of a registration after deregistration is `SUBCARD_TERMINAL` | design 1.4, `press_registry.md §5` | J3 |
+| W115 | A raised `subcard_epoch` resets the active sub-card count; older-epoch deregistrations do not lower it | design 1.8, `press_registry.md §5` | E1 |
+| W116 | Backup segments and merges are limited by bytes (about 4 MB); a failed merge does not block new rows | §10.1, `press_registry.md §10.1` | J1 |
 
 ### 4.8 Schemas of the signed and encrypted objects (R4-M9)
 
