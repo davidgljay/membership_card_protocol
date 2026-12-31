@@ -7,6 +7,7 @@ export default defineConfig({
     projects: [
       { resolve: { alias: { '@membership-card-protocol/app-sdk': new URL('../../app-sdk/packages/app-sdk/src/press/index.ts', import.meta.url).pathname } }, test: { name: 'node', include: ['test/node.test.ts'], environment: 'node', testTimeout: 120000 } },
       {
+        resolve: { alias: { '@membership-card-protocol/app-sdk': new URL('../../app-sdk/packages/app-sdk/src/press/index.ts', import.meta.url).pathname } },
         plugins: [cloudflareTest({ wrangler: { configPath: '../../press-service/wrangler.test.jsonc' } })],
         test: { name: 'do', include: ['test/do.test.ts'], testTimeout: 120000 },
       },
