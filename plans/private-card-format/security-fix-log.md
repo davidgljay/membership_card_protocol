@@ -287,3 +287,73 @@ Added as risks 15 to 22 in PCF §14, and risk 14 extended for L9.
 - **Pending owner:** only the names of the second committee member and the independent holder, `[pending owner: P3.5-8]` (PCF §11 item 1, PR §8.1, §8.6, §12 item 10).
 - **Not resolved:** the beta carrying of the issuing flag; hardware-key confirmation; spike and `own.mjs` code fixes; the full vector set after §4.7 freezes; issuer-signed fields before beta; the other specs of design §3.2 (Phase 4).
 - **Next:** the short check of these edits that review 3 section 8 item 5 asks for (one test per attack, tests 170 to 181 and 187 to 192), then the full review the owner asked for after implementation.
+
+---
+
+# Fourth security fix log (Phase 3.9 fixes, from `security-review-4.md`)
+
+**Date:** 2026-12-31. **Files changed:** `specs/private_card_format.md` (0.6 to 0.7), `specs/press_registry.md` (0.6 to 0.7), `plans/private-card-format/design-subcards-open-offers.md` (revision 5 to 6), `specs/process_specs/card_validation.md` (0.2 to 0.3, Stage 4 only, for R4-H3), and this file. Nothing else was edited. Nothing is committed.
+
+**Abbreviations** as above. `R4-` ids are findings of review 4. All byte and schema changes are W35 to W48 in PCF §4.7; the schemas are in the new PCF §4.8. New tests are 208 to 238 in PCF §12; earlier tests amended in place with their numbers kept are 102, 124, 130, 143, 145, 147, 154, 177, 178, 179, 189 and design test 58. New implementation items are PCF §13 items 27 to 33 and PR §13 items 21 to 25. Residual risks 29 to 33 are in PCF §14 (risks 18, 22 and 28 extended). Pending owner: only the names (`[pending owner: P3.5-8]`), and the independent holder as before.
+
+**Owner answers applied exactly as given** (`plans/milestones/private-card-3-decisions.md`, "Fourth security review answers"): 1 only the card above may backdate the revocation of a card that has issued others, and it may correct a mistake with its recovery key (a card's own recovery key cannot backdate its own revocation); 2 policies list several issuers and revokers (or the rule "all cards under this policy can revoke"), never single cards, policies are updatable to add people, and after an issuer is revoked another named party may revoke her members, move them to new cards and stop her receiving new versions; 3 all three committee keys may activate the standby without the 21-day wait if the independent holder is unreachable; 4 the committee may choose an earlier checkpoint as the last trusted one for a stolen key and the standby re-certifies the honest entries after it; 5 a frozen issuer's existing members still show valid, and only cards issued after the freeze began show `revocation_pending`.
+
+## High findings
+
+| ID | Result | Where fixed | Test |
+|---|---|---|---|
+| R4-H1 | Applied. The committed recovery key can fetch its own card's header (`header-challenge` with `signer: "recovery"`), whatever the allowed list says; the check is defined (hash form against position 0 of the latest certified entry, press, 60-second window, nonce; the commitment is not used up); recovery steps rewritten from step 0; test 130 starts with only the DID and the two paper keys | PCF §3.5, §4.0, §4.3; DSO §1.11, §3.1 | 208, 209, 130 |
+| R4-H2 | Applied (owner answer 1). A card that has issued others cannot backdate its own revocation with any of its own keys; only the card above may backdate (a root: a committee-signed record); the card above corrects a mistake with its recovery key (the one exception to "earliest governs"); a member that issued nothing may date at most 24 hours back; `BACKDATE_NOT_ALLOWED`; the wallet shows how many cards a date would invalidate | PCF §7.1, §4.0, §4.8; PR §6.1, §8.4 | 210 to 212, 145 |
+| R4-H3 | Applied (owner answer 5). One table for PCF §7.1 and §10.2 and for `card_validation.md` Stage 4: each ancestor's governing date and any freeze are compared with the **version 0 certificate time of the card below**; `ISSUED_AFTER_ISSUER_REVOKED`; a frozen issuer's existing members show `valid` (note), only later cards and the frozen card itself show `revocation_pending`, using the new `frozen_since` in the signed answer; a version signed by an issuer on or after her date is `chain_unconfirmed`; a revocation carries only an effective date (`compromised_since` stays on rotations); policy cards and roots follow the same rule | PCF §7.1, §7.2 item 10, §10.2, §4.0; PR §7; `card_validation.md` steps 19 to 21 | 213 to 216, 154, 189 |
+| R4-H4 | Applied. The monthly sealing keys leave the governance record. The press publishes them itself, signed by its certificate key (`press-sealing-keys`); each key lives at most 31 days, the next is published at least 7 days before expiry, and the last published key stays usable for trust-reducing requests until replaced and is never destroyed first; the standby publishes a fresh set before it serves; a missed record renewal no longer stops revocation | PR §8.1, §8.2, §8.5, §8.6, §13.7, §13.21; PCF §4.7 W38, §14 risk 32 | 217, 218, 124 |
+
+## Medium findings
+
+| ID | Result | Where fixed | Test |
+|---|---|---|---|
+| R4-M1 | Applied. A complete revocation by anyone allowed to revoke is accepted during a freeze and ends it; stated once in PCF §7.2 item 7 and referred to from PR §5.4 | PCF §7.2; PR §5.4 | 219 |
+| R4-M2 | Applied (owner answer 2). Every policy lists at least two cards that may revoke (each with an envelope), or the rule "all cards under this policy may revoke" plus two listed cards; never a single card; `POLICY_REVOKERS_MISSING`; policies updatable to add people and every later version of an existing card must carry the new party's envelope; after an issuer is revoked another named party may revoke her members, sign the link (`policy_party`), be the issuer of the new card, and publish a version without her envelope | PCF §4.3, §3.5, §7.1, §7.3, §14 risks 29, 33; PR §6.1 | 220, 221 |
+| R4-M3 | Applied (owner answer 4). For a stolen key the committee names an earlier counter-signed checkpoint; the standby re-certifies the honest entries after it from the journal (also after the default checkpoint for a lost key), keeping original times, with a published list; alarm after 1 hour without a counter-signature, no trust-adding writes after 24 hours | PR §8.1 (`swap`), §8.2, §5.7, §3.2; PCF §14 risk 28 | 222, 179, 180 |
+| R4-M4 | Applied (owner answer 3). Future-dated receipts are ignored; the 21-day fallback runs from first sight whatever the receipts say; all three committee keys may activate the standby without the holder (`route: "committee-3"`) | PR §8.2; PCF §14 risk 28 | 223, 224, 143 |
+| R4-M5 | Applied. `issued-ack` needs the recovery key; readers check both recovery values for any card used to issue, and for policy and root cards; the two "none" values are replaced together once | PCF §3.2, §3.5, §4.0; PR §6.1 | 225, 177 |
+| R4-M6 | Applied. The first revocation is accepted beyond every cap; after it 50 more versions and 5 a day; recovery limits listed once in PCF §3.2; 16 more ordinary log entries after a recovery; "never refused" text dropped | PCF §4.6, §3.2; PR §8.4, §10.2 | 226, 178 |
+| R4-M7 | Applied in text. One combined status lookup counted once, own allowance for known login sites, status lookups need no nonce, nonces outside the main object. **The numbers (60 seconds, 600 an hour) are to be tuned by the load tests** | PCF §2.3; PR §7, §10.2, §13.24 | 227 |
+| R4-M8 | Applied. The wallet suggests the freeze start as the date when a frozen card is revoked; only the card above may use it (owner answer 1); residual in risk 30 | PCF §7.1; risk 30 | 228 |
+| R4-M9 | Applied (the largest piece). New PCF §4.8: DID document (one signing key, one receiving key, update key distinct, no other members), proof part, content part, issuance block in two forms (`direct`, `offer`), `key_possession`; formulas for `allow_list_hash` and `statement_hash`; successor link fields; `swap` and `press-sealing-keys` in PR §8.1. **Open-offer cards read as `invalid` today because §2.3 step 5 demanded an issuer signature over terms she never signs; the `offer` form fixes it.** The byte vectors for these objects are code work after §4.7 freezes (deferred, see counts) | PCF §4.8, §2.3, §4.0, §4.2, §3.2; PR §8.1; DSO §2.7 | 229, 159, 195 |
+| R4-M10 | Applied. A `list-witness` receipt for each login-site list version; the 24 hours count from `seen_at`; the previous list is kept if the holder is unreachable | PR §8.1; PCF §4.7 W42 | 230, 147 |
+| R4-M11 | Applied. The combination table is PCF §7.2 item 13; hold never delays a revocation; holder deletions refused during a freeze; anyone allowed to revoke finishes a freeze; current ancestor keys travel with an update to a revoked card; link certified after a backdated date does not count; risk 18 extended | PCF §3.2, §6.2, §7.1, §7.2, §7.3, §3.5, §14 | 231 |
+| R4-M12 | Applied. A freeze, renewal, cancel or expiry clears the head cache; the 60-second limit applies to the pending answer | PCF §7.2 item 10; PR §7 | 232 |
+| R4-M13 | Applied. The issuer's key is dated from the issuer's registry entries; a public `entries` endpoint for cards | PCF §2.3 step 5; DSO §3.1 | 233 |
+| R4-M14 | Applied in text. 200 new cards per issuing card per day, alarm at 80%, 1 GiB storage per community. **The numbers are proposals to be tuned by load tests** | PCF §4.6; PR §10.2 | 234 |
+
+## Low findings
+
+| ID | Result | Where fixed | Test |
+|---|---|---|---|
+| R4-L1 | Applied. Public version numbers added to risk 22 | PCF §14 | n/a |
+| R4-L2 | Applied. Exact text of the "none" value and the `recoveryReceivingKeyHash` "none" value, and two vectors | PCF §3.2, §4.0 | 235 |
+| R4-L3 | Applied. `u64be` for versions in hash inputs; a list of card ids is one sorted part per id | PCF §4.0 | 235 |
+| R4-L4 | Applied. One date format; base64url with leftover bits refused | PCF §4.0 | 235 |
+| R4-L5 | Applied. `key_recipients` entries are `{card, scid}` | PCF §4.3 | 236 |
+| R4-L6 | Applied. The first DID log entry may not hold a witness, `deactivated` or non-portable | PCF §3.2 | 235 |
+| R4-L7 | Applied (settled by R4-M2: the "at least two revokers" check is computed from the policy text) | PCF §4.3 | 236 |
+| R4-L8 | Applied. One rule for order ids (expiry plus 10 minutes, at least 30 minutes) | PCF §13 item 19 | 237 |
+| R4-L9 | Applied. A recovery hold is allowed after governance expiry | PR §8.5 | 237 |
+| R4-L10 | Applied. The two long paragraphs of PCF §3.5 and §7.1 are split into lists; the overlap of tests 102 and 150 is removed (cooldown only in 150) | PCF §3.5, §7.1, §12 | 102, 150 |
+
+## Review items outside the numbered findings
+
+| Item | Result |
+|---|---|
+| "Hourly" wording in PR §1 item 4, §1.3 and §13 item 8 (review 4 §1, R3-H2 note) | Fixed |
+| Owner question 1 to 5 (§10) | All applied as the owner answered (table above); question 2 as refined by the owner |
+| Review 4 §7: a state model of one card before press code | **Deferred**, because a model and a property test catch these combinations better than reading: written as test 238 and as the first task of Phase 5 |
+| Review 4 §8 condition 4: one person checks the changed text only | An action for the next session, not a text change |
+
+## Counts (fourth review)
+
+- **Findings:** 4 high, 14 medium, 10 low = 28. **Applied in text: 28 of 28.** Applied in part, the rest deferred to implementation tests because tests catch it better: **M7 and M14** (the numeric limits are proposals; load tests set them), **M9** (the schemas are written; the byte vectors need code after §4.7 freezes).
+- **Deferred:** the one-card state model (test 238, Phase 5); vectors for the new objects (code); the byte-for-byte second-implementation comparison for L2 to L4 and M13 (code). Carried over unchanged: the beta carrying of the issuing flag; hardware-key confirmation; issuer-signed fields before beta; the other specs of design §3.2 (Phase 4) except Stage 4 of `card_validation.md`.
+- **Pending owner:** only the names of the second committee member and the independent holder, `[pending owner: P3.5-8]`. The review item that the independent holder is now a working service with a named backup is noted in PR §8.1 as before and is part of the same open question.
+- **Not resolved:** the `card_validation.md` Stage 2 text (still old format, Phase 4); the old-format spec `card_updates.md` was not edited (it already matches the owner's rule); how readers other than the alpha press learn that a card issues (beta).
+- **Next:** the check of the changed text only (review 4 §8 item 4), then the Phase 5 start: state model, test 208 and 217 first.
