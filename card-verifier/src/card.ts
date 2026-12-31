@@ -231,7 +231,7 @@ export class CardVerifier {
       if (main.revoked) {
         revokedAt = Date.parse(main.revoked_at!);
         out.revoked = { at: main.revoked_at!, code: main.revocation_code! };
-        if (revokedAt <= now) add('revoked', 'REVOKED'); else notes.push('REVOCATION_DATE_FUTURE');
+        add('revoked', 'REVOKED'); if (revokedAt > now) notes.push('REVOCATION_DATE_FUTURE');   // round 7 (J2, W110): a revocation is in force at once, whatever its date; the date only places earlier statements
       }
       // M2 (provisional owner-delegate decision 2): a card past its `valid_until` is `expired`, not `valid`; what was signed before the date stays good
       let validUntil = main.valid_until ? Date.parse(main.valid_until) : null;

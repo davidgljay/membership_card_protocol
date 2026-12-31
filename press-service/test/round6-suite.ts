@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Round 6 (security-review-code-6, findings G1 to G9). Runs on the Node and the Durable Object adapter.
 import { describe, it, expect, beforeEach } from 'vitest';
-import { b64u, randomBytes, sigKeygen, signObject, unb64u, unhex, type Checkpoint } from '../../press-core/src/index.js';
+import { b64u, randomBytes, sigKeygen, signObject, unb64u, unhex, NO_EXPIRY, type Checkpoint } from '../../press-core/src/index.js';
 import { NET, PRESS_ID, SEEDS, World, sealingKeyOf, type Press } from './world.js';
 import { Backup, CTX_MANIFEST, MemoryOffsite, backupKeyFrom, type Manifest } from '../src/backup.js';
 import { iso } from '../src/util.js';
@@ -200,7 +200,7 @@ export function defineRound6Suite(name: string, make: () => Promise<Press>) {
         const a = w.member('A', 10), b = w.member('B', 11), c = w.member('C', 12);
         await ok(w.submit(a, { validUntil: w.now + HOUR })); await ok(w.submit(b)); await ok(w.submit(c, { validUntil: w.now + HOUR })); await w.advance(1000);
         expect(real(await w.submit(a, { updater: a.p, revoke: {} }))).toBe('OK');                                                  // same key: R3's verifier rule applies
-        expect(real(await w.submit(b, { updater: b.p, revoke: {}, newK: randomBytes(32) }))).toBe('OK');                           // no expiry to erase
+        expect(real(await w.submit(b, { updater: b.p, revoke: {}, newK: randomBytes(32), validUntil: Date.parse(NO_EXPIRY) }))).toBe('OK');   // no expiry: it says so (J6)
         expect(real(await w.submit(c, { updater: w.issuer.p, revoke: {}, newK: randomBytes(32) }))).toBe('VALID_UNTIL_REQUIRED');
       });
     });

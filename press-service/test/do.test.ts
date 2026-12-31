@@ -138,3 +138,8 @@ defineRound6Suite('round 6 findings on the Durable Object adapter (workerd)', as
   const ns = (env as unknown as { PRESS: DurableObjectNamespace }).PRESS;
   return ns.get(ns.idFromName('r6-' + ++n + '-' + Math.random())) as never;
 });
+import { defineRound7Suite } from './round7-suite.js';
+defineRound7Suite('round 7 findings on the Durable Object adapter (workerd)', async () => {
+  const ns = (env as unknown as { PRESS: DurableObjectNamespace }).PRESS;
+  return ns.get(ns.idFromName('r7-' + ++n + '-' + Math.random())) as never;
+});

@@ -14,7 +14,7 @@ import {
 import type { BackupMeta } from './types.js';
 import { OP_CLASS, SHIP_FRESH_MS, DEGRADED_DATE_WINDOW_MS, allowed, checkOperatorCommand, commandHash, refusalCode, sourcesAgree, type OpName, type OperatorCommand, type PressState, type StoredState } from './state.js';
 import { claimOffer, deleteOfferPackages, freezeCountedOffers, freezeOffersOf, getOffer, getOfferHeader, listOffers, publishOffer, updateOffer, type OfferHook } from './offers.js';
-import { aeadSeal, randomBytes, sealEnvelope } from '../../press-core/src/index.js';
+import { NO_EXPIRY, isNoExpiry, aeadSeal, randomBytes, sealEnvelope } from '../../press-core/src/index.js';
 import { leafHashOf } from './verify.js';
 import { readPolicyFromAncestors } from './policy.js';
 import { ensureSealing, latestSet, rotateSealing } from './sealing.js';
@@ -476,7 +476,10 @@ export class PressService {
       const successorBy = linkChanged ? await this.checkLink(c, { proof, version: e.version, card, updaterCard, issuerCard, pol, logs, issuerRevoked }) : 'other' as const;
       // nobody backdates while the press is not OPEN: a change of a revocation's date waits for OPEN (the existing correction rule then applies)
       if (prev?.revoked && proof.revoked_at !== prev.revoked_at) c.gate('update.date_correction');
-      if (prev?.revoked) checkUpdateOfRevoked(prev, proof, { updaterIsHolder: isHolder, updaterAllowedByPolicy: isIssuer || named || otherRecov || successorBy === 'policy_party', successorSetBy: successorBy, dateCorrection: { authorised: otherRecov } });
+      // Round 7 (J2, W110): a revocation dated in the FUTURE (a press clock that was ahead) is moved back to now by the card's date-setting party's daily key; nothing else is moved without the recovery key
+      const futureFix = !!prev?.revoked && !selfRecov && !recov && !!proof.revoked_at && !!prev.revoked_at && dateSetter !== 'committee' && dateSetter.card === updaterCard
+        && Date.parse(prev.revoked_at) > c.now + DEGRADED_DATE_WINDOW_MS && Math.abs(Date.parse(proof.revoked_at) - c.now) <= DEGRADED_DATE_WINDOW_MS;
+      if (prev?.revoked) checkUpdateOfRevoked(prev, proof, { updaterIsHolder: isHolder, updaterAllowedByPolicy: isIssuer || named || otherRecov || successorBy === 'policy_party', successorSetBy: successorBy, dateCorrection: { authorised: otherRecov || futureFix } });
       if (newRevocation) {
         if (!(isIssuer || perms.revoke || isHolder)) c.fail('REVOCATION_NOT_ALLOWED');
         if (isHolder) checkRevoker(selfRecov ? 'self_recovery' : 'self_daily', { usedAsPolicyRootOrIssuer: st.issuing || issuerCard === card, hasRecoveryKey: !isNoneRecovery(info) });
@@ -508,9 +511,15 @@ export class PressService {
         if (now_ > was) c.fail('VALID_UNTIL_EXTENDED');
       }
 
-      // round 6 (G7, same rule as R3): a revocation that changes the content key cannot be read back by a verifier holding only the new key, so it must itself carry the earlier
-      // `valid_until` (or an earlier date); the refusal names the date to use. With the same key the verifier reads the earlier version (R3), and no revocation is refused.
-      if (head && proof.revoked && st.valid_until && !prevKeySame && (!proof.valid_until || Date.parse(proof.valid_until) > Date.parse(st.valid_until))) c.fail('VALID_UNTIL_REQUIRED', st.valid_until);
+      // Round 7 (J6, W111): nobody sets a `valid_until` in the past, except to repeat the date the press already holds: it would end the card's earlier statements (the holder shortening to a date behind her)
+      if (head && proof.valid_until && !isNoExpiry(proof.valid_until) && Date.parse(proof.valid_until) < c.now && !(st.valid_until && Date.parse(st.valid_until) === Date.parse(proof.valid_until))) c.failTime('VALID_UNTIL_IN_PAST');
+      // round 6 (G7, same rule as R3), round 7 (J6, J7, W111): a revocation never moves the stored date later (any key); one that changes the content key must carry the earlier `valid_until`, or NO_EXPIRY
+      // when the card never had one, so a verifier that cannot read the earlier version still knows (the refusal names the date to use)
+      if (head && proof.revoked) {
+        const stored = st.valid_until && !isNoExpiry(st.valid_until) ? Date.parse(st.valid_until) : null, given = proof.valid_until ? Date.parse(proof.valid_until) : null;
+        if (stored !== null && given !== null && given > stored) c.fail('VALID_UNTIL_REQUIRED', st.valid_until!);
+        if (!prevKeySame && given === null) c.fail('VALID_UNTIL_REQUIRED', stored !== null ? st.valid_until! : NO_EXPIRY);
+      }
 
       // envelopes and allowed-recipient list: recomputed by the reader (R3-H1, R3-H4)
       const revokedOf = async (x: string) => (x === card ? st.revoked : ((await c.tx.get<CardState>(`c/${x}/st`))?.revoked ?? false));
@@ -632,7 +641,8 @@ export class PressService {
       }
       ist.issuing = true;
       if (issuerCard !== card) await c.tx.put(`c/${issuerCard}/st`, ist);
-      st.valid_until = proof.valid_until ?? null;
+      // a revoked card's stored date never moves later (J7): the earlier of the two stays
+      st.valid_until = proof.revoked && st.valid_until && !isNoExpiry(st.valid_until) && (!proof.valid_until || Date.parse(proof.valid_until) > Date.parse(st.valid_until)) ? st.valid_until : (proof.valid_until ?? null);
       await c.tx.put(`c/${card}/st`, st);
       return { certificate: cert, attestation: await attestation(c, e, c.now) };
     }

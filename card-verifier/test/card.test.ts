@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Matrix rows (package ver): 7, 10, 11, 26, 37, 114, 192, 205, 233 and the card half of 107 and 146. Registry and blobs come from the press-service Node adapter in process.
 import { describe, it, expect } from 'vitest';
-import { b64u, randomBytes, POLICY_FIELD } from '../../press-core/src/index.js';
+import { b64u, randomBytes, POLICY_FIELD, NO_EXPIRY } from '../../press-core/src/index.js';
 import { scene, policyDoc } from './harness.js';
 import { MemorySeen } from '../src/index.js';
 
@@ -35,19 +35,41 @@ describe('R3 (code review 5): a holder\'s revocation does not erase her card\'s 
   });
 });
 
-describe('G7 (code review 6): a revocation with a NEW content key does not erase the expiry in the verifier either', () => {
-  it('a press that let a holder\'s revocation with a new key through (its stored date forgotten): the verifier cannot read the earlier version and does not answer "was valid" for a statement after the expiry or one it cannot place', async () => {
+describe('G7, J6 (code reviews 6 and 7): a revocation with a NEW content key does not erase the expiry, and does not turn "no expiry" into "unknown"', () => {
+  it('the press refuses a revocation with a new key that leaves the date out, so the verifier is never given one; with the earlier date it keeps a statement before it good and one after it not', async () => {
     const s = await scene(); const m = await s.member('Alice', 61, { name: 'Alice' }, { validUntil: s.w.now + 3_600_000 }); s.keys.set(m, m.K);
-    const before = s.w.now + 1000;
+    const until = s.w.now + 3_600_000, before = s.w.now + 1000;
     await s.w.advance(2 * 3_600_000);
     const after = s.w.now - 1_800_000;
-    // the press normally refuses this (VALID_UNTIL_REQUIRED); make it forget the date to see what a verifier does with such a version
-    const st = (await s.w.press.rawGet(`c/${m.p.card}/st`)) as Record<string, unknown>; await s.w.press.rawPut(`c/${m.p.card}/st`, { ...st, valid_until: null });
-    const rv = await s.w.submit(m, { updater: m.p, revoke: {}, newK: randomBytes(32) }); expect(rv.ok).toBe(true);
+    expect((await s.w.submit(m, { updater: m.p, revoke: {}, newK: randomBytes(32) })).ok).toBe(false);
+    const rv = await s.w.submit(m, { updater: m.p, revoke: {}, newK: randomBytes(32), validUntil: until }); expect(rv.ok).toBe(true);
     s.keys.set(m, m.K);
     const r = await s.verifier.verifyCard(m.p.card, { statementTime: after });
     expect([r.result, r.was_valid_at]).toEqual(['revoked', false]);
-    expect((await s.verifier.verifyCard(m.p.card, { statementTime: before })).was_valid_at).toBe(false);   // fails closed: the earlier version cannot be read
+    expect((await s.verifier.verifyCard(m.p.card, { statementTime: before })).was_valid_at).toBe(true);
+  });
+  it('J6: a card that never had an expiry, revoked with a new key and the date NO_EXPIRY: a statement signed before the revocation stays good (it is not "unknown")', async () => {
+    const s = await scene(); const m = await s.member('Alice', 61, { name: 'Alice' }); s.keys.set(m, m.K);
+    await s.w.advance(1000); const stmt = s.w.now; await s.w.advance(1000);
+    expect((await s.w.submit(m, { updater: m.p, revoke: {}, newK: randomBytes(32), validUntil: Date.parse(NO_EXPIRY) })).ok).toBe(true);
+    s.keys.set(m, m.K);
+    const r = await s.verifier.verifyCard(m.p.card, { statementTime: stmt });
+    expect([r.result, r.was_valid_at]).toEqual(['revoked', true]);
+  });
+});
+
+describe('J2 (code review 7): a revocation dated by a press clock that was ahead makes the card invalid at once', () => {
+  it('the card reads `revoked` with the note REVOCATION_DATE_FUTURE, and a statement signed before the real revocation was still good', async () => {
+    const s = await scene(); const m = await s.member('Alice', 61, { name: 'Alice' }); s.keys.set(m, m.K);
+    await s.w.advance(1000); const truth = s.w.now; const before = truth - 500;
+    await s.w.press.setClock(truth + 20 * 86_400_000); await s.w.press.setOutside([truth]);
+    const wired = { time: truth + 20 * 86_400_000 };
+    const first = (await s.w.submit(m, { updater: s.w.issuer.p, revoke: { at: truth }, ...wired })) as { press_time?: string }; expect(first.press_time).toBeTruthy();
+    expect((await s.w.submit(m, { updater: s.w.issuer.p, revoke: { at: Date.parse(first.press_time!) }, ...wired })).ok).toBe(true);
+    await s.w.press.setClock(truth); await s.w.press.setOutside([truth]); s.keys.set(m, m.K);
+    const r = await s.verifier.verifyCard(m.p.card, { statementTime: before });
+    expect([r.result, r.reason, r.was_valid_at]).toEqual(['revoked', 'REVOKED', true]);
+    expect(r.notes).toContain('REVOCATION_DATE_FUTURE');
   });
 });
 
@@ -94,7 +116,7 @@ describe('card check (PCF 2.3, 10.1): one content key checks a card to the root'
       const s = await scene(); const m = await s.member('Alice', 61); const oldK = m.K; s.keys.set(m, oldK);
       expect((await s.verifier.verifyCard(m.p.card)).result).toBe('valid');
       await s.w.advance(1000);
-      const r = await s.w.submit(m, { newK: randomBytes(32), ...(revoke ? { updater: s.w.issuer.p, revoke: {} } : {}) });
+      const r = await s.w.submit(m, { newK: randomBytes(32), ...(revoke ? { updater: s.w.issuer.p, revoke: {}, validUntil: Date.parse(NO_EXPIRY) } : {}) });
       expect(r.ok).toBe(true);
       const res = await s.verifier.verifyCard(m.p.card);
       expect(res.result).toBe('unreadable');

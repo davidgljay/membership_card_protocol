@@ -25,6 +25,10 @@ export function checkRevoker(kind: RevokerKind, t: RevokeTarget): void {
   if (kind === 'self_recovery' && !t.hasRecoveryKey) throw new FormatError('RECOVERY_KEY_MISSING');
 }
 
+/** Round 7 (J6, W111): the `valid_until` a revoked version states when the card never had an expiry, so a verifier that cannot read the earlier version can tell "none" from "unknown". */
+export const NO_EXPIRY = '9999-12-31T23:59:59Z';
+export const isNoExpiry = (d: string | null | undefined): boolean => !!d && Date.parse(d) === Date.parse(NO_EXPIRY);
+
 // ---- date rules (7.1 "Who may set the date") -------------------------------------------------------------------------
 export const CLOCK_TOLERANCE_MS = 30_000;
 export const MEMBER_BACKDATE_MS = 24 * 3600 * 1000;
