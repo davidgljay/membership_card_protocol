@@ -73,7 +73,7 @@ cast send 0x0000000000000000000000000000000000000071 'codehashKeepalive(bytes32)
 | **E. Non-EVM chain** | Not assessed | Not assessed | Largest rewrite; P-256 and attestation support unchecked |
 | **F. Hybrid: presses certify card updates, chain keeps governance** (to explore, after C) | Chain dependence for most writes; most per-write gas | Chain for governance, press list and periodic anchors | A distributed protocol to design and audit; enough independent press operators |
 | **G. No chain: governance-signed rules, press-run logic** (to explore, after C; owner's proposal 2026-12-29) | All chain dependence, all gas, Stylus | Optional hash anchors for timing | F's distributed protocol, plus governance, press list and rules all off chain; a bootstrap and freshness story |
-| **H. Press network with two-pass voting** (G worked out in detail; discussed with the owner 2026-12-30; spec drafted) | All chain dependence, all gas, Stylus | Nothing on chain | Building and proving a voting protocol; at least five, preferably six, independent press operators |
+| **H. Press network with private cards** (G worked out in detail; discussed with the owner 2026-12-30; specs drafted) | All chain dependence, all gas, Stylus | Nothing on chain | Building and proving a voting protocol; at least five, preferably six, independent press operators |
 
 ### F in detail
 
@@ -224,15 +224,22 @@ The anchor is for timing and rollback evidence, so a protocol that finds all of 
 
 ### H in detail
 
-Added 2026-12-30 from a discussion with the owner. Explore only: it does not change the recommendation above. It takes G's no-chain direction and settles most of what G left open. Full design: `specs/press_registry.md`.
+Added 2026-12-30 from discussions with the owner, and updated the same day to include the private card format. Explore only: it does not change the recommendation above. It takes G's no-chain direction and settles most of what G left open.
+
+Full design, in two parts:
+
+- `specs/press_registry.md`: the press network, voting and governance
+- `specs/private_card_format.md`: DIDs, content keys, sharing, deletion and the chain of trust
 
 **How it would work**
 
-1. **Submit.** A wallet sends a signed update to a random press on one network-wide list. If that press does not answer, it tries another.
-2. **Check.** Two presses read the card and check it against policy: the one that received it, and one assigned by a rule the wallet does not control. The others check only the press list, the two approvals and the version, so they never see the card's contents.
-3. **Vote.** Presses vote twice on each version of each card: first to back an entry, then to lock it in. With six presses, four must agree each time. No leader, and no global order of updates.
-4. **Record.** Each press keeps the resulting certificate and adds it to its own public append-only log, which the others audit.
-5. **Govern.** A committee, which need not be the presses, signs a chained governance record holding the press list, trusted root policies, committee keys and rules version. Presses record it and cannot block it.
+1. **Create or update.** The person's device builds the card, encrypts it with the card's content key and signs a short header.
+2. **Submit.** The wallet sends it to a random press on one network-wide list. If that press does not answer, it tries another.
+3. **Check.** Two presses get the content key, read the card and check it against policy: the one that received it, and one assigned by a rule the wallet does not control. The others check signatures, hashes and versions without reading the card.
+4. **Vote.** Presses vote twice on each version: first to back an entry, then to lock it in. With six presses, four must agree each time. No leader, and no global order of updates.
+5. **Record.** Each press stores the encrypted card, and a registry entry holding only hashes, listed under a hash of the card's DID. Each keeps its own public append-only log, which the others audit.
+6. **Show.** The holder sends a signed statement, the DID and the sealed content key. The verifier gets the public key and encrypted card from the DID, checks the registry for the latest version, then opens the card and checks it up to a trusted root.
+7. **Govern.** A committee, which need not be the presses, signs a chained governance record holding the press list, trusted root policies, committee keys and rules version. Presses record it and cannot block it.
 
 **How it differs from G**
 
@@ -241,16 +248,17 @@ Added 2026-12-30 from a discussion with the owner. Explore only: it does not cha
 | Who may write for a community | Not settled | Any press on one shared list. Per-community press choice is dropped; it existed because presses paid gas |
 | Votes needed | More than two thirds | Four of six, which still holds against one dishonest press |
 | Two updates at once | Open problem; a card could get stuck | A second round of voting resolves it, revocations first |
-| Who reads card contents | Every voting press | Two presses |
+| Who reads card contents | Every voting press | Two presses per update |
+| What the registry reveals | Card addresses and links to IPFS | Hashes only |
+| Where cards are kept | IPFS, cannot be deleted | Presses, and old versions can be deleted when the policy allows |
+| What opens a card | Its public key | A separate content key |
 | Root anchors for timing | Optional | Optional, undecided |
 
 **What it covers**
 
-- **In the first version:** cards, sub-cards, open offers and governance, plus the permanent rules the storage contract enforces today (cards cannot be deleted, forwards cannot change, sub-card deregistration cannot be erased).
+- **In the first version:** cards, sub-cards, open offers and governance, plus the permanent rules the storage contract enforces today (registry history cannot be deleted or shortened, sub-card deregistration cannot be erased).
 - **To add back later: domains (DNS).** The eight domain operations are left out for now and must return before H could replace the contract. Tracked in `plans/TODO.md`.
-- **Dropped:** gas, press sequence numbers, per-policy press authorization and separate verifier upgrades.
-
-**Related proposal.** `specs/private_card_format.md` (2026-12-30) changes the card format for this network: a DID per card, one separate content key, hashes only in the registry, and cards hosted by presses so they can be deleted. H does not depend on it.
+- **Dropped:** gas, address forwards, press sequence numbers, per-policy press authorization and separate verifier upgrades.
 
 **Main risks**
 
@@ -258,7 +266,10 @@ Added 2026-12-30 from a discussion with the owner. Explore only: it does not cha
 2. **Unproven protocol.** A simulation of the voting rules found no conflicts in 60,000 runs with one dishonest press of six. That is evidence, not proof.
 3. **No ready-made component.** The voting layer must be written. Presses run on Cloudflare, whose KV store is not safe for votes (Durable Objects are the likely replacement), and the maintained log library, Tessera, has no Cloudflare storage driver.
 4. **Two dishonest readers** can certify a card that breaks policy. Verifiers who can read the card would detect it.
-5. G's risks about stale governance records and committee capture still apply.
+5. **Presses build up access.** One key opens every version of a card, and after about ten updates nearly every press will have held it. Presses cannot prove they discarded it.
+6. **Policies are not hidden from verifiers.** Anyone shown a member's card can read the community's policy and issuer cards.
+7. **Much of the existing design changes.** Encryption, key rotation, messaging and login all assume the public key opens the card. Sub-cards and open offers still need designs for the new format.
+8. G's risks about stale governance records and committee capture still apply.
 
 **Effect on the recommendation, for the owner to decide.** C and H are alternatives for the same job. With no mainnet activity to migrate, porting to Solidity first may be work that H replaces. C still makes sense if a working registry is needed before five or six operators are ready, or as a fallback if H does not hold up in testing.
 

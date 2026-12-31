@@ -1,6 +1,6 @@
 # Press-Hosted Registry — Exploratory Spec
 
-**Version:** 0.1 (draft)
+**Version:** 0.2 (draft) — now uses the private card format
 **Date:** 2026-12-30
 **Status:** Exploratory. For review. Nothing here is built, and no code should be written from it until David approves it.
 
@@ -8,7 +8,7 @@
 
 - The full design for option H in `plans/chain-risk-decision.md`, which builds on option G ("no chain").
 - An alternative to the gossip design in `off_chain_registry_migration.md`. That design catches conflicting updates afterwards. This one prevents them, within the limits in §4.
-- `private_card_format.md` proposes a different card format on top of this network: DIDs, a separate content key and press-hosted cards. This document describes the network with **today's** card format. If both are adopted, `private_card_format.md §9` lists what changes here.
+- `private_card_format.md` is the companion document. It covers the DID, the content key, deletion and the chain of trust. This one covers the press network. Together they are option H.
 - Would replace `object_specs/registry_contract.md` if adopted. That contract stays the system of record until then.
 
 ---
@@ -18,7 +18,7 @@
 A small network of presses keeps the registry together, with no chain and no gas.
 
 1. A wallet sends a signed update to a random press.
-2. That press and one other, which the wallet does not choose, read the card and check it against policy.
+2. That press and one other, which the wallet does not choose, are given the card's content key. They read the card and check it against policy. The rest check signatures and hashes without reading it.
 3. The presses vote in two passes. With six presses, four must agree in each pass.
 4. The result is a **certificate** that anyone can check. Each press stores it and adds it to its own public append-only log.
 5. A governance committee, separate from the presses, signs the records that say who the presses are and which rules apply.
@@ -32,6 +32,8 @@ A small network of presses keeps the registry together, with no chain and no gas
 | Majority threshold: four of six | Decided "for now" |
 | Governance records signed by a committee that need not be the presses; the press list lives in them | Decided |
 | Two presses read each card: the submitting press and one assigned press | Decided |
+| Presses host the encrypted cards; the registry holds only hashes, listed by a hash of the card's DID | Decided |
+| A separate content key opens a card; the public key only checks signatures | Decided |
 | Presses stay serverless | Requirement |
 | One governance committee instead of three | Assumed for the test version; not confirmed |
 | Two-pass voting (§5) | **Proposed. New since the discussion**, which assumed one round of signatures |
@@ -39,7 +41,7 @@ A small network of presses keeps the registry together, with no chain and no gas
 
 ### 1.2 Out of scope for the test version
 
-Domains, batch updates, notary integration, redaction and gated reads, post-quantum vote signatures, migration of existing data.
+Domains, batch updates, notary integration, gated reads, post-quantum vote signatures, migration of existing data.
 
 **Domains (DNS) must be added back** before this could replace the registry contract. They are left out only to keep the test version small (David, 2026-12-30). See §9 and `plans/TODO.md`.
 
@@ -51,7 +53,9 @@ Domains, batch updates, notary integration, redaction and gated reads, post-quan
 |---|---|
 | **Object** | Anything with its own version history: a card, a sub-card registration, an open offer, the network snapshot |
 | **Version** | An object's position in its history. Genesis is version 0 |
-| **Entry digest** | SHA3-256 of the canonical RFC 8785 JSON of a `CardDocument` or `LogEntry`, excluding `press_signature` |
+| **Entry** | One line in the registry: hashed DID, version, hash of the encrypted card, hash of the DID document, previous entry and status (`private_card_format.md §4.1`) |
+| **Entry digest** | SHA3-256 of the entry's canonical RFC 8785 JSON. This is what presses vote on |
+| **Content key** | The one key that opens every version of a card |
 | **Submitting press** | The press the wallet contacted |
 | **Second reader** | The other press that reads the card, chosen by rule (§6.2) |
 | **Certificate** | Proof that enough presses committed to one entry digest for one version of one object |
@@ -63,7 +67,9 @@ Domains, batch updates, notary integration, redaction and gated reads, post-quan
 
 | Data | Where | Who can read it |
 |---|---|---|
-| Card content (`CardDocument`, `LogEntry`) | IPFS, encrypted as today | Anyone with the card's public key |
+| Encrypted cards | Each press's blob storage, not IPFS, so they can be deleted | Anyone with the content key |
+| DID documents (public keys) | Each press | Anyone with the DID |
+| Registry entries (hashes only) | Each press | Anyone |
 | Current version of each object, votes and locks | Each press's own strongly consistent store | That press; served on request |
 | Certificates | Each press's store and public log | Anyone |
 | Governance records | Every press, and every press's log | Anyone |
@@ -157,7 +163,10 @@ If no certificate forms within a timeout, anyone holding the messages may start 
 3. Otherwise choose among the approved entries: revocations first, then the lowest digest.
 4. Presses check the `q` statuses themselves before voting. Then repeat §5.3 from step 2.
 
-The losing update is not lost. The person signed an intent that does not name a prior version, so a press can check it again and apply it to the new current version. If it no longer passes, it is rejected with a reason.
+What happens to the losing update depends on its kind:
+
+- **A revocation** names the card, not a prior version, and leaves the encrypted card unchanged. Presses check it again and apply it to the new current version.
+- **Any other update** was built and encrypted against a specific version, so the updater's device must rebuild it and send it again. The wallet should do this automatically unless both updates changed the same field.
 
 ### 5.5 Press rules
 
@@ -192,19 +201,15 @@ This is evidence, not proof. It was a simplified model and did not cover governa
 The submitting press and the second reader each, independently:
 
 1. fetch the current version and confirm its certificate
-2. verify the person's signatures: issuer and holder for a new card, `intent_signature` for an update
-3. evaluate the community's policy, including `update_policy`, `revocation_permissions` and issuance predicates
-4. confirm the policy chains to a recognized root
-5. apply the permanent rules (§8.4)
-6. build the entry and its digest
+2. open the content key sealed to them and decrypt the card
+3. confirm the encrypted card and DID document match the hashes in the proposed entry
+4. check the signatures inside the card, and the updater's signed header
+5. evaluate the community's policy, including `update_policy`, `revocation_permissions`, `deletion_permissions` and issuance predicates
+6. confirm the policy chains to a recognized root, using the ancestor keys the card carries (`private_card_format.md §10`)
+7. apply the permanent rules (§8.4)
+8. discard the content key and the decrypted card
 
-Everything in a `LogEntry` except `press_signature` follows from the prior entry and the signed intent, so both readers, and any press used for a retry, get the same digest. A retry therefore joins the same vote and does not compete with the first attempt.
-
-**Format changes this needs**
-
-- Presses vote on the entry digest, not the CID. Encryption uses a random nonce, so two presses would produce different CIDs for the same entry. The CID becomes only a pointer to where the content is.
-- `prev_log_root` and `history` must refer to entry digests.
-- `press_card`, `press_pubkey` and any press-set time in a `CardDocument` must be fixed before voting. How is open (§12).
+The updater's device builds and encrypts the card once, so every press sees the same bytes and gets the same entry digest. A retry through another press therefore joins the same vote and does not compete with the first attempt. Presses add nothing inside the card: their approval is the certificate.
 
 **Policy conditions must fail closed.** The press today passes any predicate type it does not recognize, and `field_match` is not implemented (`press/src/functions/predicates.ts`). Here a reader must reject what it cannot evaluate.
 
@@ -212,7 +217,7 @@ Everything in a `LogEntry` except `press_signature` follows from the prior entry
 
 Rank all presses except the submitting one by
 
-`SHA3-256(object address || current entry digest || governance version || snapshot ID || press ID)`
+`SHA3-256(hashed DID or object ID || current entry digest || governance version || snapshot ID || press ID)`
 
 The lowest is the second reader. The **snapshot** is a certified object holding every press's latest log checkpoint, renewed on a schedule (proposed: hourly). Presses accept the current or the previous one.
 
@@ -225,7 +230,7 @@ If the second reader does not answer, the next in rank may act, but other presse
 
 ### 6.3 What the other presses check
 
-They do **not** read the card or check the person's signatures. A card's content key is derived from its public key (`object_specs/ipfs_card.md §3`), so a press given the key to verify a holder's signature could also decrypt the card.
+They never get the content key, so they do **not** read the card. They can still check signatures, because a public key no longer opens a card.
 
 They check:
 
@@ -233,24 +238,28 @@ They check:
 2. the second reader is the one the rule picks
 3. both approvals are over the same digest
 4. the version follows the latest certified one
-5. their own voting rules (§5.5)
+5. the updater's signature on the header, using the public key in the updater's DID document
+6. the encrypted card matches the hash in the entry
+7. their own voting rules (§5.5)
+
+Whether that person is **allowed** to make the update depends on the policy, so only the readers check it.
 
 ### 6.4 What this protects against
 
 | Problem | Outcome |
 |---|---|
 | Submitting press approves a card that breaks policy | Stopped by the second reader |
-| Both readers are dishonest | The bad entry is certified. A verifier who can read the card sees that signatures or policy fail, and the approvals name both presses. The card needs repair by a later update |
+| Both readers are dishonest | They can approve an update the policy forbids, but cannot invent one nobody signed. A verifier who can read the card sees that it breaks policy, and the approvals name both presses. The card needs repair by a later update |
 | A third press is dishonest | Cannot create conflicting versions (§4) |
 | A press refuses an update | The wallet tries another |
 
 For comparison, one bad press can do this alone today: the contract does not check community policy or the holder's signature.
 
-A separate content key per card would let every press check signatures without reading content. `private_card_format.md` proposes that.
+**Readers gain lasting access.** One content key opens every version, and each update goes to two presses. After about ten updates nearly every press has held a card's key at some point. Presses must discard it, but cannot prove they did. Changing the key resets this (`private_card_format.md §8`).
 
 ### 6.5 Wallet behavior
 
-- Pick a random press from the current list. On failure or timeout, try another with the same signed update.
+- Pick a random press from the current list. On failure or timeout, try another with the same signed update, with the content key sealed to the new press.
 - Random choice spreads load. It is **not** a security check, because the wallet does the choosing.
 - Rate limits counted by each press separately would allow up to `n` times the limit. Count from certificates across the logs. Counts will lag slightly.
 
@@ -260,10 +269,12 @@ A separate content key per card would let every press check signatures without r
 
 To verify a card, a verifier:
 
-1. checks the governance chain and press list (§8)
-2. asks several presses for the object's latest certificate and takes the highest version
-3. checks that the certificate has `q` valid commits from listed presses
-4. fetches the entry, checks it against the digest, then verifies signatures, policy and issuer chain as today
+1. receives a statement, a DID and a sealed content key from the holder
+2. checks the governance chain and press list (§8)
+3. gets the DID document and encrypted card from any press, or from the holder directly
+4. asks several presses for the latest entry under the hash of the DID, and takes the highest version
+5. checks that its certificate has `q` valid commits from listed presses, that the hashes match, and that it is not marked revoked
+6. decrypts the card, then checks signatures, policy and issuer chain up to a root
 
 **How many presses to ask.** With six presses and one dishonest, asking **four** guarantees that at least one honest press involved in the latest completed update answers. Asking fewer is faster and usually right, but can miss a recent revocation. The caller should be told which was done.
 
@@ -285,15 +296,15 @@ A hash-chained record that replaces the governance parts of the logic contract:
   "version": 7,
   "prev_record": "<digest of version 6>",
   "committee": {
-    "members": [{ "card": "<card address>", "public_key": "<base64url>" }],
+    "members": [{ "card": "<card DID>", "public_key": "<base64url>" }],
     "threshold": 3
   },
   "presses": [
-    { "press_id": "<press card address>", "public_key": "<base64url>",
+    { "press_id": "<press card DID>", "public_key": "<base64url>",
       "url": "<https endpoint>", "operator": "<organization>" }
   ],
   "f": 1,
-  "root_policies": ["<policy address>"],
+  "root_policies": ["<policy card DID>"],
   "protocol_version": "<text>",
   "rules": { "version": "<text>", "digest": "<sha256 of the rules build>" },
   "not_before": "<ISO 8601>",
@@ -328,8 +339,8 @@ The rules must be deterministic: no local clock, no unordered iteration, no floa
 
 The storage contract enforces these today even against a faulty logic contract. Without it, presses **and verifiers** must check them in every rules version:
 
-- a registered card cannot be deleted
-- an address forward cannot change once set, must stay within one policy, and cannot point to itself
+- a card's registry entries cannot be deleted. The **content** of a version can be, by a signed order its policy allows, and the entry stays
+- a DID cannot be moved to another card, and each new key must be signed by the one before, or by the recovery process
 - a sub-card's deregistration time cannot be cleared
 - history cannot be shortened
 
@@ -347,8 +358,8 @@ The storage contract enforces these today even against a faulty logic contract. 
 |---|---|
 | `RegisterCard` | Version 0 of a card object |
 | `UpdateCardHead` | Next version |
-| `RegisterAddressForward` | Next version of the old card. New card must exist under the same policy |
-| `RegisterSubCard`, `DeregisterSubCard` | Versions of a sub-card object. Approval names the primary card's current digest, and verifiers check it |
+| `RegisterAddressForward` | Not needed. The DID stays the same when a card's key changes; the new key is a new DID document version |
+| `RegisterSubCard`, `DeregisterSubCard` | Versions of a sub-card object. Approval names the primary card's current digest, and verifiers check it. **How sub-cards get DIDs and content keys is not designed yet** |
 | `BatchUpdateCardHeads` | Not needed: it exists to save gas. Send updates separately |
 | `ClaimOpenOffer` | Next version of an offer object, then version 0 of the new card. See §9.1 |
 | `AuthorizePress`, `RevokePress` | Governance record. No longer per policy |
@@ -361,6 +372,7 @@ The storage contract enforces these today even against a faulty logic contract. 
 | Eight domain operations | **Add back later.** A domain is another object type; its committee and fraud suspensions need designing |
 | Press sequence numbers, chain and registry binding | Replaced by object versions and `network_id` |
 | Gas payment and app gas balances | Dropped |
+| *(new)* | Content deletion orders (`private_card_format.md §6`) |
 
 **Policy change.** `approved_presses` is no longer needed in policies. It appears throughout the specs and in press and verifier checks, so removal is a cleanup task of its own.
 
@@ -371,13 +383,14 @@ The storage contract enforces these today even against a faulty logic contract. 
 An open offer is an object whose versions count claims.
 
 1. The first claim creates version 0 of the offer object from the issuer-signed offer. It records the offer ID, `max_acceptances`, `expires_at` and the policy.
-2. Each claim is the next version. It names the new card's address and the digest of its genesis entry. The readers check the offer, the policy and the recipient's signature. All presses check the count, the expiry and that the card address is unused.
+2. Each claim is the next version. It names the hash of the new card's DID and the digest of its first entry. The readers check the offer, the policy and the recipient's signature. All presses check the count, the expiry and that the DID is unused.
 3. The claim's certificate then authorizes version 0 of exactly that card. Presses vote on the card with the claim certificate in place of reader approvals.
 
 Two people cannot take the last place, because only one entry can be certified for each version of the offer.
 
 - **Interrupted claims.** If the process stops after step 2, anyone holding the claim certificate can finish step 3. The place stays reserved for that card.
 - **Busy offers.** Claims on one offer are certified one at a time, and losers retry on the next version. That suits small groups. Many people claiming at once, as at an event, could be slow and must be measured.
+- **Keys.** The claimant's device encrypts the new card and seals the content key to the two readers and the issuer. The offer must therefore carry the ancestor keys the card needs. How an openly shared offer does this without exposing the community's policy to everyone who sees the link is **not designed yet**.
 - **Unlimited offers** need no counter. Each claim can go straight to creating the card, with the readers checking the offer.
 
 ---
@@ -398,19 +411,21 @@ This is weaker than public anchoring if several presses collude. Publishing snap
 
 **Must pass:**
 
-1. Two competing updates end with exactly one certified, and the other applied or rejected with a reason.
+1. Two competing updates end with exactly one certified, and the other rebuilt and applied, or rejected with a reason.
 2. A holder submitting conflicting updates cannot block a revocation.
 3. Two presses offline: updates still complete. Three offline: they stop cleanly and resume.
 4. One press voting both ways cannot produce two certificates for one version.
 5. The same update retried through another press gives one certificate.
 6. A bad card approved by the submitting press alone is refused.
-7. Non-reading presses never receive a card's public key or content.
+7. Non-reading presses can check an update's signature but never receive the content key.
 8. A removed press's votes stop counting, and changing the list during a vote is safe.
 9. A press restarted mid-vote does not vote twice.
 10. An unknown policy condition is rejected.
 11. An offer with one place left, claimed by two people at once, creates exactly one card.
 12. A claim interrupted before its card is created can be finished by another press.
 13. Twenty people claiming one offer at once all finish; record how long it takes.
+
+`private_card_format.md §12` adds tests for the card format.
 
 **Suggested order:** the voting rules as a pure library with a formal or exhaustive model, then one press with durable storage, then six, then the verifier, then governance changes.
 
@@ -423,11 +438,12 @@ This is weaker than public anchoring if several presses collude. Publishing snap
 3. **Who runs the first five or six presses,** and are they independent organizations?
 4. **Log tooling:** write the tile format in TypeScript, or host the log part where Tessera runs?
 5. **Steering the second reader for new cards** (§6.2): is the commitment step worth the delay?
-6. **Which press goes in `press_card`** on a new card, now that several approve it?
+6. **Sub-cards and open offers** need designs for their DIDs and content keys (§9).
 7. **Vote signatures:** P-256 is small, but certificates are kept as long-term evidence, unlike today's chain signatures. ML-DSA-44 signatures are 2,420 bytes each.
 8. **Outside timestamps:** none, a non-chain service, or OpenTimestamps, which uses Bitcoin?
 9. **Governance expiry:** how long, and who makes sure it is renewed?
-10. **Privacy of the logs:** certificates reveal when each card address changes, as the chain does today. Is that acceptable?
+10. **Can a revoked card become active again?** The current specs were not found to say. This draft does not decide it.
+11. **Privacy of the logs:** entries show when each hashed DID changes, much as the chain shows it for addresses today. Is that acceptable?
 
 ---
 

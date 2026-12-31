@@ -6,7 +6,7 @@
 
 **Relationship to other documents**
 
-- Changes how cards are identified, encrypted, stored and shared. Designed to run on option H, the press network (`press_registry.md`). §9 lists what it changes there.
+- The companion to `press_registry.md`. This one covers the card; that one covers the press network. Together they are option H in `plans/chain-risk-decision.md`.
 - Would replace ADR-006 in `ARCHITECTURE.md`, which derives a card's encryption key from its public key.
 - Replaces the hash-only DID idea in the 2026-12-29 interop notes: here the DID gives out the public key.
 - An alternative to `off_chain_registry_migration.md §11`, which gives every version its own key, held by the notary. This uses one key per card and no notary.
@@ -131,7 +131,7 @@ There is no second key owner. An issuer who updates or annotates a card uses the
 
 Anyone who has the content key could encrypt a fake version. It would do nothing: without a valid signature from someone the policy allows, the readers refuse it and it never reaches the registry.
 
-**Lost ties.** An update is now built and encrypted against a specific prior version. If it loses to a competing one, the updater's device must rebuild it. Under option H's current draft, a press could simply re-apply it. Revocations avoid this problem (§7).
+**Lost ties.** An update is now built and encrypted against a specific prior version. If it loses to a competing one, the updater's device must rebuild it. Revocations avoid this problem (§7).
 
 ---
 
@@ -218,19 +218,13 @@ Revocation is a plain flag in the registry entry, with an effective date. The re
 
 ---
 
-## 9. What this changes in option H
+## 9. Effect on the rest of the specs
 
-| `press_registry.md` | Change |
-|---|---|
-| §3 Storage | Encrypted cards and DID documents move from IPFS to the presses |
-| §5.4 Losing updates | The updater rebuilds the update. Revocations are re-applied by presses |
-| §6.1 Digest | Presses vote on the registry entry in §4.1. The updater's device fixes the encrypted blob, so all presses hash the same bytes, and presses no longer add fields or signatures inside the card |
-| §6.3 Other presses | **Stronger.** They can also check the updater's signature, without being able to read the card |
-| §6.4 Two dishonest readers | They could still approve something the policy forbids, but could no longer invent an update nobody signed |
-| §8.4 Address forwards | Not needed. The DID stays the same when keys change |
-| §9 Sub-cards and open offers | Need reworking for DIDs. Not covered here |
+`press_registry.md` already reflects this format (version 0.2).
 
-Elsewhere: ADR-006, `object_specs/ipfs_card.md`, `protocol-objects.md` §1 to §5, `key_rotation.md`, messaging and login all assume that the public key opens the card.
+Still to change if adopted: ADR-006, `object_specs/ipfs_card.md`, `protocol-objects.md` §1 to §5, `key_rotation.md`, messaging and login. They all assume that the public key opens the card.
+
+**Not designed yet:** how sub-cards and open offers get DIDs and content keys.
 
 ---
 
