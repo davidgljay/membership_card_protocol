@@ -71,8 +71,10 @@ export interface RestoreResult { rows: number; head: number; treeSize: number; c
 /** Rebuild a press store from the off-site copy. Every failure keeps the press closed; nothing is guessed (PR 10.1). */
 export async function restoreFromOffsite(
   store: Storage, offsite: OffsiteStore, key: Uint8Array, id: { net: string; press: string; certPublicKey: Uint8Array },
-  latest: Checkpoint | null,
+  latest: Checkpoint | null, witnessedHead?: number | null,
 ): Promise<RestoreResult> {
+  // C9: nothing is opened without a checkpoint to compare with: an old copy would bring back a revoked card or lose a freeze
+  if (!latest) return { rows: 0, head: 0, treeSize: 0, closed: true, reason: 'CHECKPOINT_REQUIRED' };
   const mraw = await offsite.get('manifest');
   if (!mraw) throw new Error('NO_MANIFEST');
   const man = JSON.parse(new TextDecoder().decode(mraw)) as Manifest;
@@ -94,13 +96,15 @@ export async function restoreFromOffsite(
   });
   const f = (await store.get<{ size: number }>('meta/frontier')) ?? { size: 0 };
   let closed = false, reason: string | undefined;
-  if (latest && f.size < latest.tree_size) { closed = true; reason = 'JOURNAL_SHORTER_THAN_CHECKPOINT'; }
+  // C9: a freeze or hold is in no public log, so the tree size cannot show it was lost; the head the holder was given can
+  if (witnessedHead !== undefined && witnessedHead !== null && man.head < witnessedHead) { closed = true; reason = 'JOURNAL_BEHIND_HOLDER'; }
+  else if (latest && f.size < latest.tree_size) { closed = true; reason = 'JOURNAL_SHORTER_THAN_CHECKPOINT'; }
   else if (latest && f.size === latest.tree_size) {
     const { currentTree } = await import('./merkle.js');
     const t = await store.transaction((tx) => currentTree(tx));
     if (t.root !== latest.root) { closed = true; reason = 'ROOT_DIFFERS_FROM_CHECKPOINT'; }
   }
-  if (closed) await store.put('meta/closed', { reason, restored_size: f.size, need: latest!.tree_size, checkpoint: latest });
+  if (closed) await store.put('meta/closed', { reason, restored_size: f.size, need: latest.tree_size, checkpoint: latest });
   return { rows: rows.length, head: man.head, treeSize: f.size, closed, reason };
 }
 void unhex; void L;

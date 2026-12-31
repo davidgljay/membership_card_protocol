@@ -3,9 +3,15 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { POLICY, World, type CardCtx, type Press } from './world.js';
 import { Person, ROOT_POLICY } from './world.js';
-import { POLICY_FIELD } from '../../press-core/src/index.js';
+import { POLICY_FIELD, randomBytes, sigKeygen, unhex, type Checkpoint } from '../../press-core/src/index.js';
+import { NET, PRESS_ID, SEEDS } from './world.js';
+import { Backup, MemoryOffsite, backupKeyFrom } from '../src/backup.js';
+import { IndependentHolder } from '../src/holder.js';
 
 const real = (r: { ok: boolean }) => (r.ok ? 'OK' : ((r as unknown as { debug_real?: string }).debug_real ?? (r as unknown as { code: string }).code).split(':')[0]!);
+const KEY = backupKeyFrom(randomBytes(32));
+const certSecret = sigKeygen(unhex(SEEDS.PRESS_CERT_SEED, 32)).secretKey;
+const hexOf = (b: Uint8Array) => [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
 const HOUR = 3_600_000, DAY = 24 * HOUR;
 
 export function defineReviewSuite(name: string, make: () => Promise<Press>) {
@@ -56,6 +62,33 @@ export function defineReviewSuite(name: string, make: () => Promise<Press>) {
         const mk = (n: number, defs: unknown[]) => { const pp = Person.create('example.com', 70 + n), pc = w.newCard(pp, pp, ROOT_POLICY, [], {}); pc.fields = { [POLICY_FIELD]: doc(defs) } as never; pc.authors = {}; return pc; };
         expect(real(await w.submit(mk(1, [{ name: 'role', type: 'text', regex: '^(a+)+$' }])))).toBe('POLICY_PATTERN_UNSAFE');
         expect(real(await w.submit(mk(2, [{ name: 'role', type: 'text', regex: '^(student|audit)$' }])))).toBe('OK');
+      });
+    });
+
+    describe('C9: a restore cannot silently lose a freeze', () => {
+      it('a freeze made after the last backup is caught by the journal head the holder was given; a restore without a checkpoint is closed', async () => {
+        const a = w.member('A', 10), b = w.member('B', 11); await ok(w.submit(a)); await ok(w.submit(b)); await w.advance(1000);
+        const off = new MemoryOffsite(), backup = new Backup(press as never, off, KEY, NET, PRESS_ID, certSecret);
+        await w.advance(61_000); await press.tick();
+        const cp = (await press.getCheckpoints()).at(-1) as Checkpoint;
+        expect(await backup.ship(w.now)).toBe(true);
+        await ok(press.revocationOrder(w.freezeOrder(a, w.issuer)));            // after the last backup, before the next checkpoint
+        const holder = new IndependentHolder(NET, undefined, () => w.now);
+        const note = await press.journalHeadNote();
+        const pk = await press.publicKeys();
+        expect(holder.recordJournalHead(PRESS_ID, Buffer.from(pk.cert, 'base64url'), note)).toBe(true);
+        expect(holder.recordJournalHead(PRESS_ID, Buffer.from(pk.cert, 'base64url'), { ...note, head: note.head + 5 })).toBe(false);   // forged
+        const files = () => [...off.files.entries()] as [string, Uint8Array][];
+        const fresh = async () => { const p = await make(); await p.setClock(w.now); return p; };
+        const lost = await (await fresh()).restoreFromFiles(files(), hexOf(KEY), cp, undefined, holder.journalHead(PRESS_ID));
+        expect([lost.closed, lost.reason]).toEqual([true, 'JOURNAL_BEHIND_HOLDER']);
+        // shipped again, the restore opens
+        expect(await backup.ship(w.now)).toBe(true);
+        const good = await (await fresh()).restoreFromFiles(files(), hexOf(KEY), cp, undefined, holder.journalHead(PRESS_ID));
+        expect(good.closed).toBe(false);
+        // no checkpoint: an old copy is never opened
+        const none = await (await fresh()).restoreFromFiles(files(), hexOf(KEY), null, undefined, holder.journalHead(PRESS_ID));
+        expect([none.closed, none.reason]).toEqual([true, 'CHECKPOINT_REQUIRED']);
       });
     });
   });

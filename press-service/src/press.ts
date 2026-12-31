@@ -42,6 +42,8 @@ const kemHashHex = (pk: Uint8Array) => hex(recoveryKemHash(pk));
 /** The envelope nonce of the issuer's index item `seq`: derived, so the issuer recomputes it (PCF 3.5). */
 export const issuedNonce = (issuerCard: string, seq: number): Uint8Array => H('mcp/issued/v1/nonce', unhex(issuerCard, 32), new TextEncoder().encode(String(seq))).slice(0, 24);
 
+export const CTX_JOURNAL_HEAD = 'mcp/backup/v1/journal-head';
+export interface JournalHeadNote { v: 1; kind: 'journal-head'; net: string; press: string; head: number; at: string; signature: string }
 export class PressService {
   constructor(readonly cfg: PressConfig, readonly store: Storage) {}
 
@@ -52,7 +54,8 @@ export class PressService {
   // ---- transaction wrapper: buffer, journal, refusal mapping ------------------------------------------------------------
   async exec<T extends object>(fn: (c: Ctx) => Promise<T>, o: { closedOk?: boolean } = {}): Promise<Res<T>> {
     const now = this.cfg.hooks.now();
-    return this.store.transaction(async (tx) => {
+    let trustCommitted = false;
+    const result = await this.store.transaction(async (tx) => {
       const ov = new Overlay(tx), c = new Ctx(ov, now, this.cfg, await tx.get<number>('gov/adopted'));
       c.sealKeys = await ensureSealing(tx, this.cfg, now);
       let out: Res<T>, ops: ReturnType<Overlay['successOps']>;
@@ -67,6 +70,7 @@ export class PressService {
         out = f; ops = ov.stickyOps();
       }
       const trust = await this.commit(tx, ops, now);
+      if (trust) trustCommitted = true;
       // the store never blocks a trust-reducing action: it commits, says so, and raises the alarm (PR 10.1, M11)
       if (trust && out.ok) {
         const bk = await tx.get<{ failing?: { since: number } }>('meta/backup');
@@ -78,6 +82,14 @@ export class PressService {
       }
       return out;
     });
+    if (trustCommitted) { try { await this.cfg.hooks.onTrustReducing?.(); } catch { /* shipping failures are recorded by the shipper; the action stands */ } }
+    return result;
+  }
+
+  /** C9: the journal head, signed by the certificate key, for the independent holder to keep. A restore whose journal ends before it opens closed. */
+  async journalHeadNote(): Promise<JournalHeadNote> {
+    const body = { v: 1 as const, kind: 'journal-head' as const, net: this.cfg.net, press: this.cfg.pressId, head: (await this.store.get<number>('meta/jseq')) ?? 0, at: iso(this.cfg.hooks.now()) };
+    return { ...body, signature: b64u(signObject(CTX_JOURNAL_HEAD, body, this.cfg.certKey.secretKey)) };
   }
 
   /** The journal: every state change in order, as the ordered write set of the transaction (PR 10.1). Replayable by `applyJournal`. */

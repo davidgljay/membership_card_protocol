@@ -115,7 +115,11 @@ export const DEFAULT_LIMITS: Limits = {
 };
 
 /** Injected time: the press clock, and the outside time sources used for the 5-minute rule (PR 10). */
-export interface Hooks { now(): number; outside(): number[] }
+export interface Hooks {
+  now(): number; outside(): number[];
+  /** C9: called outside the transaction after a trust-reducing action committed, so the operator ships the journal and hands the journal head to the holder at once */
+  onTrustReducing?(): Promise<void> | void;
+}
 
 export interface PressConfig {
   net: string; pressId: string; govVersion: number;

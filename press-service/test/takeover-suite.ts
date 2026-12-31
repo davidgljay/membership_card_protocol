@@ -58,7 +58,7 @@ export function defineTakeoverSuite(name: string, make: () => Promise<Press>) {
       await ok(w.submit(a, { fields: { name: 'A2' }, authors: { name: a.p.card }, newK: randomBytes(32) })); await w.advance(1000);
       await ok(press.revocationOrder(w.freezeOrder(b0, w.issuer))); await w.advance(1000);
       const R2 = swapRecord(F, { route: 'committee-3' });
-      const { S, wS, res } = await standby(null);
+      const { S, wS, res } = await standby(F);
       expect(res.closed).toBe(false);
       const t = await ok(S.beginTakeover({ record: R2, witness: [] }));
       expect(t.pending).toBe(3); expect(t.final_tree_size).toBe(F.tree_size);
@@ -93,7 +93,7 @@ export function defineTakeoverSuite(name: string, make: () => Promise<Press>) {
     it('224, 247: with the holder unreachable three committee keys activate the standby; two cannot; the standby must be listed in the record', async () => {
       const a = w.member('A', 10); await ok(w.submit(a)); await w.advance(1000);
       const F = await cpNow();
-      const { S } = await standby(null);
+      const { S } = await standby(F);
       const two = swapRecord(F, { route: 'committee-3', signers: 2 });
       expect(code(await S.beginTakeover({ record: two, witness: [] }))).toBe('GOV_COMMITTEE3_NEEDS_ALL');
       // a swap that names another standby is not for this press
@@ -106,7 +106,7 @@ export function defineTakeoverSuite(name: string, make: () => Promise<Press>) {
     it('179, 180: a lost or stolen key by the holder route (2 of 3): the journal must reach the final checkpoint, which must match the restored log', async () => {
       const a = w.member('A', 10); await ok(w.submit(a)); await w.advance(1000);
       const F = await cpNow();
-      const { S } = await standby(null);
+      const { S } = await standby(F);
       const forged = { ...F, root: '11'.repeat(32) };
       expect(code(await S.beginTakeover({ record: swapRecord(forged, { route: 'holder', reason: 'lost', signers: 2 }), witness: [] }))).toBe('FINAL_CHECKPOINT_MISMATCH');
       const ok2 = await ok(S.beginTakeover({ record: swapRecord(F, { route: 'holder', reason: 'lost', signers: 2 }), witness: [] }));

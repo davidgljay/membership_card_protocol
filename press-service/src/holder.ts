@@ -53,6 +53,15 @@ export class IndependentHolder {
     this.witnesses.push(w);
     return { ok: true, witness: w };
   }
+  /** C9: the highest journal head a press has told us (signed by its certificate key). A restore whose journal ends before it opens closed. */
+  readonly journalHeads = new Map<string, number>();
+  recordJournalHead(press: string, pressPk: Uint8Array, note: { v: 1; kind: 'journal-head'; net: string; press: string; head: number; at: string; signature: string }): boolean {
+    const { signature, ...body } = note;
+    if (note.net !== this.net || note.press !== press || !Number.isInteger(note.head) || !verifyObject('mcp/backup/v1/journal-head', body, unb64u(signature), pressPk)) return false;
+    this.journalHeads.set(press, Math.max(this.journalHeads.get(press) ?? 0, note.head));
+    return true;
+  }
+  journalHead(press: string): number | null { return this.journalHeads.get(press) ?? null; }
   /** Time-stamp a governance record at first publication (PR 8.1). A second look returns the first receipt. */
   witnessRecord(r: GovRecord): RecordWitness {
     const h = recordHash(r), seen = this.records.find((x) => recordHash(x.record) === h);

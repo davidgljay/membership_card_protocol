@@ -91,6 +91,7 @@ export class PressDO extends DurableObject<Env> {
   acceptRecertifiedList(...a: Parameters<PressService['acceptRecertifiedList']>) { return this.svc.acceptRecertifiedList(...a); }
   getRecertifiedLists() { return this.svc.getRecertifiedLists(); }
   backupState() { return this.svc.backupState(); }
+  journalHeadNote() { return this.svc.journalHeadNote(); }
   backupRecord(...a: Parameters<PressService['backupRecord']>) { return this.svc.backupRecord(...a); }
   applyGap(...a: Parameters<PressService['applyGap']>) { return this.svc.applyGap(...a); }
   /** The cadence: every 60 seconds, whatever was logged (PR 3.2). */
