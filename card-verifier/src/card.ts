@@ -42,6 +42,7 @@ type Fail = { fail: Result; reason: string; refused?: boolean; detail?: string }
 const isFail = (x: Loaded | Fail): x is Fail => 'fail' in x;
 const UNREADABLE_CODES = new Set(['KEY_COMMITMENT_MISMATCH', 'AEAD_FAILED']);
 
+class EntriesInvalid extends Error { constructor(readonly card: string) { super('REGISTRY_ENTRY_INVALID'); } }
 class Run {
   /** card id -> DID identifier, learned from the ancestor list and the issuer reference: what a DID log is asked for with (M1) */
   scids = new Map<string, string>();
@@ -72,7 +73,12 @@ export class CardVerifier {
   }
   private async entriesCached(run: Run, card: string): Promise<EntryRecord[]> {
     let e = run.entries.get(card);
-    if (!e) { e = await this.deps.registry.entries(card, 0); run.entries.set(card, e); }
+    if (!e) {
+      e = await this.deps.registry.entries(card, 0);
+      // M10: every entry carries a certificate that fits it, names this card, and the versions run 0, 1, 2 ... (dates are read from these)
+      e.forEach((r, i) => { if (r.entry.obj !== card || r.entry.version !== i || checkCertificate(r.certificate, this.cfg, r.entry)) throw new EntriesInvalid(card); });
+      run.entries.set(card, e);
+    }
     return e;
   }
   /** A DID log checked against the card's registry head (used for the issuer and updater cards). */
@@ -178,7 +184,7 @@ export class CardVerifier {
       await this.lookup(run, [{ card, K }]);
       const st = run.heads.get(card);
       if (!st?.head) return stop('unavailable', 'CARD_NOT_FOUND');
-      const hv = this.checkHead(st.head, maxAge);
+      const hv = this.checkHead(st.head, maxAge, card);
       if (hv) return stop(hv.result, hv.reason);
       if (st.chain_unconfirmed) add('chain_unconfirmed', st.chain_unconfirmed === 'RECERTIFICATION_PENDING' ? 'RECERTIFICATION_PENDING' : 'CHAIN_UNCONFIRMED_BY_PRESS');
       const head = st.head;
@@ -226,7 +232,7 @@ export class CardVerifier {
         const listedKey = unb64u(a.key), fetchKey = cur ?? listedKey;
         const as = run.heads.get(a.card);
         if (!as?.head) return stop('unavailable', 'ANCESTOR_NOT_FOUND');
-        const ah = this.checkHead(as.head, maxAge); if (ah) return stop(ah.result, ah.reason);
+        const ah = this.checkHead(as.head, maxAge, a.card); if (ah) return stop(ah.result, ah.reason);
         const relied = await this.loadVersion(run, a.card, a.version, fetchKey, listedKey, a.blob);
         if (isFail(relied)) {
           if (relied.refused) { add('chain_unconfirmed', 'ANCESTOR_KEY_STALE'); unreadAncestor = true; continue; }
@@ -317,12 +323,14 @@ export class CardVerifier {
       this.seen.record(card, lv.version, main.revoked);
       return done();
     } catch (e) {
+      if (e instanceof EntriesInvalid) return stop('invalid', 'REGISTRY_ENTRY_INVALID');
       return stop('unavailable', e instanceof Error && /^STATUS_|network|fetch/i.test(e.message) ? 'REGISTRY_UNREACHABLE' : 'UNAVAILABLE');
     }
   }
 
   /** Head checks shared by cards and ancestors: certificate, then the attestation's signature, digest and age (an old head is `unavailable`, CERT_STALE). */
-  private checkHead(h: HeadRecord, maxAge: number): { result: Result; reason: string } | null {
+  private checkHead(h: HeadRecord, maxAge: number, card?: string): { result: Result; reason: string } | null {
+    if (card !== undefined && h.entry.obj !== card) return { result: 'invalid', reason: 'HEAD_CARD_MISMATCH' };   // M10: the head is the one asked for
     const c = checkCertificate(h.certificate, this.cfg, h.entry);
     if (c) return { result: 'invalid', reason: 'CERT_INVALID' };
     const a = checkAttestation(h.attestation, h.entry, this.cfg, maxAge);

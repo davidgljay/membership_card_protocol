@@ -19,7 +19,7 @@ export class CardKeyResolver {
     try { st = await this.deps.registry.status({ cards: [{ card }] }); } catch { return null; }
     if (!st.ok) return null;
     const head = st.results.find((r) => r.card === card)?.head;
-    if (!head) return null;
+    if (!head || head.entry.obj !== card) return null;
     if (checkCertificate(head.certificate, this.cfg, head.entry)) return null;
     if (checkAttestation(head.attestation, head.entry, this.cfg, this.cfg.maxHeadAgeMs ?? 60_000)) return null;
     let served;
