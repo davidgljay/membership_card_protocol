@@ -103,3 +103,17 @@ export function canonicalEnvelopeList(envs: Envelope[]): Uint8Array {
 }
 export const envelopesHash = (envs: Envelope[]) => H(L.envs, canonicalEnvelopeList(envs));
 export const decodeEnvelope = (o: { tag: string; sealed: string }): Envelope => ({ tag: unb64u(o.tag), sealed: unb64u(o.sealed) });
+
+/**
+ * Readers refuse any version whose header lacks a correct envelope for a required recipient (PCF 4.3, 13 item 22).
+ * "Correct" = exactly the deterministic envelope recomputed from K, so an issuer envelope that opens to another key
+ * than the one the blob commits to fails here (test 90).
+ */
+export function checkRequiredEnvelopes(
+  envs: Envelope[], K: Uint8Array, ctx: { net: string; card: Uint8Array; version: number | bigint; nonce: Uint8Array }, requiredPublicKeys: Uint8Array[],
+): void {
+  for (const pk of requiredPublicKeys) {
+    const want = sealEnvelope(K, pk, ctx, 'deterministic');
+    if (!envs.some((e) => ctEq(e.tag, want.tag) && ctEq(e.sealed, want.sealed))) throw new FormatError('ENVELOPE_MISSING');
+  }
+}

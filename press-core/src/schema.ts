@@ -9,7 +9,7 @@ export type S =
   | { t: 'hex'; n: number } | { t: 'date' } | { t: 'b64u'; n?: number }
   | { t: 'null' } | { t: 'lit'; v: string | number | boolean | null } | { t: 'enum'; v: (string | number)[] }
   | { t: 'nullable'; s: S } | { t: 'arr'; s: S; max?: number } | { t: 'obj'; f: Record<string, S> }
-  | { t: 'any' } | { t: 'oneOf'; s: S[] } | { t: 'opt'; s: S };
+  | { t: 'any' } | { t: 'oneOf'; s: S[] } | { t: 'opt'; s: S } | { t: 're'; re: RegExp; max: number } | { t: 'zeros' };
 
 export const str = (max?: number): S => ({ t: 'str', max });
 export const int = (min?: number, max?: number): S => ({ t: 'int', min, max });
@@ -24,6 +24,11 @@ export const nullable = (s: S): S => ({ t: 'nullable', s });
 export const arr = (s: S, max?: number): S => ({ t: 'arr', s, max });
 export const obj = (f: Record<string, S>): S => ({ t: 'obj', f });
 export const any: S = { t: 'any' };
+/** A reference text (identifier, versionId, multihash): a pattern and a length cap, never free text. */
+export const re = (r: RegExp, max = 128): S => ({ t: 're', re: r, max });
+/** Padding: base64url of zero bytes, i.e. only 'A' characters (any length; PCF 4.8, SPEC-QUESTIONS Q-pad). */
+export const zeros: S = { t: 'zeros' };
+export const opt = (s: S): S => ({ t: 'opt', s });
 export const oneOf = (...s: S[]): S => ({ t: 'oneOf', s });
 
 export const DATE_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
@@ -37,6 +42,8 @@ export function validate(s: S, v: unknown, path = '$'): void {
   const bad = (code: string, m = ''): never => { throw new FormatError(code, `${path} ${m}`.trim()); };
   switch (s.t) {
     case 'any': return;
+    case 're': if (typeof v !== 'string' || v.length > s.max || !s.re.test(v)) bad('BAD_REFERENCE', 'reference text'); return;
+    case 'zeros': if (typeof v !== 'string' || !/^A*$/.test(v)) bad('BAD_PADDING'); return;
     case 'str': if (typeof v !== 'string' || (s.max !== undefined && v.length > s.max)) bad('BAD_TYPE', 'string'); return;
     case 'int':
       if (typeof v !== 'number' || !Number.isSafeInteger(v) || (s.min !== undefined && v < s.min) || (s.max !== undefined && v > s.max)) bad('BAD_TYPE', 'integer');
