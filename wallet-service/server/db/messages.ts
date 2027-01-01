@@ -24,17 +24,20 @@ export interface MessageQueueRow {
   cleared: boolean;
   cleared_at: Date | null;
   delivery_uuid: string | null;
+  /** Set for a held notice: it goes to the relay only once this time has passed (and is then cleared to null). */
+  deliver_after: Date | null;
 }
 
 export async function enqueueMessage(
   pool: Pool,
   cardHash: string,
   subcardHash: string,
-  payload: string
+  payload: string,
+  deliverAfter?: Date
 ): Promise<MessageQueueRow> {
   const { rows } = await pool.query<MessageQueueRow>(
-    `INSERT INTO message_queue (card_hash, subcard_hash, payload) VALUES ($1, $2, $3) RETURNING *`,
-    [cardHash, subcardHash, payload]
+    `INSERT INTO message_queue (card_hash, subcard_hash, payload, deliver_after) VALUES ($1, $2, $3, $4) RETURNING *`,
+    [cardHash, subcardHash, payload, deliverAfter ?? null]
   );
   const row = rows[0];
   if (!row) {
@@ -49,7 +52,7 @@ export async function findUnclearedMessagesForSubcard(
   subcardHash: string
 ): Promise<MessageQueueRow[]> {
   const { rows } = await pool.query<MessageQueueRow>(
-    `SELECT * FROM message_queue WHERE card_hash = $1 AND subcard_hash = $2 AND cleared = false ORDER BY received_at`,
+    `SELECT * FROM message_queue WHERE card_hash = $1 AND subcard_hash = $2 AND cleared = false AND (deliver_after IS NULL OR deliver_after <= now()) ORDER BY received_at`,
     [cardHash, subcardHash]
   );
   return rows;
@@ -84,4 +87,22 @@ export async function countHeldMessagesPerCard(pool: Pool): Promise<HeldMessageC
     `SELECT card_hash, count(*) FROM message_queue WHERE cleared = false GROUP BY card_hash ORDER BY card_hash`
   );
   return rows.map((r) => ({ card_hash: r.card_hash, count: Number(r.count) }));
+}
+
+/**
+ * Claims the held notices whose time has come: clears `deliver_after` (so the
+ * row is an ordinary undelivered message from now on) and returns them. Safe
+ * under concurrent sweeps (`FOR UPDATE SKIP LOCKED`).
+ */
+export async function claimDueHeldMessages(pool: Pool, limit = 200): Promise<MessageQueueRow[]> {
+  const { rows } = await pool.query<MessageQueueRow>(
+    `UPDATE message_queue SET deliver_after = NULL
+      WHERE id IN (
+        SELECT id FROM message_queue
+         WHERE deliver_after IS NOT NULL AND deliver_after <= now() AND cleared = false
+         ORDER BY deliver_after LIMIT $1 FOR UPDATE SKIP LOCKED)
+      RETURNING *`,
+    [limit]
+  );
+  return rows;
 }
