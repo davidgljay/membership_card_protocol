@@ -19,12 +19,12 @@ import { serviceChallengeBytes } from './signingGuards.js';
  *   passkey login with this device's credential (fresh user verification, and
  *   the assertion's PRF output) → `GET service-secret` returns
  *   `service_secret` + this device's `device_wrapper` → unwrap
- *   `decryption_key` → decrypt the locally cached keyring → primary card key.
+ *   `decryption_key` → decrypt the locally cached keyring → account key.
  *
  * **Nothing in this module is exported from the package**, except the
  * credential-ID storage helpers, `passkeyLogin` (session only) and the error
  * class. {@link withUnlockedWallet} hands the secrets to a callback and wipes
- * them in a `finally` block, so `decryption_key` and the primary card key keep
+ * them in a `finally` block, so `decryption_key` and the account key keep
  * `wallet_sdk.md §10`'s rule: they never cross an exported function's return
  * boundary. Every exported §5.8 function that needs them does its own fresh
  * passkey assertion through this, so a caller cannot skip user verification by
@@ -387,7 +387,7 @@ export async function withLegacyUnlockedWallet<T>(options: UnlockOptions, fn: (w
   }
 }
 
-// ─── Primary-card-key signed actions (wallet.md §7.12) ─────────────────────
+// ─── Account-key signed actions (wallet.md §7.12) ─────────────────────
 
 export type SignedActionPurpose =
   | 'transfer-window'
@@ -444,7 +444,7 @@ export async function signedRequestBody(
  * Signs the raw bytes of a fresh keyring challenge. No flow of this package
  * uses it since step 1.10 (`PUT keyring` now signs its whole body,
  * {@link signedRequestBody}); it is kept, with its guard, for callers of the
- * old export. Raw bytes chosen by the service would make the primary key a
+ * old export. Raw bytes chosen by the service would make the account key a
  * signing oracle, so only a challenge of exactly the shape the service issues
  * (32 random bytes, canonical base64url) is ever signed; anything else throws
  * before signing.

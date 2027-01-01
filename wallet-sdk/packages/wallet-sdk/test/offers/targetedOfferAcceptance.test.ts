@@ -103,7 +103,7 @@ describe('targeted offer acceptance and press finalization', () => {
     expect(acceptResult.approved).toBe(true);
     if (!acceptResult.approved) throw new Error('unreachable');
 
-    // Recipient's keyring now holds the new card's key alongside the primary,
+    // Recipient's keyring now holds the new card's key alongside the account key,
     // locally and at the wallet service (card_offering_and_acceptance.md step 15).
     const recipientEntries = decryptKeyring(storageProvider.store.get('keyring')!, RECIPIENT_DECRYPTION_KEY);
     expect(recipientEntries).toHaveLength(2);

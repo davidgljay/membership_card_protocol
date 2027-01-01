@@ -54,7 +54,7 @@ import type {
  * reason to be bundled with the rest. `fetchKeyringBlob` is a thin,
  * single-purpose fetch. `recoverWallet` is the one large orchestrating
  * function, mirroring `setupWallet.ts`'s own structure and its "keep
- * `decryption_key`/primary secret key function-scoped" invariant: it accepts
+ * `decryption_key`/account secret key function-scoped" invariant: it accepts
  * an already-released `wrappedBlob`/`keyringId` (obtained by polling
  * `releaseRecoveryKey` beforehand — polling/backoff is the caller's
  * concern, not this module's) and performs unwrap → fetch → decrypt →
@@ -63,7 +63,7 @@ import type {
  * describes Steps 6–11 with no natural break point.
  *
  * The batch deregistration (`subCardDeregistration.ts`) is folded into this
- * same function, right after the primary key is recovered and before
+ * same function, right after the account key is recovered and before
  * re-registration, rather than exposed as a separately callable step: it
  * needs `accountSecretKey` (the only valid signer,
  * `subcards.md §Authorization for Deregistration`), which — like
@@ -195,7 +195,7 @@ interface InitiateRecoveryResponseBody {
  * This creates the new device-bound passkey now (not at re-registration) and
  * sends its credential id and public key with the request; the service records
  * them, and the re-registration rotation must keep exactly that credential
- * (wallet.md §7.3). So a thief who holds the primary card key and learns the
+ * (wallet.md §7.3). So a thief who holds the account key and learns the
  * `recovery_id` cannot spend the holder's recovery on his own device. The
  * credential is remembered in `storageProvider` (public data only) before the
  * request, and a retry after a lost response reuses it: the service answers a
@@ -320,7 +320,7 @@ interface CancelRecoveryResponseBody {
 /**
  * `POST /recovery/{recovery_id}/cancel` (`wallet_backup_and_recovery.md
  * §Process 2a/2b` Steps 4–5 / 3–4; `plans/wallet-service/implementation-
- * plan.md §Step 3.4`). The cancellation credential is the primary card key
+ * plan.md §Step 3.4`). The cancellation credential is the account key
  * (OQ-WS-6, resolved — see `wallet-service/server/routes/recovery/
  * [recovery_id]/cancel.post.ts`'s doc): `challenge` is `recoveryId`'s own
  * UTF-8 bytes, base64url; `signature` is an ML-DSA-44 signature over those
@@ -333,17 +333,17 @@ interface CancelRecoveryResponseBody {
  * intact; this is precisely the "attacker initiated recovery, holder still
  * has their device" threat model `wallet_backup_and_recovery.md`'s
  * Security notes describe) is responsible for however it reconstructs its
- * own primary key to authorize this call. Building a general "unlock this
- * wallet's primary key" primitive is out of this step's scope — no prior
+ * own account key to authorize this call. Building a general "unlock this
+ * wallet's account key" primitive is out of this step's scope — no prior
  * step has needed one, since routine signing uses the device sub-card key
- * (`deviceSubCard.ts`), never the primary key.
+ * (`deviceSubCard.ts`), never the account key.
  */
 export async function cancelRecovery(
   transport: ObliviousProtocolTransport,
   recoveryId: string,
   accountSecretKey: Uint8Array
 ): Promise<CancelRecoveryResult> {
-  // The primary key signs the id's raw bytes: only ever a canonical UUID (never a crafted message).
+  // The account key signs the id's raw bytes: only ever a canonical UUID (never a crafted message).
   assertCanonicalRecoveryId(recoveryId, 'cancelRecovery');
   const challengeBytes = new TextEncoder().encode(recoveryId);
   const signature = mlDsa44Sign(accountSecretKey, challengeBytes);
@@ -518,7 +518,7 @@ async function openCurrentKeyring(
  * §Step 4.1a`). Callable against any federation member — not necessarily
  * the holder's original primary service — since the blob is replicated to
  * every instance; this function takes `transport` as a parameter precisely
- * so a caller can point it at a stub "non-primary" instance in tests.
+ * so a caller can point it at a stub "replica" instance in tests.
  */
 export async function fetchKeyringBlob(transport: ObliviousProtocolTransport, keyringId: string): Promise<Uint8Array> {
   const response = await requestJson<KeyringGetResponseBody>(transport, 'GET', `/keyrings/${keyringId}`);
@@ -575,7 +575,7 @@ export interface RecoverWalletOptions {
   deviceDescription?: string;
   /**
    * A bearer session token for `walletId`, if the host has one. Recovery
-   * itself has none (the keyring update is authorized by the primary card key),
+   * itself has none (the keyring update is authorized by the account key),
    * so without it the restored holder details are re-encrypted under the new
    * `decryption_key` and held locally until `flushPendingDetailsBackup` is
    * called with a session.
@@ -610,7 +610,7 @@ export interface RecoverWalletResult {
   /** The account's `keyring_id` now: new after a rotation (Process 3 Step 10), unchanged after a device add. */
   keyringId: string;
   /**
-   * Every card key the recovered keyring holds besides the primary card's
+   * Every card key the recovered keyring holds besides the account key's
    * (cards accepted with this wallet): its address (`keccak256(public key)`,
    * the card's `recipient_pubkey` hashed) and public key, so the host can
    * rebuild its card index. The keyring holds keys only: each card's CID,
@@ -662,10 +662,10 @@ export interface RecoverWalletResult {
   /**
    * Review 5 (spec-change-1.10-review5.md part 1, approved by David as
    * drafted, 2026-12-14): prompt the holder to migrate the card to a new
-   * primary card key (`card_migration.md`). A recovery never changes the
-   * primary card key, and a device the holder lost may have exposed it: after
+   * account key (`card_migration.md`). A recovery never changes the
+   * account key, and a device the holder lost may have exposed it: after
    * a theft the thief keeps it, and with it he can still sign as the card and
-   * start the actions the primary card key alone allows. Migration is the only
+   * start the actions the account key alone allows. Migration is the only
    * way to retire it. True after a rotation (`completion: 'rotated'`: the
    * holder had no device left, so one was lost or taken); false after a device
    * add, where the holder still had a device and approved this one.
@@ -688,7 +688,7 @@ export function shouldPromptCardMigration(result: Pick<RecoverWalletResult, 'com
  * restoring the dual-factor encryption model with a fresh `decryption_key`
  * and `keyring_id`.
  *
- * `decryptionKey` and the recovered primary secret key are local variables
+ * `decryptionKey` and the recovered account secret key are local variables
  * scoped to this function's body only, for the same reason `setupWallet`
  * scopes them — see that function's doc comment.
  */
@@ -772,7 +772,7 @@ export async function recoverWallet(options: RecoverWalletOptions): Promise<Reco
     // whichever federation member `transport` is configured to reach. ---
     const encryptedKeyringBlob = await fetchKeyringBlob(transport, keyringId);
 
-    // --- Step 9 (both): decrypt. The full wallet — primary key and any other
+    // --- Step 9 (both): decrypt. The full wallet — account key and any other
     // keyring entries — is now accessible. ---
     backupEntries = decryptKeyring(encryptedKeyringBlob, decryptionKey);
     const accountEntry = accountKeyOf(backupEntries, walletId);
@@ -937,7 +937,7 @@ export async function recoverWallet(options: RecoverWalletOptions): Promise<Reco
       // encrypting the blob it must submit to obtain it). Unlike `setupWallet`,
       // there is no `POST /accounts/challenge` + `POST /accounts` pair here — the
       // account already exists; `keyring/challenge` + `PUT keyring`,
-      // authenticated by the recovered primary key, is the entire
+      // authenticated by the recovered account key, is the entire
       // re-registration mechanism: the provisional call mints a genuinely new
       // `service_secret` (`rotate_service_secret` defaults to `true`,
       // appropriate here since recovery should invalidate whatever secret the
@@ -1071,7 +1071,7 @@ export async function recoverWallet(options: RecoverWalletOptions): Promise<Reco
  *     key every other device uses). A backup older than the last change of
  *     `decryption_key` fails here, before anything is sent.
  *  2. `POST /accounts/{wallet_id}/devices` with `recovery_id`, signed by the
- *     primary card key (purpose `recovery-device-register`): the service adds
+ *     account key (purpose `recovery-device-register`): the service adds
  *     this device (bound to the recovery at initiation) and returns its
  *     session. A retry after that call succeeded gets 409 and logs in with the
  *     device's passkey instead.
@@ -1114,9 +1114,9 @@ async function addDeviceFromEarlyApprovedRecovery(p: {
       "recoverWallet: this backup's key does not open the account's current keyring (the wallet's key changed since the backup was made); an early-approved recovery cannot add this device with it."
     );
   }
-  const hasPrimary = current.some((e) => e.cardAddress === walletId);
+  const hasAccountEntry = current.some((e) => e.cardAddress === walletId);
   for (const entry of current) entry.privateKey.fill(0);
-  if (!hasPrimary) throw new Error(`recoverWallet: the account's current keyring has no entry for wallet_id ${walletId}.`);
+  if (!hasAccountEntry) throw new Error(`recoverWallet: the account's current keyring has no entry for wallet_id ${walletId}.`);
 
   // 2. Register this device by spending the early-approved recovery.
   const fields = {

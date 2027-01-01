@@ -79,7 +79,7 @@ describe('acceptTargetedOfferAndCountersign end-to-end (real IndexedDBStoragePro
     const storageProvider = new IndexedDBStorageProvider('scenario-offer-acceptance');
 
     // Seed the keyring exactly as setupWallet would have left it: one
-    // entry (the primary key), encrypted under DECRYPTION_KEY, written to
+    // entry (the account key), encrypted under DECRYPTION_KEY, written to
     // the real IndexedDB-backed store this provider wraps.
     const wallet = await seedWalletOnFakeService(DECRYPTION_KEY);
     const initialBlob = wallet.blob;

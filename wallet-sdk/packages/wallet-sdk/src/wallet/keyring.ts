@@ -5,12 +5,11 @@ import { base64UrlToBytes, bytesToBase64Url, keccak256, mlDsa44GetPublicKey } fr
 /**
  * The append-only encrypted keyring blob (`wallet_backup_and_recovery.md
  * §Process 1` Step 5, `ARCHITECTURE.md` ADR-009): "the blob contains the
- * primary card private key, keyed by card address" and "is encrypted with
+ * account private key, keyed by card address" and "is encrypted with
  * `decryption_key` (AES-GCM)".
  *
- * Step 2.1 only ever initializes a keyring containing the single primary
- * card private key entry; later steps (device sub-card issuance, additional
- * cards accepted via offers) append further entries — this module only
+ * Step 2.1 only ever initializes a keyring containing the single account
+ * key entry; later steps (additional cards accepted via offers) append further entries — this module only
  * covers the shape needed for initial setup.
  */
 export interface KeyringEntry {

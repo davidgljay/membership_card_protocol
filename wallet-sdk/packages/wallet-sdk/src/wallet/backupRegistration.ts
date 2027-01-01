@@ -55,7 +55,7 @@ export interface RegisterBackupOptions {
   /**
    * After the wallet's first setup (any session other than the one `POST
    * /accounts` issued, or once a second device has existed), registering a
-   * backup factor is a 72-hour delayed security action that the primary card
+   * backup factor is a 72-hour delayed security action that the account
    * key authorizes (wallet.md §7.4, step 1.10): this signs the request body as
    * the signed action `backup-add` (see `signedRequestBody`). Omit it only
    * during initial setup.

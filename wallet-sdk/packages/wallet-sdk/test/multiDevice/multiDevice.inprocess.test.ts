@@ -8,8 +8,8 @@
  * security-challenge / recovery-cancel assertions.
  *
  * Custody invariants checked here (wallet_backup_and_recovery.md v0.5):
- *  - no request the service receives carries the decryption_key, the primary
- *    card key, a device passkey output / PRF output, the target's ML-KEM
+ *  - no request the service receives carries the decryption_key, the account
+ *    key, a device passkey output / PRF output, the target's ML-KEM
  *    private key or the transfer secret;
  *  - a wrong confirmation code, or a target entry the service swapped, stops
  *    the source before it unlocks anything;
@@ -713,7 +713,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
     expect(found.credentialId).toEqual(old.credentials[0]!.id);
   });
 
-  it('recovery cancellation: from a device with the primary key; with a backup factor only if it is not the one that started it', async () => {
+  it('recovery cancellation: from a device with the account key; with a backup factor only if it is not the one that started it', async () => {
     const w = await newWallet();
     const r1 = await svc.createRecoveryWindow(w.syncedBackupId);
     expect(await cancelRecoveryFromDevice({ ...w.unlock, recoveryId: r1.id })).toEqual({ ok: true });
@@ -799,7 +799,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
     expect(base64UrlToBytes(yk!.cancel_credential.webauthn_public_key)).toEqual(securityKey.coseFor(securityKey.credentials[0]!.id));
 
     const unlock = { transport, passkeyProvider: auth, walletId: r.walletId, storageProvider: storage };
-    // A recovery started with the YubiKey: neither the primary card key, nor the YubiKey's own
+    // A recovery started with the YubiKey: neither the account key, nor the YubiKey's own
     // cancel credential, nor (review 4 part 2) the synced passkey may cancel it.
     const byYubiKey = await svc.createRecoveryWindow(r.yubiKeyBackupId!);
     expect(await cancelRecoveryFromDevice({ ...unlock, recoveryId: byYubiKey.id })).toMatchObject({ ok: false, status: 403, reason: 'not_allowed' });
@@ -955,12 +955,12 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
     });
     expect(recovered.completion).toBe('rotated');
     expect(recovered.backupsNeedReRegistration).toBe(true);
-    // Review 5 part 1: the primary card key did not change, so the app prompts a card migration.
+    // Review 5 part 1: the account key did not change, so the app prompts a card migration.
     expect(recovered.cardMigrationRecommended).toBe(true);
     expect(shouldPromptCardMigration(recovered)).toBe(true);
 
     const mine = await secretsOf({ transport: t, passkeyProvider: newPhone, walletId: r.walletId, storageProvider: newStorage });
-    expect(mine.accountSecretKey).toEqual(before.accountSecretKey); // the primary card key is unchanged by a recovery
+    expect(mine.accountSecretKey).toEqual(before.accountSecretKey); // the account key is unchanged by a recovery
     expect(mine.decryptionKey).not.toEqual(before.decryptionKey);
     expect(mine.serviceSecret).not.toEqual(before.serviceSecret);
     // The lost phone is removed and can no longer unlock.
@@ -1061,7 +1061,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
 
   it('review 5 part 1: cancelling from a device sends its session; listRecoveries shows the open recoveries to a device', async () => {
     const w = await newWallet();
-    // Cancelling a pending add from the device: the primary card key's cancel carries the device's session.
+    // Cancelling a pending add from the device: the account key's cancel carries the device's session.
     const t = newTarget();
     const pairing = await begin(t);
     const auth = await authorizeDeviceAdd({ ...w.unlock, pairing: pairing.qrPayload, confirmationCode: pairing.confirmationCode });
@@ -1132,7 +1132,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
     const delay = Date.parse(removed.executeAt) - before;
     expect(delay).toBeGreaterThan(71 * 3600_000);
     expect(delay).toBeLessThanOrEqual(73 * 3600_000);
-    // The session and the primary card key's signed action, as wallet.md §7.12 requires.
+    // The session and the account key's signed action, as wallet.md §7.12 requires.
     const req = w.transport.requests.filter((q) => q.method === 'DELETE' && q.path === `/accounts/${w.walletId}/backups/${w.syncedBackupId}`).at(-1)!;
     expect(req.headers['authorization']).toMatch(/^Bearer /);
     expect(Object.keys(JSON.parse(req.bodyText) as object).sort()).toEqual(['challenge', 'signature']);

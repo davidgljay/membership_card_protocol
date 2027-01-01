@@ -4,7 +4,7 @@
  *
  * The bug this pins (wallet app review, 2026-12-16): a card key accepted after
  * setup went only into the device's local keyring cache. The service kept the
- * keyring `setupWallet` uploaded (primary key only), so a recovery on another
+ * keyring `setupWallet` uploaded (account key only), so a recovery on another
  * device lost every accepted card. Now the keyring is stored with the service
  * (keyring-only `PUT /accounts/{wallet_id}/keyring`, wallet.md §7.3) before
  * any claim, and recovery merges the account's current keyring with the

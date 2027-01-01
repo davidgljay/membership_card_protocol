@@ -20,8 +20,8 @@ import { handleSubCardRequest } from '../subcards/handleSubCardRequest.js';
 import type { CardVerifier } from '@membership-card-protocol/app-sdk';
 
 /**
- * LEGACY (pre private card format; deprecated, called by nothing in this package): one device sub-card under the
- * holder's primary card, made at setup, recovery and device add. Use {@link ensureDeviceSubCard}: a device sub-card is
+ * LEGACY (pre private card format; deprecated, called by nothing in this package): one device sub-card under one card of the
+ * holder (its parent card), made at setup, recovery and device add. Use {@link ensureDeviceSubCard}: a device sub-card is
  * made per (device, card) on the card's first use (wallet.md 0.3 section 4.1).
  *
  * Device sub-card generation and registration

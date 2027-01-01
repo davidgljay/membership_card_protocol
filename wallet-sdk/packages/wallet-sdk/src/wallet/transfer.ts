@@ -51,7 +51,7 @@ import { DetailsProfileStore } from '../details/profile.js';
  *                                    its device sub-card
  *
  * The service only ever sees the MACed entry, the KEM ciphertext and the
- * signed authorization: never `decryption_key`, the primary card key,
+ * signed authorization: never `decryption_key`, the account key,
  * `transfer_secret` or a KEM private key.
  *
  * Byte formats (pinned in `wallet_backup_and_recovery.md §Byte Formats`):
@@ -634,7 +634,7 @@ export interface TransferWindow {
  * Settings → Transfer to a new device (§The Device-Add Delay and the Transfer
  * Window). Runs the card-use check itself (a fresh passkey assertion with user
  * verification, through the unlock) and signs `TransferWindow { wallet_id,
- * opened_at, expires_at }` with the primary card key. One device add (or one
+ * opened_at, expires_at }` with the account key. One device add (or one
  * early recovery approval) completes immediately through it.
  */
 export async function openTransferWindow(options: OpenTransferWindowOptions): Promise<TransferWindow> {
@@ -711,7 +711,7 @@ export type AuthorizeDeviceAddOutcome =
  * unlocked or signed: the pairing payload, the target entry's MAC, and that
  * the confirmed code equals the one derived from the target's KEM key (a
  * substituted key changes it). Then the fresh-user-verification unlock,
- * `DeviceAddAuthorization` signed with the primary card key, and the hand-off
+ * `DeviceAddAuthorization` signed with the account key, and the hand-off
  * `{ wallet_id, decryption_key, service_secret, keyring_id }` encrypted to the
  * target's ML-KEM-768 key. Every secret is wiped before this returns.
  */

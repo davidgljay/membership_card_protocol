@@ -62,7 +62,7 @@ export interface UploadDetailsBackupOptions {
   transport: ObliviousProtocolTransport;
   /** Bearer session token for `walletId` (`PUT /accounts/{wallet_id}/details`). */
   sessionToken: string;
-  /** The account's primary card hash. */
+  /** The account's `wallet_id`. */
   walletId: string;
   profiles: DetailsProfileSet;
   decryptionKey: Uint8Array;
@@ -151,7 +151,7 @@ const PENDING_KEY = 'holder-details-backup-pending';
 
 /**
  * Recovery rotates `decryption_key` and has no session token (the keyring
- * update is authorized by the primary card key, `PUT .../details` by a
+ * update is authorized by the account key, `PUT .../details` by a
  * session). So `recoverWallet` leaves the restored profiles re-encrypted under
  * the NEW key in local storage, as ciphertext, for the first call made with a
  * session ({@link flushPendingDetailsBackup}). Holding it needs no key.

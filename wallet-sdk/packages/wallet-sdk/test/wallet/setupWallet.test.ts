@@ -375,7 +375,7 @@ describe('setupWallet', () => {
       expect(mlDsa44GetPublicKey(entries[0]!.privateKey)).toEqual(accountPublicKey);
     });
 
-    it('creates no primary card and no device sub-card at setup, and makes no per-card call', async () => {
+    it('creates no card and no device sub-card at setup, and makes no per-card call', async () => {
       const a = await setup('d');
       const resultKeys = Object.keys(a.result);
       expect(resultKeys.filter((k) => /subCard|cardHash/.test(k))).toEqual([]);
@@ -610,7 +610,7 @@ describe('setupWallet', () => {
     expect(decryptKeyring(stored, realDecryptionKey)[0]!.cardAddress).toBe(result.walletId);
   });
 
-  it('does not expose the primary private key on the returned result object', async () => {
+  it('does not expose the account private key on the returned result object', async () => {
     const attestationObject = new TextEncoder().encode('yet-another-attestation-object');
     const credentialId = new TextEncoder().encode('yet-another-credential-id');
     const fixedServiceSecret = new Uint8Array(32).fill(99);
@@ -646,10 +646,10 @@ describe('setupWallet', () => {
     }
 
     // Confirm the module's public exports contain no function that could
-    // return or accept a primary secret key.
+    // return or accept an account secret key.
     const walletModule = await import('../../src/wallet/index.js');
     expect(Object.keys(walletModule)).not.toContain('accountSecretKey');
-    expect(Object.keys(walletModule)).not.toContain('getPrimaryPrivateKey');
+    expect(Object.keys(walletModule)).not.toContain('getAccountPrivateKey');
   });
 
   describe('backup registration', () => {

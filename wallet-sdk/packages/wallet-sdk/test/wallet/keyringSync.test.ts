@@ -61,7 +61,7 @@ function setup(local: KeyringEntry[], remote: KeyringEntry[], accountPublicKey: 
   return { svc, st, opts, serviceEntries, cacheEntries, puts };
 }
 
-function primaryKey() {
+function accountKey() {
   const k = mlDsa44GenerateKeypair();
   const walletId = newWalletId();
   return { walletId, publicKey: k.publicKey, entry: { cardAddress: walletId, privateKey: k.secretKey } as KeyringEntry };
@@ -69,7 +69,7 @@ function primaryKey() {
 
 describe('mergeKeyringEntries', () => {
   it('keeps every trusted entry as is; adds only valid entries at new addresses', () => {
-    const p = primaryKey();
+    const p = accountKey();
     const x = card();
     const z = card();
     const bogus = { cardAddress: keccak256(mlDsa44GenerateKeypair().publicKey), privateKey: new Uint8Array(64) };
@@ -82,7 +82,7 @@ describe('mergeKeyringEntries', () => {
 
 describe('syncKeyringWithService', () => {
   it('local and service each hold a card the other lacks: the union is uploaded and cached', async () => {
-    const p = primaryKey();
+    const p = accountKey();
     const a = card();
     const b = card();
     const w = setup([copy(p.entry), copy(a)], [copy(p.entry), copy(b)], p.publicKey, p.walletId);
@@ -96,7 +96,7 @@ describe('syncKeyringWithService', () => {
   });
 
   it('zeroes the raw service-secret answer it reads the keyring_id from (it also carries service_secret and device_wrapper)', async () => {
-    const p = primaryKey();
+    const p = accountKey();
     const w = setup([copy(p.entry)], [copy(p.entry), card()], p.publicKey, p.walletId);
     const answers: Uint8Array[] = [];
     const transport = {
@@ -113,7 +113,7 @@ describe('syncKeyringWithService', () => {
   });
 
   it('a valid service keyring that holds everything local and more is adopted without a PUT', async () => {
-    const p = primaryKey();
+    const p = accountKey();
     const b = card();
     const w = setup([copy(p.entry)], [copy(p.entry), copy(b)], p.publicKey, p.walletId);
     const r = await syncKeyringWithService(w.opts);
@@ -122,8 +122,8 @@ describe('syncKeyringWithService', () => {
     expect(w.cacheEntries().map((e) => e.cardAddress)).toEqual([p.walletId, b.cardAddress]);
   });
 
-  it('is not adopted when its primary entry is not the key of wallet_id: local entries win and the repaired keyring is uploaded', async () => {
-    const p = primaryKey();
+  it('is not adopted when its account-key entry is not the key of wallet_id: local entries win and the repaired keyring is uploaded', async () => {
+    const p = accountKey();
     const b = card();
     const w = setup([copy(p.entry)], [{ cardAddress: p.walletId, privateKey: card().privateKey }, copy(b)], p.publicKey, p.walletId);
     const r = await syncKeyringWithService(w.opts);
@@ -135,7 +135,7 @@ describe('syncKeyringWithService', () => {
   });
 
   it('is not adopted when an entry is malformed (its key is not an ML-DSA-44 key; an id can no longer be checked against a key, private_card_format.md section 4.0): that entry is left out', async () => {
-    const p = primaryKey();
+    const p = accountKey();
     const b = card();
     const bogus = { cardAddress: keccak256(mlDsa44GenerateKeypair().publicKey), privateKey: new Uint8Array(64) };
     const w = setup([copy(p.entry)], [copy(p.entry), bogus, copy(b)], p.publicKey, p.walletId);
@@ -146,7 +146,7 @@ describe('syncKeyringWithService', () => {
   });
 
   it('is not adopted when it holds other bytes for a card this device has (even a working key): this device\'s bytes are kept', async () => {
-    const p = primaryKey();
+    const p = accountKey();
     const x = card();
     const b = card();
     const theirs = sameAddressOtherBytes(x);
@@ -160,7 +160,7 @@ describe('syncKeyringWithService', () => {
   });
 
   it('keyring_conflict when the two disagree on a card and this device\'s entry is malformed either; nothing is changed', async () => {
-    const p = primaryKey();
+    const p = accountKey();
     const x = card();
     const w = setup([copy(p.entry), { cardAddress: x.cardAddress, privateKey: new Uint8Array(64) }], [copy(p.entry), copy(x)], p.publicKey, p.walletId);
     const before = w.svc.accounts.get(p.walletId)!.keyringId;

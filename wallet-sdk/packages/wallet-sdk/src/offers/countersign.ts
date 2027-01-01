@@ -69,7 +69,7 @@ function legacyCardEntryMatchesKey(entry: KeyringEntry): boolean {
  * Custody (2026-12-16, fixing a review finding): "persisted" means stored by
  * the wallet service, not only in local storage. Before, the new key went
  * only into this device's cached keyring; the service kept the keyring
- * `setupWallet` uploaded (primary key only), so recovery, which sees only the
+ * `setupWallet` uploaded (account key only), so recovery, which sees only the
  * service's copy, lost every accepted card. Now the whole keyring, re-encrypted
  * under the same `decryption_key` the device wrappers and backups wrap, is
  * PUT to the wallet service as a keyring-only update naming the keyring it

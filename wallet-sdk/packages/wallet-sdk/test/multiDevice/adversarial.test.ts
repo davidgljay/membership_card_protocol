@@ -67,18 +67,18 @@ const NOTIFY = { email: 'holder@example.com' };
 async function seedWallet(svc: FakeWalletService) {
   const auth = new FakeAuthenticator();
   const reg = await auth.register(new Uint8Array(32));
-  const primary = mlDsa44GenerateKeypair();
+  const account = mlDsa44GenerateKeypair();
   const walletId = newWalletId();
   const decryptionKey = generateKeyringKey();
   const serviceSecret = new Uint8Array(randomBytes(32));
-  const blob = encryptKeyring([{ cardAddress: walletId, privateKey: primary.secretKey.slice() }], decryptionKey);
+  const blob = encryptKeyring([{ cardAddress: walletId, privateKey: account.secretKey.slice() }], decryptionKey);
   const keyringId = computeKeyringId(blob);
   const devicePasskeyOutput = passkeyOutputFromPrf(reg.prfOutput!);
   const wrapper = wrapForDevice(decryptionKey, devicePasskeyOutput, serviceSecret, { walletId, credentialId: reg.credentialId });
   const device = svc.addAccount(
     {
       walletId,
-      accountPublicKey: primary.publicKey,
+      accountPublicKey: account.publicKey,
       serviceSecret: serviceSecret.slice(),
       keyringId,
       device: { credentialId: bytesToBase64Url(reg.credentialId), publicKey: bytesToBase64Url(auth.coseFor(reg.credentialId)), wrapper: bytesToBase64Url(wrapper) },
@@ -88,7 +88,7 @@ async function seedWallet(svc: FakeWalletService) {
   const storage = makeStorage();
   await storage.set('keyring', blob);
   await saveDeviceCredentialId(storage, reg.credentialId);
-  return { auth, storage, walletId, primary, decryptionKey, serviceSecret, devicePasskeyOutput, device, blob, credentialId: reg.credentialId };
+  return { auth, storage, walletId, account, decryptionKey, serviceSecret, devicePasskeyOutput, device, blob, credentialId: reg.credentialId };
 }
 type Seed = Awaited<ReturnType<typeof seedWallet>>;
 
@@ -484,27 +484,27 @@ describe('S2. the target against a malicious service and a QR photographer', () 
 });
 
 // =========================================================================
-// P. Signing oracles: hostile ids and challenges must not become primary-key signatures
+// P. Signing oracles: hostile ids and challenges must not become account-key signatures
 // =========================================================================
 
-describe('P. the primary card key never signs bytes an outsider chose', () => {
+describe('P. the account key never signs bytes an outsider chose', () => {
   /** A transport that records requests and answers every recovery call with a 404, like a service that has no such recovery. */
   function recoveryProbe(fake: FakeWalletService) {
     return hostile(fake.transport, undefined, (req) => (req.path.startsWith('/recovery/') ? jsonRes(404, { error: 'No recovery window found.' }) : undefined));
   }
 
-  it('BUG: cancelRecoveryFromDevice must not sign an attacker-chosen "recovery id" (a raw-bytes signature over arbitrary text is a primary-key signing oracle)', async () => {
+  it('BUG: cancelRecoveryFromDevice must not sign an attacker-chosen "recovery id" (a raw-bytes signature over arbitrary text is an account-key signing oracle)', async () => {
     const fake = new FakeWalletService();
     const w = await seedWallet(fake);
     // Process 2d step 1: the recovery_id arrives from a QR code / notification the holder did not generate.
-    // The attacker makes it the exact bytes of a message some OTHER verifier accepts from the primary key.
+    // The attacker makes it the exact bytes of a message some OTHER verifier accepts from the account key.
     const crafted = canonicalize({ purpose: 'device-add', challenge: 'anything', payload: { wallet_id: w.walletId, transfer_id: 'attacker', target_kem_pk_hash: '0xbad', target_webauthn_credential_id: 'attacker', authorized_at: new Date().toISOString() } });
     const hostileIds = [new TextDecoder().decode(crafted), '{"intent":"revoke","card":"0x1"}', 'not-a-uuid', '../../x', ''];
     for (const recoveryId of hostileIds) {
       const { transport, seen } = recoveryProbe(fake);
       await cancelRecoveryFromDevice({ ...unlockOf(transport, w), recoveryId }).catch(() => undefined);
       const signed = seen.filter((s) => s.path.endsWith('/cancel') && /"signature"/.test(s.bodyText));
-      expect(signed, `the SDK signed ${JSON.stringify(recoveryId).slice(0, 60)} with the primary card key`).toEqual([]);
+      expect(signed, `the SDK signed ${JSON.stringify(recoveryId).slice(0, 60)} with the account key`).toEqual([]);
     }
   });
 
@@ -521,12 +521,12 @@ describe('P. the primary card key never signs bytes an outsider chose', () => {
     const { transport } = hostile(fake.transport, undefined, (req) => (req.path.endsWith('/keyring/challenge') ? jsonRes(200, { challenge: craftedChallenge }) : undefined));
     let result: { challenge: string; signature: string } | undefined;
     try {
-      result = await keyringChallengeSignature(transport, w.walletId, w.primary.secretKey);
+      result = await keyringChallengeSignature(transport, w.walletId, w.account.secretKey);
     } catch {
       return; // refusing a malformed challenge is the secure behaviour
     }
-    const valid = mlDsa44Verify(w.primary.publicKey, base64UrlToBytes(result.challenge), base64UrlToBytes(result.signature));
-    expect(valid, 'the SDK produced a primary-key signature over service-chosen bytes that doubles as a signed-action signature').toBe(false);
+    const valid = mlDsa44Verify(w.account.publicKey, base64UrlToBytes(result.challenge), base64UrlToBytes(result.signature));
+    expect(valid, 'the SDK produced an account-key signature over service-chosen bytes that doubles as a signed-action signature').toBe(false);
   });
 
   it('BUG: keyringChallengeSignature accepts challenges of any length (the service issues exactly 32 random bytes)', async () => {
@@ -534,7 +534,7 @@ describe('P. the primary card key never signs bytes an outsider chose', () => {
     const w = await seedWallet(fake);
     for (const challenge of ['', 'AA', bytesToBase64Url(randomBytes(31)), bytesToBase64Url(randomBytes(33)), bytesToBase64Url(randomBytes(4096))]) {
       const { transport } = hostile(fake.transport, undefined, (req) => (req.path.endsWith('/keyring/challenge') ? jsonRes(200, { challenge }) : undefined));
-      const out = await keyringChallengeSignature(transport, w.walletId, w.primary.secretKey).then(() => 'signed', () => 'refused');
+      const out = await keyringChallengeSignature(transport, w.walletId, w.account.secretKey).then(() => 'signed', () => 'refused');
       expect(out, `challenge of ${base64UrlToBytes(challenge).length} bytes`).toBe('refused');
     }
   });
@@ -544,9 +544,9 @@ describe('P. the primary card key never signs bytes an outsider chose', () => {
     const w = await seedWallet(fake);
     for (const challenge of ['plain', '"},"payload":{"x":1},"purpose":"device-add","z":{"', '\u0000', 'a'.repeat(2000), '{"intent":"revoke"}']) {
       const { transport } = hostile(fake.transport, undefined, (req) => (req.path.endsWith('/keyring/challenge') ? jsonRes(200, { challenge }) : undefined));
-      const signed = await signAction(transport, w.walletId, w.primary.secretKey, 'transfer-window', { wallet_id: w.walletId });
+      const signed = await signAction(transport, w.walletId, w.account.secretKey, 'transfer-window', { wallet_id: w.walletId });
       const message = canonicalize({ purpose: 'transfer-window', challenge: signed.challenge, payload: { wallet_id: w.walletId } });
-      expect(mlDsa44Verify(w.primary.publicKey, message, base64UrlToBytes(signed.signature))).toBe(true);
+      expect(mlDsa44Verify(w.account.publicKey, message, base64UrlToBytes(signed.signature))).toBe(true);
       const parsed = JSON.parse(new TextDecoder().decode(message)) as Record<string, unknown>;
       expect(Object.keys(parsed).sort()).toEqual(['challenge', 'payload', 'purpose']);
       expect(parsed['challenge']).toBe(challenge); // injected quotes stayed inside the string
@@ -564,7 +564,7 @@ describe('P. the primary card key never signs bytes an outsider chose', () => {
       const body = JSON.parse(posted.bodyText) as { approval: Record<string, unknown>; signature: string };
       expect(Object.keys(body.approval).sort()).toEqual(['approved_at', 'recovery_id', 'transfer_window_id', 'wallet_id']);
       expect(body.approval['wallet_id']).toBe(w.walletId);
-      expect(mlDsa44Verify(w.primary.publicKey, recoveryApprovalMessage(body.approval), base64UrlToBytes(body.signature))).toBe(true);
+      expect(mlDsa44Verify(w.account.publicKey, recoveryApprovalMessage(body.approval), base64UrlToBytes(body.signature))).toBe(true);
       // the path id is percent-encoded, never a path traversal
       expect(posted.path).not.toMatch(/\/\.\.\//);
     }
@@ -992,7 +992,7 @@ describe('X. nothing secret is ever sent to the service', () => {
     const targetPrf = t2.auth.prfFor(done.credentialId);
     const secrets: Record<string, Uint8Array> = {
       decryptionKey: w.decryptionKey,
-      accountSecretKey: w.primary.secretKey,
+      accountSecretKey: w.account.secretKey,
       devicePasskeyOutput: w.devicePasskeyOutput,
       sourcePrf: w.auth.prfFor(w.credentialId),
       deviceWrapKey: deriveDeviceWrapKey(w.devicePasskeyOutput, w.serviceSecret),

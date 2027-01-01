@@ -635,7 +635,7 @@ describe('recovery', () => {
     // The legitimate holder still has their original, working device: it
     // can decrypt its own local keyring (using the same reproducible
     // derivation `setupWallet.test.ts`'s first test already relies on) to
-    // recover the primary key and sign the cancellation.
+    // recover the account key and sign the cancellation.
     const attestationObject = new TextEncoder().encode('device-bound-attestation');
     const account = state.accounts.get(result.walletId)!;
     const decryptionKey = decryptionKeyFor(account, attestationObject, result.walletId);
@@ -658,7 +658,7 @@ describe('recovery', () => {
     expect(tooEarly).toEqual({ status: 'too_early', retryAfterSeconds: 259200 });
   });
 
-  it('end-to-end: setup → simulated device loss → recovery initiation → window expiry → key release → keyring fetch from a stub non-primary instance → decrypt → re-registration, with the recovered keyring matching the original bit-for-bit before re-encryption', async () => {
+  it('end-to-end: setup → simulated device loss → recovery initiation → window expiry → key release → keyring fetch from a stub replica instance → decrypt → re-registration, with the recovered keyring matching the original bit-for-bit before re-encryption', async () => {
     const { result: originalSetup, transport, state, forceExpire, secureKeyProvider: originalSecureKeyProvider, cardVerifier } =
       await performSetup();
 
@@ -679,13 +679,13 @@ describe('recovery', () => {
     expect(released.status).toBe('released');
     if (released.status !== 'released') throw new Error('unreachable');
 
-    // A stub "non-primary" wallet-service instance: a distinct transport
+    // A stub "replica" wallet-service instance: a distinct transport
     // pointed at the same in-memory replica store, proving the fetch isn't
     // implicitly relying on the original instance.
-    const nonPrimaryTransport: ObliviousProtocolTransport = {
+    const replicaTransport: ObliviousProtocolTransport = {
       request: vi.fn(async (destination, options) => (transport.request as (...args: unknown[]) => unknown)(destination, options) as Promise<ObliviousResponse>),
     };
-    const fetchedBlob = await fetchKeyringBlob(nonPrimaryTransport, released.keyringId);
+    const fetchedBlob = await fetchKeyringBlob(replicaTransport, released.keyringId);
 
     // New device: a fresh PasskeyProvider whose assert() reproduces the
     // synced passkey's PRF output (cloud-synced credential), and whose
@@ -942,10 +942,10 @@ describe('recovery', () => {
     const deviceA = state.accounts.get(walletId)!;
     const dk = decryptionKeyFor(deviceA, new TextEncoder().encode('device-bound-attestation'), walletId);
     const { encryptKeyring } = await import('../../src/wallet/keyring.js');
-    const [primaryEntry] = decryptKeyring(base64UrlToBytes(state.keyringBlobsById.get(deviceA.keyringId)!), dk);
+    const [accountEntry] = decryptKeyring(base64UrlToBytes(state.keyringBlobsById.get(deviceA.keyringId)!), dk);
     const card = mlDsa44GenerateKeypair();
     const cardAddress = keccak256(card.publicKey);
-    const current = encryptKeyring([primaryEntry!, { cardAddress, privateKey: card.secretKey }], dk);
+    const current = encryptKeyring([accountEntry!, { cardAddress, privateKey: card.secretKey }], dk);
     const currentId = keccak256(current);
     state.keyringBlobsById.set(currentId, bytesToBase64Url(current));
     deviceA.keyringId = currentId;
@@ -958,7 +958,7 @@ describe('recovery', () => {
           mode = null;
           if (m === 'throw') throw new Error('network down');
           if (m === 'status') return jsonResponse(503, { error: 'unavailable' });
-          return jsonResponse(200, { encrypted_blob: bytesToBase64Url(encryptKeyring([primaryEntry!], dk)) });
+          return jsonResponse(200, { encrypted_blob: bytesToBase64Url(encryptKeyring([accountEntry!], dk)) });
         }
         return transport.request(dest, opts);
       },
@@ -994,12 +994,12 @@ describe('recovery', () => {
     const account = state.accounts.get(walletId)!;
     const dk = decryptionKeyFor(account, new TextEncoder().encode('device-bound-attestation'), walletId);
     const { encryptKeyring } = await import('../../src/wallet/keyring.js');
-    const [primaryEntry] = decryptKeyring(base64UrlToBytes(state.keyringBlobsById.get(account.keyringId)!), dk);
+    const [accountEntry] = decryptKeyring(base64UrlToBytes(state.keyringBlobsById.get(account.keyringId)!), dk);
 
-    // The backup's keyring: the primary key and card X.
+    // The backup's keyring: the account key and card X.
     const x = mlDsa44GenerateKeypair();
     const xAddress = keccak256(x.publicKey);
-    const backupBlob = encryptKeyring([primaryEntry!, { cardAddress: xAddress, privateKey: x.secretKey }], dk);
+    const backupBlob = encryptKeyring([accountEntry!, { cardAddress: xAddress, privateKey: x.secretKey }], dk);
     const backupId = keccak256(backupBlob);
     state.keyringBlobsById.set(backupId, bytesToBase64Url(backupBlob));
     state.backups.get(syncedPasskeyBackupId)!.keyringId = backupId;

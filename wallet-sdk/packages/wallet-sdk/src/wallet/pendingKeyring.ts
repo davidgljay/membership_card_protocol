@@ -310,7 +310,7 @@ export interface ResumePendingKeyringResult {
   /** True when the service already held this device's wrapper and keyring (only the local cache was missing). */
   alreadyFinalized: boolean;
   /**
-   * Every card key the finished keyring holds besides the primary card's (cards
+   * Every card key the finished keyring holds besides the account key's (cards
    * accepted with this wallet), as public facts, so the host can rebuild its
    * card index after a resumed recovery (the same list `recoverWallet` returns).
    */

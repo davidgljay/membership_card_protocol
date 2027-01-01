@@ -50,7 +50,7 @@ import {
  * `wallet_sdk.md §5.8`).
  *
  * Two kinds of authority, never mixed:
- *  - **an active device**: a fresh passkey assertion unlocks the primary card
+ *  - **an active device**: a fresh passkey assertion unlocks the account
  *    key inside `withUnlockedWallet`, which signs the action and is wiped
  *    before the function returns;
  *  - **a backup factor**: a WebAuthn assertion by a backup registration's
@@ -185,7 +185,7 @@ export interface RemoveDeviceOptions {
   lostKeyCompromise?: 'suspected' | 'not_suspected';
   /**
    * The removed device's wallet sub-card, revoked through the card update flow
-   * (Process 5 step 3) with the primary card key: 811 retired, 810/811 lost,
+   * (Process 5 step 3) with the account key: 811 retired, 810/811 lost,
    * 810 not_mine. Device path only; a backup factor holds no key to sign it.
    *
    * Revoked here only when the removal is final at once (retiring this
@@ -252,7 +252,7 @@ interface DeleteWire {
 /**
  * `DELETE /accounts/{wallet_id}/devices/{device_id}` (Process 5).
  *
- * Device path (`auth.kind === 'device'`): fresh unlock, primary card key signs
+ * Device path (`auth.kind === 'device'`): fresh unlock, account key signs
  * `DeviceRemoval { wallet_id, device_id, reason, signed_at }`. Removing this
  * device retires it at once; removing another suspends it for 72 hours (a
  * backup factor can restore it). Then the sub-card revocation, if given.
@@ -385,7 +385,7 @@ export type RevokeRemovedDeviceSubCardOutcome =
 /**
  * Process 5 step 3, after a removal of another device became final (72 hours
  * after `removeDevice` suspended it, if no backup factor restored it): revokes
- * that device's wallet sub-card with the primary card key, from a fresh
+ * that device's wallet sub-card with the account key, from a fresh
  * unlock. Refuses (`removal_not_final`) while the service still lists the
  * device as active or suspended. The service lists only devices that are not
  * removed, so "not listed" is "removed": pass the `deviceId` that
@@ -496,7 +496,7 @@ export interface DeferredSubCardRevocationReport {
  * suspended is left for later; a device active again (restored by a backup
  * factor) is dropped without revoking; a device no longer listed (the service
  * lists only devices that are not removed) has its sub-card revoked with the
- * primary card key, and the record is cleared only when that succeeds.
+ * account key, and the record is cleared only when that succeeds.
  */
 export async function retryStoredSubCardRevocations(
   transport: ObliviousProtocolTransport,
@@ -560,7 +560,7 @@ export type CancelSecurityActionOutcome =
       status: number;
       /**
        * `backup_removal_needs_primary_key` (`403`, review 7): a backup factor
-       * tried to cancel a backup removal. Only the primary card key, from an
+       * tried to cancel a backup removal. Only the account key, from an
        * active device (`DeviceAuth`), cancels one; no backup factor does, its
        * own removal or another's.
        */
@@ -587,8 +587,8 @@ function cancelFailureReason(status: number, message: string): CancelFailureReas
  * `POST /security-actions/{id}/cancel`: cancels a pending device add (deleting
  * its hand-off), a notification-channel change, a backup add or a backup
  * removal; with a backup factor it also restores a suspended device. From a
- * device, the primary card key signs `{ security_action_id }` and the request
- * carries the unlock's session: the service accepts the primary card key only
+ * device, the account key signs `{ security_action_id }` and the request
+ * carries the unlock's session: the service accepts the account key only
  * from an active device (review 5, part 1).
  *
  * A **backup removal** is cancelled only that way (review 7, approved
@@ -688,7 +688,7 @@ export type ApproveRecoveryOutcome =
   | { ok: false; status: number; reason: 'window_not_open' | 'recovery_closed' | 'not_found' | 'rejected'; message: string };
 
 /**
- * The bytes the primary card key signs to approve a recovery (L4): the
+ * The bytes the account key signs to approve a recovery (L4): the
  * approval under a fixed purpose label, `canonicalize({ purpose:
  * 'recovery-approval', payload: approval })`, the same domain separation as
  * every signed action (wallet-service `recoveryApprovalMessage`).
@@ -701,11 +701,11 @@ export function recoveryApprovalMessage(approval: { recovery_id: string; wallet_
  * Process 2d steps 3–4. Needs a transfer window this account opened with
  * `openTransferWindow` (the service consumes it). Unlocks with fresh user
  * verification and signs {@link recoveryApprovalMessage} of `{ recovery_id,
- * wallet_id, transfer_window_id, approved_at }` with the primary card key. Approving
+ * wallet_id, transfer_window_id, approved_at }` with the account key. Approving
  * hands the recovering device the whole wallet: show the holder the warning
  * first.
  *
- * Deviation from `wallet_sdk.md §5.8`'s proposed signature: the primary card
+ * Deviation from `wallet_sdk.md §5.8`'s proposed signature: the account
  * key is not a parameter. The function unlocks it itself, like every other
  * §5.8 function, so a caller cannot skip the fresh user verification.
  */
@@ -738,13 +738,13 @@ function recoveryCancelOutcome(res: { status: number; body: { error?: string } }
 }
 
 /**
- * Cancels a pending recovery from an active device: the primary card key
+ * Cancels a pending recovery from an active device: the account key
  * signs the `recovery_id`'s bytes. Refused (`not_allowed`) for a recovery
  * started with a YubiKey (OQ-DEVICE-2): only a different backup factor can
  * cancel that one.
  *
  * The id usually arrives from a QR code or a notification the holder did not
- * make, and the primary key signs its raw bytes: anything but a canonical
+ * make, and the account key signs its raw bytes: anything but a canonical
  * lowercase UUID throws before the wallet is unlocked, so the call can never
  * be turned into a signature over a message some other verifier accepts.
  */
@@ -943,7 +943,7 @@ function wipeFactors(f: PreparedFactors): void {
  * key, voiding every earlier backup) and to add a YubiKey later.
  *
  * After the wallet's first setup each registration is a delayed security
- * action (step 1.10): the primary card key signs it, it takes effect after 72
+ * action (step 1.10): the account key signs it, it takes effect after 72
  * hours, every existing channel is told, and it can be cancelled like a device
  * add. The result lists those in `pendingBackups`; tell the holder when they
  * will start to protect the wallet.
@@ -974,7 +974,7 @@ export type RemoveBackupOutcome =
    * The removal is a delayed security action (`backup_removal`, wallet.md
    * §7.12): the backup still exists, and can still start a recovery, until
    * `executeAt` (72 hours). Every channel was told, and it can be cancelled
-   * only with the primary card key from an active device
+   * only with the account key from an active device
    * (`cancelSecurityAction` with `DeviceAuth` and `securityActionId`). No
    * backup factor can cancel it, this backup's or any other's (review 7:
    * `403`, reason `backup_removal_needs_primary_key`). The service has no immediate
@@ -998,11 +998,11 @@ export type RemoveBackupOutcome =
 /**
  * Schedules the removal of a backup registration (`DELETE
  * /accounts/{wallet_id}/backups/{backup_id}`, wallet.md §7.12): the unlock's
- * session as `Authorization: Bearer` plus the primary card key's signed action
+ * session as `Authorization: Bearer` plus the account key's signed action
  * `backup-removal` over `{ wallet_id, backup_id }`. Use it after a theft to
  * remove the synced passkey the thief still holds
  * (`wallet_backup_and_recovery.md` Process 3, §After a theft): only the
- * primary card key from an active device can cancel the removal, never a
+ * account key from an active device can cancel the removal, never a
  * backup factor (review 7: not this backup's own credential, and not another
  * backup's, so two synced passkeys a thief holds can't cancel each other's
  * removal), and removing a `synced_passkey` or `paper` backup cancels the

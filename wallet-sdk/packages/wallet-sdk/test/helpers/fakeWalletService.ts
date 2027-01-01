@@ -136,7 +136,7 @@ export class FakeWalletService {
     if (!this.consume('keyring_rotation', account.walletId, body['challenge'])) return fail(401, 'Invalid or expired challenge.');
     const msg = canonicalize({ purpose, challenge: body['challenge'], payload });
     if (!mlDsa44Verify(account.accountPublicKey, msg, base64UrlToBytes(String(body['signature'])))) {
-      return fail(401, 'Invalid primary card key signature.');
+      return fail(401, 'Invalid account key signature.');
     }
     return null;
   }
@@ -456,7 +456,7 @@ export class FakeWalletService {
 
 /**
  * A wallet as `setupWallet` leaves it, on a fresh fake service: one account
- * whose keyring (primary key only, under `decryptionKey`) the service holds,
+ * whose keyring (account key only, under `decryptionKey`) the service holds,
  * one active device and a session for it. `blob` is what the device caches.
  */
 export async function seedWalletOnFakeService(decryptionKey: Uint8Array): Promise<{
@@ -467,14 +467,14 @@ export async function seedWalletOnFakeService(decryptionKey: Uint8Array): Promis
 }> {
   const { mlDsa44GenerateKeypair } = await import('@membership-card-protocol/app-sdk');
   const { encryptKeyring, computeKeyringId } = await import('../../src/wallet/keyring.js');
-  const primary = mlDsa44GenerateKeypair();
+  const account = mlDsa44GenerateKeypair();
   const walletId = newWalletId();
-  const blob = encryptKeyring([{ cardAddress: walletId, privateKey: primary.secretKey }], decryptionKey);
+  const blob = encryptKeyring([{ cardAddress: walletId, privateKey: account.secretKey }], decryptionKey);
   const svc = new FakeWalletService();
   svc.addAccount(
     {
       walletId,
-      accountPublicKey: primary.publicKey,
+      accountPublicKey: account.publicKey,
       serviceSecret: new Uint8Array(32).fill(3),
       keyringId: computeKeyringId(blob),
       device: { credentialId: 'cred-seed', publicKey: 'pk-seed', wrapper: 'wrapper-seed' },

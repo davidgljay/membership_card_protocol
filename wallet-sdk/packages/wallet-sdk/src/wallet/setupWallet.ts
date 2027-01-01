@@ -30,7 +30,7 @@ import type {
  * keyring (which holds the account key under the `wallet_id`), and registers the
  * synced-passkey and (opt-in) YubiKey backups.
  *
- * No primary card is created, and no device sub-card: a device sub-card is made per
+ * No card is created, and no device sub-card: a device sub-card is made per
  * (device, card) on the card's first use (`ensureDeviceSubCard`), so setup makes no
  * per-card call and the service learns no card from it.
  *
@@ -59,7 +59,7 @@ import type {
  * `device_wrapper = AES-GCM(KDF(device_passkey_output, service_secret),
  * decryption_key)` (`deviceWrapper.ts`), which cannot be computed until `POST
  * /accounts` returns `service_secret`. So the two-call shape stays:
- *   1. `POST /accounts/challenge` → sign with the primary key → `POST
+ *   1. `POST /accounts/challenge` → sign with the account key → `POST
  *      /accounts`, submitting the keyring encrypted under `decryption_key`
  *      and the device passkey's COSE public key. This yields
  *      `service_secret` plus a `session_token` in the response.
@@ -68,7 +68,7 @@ import type {
  *      which must never be the id it installs), and install both via `POST
  *      /accounts/{wallet_id}/keyring/challenge` + `PUT
  *      /accounts/{wallet_id}/keyring` (Step 2.4's keyring-rotation
- *      endpoint — authenticated the same way, by the primary key signing a
+ *      endpoint — authenticated the same way, by the account key signing a
  *      challenge, which this function still holds at this point), passing
  *      `rotate_service_secret: false` and `device: { webauthn_credential_id,
  *      device_wrapper }`. The final `keyring_id` this call returns is what
@@ -217,7 +217,7 @@ export async function setupWallet<T = void>(options: WalletSetupOptions<T>): Pro
   }
   const storageKey = options.storageKey ?? 'keyring';
 
-  // --- Step 1: generate the primary ML-DSA-44 keypair (spec Step 1).
+  // --- Step 1: generate the account ML-DSA-44 keypair (spec Step 1).
   // Private key is held in this local variable only, for the remainder of
   // this function. ---
   // wallet.md 0.3 section 4.1 and 7.2: the slot is named by a random 32-byte
@@ -243,7 +243,7 @@ export async function setupWallet<T = void>(options: WalletSetupOptions<T>): Pro
       'POST',
       '/accounts/challenge'
     );
-    // The primary key signs these bytes raw: only ever 32 service-random bytes.
+    // The account key signs these bytes raw: only ever 32 service-random bytes.
     const accountsChallengeBytes = serviceChallengeBytes(accountsChallenge.challenge, 'setupWallet');
 
     const registration = await passkeyProvider.register(accountsChallengeBytes);
@@ -267,8 +267,8 @@ export async function setupWallet<T = void>(options: WalletSetupOptions<T>): Pro
     // sent here and nothing ever verified against).
     const devicePublicKey = coseKeyFromAttestationObject(registration.attestationObject, registration.credentialId);
 
-    // Primary key signs the wallet-service challenge, proving control of the
-    // newly generated primary key (`plans/wallet-service/
+    // Account key signs the wallet-service challenge, proving control of the
+    // newly generated account key (`plans/wallet-service/
     // implementation-plan.md §Step 2.2`).
     const accountSignature = mlDsa44Sign(accountSecretKey, accountsChallengeBytes);
 
@@ -529,7 +529,7 @@ export async function setupWallet<T = void>(options: WalletSetupOptions<T>): Pro
       postSetupHookResult,
     };
   } finally {
-    // --- Step 6: clear the primary private key from memory after the
+    // --- Step 6: clear the account private key from memory after the
     // keyring is posted, regardless of success or failure. ---
     if (accountSecretKey) {
       accountSecretKey.fill(0);

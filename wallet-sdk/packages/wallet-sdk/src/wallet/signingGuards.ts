@@ -1,10 +1,10 @@
 import { base64UrlToBytes, bytesToBase64Url } from '@membership-card-protocol/app-sdk';
 
 /**
- * Guards for the few places where the primary card key signs bytes it did not
- * build itself. Without them the primary key is a signing oracle: a service
+ * Guards for the few places where the account key signs bytes it did not
+ * build itself. Without them the account key is a signing oracle: a service
  * (or whoever crafted a QR code or notification) chooses bytes that some
- * OTHER verifier accepts as a primary-key-signed message (a signed action, a
+ * OTHER verifier accepts as an account-key-signed message (a signed action, a
  * card update, an approval) and gets the holder's signature over them.
  *
  * Everywhere else the SDK signs a structured, purpose-labelled message
@@ -33,7 +33,7 @@ export function assertCanonicalRecoveryId(id: unknown, fn: string): asserts id i
 export const SERVICE_CHALLENGE_BYTES = 32;
 
 /**
- * Decodes a service-issued challenge that the primary key will sign raw
+ * Decodes a service-issued challenge that the account key will sign raw
  * (account creation, keyring PUT). Refuses anything that is not the canonical
  * base64url of exactly 32 bytes: a crafted "challenge" (say, the canonical
  * bytes of a signed action) can then never be signed.

@@ -5,7 +5,7 @@
  * wallet-service handlers (in-process, Postgres; skipped without
  * `DATABASE_URL`), then finishes it with `resumePendingKeyring` (setup,
  * recovery, migration) or by calling `completeDeviceAddAsTarget` again (a
- * target device), and checks that the device unlocks the same primary key.
+ * target device), and checks that the device unlocks the same account key.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { base64UrlToBytes, bytesToBase64Url, type ObliviousProtocolTransport, type RequestOptions } from '@membership-card-protocol/app-sdk';
@@ -71,7 +71,7 @@ const setupOptions = (transport: ObliviousProtocolTransport, auth: FakeAuthentic
   notificationChannels: NOTIFY,
 });
 
-/** Unlocks with the SDK's own path and returns the primary key's card address and the decryption key. */
+/** Unlocks with the SDK's own path and returns the account key's card address and the decryption key. */
 async function opened(unlock: { transport: ObliviousProtocolTransport; passkeyProvider: FakeAuthenticator; walletId: string; storageProvider: ReturnType<typeof makeStorage> }) {
   return withUnlockedWallet(unlock, async (w) => ({
     cardAddresses: w.entries.map((e) => e.cardAddress),
@@ -126,7 +126,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('H3: interrupted keyring flows res
 
         const resumed = await resumePendingKeyring({ transport: svc.transport, passkeyProvider: auth, storageProvider: storage });
         expect(resumed).toMatchObject({ flow: 'setup', walletId: pending!.walletId, alreadyFinalized });
-        // A fresh wallet holds no card keys besides the primary's.
+        // A fresh wallet holds no card keys besides the account key.
         expect(resumed.cardKeys).toEqual([]);
         expect(await getPendingKeyring(storage)).toBeNull();
         const blob = (await storage.get('keyring'))!;
@@ -300,7 +300,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('H3: interrupted keyring flows res
         const after = await opened({ transport: svc.transport, passkeyProvider: t.newAuth, walletId: t.w.walletId, storageProvider: t.storage });
         expect(after.accountSecretKey).toEqual(t.before.accountSecretKey);
         expect(after.decryptionKey).not.toEqual(t.before.decryptionKey);
-        // The card keys of the finished keyring, as public facts (none but the primary's here).
+        // The card keys of the finished keyring, as public facts (none here).
         expect(resumed.cardKeys.map((k) => k.cardAddress)).toEqual(after.cardAddresses.filter((a) => a !== t.w.walletId));
         // The lost device is no longer an active device of the account.
         await expect(opened(t.w.unlock)).rejects.toBeDefined();
@@ -349,7 +349,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('H3: interrupted keyring flows res
       expect(accountAfter).toEqual(accountBefore);
       const firstRecovery = (await svc.query<{ rotation_used_at: Date | null }>('SELECT rotation_used_at FROM recovery_windows WHERE backup_reg_id = $1 AND id <> $2', [a.w.r.syncedPasskeyBackupId, second.id]))[0]!;
       expect(firstRecovery.rotation_used_at).toBeNull();
-      // Device B still unlocks the newer keyring, with the same primary key.
+      // Device B still unlocks the newer keyring, with the same account key.
       const bOpened = await opened({ transport: svc.transport, passkeyProvider: bAuth, walletId: a.w.walletId, storageProvider: bStorage });
       expect(bOpened.accountSecretKey).toEqual(a.before.accountSecretKey);
       expect(computeKeyringId((await bStorage.get('keyring'))!)).toBe(b.keyringId);

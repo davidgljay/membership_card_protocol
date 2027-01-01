@@ -28,7 +28,7 @@ import type { SignedOpenCardOffer, Scip, ObliviousProtocolTransport } from '@mem
  *
  * Extends all `WalletSetupOptions` fields (providers, passkey credential, etc.)
  * except `postSetupHook`, which is managed internally to chain the claim
- * countersigning within the primary-key's scoped lifetime.
+ * countersigning within the account key's scoped lifetime.
  *
  * @property offer - The signed open-card offer to review and accept.
  * @property chainVerification - Chain/press verification inputs for the review gate.
@@ -46,7 +46,7 @@ export interface AcceptOpenOfferForNewWalletOptions extends Omit<WalletSetupOpti
  * Result of successfully accepting an open offer during initial wallet setup.
  *
  * @property approved - Always `true` — rejection cases return `OfferRejection` instead.
- * @property walletSetup - The newly-created wallet state (primary key, keyring, backups, device sub-card).
+ * @property walletSetup - The newly-created wallet state (account key, keyring, backups, device sub-card).
  * @property cardCid - IPFS CID of the newly-issued card from the press.
  * @property scip - Short-circuit-issuance proof from the press.
  * @property newCardPublicKey - The newly-generated public key for the accepted card.
@@ -151,7 +151,7 @@ export async function acceptOpenOfferForNewWallet(
       ...options,
       postSetupHook: async (decryptionKey, wallet) => {
         createdCardHash = wallet.walletId;
-        // The keyring setupWallet just uploaded holds the primary key only: the
+        // The keyring setupWallet just uploaded holds the account key only: the
         // new card key is added and the whole keyring stored by the wallet
         // service (Phase 3 step 11; error table: no claim until the keyring blob
         // is stored and replicated) before the claim is signed or submitted.

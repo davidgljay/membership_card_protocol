@@ -29,7 +29,7 @@ import type { OfferBundle } from '../press/interfaces.js';
  * specifically — it's whichever card the offerer is acting as (`issuer_
  * card`). This accepts a `SecureKeyProvider` + `keyId` pair rather than
  * hardcoding a device-sub-card assumption, matching the SDK's established
- * "routine signing never touches the primary key" pattern (`deviceSubCard.
+ * "routine signing never touches the account key" pattern (`deviceSubCard.
  * ts`).
  */
 export interface PastKeyInput {

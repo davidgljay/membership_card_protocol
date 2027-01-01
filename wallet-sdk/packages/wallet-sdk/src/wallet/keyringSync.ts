@@ -18,7 +18,7 @@ import { signedRequestBody } from './deviceSession.js';
  *
  * The upload is a keyring-only `PUT /accounts/{wallet_id}/keyring`
  * (`wallet.md §7.3`): `rotate_service_secret: false`, no `device`, the whole
- * body signed by the primary card key (signed action `keyring-update`), the
+ * body signed by the account key (signed action `keyring-update`), the
  * `expected_keyring_id` it replaces, and `Authorization: Bearer` with a session
  * of an active device of this card. `decryption_key` does not change, so every
  * device wrapper and every backup still opens the new keyring. The service
@@ -52,7 +52,7 @@ export interface KeyringSyncTarget {
 export type KeyringSyncErrorCode =
   /** No keyring is cached on this device. */
   | 'no_keyring'
-  /** The cached keyring does not open under `decryption_key`, or has no valid primary entry. */
+  /** The cached keyring does not open under `decryption_key`, or has no valid account-key entry. */
   | 'keyring_mismatch'
   /** The service refused the PUT (any status other than the stale-keyring 409), or the request failed. */
   | 'upload_failed'
@@ -253,7 +253,7 @@ export async function uploadKeyring(p: UploadKeyringParams): Promise<UploadKeyri
 }
 
 /**
- * Whether the service's keyring can be adopted as is: a valid primary entry for
+ * Whether the service's keyring can be adopted as is: a valid account-key entry for
  * `walletId`, every entry's private key the key of its address, and byte-equal
  * private keys wherever it shares an address with this device's keyring.
  */
@@ -313,7 +313,7 @@ export interface SyncKeyringResult {
   /**
    * `'in_sync'`: the cached keyring is the service's. `'adopted'`: the service
    * held everything this device has, and more, and every entry of it is valid
-   * (a valid primary entry for this card, each private key the key of its
+   * (a valid account-key entry for this card, each private key the key of its
    * address, and the same bytes as this device's copy for every shared
    * address); the cache now holds the service's keyring. `'uploaded'`: this
    * device held keys the service did not (cards accepted by an SDK version that
@@ -323,7 +323,7 @@ export interface SyncKeyringResult {
    */
   outcome: 'in_sync' | 'adopted' | 'uploaded';
   keyringId: string;
-  /** Card addresses in the keyring now, the primary card's included. */
+  /** Card addresses in the keyring now, the account key's included. */
   cardAddresses: string[];
 }
 

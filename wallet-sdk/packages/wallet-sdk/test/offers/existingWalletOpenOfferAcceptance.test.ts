@@ -315,7 +315,7 @@ describe('acceptOpenOfferForExistingWallet', () => {
     const recipientSig = base64UrlToBytes(claimBody.recipient_signature as string);
     expect(mlDsa44Verify(result.newCardPublicKey, canonicalize(claimBody.claim_payload), recipientSig)).toBe(true);
 
-    // The keyring now holds both the original primary key and the new card's key.
+    // The keyring now holds both the original account key and the new card's key.
     const finalAccount = state.accounts.get(walletSetup.walletId)!;
     const finalDecryptionKey = unwrapDeviceWrapper(passkeyOutputFromPrf(attestationObject), finalAccount.serviceSecret, base64UrlToBytes(finalAccount.deviceWrapper!), { walletId: walletSetup.walletId, credentialId: base64UrlToBytes(finalAccount.deviceCredentialId!) });
     // Adding a card never touches the device wrapper or decryption_key (§Keyring Key and Device Wrappers).

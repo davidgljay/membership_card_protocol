@@ -10,7 +10,7 @@ import { syncKeyringWithService, type SyncKeyringResult } from './keyringSync.js
  * added").
  *
  * The host never sees key material: the unlock is scoped to this call and wiped
- * when it settles (README, "the primary card private key never leaves" the SDK).
+ * when it settles (README, "the account private key never leaves" the SDK).
  * The result is public: the outcome, the keyring id, and the card addresses the
  * keyring now holds. Throws `KeyringSyncError` or `DeviceAccessError`.
  */

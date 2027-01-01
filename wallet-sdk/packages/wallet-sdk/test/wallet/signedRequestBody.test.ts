@@ -1,6 +1,6 @@
 /**
  * Step 1.10 (wallet.md §7.3/§7.4): `PUT keyring` and a delayed `POST backups`
- * are signed actions over the WHOLE request body. The primary card key signs
+ * are signed actions over the WHOLE request body. The account key signs
  * RFC 8785 `canonicalize({ purpose, challenge, payload })`, where `payload` is
  * the body without `challenge` and `signature`.
  */

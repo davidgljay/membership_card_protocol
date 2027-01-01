@@ -1,6 +1,6 @@
 /**
  * Step 1.10 (D23) against a DB-free fake wallet service that verifies every
- * primary-card-key signature exactly as the real `verifySignedAction` does
+ * account-key signature exactly as the real `verifySignedAction` does
  * (`test/helpers/fakeWalletService.ts`). Runs everywhere; the same flows run
  * against the real handlers in `multiDevice.inprocess.test.ts` when Postgres
  * is available.
@@ -63,7 +63,7 @@ import {
 async function seedWallet(svc: FakeWalletService, opts: { withCard?: boolean } = {}) {
   const auth = new FakeAuthenticator();
   const reg = await auth.register(new Uint8Array(32));
-  const primary = mlDsa44GenerateKeypair();
+  const account = mlDsa44GenerateKeypair();
   const walletId = newWalletId();
   const decryptionKey = generateKeyringKey();
   const serviceSecret = new Uint8Array(randomBytes(32));
@@ -71,7 +71,7 @@ async function seedWallet(svc: FakeWalletService, opts: { withCard?: boolean } =
   const card = mlDsa44GenerateKeypair();
   const cardId = cardIdFromScid('QmSeedCardScid0001');
   const blob = encryptKeyring(
-    [{ cardAddress: walletId, privateKey: primary.secretKey.slice() }, ...(opts.withCard ? [{ cardAddress: cardId, privateKey: card.secretKey.slice() }] : [])],
+    [{ cardAddress: walletId, privateKey: account.secretKey.slice() }, ...(opts.withCard ? [{ cardAddress: cardId, privateKey: card.secretKey.slice() }] : [])],
     decryptionKey
   );
   const keyringId = computeKeyringId(blob);
@@ -79,7 +79,7 @@ async function seedWallet(svc: FakeWalletService, opts: { withCard?: boolean } =
   const device = svc.addAccount(
     {
       walletId,
-      accountPublicKey: primary.publicKey,
+      accountPublicKey: account.publicKey,
       serviceSecret: serviceSecret.slice(),
       keyringId,
       device: { credentialId: bytesToBase64Url(reg.credentialId), publicKey: bytesToBase64Url(auth.coseFor(reg.credentialId)), wrapper: bytesToBase64Url(wrapper) },
@@ -93,7 +93,7 @@ async function seedWallet(svc: FakeWalletService, opts: { withCard?: boolean } =
     auth,
     storage,
     walletId,
-    primary,
+    account,
     card,
     cardId,
     decryptionKey,
@@ -146,8 +146,8 @@ describe('unlock (withUnlockedWallet): passkey login → service secret → devi
     const result = await withUnlockedWallet(w.unlock, async (u) => {
       seen = u;
       expect(u.decryptionKey).toEqual(w.decryptionKey);
-      expect(u.accountSecretKey).toEqual(w.primary.secretKey);
-      expect(u.accountPublicKey).toEqual(w.primary.publicKey);
+      expect(u.accountSecretKey).toEqual(w.account.secretKey);
+      expect(u.accountPublicKey).toEqual(w.account.publicKey);
       expect(u.serviceSecret).toEqual(w.serviceSecret);
       return 'done';
     });
@@ -172,7 +172,7 @@ describe('unlock (withUnlockedWallet): passkey login → service secret → devi
     // Nothing secret went to the service.
     for (const req of svc.log) {
       const text = JSON.stringify(req);
-      for (const s of [w.decryptionKey, w.primary.secretKey, w.auth.prfFor(w.credentialId), passkeyOutputFromPrf(w.auth.prfFor(w.credentialId))]) {
+      for (const s of [w.decryptionKey, w.account.secretKey, w.auth.prfFor(w.credentialId), passkeyOutputFromPrf(w.auth.prfFor(w.credentialId))]) {
         expect(textContainsSecret(text, s)).toBe(false);
       }
     }
@@ -188,7 +188,7 @@ describe('unlock (withUnlockedWallet): passkey login → service secret → devi
     const other = mlDsa44GenerateKeypair();
     const newer = encryptKeyring(
       [
-        { cardAddress: w.walletId, privateKey: w.primary.secretKey.slice() },
+        { cardAddress: w.walletId, privateKey: w.account.secretKey.slice() },
         { cardAddress: keccak256(other.publicKey), privateKey: other.secretKey },
       ],
       w.decryptionKey
@@ -229,7 +229,7 @@ describe('unlock (withUnlockedWallet): passkey login → service secret → devi
     const localAddress = keccak256(local.publicKey);
     const cached = encryptKeyring(
       [
-        { cardAddress: w.walletId, privateKey: w.primary.secretKey.slice() },
+        { cardAddress: w.walletId, privateKey: w.account.secretKey.slice() },
         { cardAddress: localAddress, privateKey: local.secretKey.slice() },
       ],
       w.decryptionKey
@@ -251,7 +251,7 @@ describe('unlock (withUnlockedWallet): passkey login → service secret → devi
     const otherAddress = keccak256(other.publicKey);
     const newer = encryptKeyring(
       [
-        { cardAddress: w.walletId, privateKey: w.primary.secretKey.slice() },
+        { cardAddress: w.walletId, privateKey: w.account.secretKey.slice() },
         { cardAddress: localAddress, privateKey: local.secretKey.slice() },
         { cardAddress: otherAddress, privateKey: other.secretKey.slice() },
       ],
@@ -292,7 +292,7 @@ describe('unlock (withUnlockedWallet): passkey login → service secret → devi
 
     const otherKeyring = makeStorage();
     await saveDeviceCredentialId(otherKeyring, w.credentialId);
-    await otherKeyring.set('keyring', encryptKeyring([{ cardAddress: w.walletId, privateKey: w.primary.secretKey.slice() }], generateKeyringKey()));
+    await otherKeyring.set('keyring', encryptKeyring([{ cardAddress: w.walletId, privateKey: w.account.secretKey.slice() }], generateKeyringKey()));
     expect(await code(withUnlockedWallet({ ...w.unlock, storageProvider: otherKeyring }, async () => 1))).toBe('keyring_mismatch');
 
     const wrapper = w.device.wrapper;
@@ -694,7 +694,7 @@ describe('Process 5: sub-card revocation codes and the card update flow', () => 
     ['lost', undefined, 810],
     ['lost', 'not_suspected', 811],
     ['not_mine', undefined, 810],
-  ] as const)('removing another device (%s, %s) suspends it and, once the removal is final, revokes its sub-card with %i, signed by the primary card key', async (reason, compromise, code) => {
+  ] as const)('removing another device (%s, %s) suspends it and, once the removal is final, revokes its sub-card with %i, signed by the account key', async (reason, compromise, code) => {
     const { out, pressCalls, w } = await removalWithRevocation(reason, 200, compromise);
     expect(out).toMatchObject({ ok: true, revocation: { code, ok: true, logEntryCid: 'cid-1' } });
     expect(pressCalls).toHaveLength(1);
@@ -703,7 +703,7 @@ describe('Process 5: sub-card revocation codes and the card update flow', () => 
     const sig = base64UrlToBytes((pressCalls[0]!['intent_signature'] as { signature: string }).signature);
     expect(mlDsa44Verify(w.card.publicKey, canonicalize(intent), sig)).toBe(true);
     // the account key is not a card key and signs no card update
-    expect(mlDsa44Verify(w.primary.publicKey, canonicalize(intent), sig)).toBe(false);
+    expect(mlDsa44Verify(w.account.publicKey, canonicalize(intent), sig)).toBe(false);
     // the explicit revocation settled the stored deferral
     expect(await getDeferredSubCardRevocations(w.storage)).toEqual([]);
   });
@@ -778,7 +778,7 @@ describe('Process 5 step 3: a deferred sub-card revocation is persisted and retr
     expect(d.press.calls).toHaveLength(1);
     expect(await getDeferredSubCardRevocations(d.w.storage)).toEqual([expect.objectContaining({ device_id: d.deviceId, attempts: 1, last_error: expect.any(String) })]);
 
-    // next unlock: revoked with the primary card key (lost, not suspected: 811) and cleared
+    // next unlock: revoked with the account key (lost, not suspected: 811) and cleared
     d.press.status = 200;
     expect(await anyUnlock(d.unlock)).toBe('ok');
     expect(d.press.calls).toHaveLength(2);
@@ -786,7 +786,7 @@ describe('Process 5 step 3: a deferred sub-card revocation is persisted and retr
     expect(intent).toMatchObject({ target_card: 'sub-card-ptr', updater_card: d.w.cardId, code: 811 });
     const sig = base64UrlToBytes((d.press.calls[1]!['intent_signature'] as { signature: string }).signature);
     expect(mlDsa44Verify(d.w.card.publicKey, canonicalize(intent), sig)).toBe(true);
-    expect(mlDsa44Verify(d.w.primary.publicKey, canonicalize(intent), sig)).toBe(false);
+    expect(mlDsa44Verify(d.w.account.publicKey, canonicalize(intent), sig)).toBe(false);
     expect(await getDeferredSubCardRevocations(d.w.storage)).toEqual([]);
 
     // idempotent: later unlocks and an explicit retry send nothing more
@@ -813,7 +813,7 @@ describe('Process 5 step 3: a deferred sub-card revocation is persisted and retr
 });
 
 describe('Process 2d: early approval', () => {
-  it('signs canonical(RecoveryApproval) with the primary key; needs an unconsumed window; once only', async () => {
+  it('signs canonical(RecoveryApproval) with the account key; needs an unconsumed window; once only', async () => {
     const svc = new FakeWalletService();
     const w = await seedWallet(svc);
     svc.recoveries.set('rec-1', { walletId: w.walletId, approved: false, cancelled: false });
