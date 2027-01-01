@@ -3,8 +3,8 @@ import { describe, it, expect, vi } from 'vitest';
 import { mlDsa44GenerateKeypair, mlDsa44Verify, canonicalize, keccak256, mlDsa44GetPublicKey } from '@membership-card-protocol/app-sdk';
 import { base64UrlToBytes, bytesToBase64Url } from '@membership-card-protocol/app-sdk';
 import { encryptKeyring, decryptKeyring } from '../../src/wallet/keyring.js';
-import type { StorageProvider, SignedTargetedOffer, SignedOpenCardOffer } from '@membership-card-protocol/app-sdk';
-import type { ApprovedTargetedOffer, ApprovedOpenOffer } from '../../src/offers/offerVerification.js';
+import type { StorageProvider, SignedTargetedOffer } from '@membership-card-protocol/app-sdk';
+import type { ApprovedTargetedOffer } from '../../src/offers/offerVerification.js';
 
 const callOrder = vi.hoisted(() => [] as string[]);
 
@@ -21,7 +21,6 @@ vi.mock('@membership-card-protocol/app-sdk', async (importOriginal) => {
 
 import {
   acceptTargetedOfferAndCountersign,
-  acceptOpenOfferAndCountersign,
   PENDING_CARD_KEY_SUFFIX,
   CARD_KEY_LOCK_PREFIX,
   offerDigest,
@@ -145,26 +144,6 @@ function makeApprovedTargetedOffer(): ApprovedTargetedOffer {
       errors: [],
       annotations: [],
     },
-  };
-}
-
-function makeApprovedOpenOffer(): ApprovedOpenOffer {
-  const issuer = mlDsa44GenerateKeypair();
-  const offer: SignedOpenCardOffer = {
-    offer_type: 'open',
-    policy_id: 'policy-cid',
-    press_card: 'press-card',
-    issuer_card: keccak256(issuer.publicKey),
-    issuer_pubkey: 'irrelevant-for-this-test',
-    max_acceptances: 10,
-    expires_at: null,
-    proposed_fields: { tier: 'silver' },
-    issuer_signature: 'sig',
-  };
-  return {
-    approved: true,
-    offer,
-    issuerVerification: makeApprovedTargetedOffer().issuerVerification,
   };
 }
 
@@ -318,56 +297,7 @@ describe('acceptTargetedOfferAndCountersign', () => {
   });
 });
 
-describe('acceptOpenOfferAndCountersign', () => {
-  it('stores the keyring with the wallet service before signing, and produces a claim submission signed by the new key', async () => {
-    callOrder.length = 0;
-    const w = makeWallet();
-    const approved = makeApprovedOpenOffer();
-
-    const result = await acceptOpenOfferAndCountersign(approved, w.write());
-
-    expect(cardSignIndex(callOrder)).toBeGreaterThan(callOrder.indexOf('write'));
-    expect(callOrder.indexOf('write')).toBeGreaterThan(callOrder.indexOf('put:200'));
-
-    const entries = w.serviceEntries();
-    expect(entries).toHaveLength(2);
-    expect(entries[1]!.cardAddress).toBe(keccak256(result.newCardPublicKey));
-    expect(decryptKeyring(w.storageProvider.store.get('keyring')!, DECRYPTION_KEY).map((e) => e.cardAddress)).toEqual(entries.map((e) => e.cardAddress));
-
-    expect(result.claimSubmission.claim_payload.offer).toBe(approved.offer);
-    expect(result.claimSubmission.claim_payload.recipient_pubkey).toBe(
-      Buffer.from(result.newCardPublicKey).toString('base64url')
-    );
-    const signature = base64UrlToBytes(result.claimSubmission.recipient_signature);
-    expect(
-      mlDsa44Verify(result.newCardPublicKey, canonicalize(result.claimSubmission.claim_payload), signature)
-    ).toBe(true);
-  });
-
-  it('never produces a claim submission if the wallet service does not store the keyring', async () => {
-    callOrder.length = 0;
-    const w = makeWallet();
-    w.svc.overrides.keyringPut = () => ({ status: 500, headers: {}, body: new TextEncoder().encode('{}') });
-    const approved = makeApprovedOpenOffer();
-
-    await expect(acceptOpenOfferAndCountersign(approved, w.write())).rejects.toBeInstanceOf(KeyringSyncError);
-    expect(callOrder.filter((c) => c === 'sign')).toHaveLength(1);
-    expect(w.serviceEntries()).toHaveLength(1);
-  });
-
-  it('never produces a claim submission if the local write fails', async () => {
-    callOrder.length = 0;
-    const w = makeWallet();
-    w.storageProvider.set = vi.fn(async () => {
-      callOrder.push('write-attempted');
-      throw new Error('storage write failed');
-    });
-    const approved = makeApprovedOpenOffer();
-
-    await expect(acceptOpenOfferAndCountersign(approved, w.write())).rejects.toThrow('storage write failed');
-    expect(callOrder).not.toContain('sign');
-  });
-});
+const withoutSig = (o: { holder_signature: string }): object => { const { holder_signature: _s, ...rest } = o; return rest; };
 
 function stagedRecord(w: Wallet): { card_address: string; offer_digest?: string } {
   return JSON.parse(new TextDecoder().decode(w.storageProvider.store.get('keyring' + PENDING_CARD_KEY_SUFFIX)!)) as { card_address: string; offer_digest?: string };
@@ -388,22 +318,22 @@ describe('card keys are bound to the offer they were staged for (H1)', () => {
   it('after a failed upload, a different offer gets a fresh key; the staged key stays in the keyring but never signs', async () => {
     callOrder.length = 0;
     const w = makeWallet();
-    const offerA = makeApprovedOpenOffer();
-    const offerB = makeApprovedOpenOffer();
+    const offerA = makeApprovedTargetedOffer();
+    const offerB = makeApprovedTargetedOffer();
     w.svc.overrides.keyringPut = unavailable;
-    await expect(acceptOpenOfferAndCountersign(offerA, w.write())).rejects.toBeInstanceOf(KeyringSyncError);
+    await expect(acceptTargetedOfferAndCountersign(offerA, w.write())).rejects.toBeInstanceOf(KeyringSyncError);
     const staged = stagedRecord(w);
     expect(staged.offer_digest).toBe(offerDigest(offerA.offer));
     delete w.svc.overrides.keyringPut;
 
-    const b = await acceptOpenOfferAndCountersign(offerB, w.write());
+    const b = await acceptTargetedOfferAndCountersign(offerB, w.write());
     const bAddress = keccak256(b.newCardPublicKey);
     expect(bAddress).not.toBe(staged.card_address);
     // The staged key may already have reached the service: it is kept, next to the fresh one.
     expect(w.serviceEntries().map((e) => e.cardAddress)).toEqual([w.walletId, staged.card_address, bAddress]);
     expect(w.storageProvider.store.has('keyring' + PENDING_CARD_KEY_SUFFIX)).toBe(false);
     // Offer A, accepted later, also gets a key of its own: the old staged key never signs anything.
-    const a = await acceptOpenOfferAndCountersign(offerA, w.write());
+    const a = await acceptTargetedOfferAndCountersign(offerA, w.write());
     expect(keccak256(a.newCardPublicKey)).not.toBe(staged.card_address);
     expect(keccak256(a.newCardPublicKey)).not.toBe(bAddress);
   });
@@ -412,15 +342,15 @@ describe('card keys are bound to the offer they were staged for (H1)', () => {
     for (const order of ['AB', 'BA'] as const) {
       callOrder.length = 0;
       const w = makeWallet();
-      const offerA = makeApprovedOpenOffer();
-      const offerB = makeApprovedOpenOffer();
+      const offerA = makeApprovedTargetedOffer();
+      const offerB = makeApprovedTargetedOffer();
       w.svc.overrides.keyringPut = unavailable;
-      await expect(acceptOpenOfferAndCountersign(offerA, w.write())).rejects.toBeInstanceOf(KeyringSyncError);
+      await expect(acceptTargetedOfferAndCountersign(offerA, w.write())).rejects.toBeInstanceOf(KeyringSyncError);
       const staged = stagedRecord(w);
       delete w.svc.overrides.keyringPut;
 
       const calls = order === 'AB' ? [offerA, offerB] : [offerB, offerA];
-      const [first, second] = await Promise.all(calls.map((o) => acceptOpenOfferAndCountersign(o, w.write())));
+      const [first, second] = await Promise.all(calls.map((o) => acceptTargetedOfferAndCountersign(o, w.write())));
       const byOffer = new Map([
         [calls[0]!, first!],
         [calls[1]!, second!],
@@ -434,7 +364,7 @@ describe('card keys are bound to the offer they were staged for (H1)', () => {
       expect(bAddress).not.toBe(staged.card_address);
       // Each claim verifies under its own key; both keys are on the service and in the cache.
       for (const r of [a, b]) {
-        expect(mlDsa44Verify(r.newCardPublicKey, canonicalize(r.claimSubmission.claim_payload), base64UrlToBytes(r.claimSubmission.recipient_signature))).toBe(true);
+        expect(mlDsa44Verify(r.newCardPublicKey, canonicalize(withoutSig(r.countersignedOffer)), base64UrlToBytes(r.countersignedOffer.holder_signature))).toBe(true);
       }
       const onService = w.serviceEntries().map((e) => e.cardAddress);
       expect(onService).toEqual(expect.arrayContaining([w.walletId, aAddress, bAddress]));
@@ -445,30 +375,30 @@ describe('card keys are bound to the offer they were staged for (H1)', () => {
   it('two calls for the same offer (concurrent, or a later retry) never produce claims under different keys', async () => {
     callOrder.length = 0;
     const w = makeWallet();
-    const offer = makeApprovedOpenOffer();
-    const [r1, r2] = await Promise.all([acceptOpenOfferAndCountersign(offer, w.write()), acceptOpenOfferAndCountersign(offer, w.write())]);
-    expect(r1.claimSubmission.claim_payload.recipient_pubkey).toBe(r2.claimSubmission.claim_payload.recipient_pubkey);
+    const offer = makeApprovedTargetedOffer();
+    const [r1, r2] = await Promise.all([acceptTargetedOfferAndCountersign(offer, w.write()), acceptTargetedOfferAndCountersign(offer, w.write())]);
+    expect(r1.countersignedOffer.recipient_pubkey).toBe(r2.countersignedOffer.recipient_pubkey);
     expect(w.serviceEntries().map((e) => e.cardAddress)).toEqual([w.walletId, keccak256(r1.newCardPublicKey)]);
     // Only one keyring upload: the second call got the key the service already confirmed.
     expect(callOrder.filter((c) => c.startsWith('put:'))).toEqual(['put:200']);
 
     // A later call for the same offer (say, after the claim submission failed): still the same key.
-    const r3 = await acceptOpenOfferAndCountersign(offer, w.write());
-    expect(r3.claimSubmission.claim_payload.recipient_pubkey).toBe(r1.claimSubmission.claim_payload.recipient_pubkey);
+    const r3 = await acceptTargetedOfferAndCountersign(offer, w.write());
+    expect(r3.countersignedOffer.recipient_pubkey).toBe(r1.countersignedOffer.recipient_pubkey);
     expect(callOrder.filter((c) => c.startsWith('put:'))).toEqual(['put:200']);
   });
 
   it('serializes through the injected cross-context lock, and through Web Locks when the platform has them', async () => {
     const w = makeWallet();
     const lock = vi.fn(<T>(_name: string, fn: () => Promise<T>) => fn());
-    await acceptOpenOfferAndCountersign(makeApprovedOpenOffer(), { ...w.write(), lock });
+    await acceptTargetedOfferAndCountersign(makeApprovedTargetedOffer(), { ...w.write(), lock });
     expect(lock).toHaveBeenCalledTimes(1);
     expect(lock.mock.calls[0]![0]).toBe(CARD_KEY_LOCK_PREFIX + 'keyring');
 
     const request = vi.fn((_name: string, cb: () => Promise<unknown>) => cb());
     vi.stubGlobal('navigator', { locks: { request } });
     try {
-      await acceptOpenOfferAndCountersign(makeApprovedOpenOffer(), w.write());
+      await acceptTargetedOfferAndCountersign(makeApprovedTargetedOffer(), w.write());
     } finally {
       vi.unstubAllGlobals();
     }
@@ -481,16 +411,16 @@ describe('staged-record checks (H2)', () => {
   it('a staged record built on another cached keyring (even one with the same entries) is not reused', async () => {
     callOrder.length = 0;
     const w = makeWallet();
-    const offer = makeApprovedOpenOffer();
+    const offer = makeApprovedTargetedOffer();
     w.svc.overrides.keyringPut = unavailable;
-    await expect(acceptOpenOfferAndCountersign(offer, w.write())).rejects.toBeInstanceOf(KeyringSyncError);
+    await expect(acceptTargetedOfferAndCountersign(offer, w.write())).rejects.toBeInstanceOf(KeyringSyncError);
     const staged = stagedRecord(w);
     delete w.svc.overrides.keyringPut;
     // The cache was replaced since (here: the same entries, encrypted again).
     const entries = decryptKeyring(w.storageProvider.store.get('keyring')!, DECRYPTION_KEY);
     w.storageProvider.store.set('keyring', encryptKeyring(entries, DECRYPTION_KEY));
 
-    const r = await acceptOpenOfferAndCountersign(offer, w.write());
+    const r = await acceptTargetedOfferAndCountersign(offer, w.write());
     expect(keccak256(r.newCardPublicKey)).not.toBe(staged.card_address);
     expect(w.serviceEntries().map((e) => e.cardAddress)).toContain(keccak256(r.newCardPublicKey));
   });
@@ -498,12 +428,12 @@ describe('staged-record checks (H2)', () => {
   it('a staged keyring that lacks a cached entry is not reused (the upload would drop that card)', async () => {
     callOrder.length = 0;
     const w = makeWallet();
-    const x = await acceptOpenOfferAndCountersign(makeApprovedOpenOffer(), w.write());
+    const x = await acceptTargetedOfferAndCountersign(makeApprovedTargetedOffer(), w.write());
     const xAddress = keccak256(x.newCardPublicKey);
     const cache = w.storageProvider.store.get('keyring')!;
     const [account] = decryptKeyring(cache, DECRYPTION_KEY);
     const k1 = mlDsa44GenerateKeypair();
-    const offer = makeApprovedOpenOffer();
+    const offer = makeApprovedTargetedOffer();
     w.storageProvider.store.set(
       'keyring' + PENDING_CARD_KEY_SUFFIX,
       new TextEncoder().encode(
@@ -518,7 +448,7 @@ describe('staged-record checks (H2)', () => {
       )
     );
 
-    const r = await acceptOpenOfferAndCountersign(offer, w.write());
+    const r = await acceptTargetedOfferAndCountersign(offer, w.write());
     expect(keccak256(r.newCardPublicKey)).not.toBe(keccak256(k1.publicKey));
     expect(w.serviceEntries().map((e) => e.cardAddress)).toEqual(expect.arrayContaining([w.walletId, xAddress, keccak256(r.newCardPublicKey)]));
   });
@@ -529,7 +459,7 @@ describe('staged-record checks (H2)', () => {
     const cache = w.storageProvider.store.get('keyring')!;
     const [account] = decryptKeyring(cache, DECRYPTION_KEY);
     const bogusAddress = keccak256(mlDsa44GenerateKeypair().publicKey);
-    const offer = makeApprovedOpenOffer();
+    const offer = makeApprovedTargetedOffer();
     w.storageProvider.store.set(
       'keyring' + PENDING_CARD_KEY_SUFFIX,
       new TextEncoder().encode(
@@ -544,7 +474,7 @@ describe('staged-record checks (H2)', () => {
       )
     );
 
-    const r = await acceptOpenOfferAndCountersign(offer, w.write());
+    const r = await acceptTargetedOfferAndCountersign(offer, w.write());
     const address = keccak256(r.newCardPublicKey);
     expect(address).not.toBe(bogusAddress);
     // The key handed out is a keyring entry of its own address, on the service.
@@ -560,7 +490,7 @@ describe('keyring upload checks (H2)', () => {
     callOrder.length = 0;
     const w = makeWallet();
     w.storageProvider.store.set('keyring', encryptKeyring([{ cardAddress: w.walletId, privateKey: new Uint8Array(64) }], DECRYPTION_KEY));
-    const err = await acceptOpenOfferAndCountersign(makeApprovedOpenOffer(), w.write()).catch((e: unknown) => e);
+    const err = await acceptTargetedOfferAndCountersign(makeApprovedTargetedOffer(), w.write()).catch((e: unknown) => e);
     expect((err as KeyringSyncError).code).toBe('keyring_mismatch');
     expect(w.svc.log.some((r) => r.method === 'PUT')).toBe(false);
     expect(callOrder).not.toContain('sign');
@@ -571,7 +501,7 @@ describe('keyring upload checks (H2)', () => {
     const w = makeWallet();
     const before = w.storageProvider.store.get('keyring')!;
     w.svc.overrides.keyringPut = () => ({ status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ keyring_id: 'ab'.repeat(32) })) });
-    const err = await acceptOpenOfferAndCountersign(makeApprovedOpenOffer(), w.write()).catch((e: unknown) => e);
+    const err = await acceptTargetedOfferAndCountersign(makeApprovedTargetedOffer(), w.write()).catch((e: unknown) => e);
     expect((err as KeyringSyncError).code).toBe('server_mismatch');
     // One signature: the keyring update's. No card signature, no cache write.
     expect(callOrder.filter((c) => c === 'sign')).toHaveLength(1);
@@ -597,7 +527,7 @@ describe('keyring upload checks (H2)', () => {
         return w.transport.request(dest, options);
       },
     };
-    const err = await acceptOpenOfferAndCountersign(makeApprovedOpenOffer(), { ...w.write(), transport: racing }).catch((e: unknown) => e);
+    const err = await acceptTargetedOfferAndCountersign(makeApprovedTargetedOffer(), { ...w.write(), transport: racing }).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(KeyringSyncError);
     expect((err as KeyringSyncError).code).toBe('stale_keyring');
     expect(puts).toBe(4);
@@ -617,7 +547,7 @@ describe('keyring upload checks (H2)', () => {
       { cardAddress: yAddress, privateKey: new Uint8Array(64) },
       { cardAddress: zAddress, privateKey: z.secretKey },
     ]);
-    const r = await acceptOpenOfferAndCountersign(makeApprovedOpenOffer(), w.write());
+    const r = await acceptTargetedOfferAndCountersign(makeApprovedTargetedOffer(), w.write());
     expect(callOrder).toContain('put:409');
     expect(w.serviceEntries().map((e) => e.cardAddress)).toEqual([w.walletId, keccak256(r.newCardPublicKey), zAddress]);
   });

@@ -52,6 +52,9 @@ For first-time recipients who need to create a wallet, see `open_offer_acceptanc
 
 New wallet only: wallet setup with `wallet_id` (separate from any card), and the first device sub-card is created on first use. Existing wallet only: confirm which keyring receives the card.
 
+
+**Wallet SDK (`wallet-sdk`, `src/offers`).** `acceptOpenOfferForExistingWallet({ offer, verification, kit, sealingPublicKey, host, transport, storageProvider, decryptionKey, walletId, sessionToken })` reviews the offer, stores the card's secrets in the keyring with the wallet service (confirmed before anything is signed), then builds and posts the claim to `/v1/offer/claim`. A failure throws `OpenOfferClaimFailedError` (`failure.step`, `code`, and the signed `claim` when there is one). A second call for the same offer names the same card (the keyring holds it); if the first claim had landed, the press answers `SCID_IN_USE`. Counters are private: the wallet cannot read how many places are left.
+
 ---
 
 ## Postconditions
@@ -106,8 +109,7 @@ New wallet only: wallet setup with `wallet_id` (separate from any card), and the
 - `wallet_backup_and_recovery.md` — recovery path when the passkey is unavailable
 - `card_offering_and_acceptance.md` — targeted issuance alternative
 - `card_protocol_spec.md §4` — receiving a card feature spec (open offer receipt flow)
-- `protocol-objects.md §6` — `OpenCardOffer` object reference
-- `protocol-objects.md §7` — `OpenOfferClaimSubmission` object reference
+- `plans/private-card-format/design-subcards-open-offers.md` — the offer, the claim and the press routes
 - `specs/object_specs/wallet.md` — wallet service wire protocol for keyring updates and WebAuthn passkey login
 
 ---

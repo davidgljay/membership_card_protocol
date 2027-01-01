@@ -6,20 +6,31 @@ export {
   type OfferChainVerificationOptions,
   type ApprovedTargetedOffer,
   type ApprovedOpenOffer,
+  type OpenOfferReviewOptions,
+  type OpenOfferVerifierPort,
+  type OpenOfferVerdict,
+  type OpenOfferClaimRecipients,
+  type OpenOfferCore,
+  type OpenOfferDetails,
   type TargetedOfferReviewResult,
   type OpenOfferReviewResult,
 } from './offerVerification.js';
 export {
   acceptTargetedOfferAndCountersign,
-  acceptOpenOfferAndCountersign,
   type KeyringWriteOptions,
   type KeyringLock,
   type AcceptTargetedOfferResult,
-  type OpenOfferClaimPayload,
-  type OpenOfferClaimSubmission,
-  type AcceptOpenOfferResult,
 } from './countersign.js';
-export { submitOpenOfferClaim, type SubmitOpenOfferClaimResult } from './openOfferClaim.js';
+export { submitOpenOfferClaim, type SubmitOpenOfferClaimResult, type ClaimReceiptWire } from './openOfferClaim.js';
+export {
+  claimOpenOffer,
+  OpenOfferClaimFailedError,
+  type OpenOfferKit,
+  type ClaimOpenOfferOptions,
+  type OpenOfferClaimResult,
+} from './claimOpenOffer.js';
+export { keyringOfferCardStore, type OfferCardStore, type StagedOfferCard } from './offerCardStore.js';
+export type { OpenOfferAcceptanceInputs, DeviceSubCardOutcome } from './openOfferAcceptanceShared.js';
 export {
   acceptOpenOfferForNewWallet,
   WalletCreatedClaimFailedError,
@@ -40,7 +51,6 @@ export {
   type AcceptedTargetedOffer,
 } from './targetedOfferAcceptance.js';
 export * from './loginRouterHook.js';
-export * from './openOfferSlots.js';
 export * from './fetchOpenOffer.js';
 export {
   reviewTargetedCardOffer,

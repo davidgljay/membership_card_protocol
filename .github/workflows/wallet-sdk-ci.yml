@@ -55,11 +55,12 @@ jobs:
           # notary/ is one pnpm workspace (its host and e2e packages depend on the wallet SDK, so install only attestation-ts)
           (cd notary && pnpm install --frozen-lockfile --filter "@membership-card-protocol/notary-attestation..." && pnpm --filter @membership-card-protocol/notary-attestation run build)
 
-      - name: Install press-core and press-service (the login-site tests use their sources and fixtures)
+      - name: Install press-core, press-service and card-verifier (the login-site and open-offer tests use their sources and fixtures)
         run: |
           set -e
           (cd press-core && npm ci)
           (cd press-service && npm ci)
+          (cd card-verifier && npm install --no-audit --no-fund)
 
       - name: Test sdk-providers-rn
         working-directory: sdk-providers-rn/packages/sdk-providers-rn

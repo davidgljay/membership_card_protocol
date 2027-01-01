@@ -101,6 +101,8 @@ export interface CardDraft {
 const contentOf = (net: string, scid: string, fields: Record<string, string>, salt: string, card: string) => ({
   v: 1 as const, net, scid, version: 0, salt, fields, authors: Object.fromEntries(Object.keys(fields).map((k) => [k, card])), notes: [] as { id: string; author: string; text: string }[],
 });
+/** the content commitment of a version 0 card with these fields (shared by the targeted and the open-offer builders) */
+export const cardContentCommit = (net: string, scid: string, fields: Record<string, string>, salt: string, card: string): string => commitFor(net, scid, fields, salt, card);
 const commitFor = (net: string, scid: string, fields: Record<string, string>, salt: string, card: string): string =>
   hex(contentCommitOf(padContent(contentOf(net, scid, fields, salt, card))));
 

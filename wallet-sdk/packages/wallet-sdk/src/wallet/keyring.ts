@@ -18,12 +18,18 @@ export interface KeyringEntry {
    * prefix). The keyring is opaque to the wallet service, so the two kinds sit in one list without the service learning which is which.
    */
   cardAddress: string;
-  /** Raw ML-DSA-44 private key bytes for this entry. */
+  /** Raw ML-DSA-44 private key bytes for this entry. For a card of the private card format: the card's signing key. */
   privateKey: Uint8Array;
+  /**
+   * A card of the private card format has more than one key (the card key, the DID update key, the receiving key, the recovery keys and the content
+   * key). The rest of its secrets are kept here, as JSON-safe data the card code (press-core `cardSecretsToJson`) wrote and reads back; this module
+   * does not look inside. Absent for the account key.
+   */
+  secrets?: unknown;
 }
 
 interface SerializedKeyring {
-  entries: Array<{ cardAddress: string; privateKey: string }>;
+  entries: Array<{ cardAddress: string; privateKey: string; secrets?: unknown }>;
 }
 
 import { padToBucket } from './padBlob.js';
@@ -42,6 +48,7 @@ export function encryptKeyring(entries: KeyringEntry[], decryptionKey: Uint8Arra
     entries: entries.map((entry) => ({
       cardAddress: entry.cardAddress,
       privateKey: bytesToBase64(entry.privateKey),
+      ...(entry.secrets !== undefined ? { secrets: entry.secrets } : {}),
     })),
   };
   const plaintext = padToBucket(new TextEncoder().encode(JSON.stringify(serialized)));
@@ -65,6 +72,7 @@ export function decryptKeyring(encryptedBlob: Uint8Array, decryptionKey: Uint8Ar
   return parsed.entries.map((entry) => ({
     cardAddress: entry.cardAddress,
     privateKey: base64ToBytes(entry.privateKey),
+    ...(entry.secrets !== undefined ? { secrets: entry.secrets } : {}),
   }));
 }
 

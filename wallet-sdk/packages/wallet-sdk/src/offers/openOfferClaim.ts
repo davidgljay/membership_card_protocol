@@ -1,55 +1,47 @@
-import type { ObliviousProtocolTransport, Scip } from '@membership-card-protocol/app-sdk';
-import type { OpenOfferClaimSubmission } from './countersign.js';
+import type { Certificate, HeadAttestation, ObliviousProtocolTransport } from '@membership-card-protocol/app-sdk';
+
+/** What the press signs for the claimant and the issuer: the offer, the card and the number of the claim (design 2.7 step 14; press-core `ClaimReceipt`). */
+export interface ClaimReceiptWire { net: string; offer_id: string; card_obj: string; claim_no: number; signature: string }
+
+export type SubmitOpenOfferClaimResult =
+  | { ok: true; certificate: Certificate; attestation: HeadAttestation; receipt?: ClaimReceiptWire; revalidated?: boolean }
+  | { ok: false; code: string; status: number };
 
 /**
- * Result of successfully submitting an open-offer claim to the press.
+ * `POST /v1/offer/claim` (design 2.12, press-core `ClaimRequest`: the version 0 card and the new card key's signature) on the offer's press, through the
+ * oblivious transport, so the press never sees the device's address (`open_offer_acceptance_new_wallet.md` Phase 3). The same route table serves the
+ * press and this client. A claim is idempotent at the press: the identical signed request gets the stored answer and uses no second place, so a lost
+ * answer is retried by sending the same `claim` again while it is valid (5 minutes).
  *
- * @property cardCid - IPFS CID of the newly-issued card, as returned by the press.
- * @property scip - The short-circuit-issuance proof from the press.
- */
-export interface SubmitOpenOfferClaimResult {
-  cardCid: string;
-  scip: Scip;
-}
-
-interface OpenOfferClaimResponseBody {
-  card_cid: string;
-  scip: Scip;
-}
-
-/**
- * `POST /api/open-offer/claim` (`press.md §4`, the press OHTTP router path, `§5.2 processOpenOfferClaim`) —
- * routed through `ObliviousProtocolTransport` targeting the offer's named
- * press, per `open_offer_acceptance_new_wallet.md §Phase 3` Step 15 and
- * `plans/client-sdk/strategic-plan.md §Goal 7` (the press never sees the
- * device's IP, only the relay's).
- *
- * Wallet-only: the wallet-side claim-submission function App SDK's own
- * `offers/targetedOfferAcceptance.ts` explicitly does not implement (App
- * SDK owns only offer construction and offerer-side press finalization).
- * `Scip` is imported from App SDK rather than redefined here — it's a pure
- * data shape shared by both packages (App SDK's offerer-side
- * `targetedOfferAcceptance.ts` and this module).
+ * Structured results only: a refusal is `{ ok: false, code, status }` with the press's code (`OFFER_FULL`, `OFFER_EXPIRED`, `OFFER_REVOKED`,
+ * `OFFER_EPOCH_STALE`, `OFFER_FROZEN`, `OFFER_LINK_STALE`, `SCID_IN_USE`, `RATE_LIMITED`, ...); a press that cannot be reached is `PRESS_UNREACHABLE`.
  */
 export async function submitOpenOfferClaim(
   transport: ObliviousProtocolTransport,
   press: { baseUrl: string },
-  claimSubmission: OpenOfferClaimSubmission
+  claim: unknown
 ): Promise<SubmitOpenOfferClaimResult> {
-  const response = await transport.request(
-    { kind: 'press', baseUrl: press.baseUrl },
-    {
-      method: 'POST',
-      path: '/api/open-offer/claim',
-      headers: { 'content-type': 'application/json' },
-      body: new TextEncoder().encode(JSON.stringify(claimSubmission)),
+  let status: number;
+  let parsed: { ok?: boolean; code?: unknown; certificate?: Certificate; attestation?: HeadAttestation; receipt?: ClaimReceiptWire; revalidated?: boolean } | null;
+  try {
+    const res = await transport.request(
+      { kind: 'press', baseUrl: press.baseUrl },
+      { method: 'POST', path: '/v1/offer/claim', headers: { 'content-type': 'application/json' }, body: new TextEncoder().encode(JSON.stringify(claim)) }
+    );
+    status = res.status;
+    try {
+      parsed = JSON.parse(new TextDecoder().decode(res.body));
+    } catch {
+      parsed = null;
     }
-  );
-
-  if (response.status < 200 || response.status >= 300) {
-    throw new Error(`submitOpenOfferClaim: POST /api/open-offer/claim returned status ${response.status}`);
+  } catch {
+    return { ok: false, code: 'PRESS_UNREACHABLE', status: 0 };
   }
-
-  const body = JSON.parse(new TextDecoder().decode(response.body)) as OpenOfferClaimResponseBody;
-  return { cardCid: body.card_cid, scip: body.scip };
+  if (status >= 200 && status < 300 && parsed?.ok === true && parsed.certificate && parsed.attestation) {
+    return {
+      ok: true, certificate: parsed.certificate, attestation: parsed.attestation,
+      ...(parsed.receipt ? { receipt: parsed.receipt } : {}), ...(parsed.revalidated === true ? { revalidated: true } : {}),
+    };
+  }
+  return { ok: false, code: typeof parsed?.code === 'string' ? parsed.code : 'PRESS_ERROR', status };
 }

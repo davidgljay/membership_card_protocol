@@ -146,3 +146,17 @@ Built test first against mocks written from `wallet.md` 0.3 (the service still u
 - **Needs press-core:** `buildSubcardRegistration` takes the sub-card's raw secret key; a hardware-held device key needs a callback form (the SDK passes `signAsSub` to a host-supplied builder meanwhile). The keyring has no entry shape for a DID card's several keys yet (an entry is one key under the card id).
 - **Needs the service thread:** account routes and body fields renamed to `wallet_id` (paper proof, `DeviceRemoval`, `TransferWindow`, `DeviceAddAuthorization`, recovery approval, `backup-removal` payload carry `wallet_id`); per-card UUID calls still carry `card_hash` and `subcard_hash` (the SDK sends the card id and the route id in those fields).
 
+
+## wallet-sdk: open offers on the new format (branch `claude/open-offers-new-format`)
+
+Built test first. The wallet-service side of offers belongs to another thread; the tests use a stub of the wallet service (`wallet.md`) and either a stub press or a real in-process press with the real card-verifier (`test/offers/openOfferEndToEnd.test.ts`).
+
+- **Entry points, same names.** `reviewOpenOffer(fetched, { verifier, governancePresses? })`, `acceptOpenOfferForNewWallet(options)` and `acceptOpenOfferForExistingWallet(options)` (both take `offer`, `verification`, `kit`, `sealingPublicKey`, `host`, optional `path`, `now`, `deviceSubCard`), and `submitOpenOfferClaim(transport, { baseUrl }, claim)`. New: `fetchOpenOffer`, `parseOfferLink`, `claimOpenOffer`, `keyringOfferCardStore`.
+- **Link and fetch.** The link is `#o=<obj>&k=<key>&p=<press>&w=&h=`; the fetch token is `H("mcp/offer/v1/fetch", k, obj, press_id)`; the press id comes from the caller's governance list (no `/v1/press` call).
+- **Review.** Press in the governance list (id and origin), offer not frozen, card-verifier `verifyOfferPackage` (issuer chain, signature, policy allows open offers, expiry, revocation), then `openOfferClaimRecipients` (issuer, policy key recipients, issuer recovery receiving key). New rejection codes: `offer_expired`, `offer_revoked`, `offer_unreadable`, `offer_malformed`, `offer_frozen`, `claim_recipients_unavailable`.
+- **Card.** Card id is `cardIdFromScid(DID identifier)`; the DID path is `['c', <random hex>]`. press-core builds the card (`draftOfferCard`, `buildOfferClaim`, `openOfferHolderKit`); the wallet SDK has no press-core dependency and takes the kit from the host.
+- **Custody.** The card's secrets (all keys, content key, recovery keys) are one keyring entry whose new optional `secrets` field holds them (`privateKey` is the card signing key). The keyring is stored with the wallet service (confirmed) before the claim is signed. A retry for the same offer reuses the stored card.
+- **Claim.** `POST /v1/offer/claim`, valid 5 minutes. Idempotent at the press per claim digest: a rebuilt claim for a card the press already has is answered `SCID_IN_USE`.
+- **New wallet.** `setupWallet` (random `wallet_id`, account key, no primary card, no device sub-card), then the card; the device sub-card for the card is made by `ensureDeviceSubCard` when `deviceSubCard` options are given.
+- **Removed.** `acceptOpenOfferAndCountersign` and its types, `openOfferSlots` (counters are private; there is no status route), the old open-offer review.
+- **Known limits.** Recovery keys are in the keyring (the spec says paper); app-sdk `assembleAndSignOpenOffer` (issuer side) is still the old format; the targeted-offer flows (`reviewTargetedOffer`, `acceptTargetedOfferAndCountersign`) are still legacy.
