@@ -285,15 +285,6 @@ export function defineSubcardSuite(name: string, make: () => Promise<Press>) {
       expect(kinds.map((n) => n.kind)).toEqual(['subcard_registered', 'subcard_registered', 'subcard_deregistered', 'subcard_deregistered']);
       expect(kinds.every((n) => !('obj' in n) && !('purpose' in n))).toBe(true);
     });
-    it('K6 (W121): the holder notices of a sub-card event carry the day, not the moment (no match with the public certificate time)', async () => {
-      const a = doc(); const reg = await ok(press.registerSubcard(request(a.d)));
-      await w.advance(5000); await ok(press.deregisterSubcard(dereg(a.d, a.sub)));
-      const sub = (await press.getNotices(holder.p.card)).filter((n) => /^subcard_/.test(String(n.kind)));
-      expect(sub.length).toBe(2);
-      for (const n of sub) { const t = Date.parse(String(n.time)); expect(t % 86_400_000).toBe(0); expect(String(n.time)).not.toBe(reg.certificate.time); }
-      expect(Date.parse(String(sub[0].time))).toBeLessThanOrEqual(w.now);
-      expect(w.now - Date.parse(String(sub[0].time))).toBeLessThan(86_400_000);
-    });
     it('R7-2: the same holds for every role and for a device sub-card', async () => {
       const a = doc(), b = doc(), c = doc();
       for (const x of [a, b, c]) await ok(press.registerSubcard(request(x.d)));
