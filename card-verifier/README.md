@@ -10,6 +10,7 @@ Runtime-neutral TypeScript verifier for private card format 0.10 (plan step 6.1)
 
 ## Run
 `node_modules` is a symlink to `../press-service/node_modules`. Then `npm test` and `npm run typecheck`.
+`npm run build` emits `dist/` (tsconfig.build.json, rootDir at the repo root): `dist/card-verifier/src` plus a compiled copy of `dist/press-core/src`, which is bundled in because the sources import press-core by relative path. `npm run check:publish` (after build) checks the tarball listing, scans dist for Buffer/`node:` imports, and installs and imports the tarball in plain Node.
 
 ## Alpha rule
 Stage 6 is not in alpha: `annotations` is always `[]`.
@@ -49,3 +50,7 @@ Deferred: 139 (a compromised issuer rotation suspends links: needs a scan of the
 - **Dependencies.** `@noble/*` and `@scure/base` (used by `press-core`) become real `dependencies`; `better-sqlite3` and `@types/node` stay dev-only (the tests use the press-service adapter). `engines.node` is `>=24` for development; the runtime target is any ES2022 environment with Web Crypto.
 - **Tag and release.** Decide the dist-tag (`alpha`, not `latest`, while the private card format is in alpha), the version scheme (tie the major to the format version, 0.10), and whether a release needs a changelog and provenance (`npm publish --provenance` from CI).
 - **Checks before a release.** `npm test` (including `browserSafe.test.ts`), `tsc`, and a smoke test that imports the built package in a browser bundle and under Hermes with `Buffer` and `process` removed.
+
+## Publishing status
+
+Prepared for npm (`@membership-card-protocol/card-verifier` 0.0.1) but **publishing is not wired up**: it is not in `scripts/publish-npm-package.sh`, `scripts/deploy-all.sh`, `deploy-pipeline.yml` or any workflow, and `test/manifest.test.ts` fails if it is added by accident. Nothing has been published and no npm trusted-publisher entry exists. The bundled press-core copy means a wallet that also installs `@membership-card-protocol/press-core` ships two copies of that code. See `plans/private-card-format/publishing-card-verifier-and-press-core.md`.

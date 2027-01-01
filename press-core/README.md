@@ -1,11 +1,13 @@
 # press-core
 
-Runtime-neutral TypeScript library for the private card format 0.10 (`specs/private_card_format.md`) and the press (`specs/press_registry.md`): step **5.1** of `plans/private-card-format/implementation-plan.md`. No Node-only APIs and no `Buffer` in `src/` (a test checks it); only `@noble/*` and `@scure/base`, pinned exactly. Strict TypeScript, Node 24 target (the pinned DID library declares `engines.node >=24`; it was also run on Node 22.24 here), vitest.
+Runtime-neutral TypeScript library for the private card format 0.10 (`specs/private_card_format.md`) and the press (`specs/press_registry.md`): step **5.1** of `plans/private-card-format/implementation-plan.md`. No Node-only APIs and no `Buffer` in `src/` (a test checks it); only `@noble/*` and `@scure/base`, pinned exactly. Strict TypeScript, ES2023 target, vitest. The library itself needs only Node >=22 (or any browser/Hermes with `globalThis.crypto.getRandomValues`); the pinned DID library used by the tests declares `engines.node >=24`, but the test suite was also run on Node 22.24.
 
 ```
 npm install        # .npmrc sets legacy-peer-deps
 npm test           # vitest run: all tests below
 npm run typecheck
+npm run build          # tsc -p tsconfig.build.json: dist/ (JS + .d.ts), src only
+npm run check:publish  # after build: npm pack --dry-run lists dist, browser-safe scan of dist, tarball installs and imports in plain Node
 npm run gen-fixtures   # rewrite fixtures/ (deterministic); test/fixtures.test.ts fails if they drift
 python3 fixtures/second_impl.py   # independent second implementation (needs python3 + `cryptography`)
 ```
@@ -52,3 +54,7 @@ Rows needing storage or Durable Objects (all `DO` rows, 4, 6, 8, 16, 17, 18, 94 
 ## Lessons carried from the spikes
 
 Pin `@interop/did-method-webvh` exactly at 5.24.0 and pass `method: 'did:webvh:1.1'`; our own verifier reads the same serialised logs and accepts the library's logs, and the library accepts ours. The library's multihash text has no `z` prefix (Q-none-prefix). `encapsulate(pk, seed)` overwrites its seed argument, so a copy is passed; the installed ML-KEM accepts out-of-range public key coefficients, so `checkRecipientKey` range-checks them (13 item 4).
+
+## Publishing status
+
+The package is prepared for npm (`@membership-card-protocol/press-core` 0.0.1: `dist/` with declarations, `exports` for `.` and every module as a subpath such as `/subcard`, `files`, `publishConfig.access: public`) but **publishing is not wired up**: it is not in `scripts/publish-npm-package.sh`, `scripts/deploy-all.sh`, `deploy-pipeline.yml` or any workflow, and a test (`test/manifest.test.ts`) fails if it is added by accident. Nothing has been published and the npm trusted-publisher entry does not exist yet. See `plans/private-card-format/publishing-card-verifier-and-press-core.md`.

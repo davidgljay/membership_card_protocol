@@ -1,14 +1,51 @@
 {
   "name": "@membership-card-protocol/card-verifier",
-  "version": "0.0.0",
-  "private": true,
+  "version": "0.0.1",
   "license": "Apache-2.0",
   "type": "module",
   "description": "Runtime-neutral verifier for the private card format 0.10 (step 6.1): checks V0 to V10 and the chain walk, structured results and codes only",
-  "engines": { "node": ">=24" },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/davidgljay/membership_card_protocol.git",
+    "directory": "card-verifier"
+  },
+  "main": "./dist/card-verifier/src/index.js",
+  "types": "./dist/card-verifier/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/card-verifier/src/index.d.ts",
+      "default": "./dist/card-verifier/src/index.js"
+    },
+    "./*": {
+      "types": "./dist/card-verifier/src/*.d.ts",
+      "default": "./dist/card-verifier/src/*.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "sideEffects": false,
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.build.json",
+    "prepack": "npm run build",
     "test": "vitest run",
-    "typecheck": "tsc -p ."
+    "typecheck": "tsc -p .",
+    "check:publish": "node ../scripts/check-publish.mjs"
+  },
+  "dependencies": {
+    "@noble/ciphers": "2.5.0",
+    "@noble/curves": "2.5.2",
+    "@noble/hashes": "2.5.1",
+    "@noble/post-quantum": "0.8.2",
+    "@scure/base": "2.5.1"
   },
   "devDependencies": {
     "@types/better-sqlite3": "^9.6.0",
