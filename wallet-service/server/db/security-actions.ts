@@ -122,7 +122,7 @@ export async function markSecurityActionFailed(db: Queryable, id: string, reason
  * kept one is removed anyway), and backup adds, backup removals and
  * notification-channel changes. A thief holding one unlocked device may have
  * planted any of those (a `backup_add` labelled `yubikey`, say, which the
- * primary card key cannot cancel); none may take effect after the holder has
+ * account key cannot cancel); none may take effect after the holder has
  * recovered. Returns the cancelled rows. Run it in the rotation's transaction.
  */
 export async function cancelAllPendingSecurityActions(db: Queryable, holderId: string, cardHash: string): Promise<SecurityActionRow[]> {

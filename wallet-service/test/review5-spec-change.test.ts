@@ -7,7 +7,7 @@
  *  Part 1. Cutting off a thief after recovery.
  *   E1. a backup factor can never cancel its own removal (and, since review 7,
  *       no other backup's either: test/review7-regressions.test.ts);
- *   E2. cancelling a security action with the primary card key also needs a
+ *   E2. cancelling a security action with the account key also needs a
  *       session of an active device (the rotation removed the thief's);
  *   E4. a pending recovery blocks removing its backup only for a YubiKey; a
  *       synced passkey or paper backup is removed, and its recovery cancelled;
@@ -102,7 +102,7 @@ describe('E1: a backup factor never cancels its own removal', () => {
 
   // Review 7 (approved by David, 2026-12-14) changed this case: another backup
   // factor no longer cancels a backup removal either (test/review7-regressions.test.ts).
-  it('another backup factor cannot cancel a backup removal (review 7); the primary card key with a session still does', async () => {
+  it('another backup factor cannot cancel a backup removal (review 7); the account key with a session still does', async () => {
     const h = await makeHolder(pool, { extraDevices: 1, backups: [{ type: 'synced_passkey', channels }, { type: 'yubikey', channels }] });
     const a = await requestBackupRemoval(h, 0, 1);
     if (!a.ok) throw new Error(a.statusMessage);
@@ -114,11 +114,11 @@ describe('E1: a backup factor never cancels its own removal', () => {
     const b = await requestBackupRemoval(h, 0, 1);
     if (!b.ok) throw new Error(b.statusMessage);
     expect(await keyCancel(h, b.security_action_id, h.bearer(0))).toMatchObject({ ok: true, status: 'cancelled' });
-    expect((await findSecurityAction(pool, b.security_action_id))!.cancelled_by).toBe('primary_card_key');
+    expect((await findSecurityAction(pool, b.security_action_id))!.cancelled_by).toBe('account_key');
   });
 });
 
-describe('E2: the primary card key cancels a security action only with an active device session', () => {
+describe('E2: the account key cancels a security action only with an active device session', () => {
   async function backupAdd(h: Holder, actor: number) {
     const a = new FakeAuthenticator();
     const body = {
@@ -260,14 +260,14 @@ describe('E4: a pending recovery blocks removing its backup only for a YubiKey',
 });
 
 describe('after a theft: the holder removes the old synced passkey and the thief cannot stop it', () => {
-  it('with the primary card key and the old synced passkey, but no device, the thief can neither cancel the removal nor hold it back with recoveries', async () => {
+  it('with the account key and the old synced passkey, but no device, the thief can neither cancel the removal nor hold it back with recoveries', async () => {
     const h = await makeHolder(pool, { extraDevices: 1, backups: [{ type: 'synced_passkey', channels }, { type: 'yubikey', channels }] });
     // The holder's rotation removed the thief's phone (device 0).
     await removeDevice(pool, h.devices[0]!.id);
     const rm = await requestBackupRemoval(h, 0, 1);
     if (!rm.ok) throw new Error(rm.statusMessage);
     const id = rm.security_action_id;
-    // The primary card key alone, and the synced passkey itself: both refused.
+    // The account key alone, and the synced passkey itself: both refused.
     expect(await keyCancel(h, id, undefined)).toMatchObject({ ok: false, statusCode: 401 });
     expect(await handleSecurityActionCancel({ pool, actionId: id, body: await h.backupAssertion(0, forAction(id)) })).toMatchObject({ ok: false, statusCode: 403 });
     // He starts synced-passkey recoveries; they don't hold the removal back.

@@ -13,7 +13,7 @@ import type { Pool } from 'pg';
 import { findAccountByCardHash, createAccount } from '../../server/db/accounts.js';
 import { insertKeyringBlob } from '../../server/db/keyrings.js';
 import { consumeChallenge } from '../../server/db/challenges.js';
-import { verifyPrimaryCardSignature } from '../auth/primary-card-signature.js';
+import { verifyAccountKeySignature } from '../auth/account-key-signature.js';
 import { issueSessionToken } from '../auth/session-token.js';
 import { keccak256OfBase64Url, hashIp } from '../crypto.js';
 import { getSecretsService } from '../../server/utils/secrets.js';
@@ -32,7 +32,7 @@ export interface RawCreateAccountBody {
   challenge?: string;
   signature?: string;
   wallet_id?: string;
-  primary_pubkey?: string;
+  account_pubkey?: string;
   webauthn_credential_id?: string;
   webauthn_public_key?: string;
   encrypted_keyring_blob?: string;
@@ -80,7 +80,7 @@ export async function handleAccountsCreate(params: {
     challenge,
     signature,
     wallet_id: cardHash,
-    primary_pubkey: primaryPubkey,
+    account_pubkey: accountPubkey,
     webauthn_credential_id: webauthnCredentialId,
     webauthn_public_key: webauthnPublicKey,
     encrypted_keyring_blob: encryptedKeyringBlob,
@@ -90,7 +90,7 @@ export async function handleAccountsCreate(params: {
     !challenge ||
     !signature ||
     !cardHash ||
-    !primaryPubkey ||
+    !accountPubkey ||
     !webauthnCredentialId ||
     !webauthnPublicKey ||
     !encryptedKeyringBlob
@@ -99,12 +99,12 @@ export async function handleAccountsCreate(params: {
       ok: false,
       statusCode: 400,
       statusMessage:
-        'challenge, signature, wallet_id, primary_pubkey, webauthn_credential_id, webauthn_public_key, and encrypted_keyring_blob are all required.',
+        'challenge, signature, wallet_id, account_pubkey, webauthn_credential_id, webauthn_public_key, and encrypted_keyring_blob are all required.',
     };
   }
 
   if (config.REQUIRE_RANDOM_WALLET_ID) {
-    const bad = checkWalletId(cardHash, primaryPubkey);
+    const bad = checkWalletId(cardHash, accountPubkey);
     if (bad) return { ok: false, statusCode: 400, statusMessage: bad };
   }
 
@@ -114,9 +114,9 @@ export async function handleAccountsCreate(params: {
   }
 
   const challengeBytes = new Uint8Array(Buffer.from(challenge, 'base64url'));
-  const validSignature = verifyPrimaryCardSignature(challengeBytes, signature, primaryPubkey);
+  const validSignature = verifyAccountKeySignature(challengeBytes, signature, accountPubkey);
   if (!validSignature) {
-    return { ok: false, statusCode: 401, statusMessage: 'Invalid primary card key signature.' };
+    return { ok: false, statusCode: 401, statusMessage: 'Invalid account key signature.' };
   }
 
   const existing = await findAccountByCardHash(pool, cardHash);
@@ -148,7 +148,7 @@ export async function handleAccountsCreate(params: {
     try {
       account = await createAccount(pool, {
         cardHash,
-        primaryPubkey,
+        accountPubkey,
         keyringId,
         serviceSecretEnc: ciphertext,
         serviceSecretDekEnc: dekEnc,

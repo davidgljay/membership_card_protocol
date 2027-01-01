@@ -54,7 +54,7 @@ export interface CreateBackupBody {
    * sent again (a retry after a lost response) gets the original success.
    */
   backup_id?: unknown;
-  /** After first setup: a keyring challenge and the primary card key's `backup-add` signature over the rest of this body. */
+  /** After first setup: a keyring challenge and the account key's `backup-add` signature over the rest of this body. */
   challenge?: string;
   signature?: string;
 }
@@ -200,7 +200,7 @@ async function chosenIdAnswer(db: Queryable, holderId: string, id: string, reg: 
  * so a check (`chosenIdAnswer`, `cancelCredentialTaken`) and the insert that
  * follows it cannot interleave with another request's for the same id or
  * credential. The locks are taken in a fixed order. The unique keys
- * (backup_registrations' primary key, the partial unique indexes on a live
+ * (backup_registrations' account key, the partial unique indexes on a live
  * `backup_add`'s ref and on each account's cancel credentials) back them up;
  * their 23505 becomes `409` at the caller.
  */
@@ -237,7 +237,7 @@ async function withRegistrationLocks<T>(
  * removed, and receive the holder's alerts. Now:
  *  - **initial setup** (the session `POST /accounts` issued, before the
  *    account ever had a second device): immediate, as before;
- *  - **otherwise**: a delayed security action. The primary card key signs the
+ *  - **otherwise**: a delayed security action. The account key signs the
  *    body (signed action `backup-add`: payload = the body minus `challenge`
  *    and `signature`), the registration waits 72 hours in a `backup_add`
  *    action, the existing channels are told, and any active device or backup
@@ -401,7 +401,7 @@ export async function handleCreateBackup(params: {
   const verified = await verifySignedAction({
     pool,
     cardHash,
-    primaryPubkey: account.primary_pubkey,
+    accountPubkey: account.account_pubkey,
     purpose: 'backup-add',
     challenge: body?.challenge,
     signature: body?.signature,

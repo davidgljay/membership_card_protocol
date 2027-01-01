@@ -10,7 +10,7 @@ import type { Pool } from 'pg';
 export interface HolderAccountRow {
   id: string;
   card_hash: string;
-  primary_pubkey: string;
+  account_pubkey: string;
   keyring_id: string;
   service_secret_enc: string;
   service_secret_dek_enc: string;
@@ -19,7 +19,7 @@ export interface HolderAccountRow {
 
 export interface CreateAccountInput {
   cardHash: string;
-  primaryPubkey: string;
+  accountPubkey: string;
   keyringId: string;
   serviceSecretEnc: string;
   serviceSecretDekEnc: string;
@@ -52,12 +52,12 @@ export async function createAccount(
     await client.query('BEGIN');
     const { rows } = await client.query<HolderAccountRow>(
       `INSERT INTO holder_accounts (
-         card_hash, primary_pubkey, keyring_id,
+         card_hash, account_pubkey, keyring_id,
          service_secret_enc, service_secret_dek_enc
        )
        VALUES ($1, $2, $3, $4, $5)
        RETURNING *`,
-      [input.cardHash, input.primaryPubkey, input.keyringId, input.serviceSecretEnc, input.serviceSecretDekEnc]
+      [input.cardHash, input.accountPubkey, input.keyringId, input.serviceSecretEnc, input.serviceSecretDekEnc]
     );
     const row = rows[0];
     if (!row) {

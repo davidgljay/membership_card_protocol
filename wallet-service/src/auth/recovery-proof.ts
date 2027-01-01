@@ -4,7 +4,7 @@
  * drafted, 2026-12-13; wallet.md §7.4).
  *
  * Before, a recovery needed only a `backup_id` and the new device's
- * credential. A thief holding the primary card key and a session could start
+ * credential. A thief holding the account key and a session could start
  * a "recovery" of the holder's YubiKey backup, approve it from his device
  * (Process 2d), and rotate, evicting the holder. Now the initiation carries a
  * proof that the caller holds the backup factor itself, over a security

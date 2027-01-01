@@ -21,7 +21,7 @@ import {
 import { findBackupRegistrationById } from '../../server/db/backups.js';
 import { findAccountByHolderId } from '../../server/db/accounts.js';
 import { consumeTransferWindow } from '../../server/db/transfers.js';
-import { verifyPrimaryCardSignature } from '../auth/primary-card-signature.js';
+import { verifyAccountKeySignature } from '../auth/account-key-signature.js';
 import { verifyBackupFactorAssertion } from '../auth/backup-factor.js';
 import { parseTimestamp, withinSkew } from '../auth/signed-action.js';
 import { canonicalize } from '../canonicalize.js';
@@ -40,7 +40,7 @@ export type RecoveryCancelOutcome = { ok: true; cancelled: true } | Fail<400 | 4
 
 /**
  * Two ways to authenticate, chosen by the body:
- *  - `{ challenge, signature }`: the primary card key signs the recovery_id's own bytes (unchanged).
+ *  - `{ challenge, signature }`: the account key signs the recovery_id's own bytes (unchanged).
  *  - `{ assertion }`: a WebAuthn assertion by another backup registration's cancel_credential; the
  *    assertion's challenge is the base64url of the recovery_id's UTF-8 bytes, the same value the
  *    key-signature path uses. The recovery it names is the only thing such an assertion can affect.
@@ -89,10 +89,10 @@ export async function handleRecoveryCancel(params: {
     if (!recovery) return fail(404, 'No recovery window found.');
     const backup = await findBackupRegistrationById(pool, recovery.backup_reg_id);
     if (!backup) return fail(404, 'No backup registration found.');
-    if (!verifyPrimaryCardSignature(new Uint8Array(Buffer.from(challenge, 'base64url')), signature, backup.cancellation_pubkey)) {
+    if (!verifyAccountKeySignature(new Uint8Array(Buffer.from(challenge, 'base64url')), signature, backup.cancellation_pubkey)) {
       return fail(401, 'Invalid cancellation signature.');
     }
-    canceller = { kind: 'primary_card_key' };
+    canceller = { kind: 'account_key' };
     if (!mayCancelRecovery({ backupId: backup.id, type: backup.type }, canceller)) {
       return fail(403, 'This credential may not cancel this recovery.');
     }
@@ -124,11 +124,11 @@ export interface RecoveryApprovalBody {
 }
 
 /**
- * The bytes the primary card key signs to approve a recovery early (Process 2d):
+ * The bytes the account key signs to approve a recovery early (Process 2d):
  * `canonicalize({ purpose: 'recovery-approval', payload: approval })`. The
  * purpose label is domain separation, the same as every signed action
  * (`signed-action.ts`): an approval signature is never also valid as any other
- * message the primary key signs, and no other signature is valid as an approval.
+ * message the account key signs, and no other signature is valid as an approval.
  */
 export const RECOVERY_APPROVAL_PURPOSE = 'recovery-approval';
 export function recoveryApprovalMessage(approval: unknown): Uint8Array {
@@ -140,7 +140,7 @@ export type RecoveryApproveOutcome =
   | Fail<400 | 401 | 403 | 404 | 410>;
 
 /**
- * Process 2d. The approval is signed with the primary card key (the
+ * Process 2d. The approval is signed with the account key (the
  * registration's `cancellation_pubkey`) over `recoveryApprovalMessage(approval)`. It must name an open,
  * unconsumed transfer window of the same account, which it consumes in the same
  * transaction that marks the recovery approved: a window is never spent on a
@@ -177,7 +177,7 @@ export async function handleRecoveryApprove(params: {
   } catch {
     return fail(400, 'approval is not canonicalizable.');
   }
-  if (!verifyPrimaryCardSignature(message, signature, backup.cancellation_pubkey)) {
+  if (!verifyAccountKeySignature(message, signature, backup.cancellation_pubkey)) {
     return fail(401, 'Invalid approval signature.');
   }
 

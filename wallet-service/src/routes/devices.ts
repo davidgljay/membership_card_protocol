@@ -8,7 +8,7 @@
  *    sends can choose or shorten it.
  *  - A suspended or removed device cannot fetch its wrapper or `service_secret`.
  *  - Only a backup factor can restore a suspended device or reverse an add; the
- *    primary card key alone never can.
+ *    account key alone never can.
  *  - A backup-factor restore also suspends the device that issued the removal
  *    (OQ-DEVICE-4, resolved), under the same rules.
  */
@@ -325,7 +325,7 @@ export async function handleDeviceDelete(params: {
     return { ok: true, device_id: target.id, status: 'active' };
   }
 
-  // ---- (a) primary card key + session
+  // ---- (a) account key + session
   const session = await requireDeviceSession({ pool, authorizationHeader, cardHash });
   if (!session.ok) return session;
   const removal = body?.removal;
@@ -342,7 +342,7 @@ export async function handleDeviceDelete(params: {
   const verified = await verifySignedAction({
     pool,
     cardHash,
-    primaryPubkey: account.primary_pubkey,
+    accountPubkey: account.account_pubkey,
     purpose: 'device-removal',
     challenge: body?.challenge,
     signature: body?.signature,
@@ -501,9 +501,9 @@ export async function handleSecurityChallenge(params: {
 
 // ----------------------------------------- POST /security-actions/{id}/cancel
 
-/** The `403` a backup factor gets for a `backup_removal` (review 7). Message prefix `backup_removal_needs_primary_key`. */
+/** The `403` a backup factor gets for a `backup_removal` (review 7). Message prefix `backup_removal_needs_account_key`. */
 export const BACKUP_REMOVAL_CANCEL_REFUSED =
-  'backup_removal_needs_primary_key: only the primary card key, with the session of an active device, can cancel a backup removal; no backup factor can.';
+  'backup_removal_needs_account_key: only the account key, with the session of an active device, can cancel a backup removal; no backup factor can.';
 
 export type SecurityCancelOutcome =
   | { ok: true; security_action_id: string; status: 'cancelled' }
@@ -511,12 +511,12 @@ export type SecurityCancelOutcome =
 
 /**
  * Cancels a pending security action, with a backup factor's assertion or with
- * the primary card key.
+ * the account key.
  *
  * Review 5 (spec-change-1.10-review5.md part 1, approved by David as drafted,
  * 2026-12-14):
- *  - the primary card key also needs a session of an active device of the
- *    account (`Authorization: Bearer`). A thief keeps the primary card key
+ *  - the account key also needs a session of an active device of the
+ *    account (`Authorization: Bearer`). A thief keeps the account key
  *    after the holder's recovery, but the rotation removed his devices, so he
  *    can no longer cancel the holder's backup removals, backup adds or channel
  *    changes;
@@ -524,7 +524,7 @@ export type SecurityCancelOutcome =
  *    still holds cannot keep the holder from removing it.
  *
  * Review 7 (approved by David, 2026-12-14): no backup factor cancels any
- * `backup_removal`, its own or another backup's. Only the primary card key
+ * `backup_removal`, its own or another backup's. Only the account key
  * together with an active device's session does. Otherwise two synced
  * passkeys a thief holds each cancel the other's removal. The refusal comes
  * right after authentication, before the action's status is answered.
@@ -558,14 +558,14 @@ export async function handleSecurityActionCancel(params: {
     if (!factor.ok) return factor;
     viaBackup = factor.backup;
   } else {
-    // Review 5 (part 1): the primary card key alone is not enough; checked
+    // Review 5 (part 1): the account key alone is not enough; checked
     // before the signature, so a refused call spends no challenge.
     const session = await requireDeviceSession({ pool, authorizationHeader, cardHash: account.card_hash });
     if (!session.ok) return session;
     const verified = await verifySignedAction({
       pool,
       cardHash: account.card_hash,
-      primaryPubkey: account.primary_pubkey,
+      accountPubkey: account.account_pubkey,
       purpose: 'security-action-cancel',
       challenge: body?.challenge,
       signature: body?.signature,
@@ -574,7 +574,7 @@ export async function handleSecurityActionCancel(params: {
     if (!verified.ok) return verified;
   }
 
-  // Review 7: a backup removal is cancelled only by the primary card key with
+  // Review 7: a backup removal is cancelled only by the account key with
   // an active device's session, never by any backup factor.
   if (viaBackup && action.kind === 'backup_removal') {
     return fail(403, BACKUP_REMOVAL_CANCEL_REFUSED);
@@ -593,7 +593,7 @@ export async function handleSecurityActionCancel(params: {
     return { ok: true, security_action_id: actionId, status: 'cancelled' };
   }
 
-  const cancelledBy = viaBackup ? `backup:${viaBackup.id}` : 'primary_card_key';
+  const cancelledBy = viaBackup ? `backup:${viaBackup.id}` : 'account_key';
   const cancelled =
     action.kind === 'device_add' ? await cancelDeviceAdd(pool, action, cancelledBy) : await cancelSecurityAction(pool, actionId, cancelledBy);
   if (!cancelled) {
@@ -704,7 +704,7 @@ async function createDelayedBackupAction(params: {
   const verified = await verifySignedAction({
     pool,
     cardHash,
-    primaryPubkey: session.account.primary_pubkey,
+    accountPubkey: session.account.account_pubkey,
     purpose: params.kind === 'backup_removal' ? 'backup-removal' : 'notification-channels-change',
     challenge: params.challenge,
     signature: params.signature,
@@ -714,9 +714,9 @@ async function createDelayedBackupAction(params: {
 
   // A YubiKey backup that started a pending recovery cannot be removed until
   // that recovery ends (Process 1): removing it would cancel the recovery, and
-  // a thief holding the primary card key must not stop the holder's YubiKey
+  // a thief holding the account key must not stop the holder's YubiKey
   // recovery that way. Review 5 (part 1): a synced passkey or paper backup is
-  // not protected so. The primary card key can cancel its recovery anyway, so
+  // not protected so. The account key can cancel its recovery anyway, so
   // the block protected nothing, and it let a thief holding the old synced
   // passkey keep the holder from removing it by restarting a recovery.
   if (params.kind === 'backup_removal' && blocksRemovalWhileRecovering(backup.type) && (await findPendingRecoveryForBackup(pool, backupId))) {

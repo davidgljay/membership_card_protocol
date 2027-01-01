@@ -7,14 +7,14 @@
  *
  * Authorization (step 1.10 security change, approved 2026-12-13):
  *  - The WHOLE request body is a signed action, purpose `keyring-update`
- *    (`signed-action.ts`): the primary card key signs
+ *    (`signed-action.ts`): the account key signs
  *    canonicalize({ purpose, challenge, payload }) with payload = the body
  *    minus `challenge` and `signature`. No field can be added, dropped or
  *    swapped after signing.
  *  - `rotate_service_secret: true` (the default) needs `recovery_id`: a
  *    recovery of THIS account that was released after its full 72 hours.
  *    Each recovery authorizes one rotation. A rotation therefore never
- *    happens on the primary card key alone, so a thief holding one unlocked
+ *    happens on the account key alone, so a thief holding one unlocked
  *    device cannot use it to drop every other device.
  *  - Review 4 (part 1, approved by David as drafted, 2026-12-14): a recovery
  *    approved early (Process 2d) never authorizes a rotation (`403`, prefix
@@ -275,7 +275,7 @@ export async function handleKeyringUpdate(params: {
   const verified = await verifySignedAction({
     pool,
     cardHash,
-    primaryPubkey: account.primary_pubkey,
+    accountPubkey: account.account_pubkey,
     purpose: 'keyring-update',
     challenge,
     signature,

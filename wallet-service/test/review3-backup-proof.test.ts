@@ -4,7 +4,7 @@
  * drafted, 2026-12-13). Each exploit the reviewer demonstrated (scratch
  * tests X1-X4 and finding 4) is replayed here and shown to be blocked:
  *
- *  X1  a thief holding the primary card key and a session starts a recovery
+ *  X1  a thief holding the account key and a session starts a recovery
  *      of the holder's YubiKey backup with his own credential, approves it
  *      from a transfer window (Process 2d), releases and rotates;
  *  X2  the same thief waits out the 72 hours instead of approving;
@@ -86,7 +86,7 @@ describe('part 1 (X1, X2): a recovery must prove the backup factor', () => {
     h = await makeHolder(pool, { extraDevices: 1, backups: [{ type: 'yubikey', channels }] });
   });
 
-  it('X1: the thief (primary key + session, no YubiKey) cannot open a window, so has nothing to approve, release or rotate', async () => {
+  it('X1: the thief (account key + session, no YubiKey) cannot open a window, so has nothing to approve, release or rotate', async () => {
     const thief = new FakeAuthenticator();
     // No proof at all: 401, no window.
     const none = await initiate(h, bare(h, thief));
@@ -107,7 +107,7 @@ describe('part 1 (X1, X2): a recovery must prove the backup factor', () => {
     expect(await windowsOf(h)).toEqual([]);
 
     // The rest of the X1 chain has nothing to act on: a transfer window can be
-    // opened with the primary key, but no recovery exists to approve or rotate with.
+    // opened with the account key, but no recovery exists to approve or rotate with.
     const tw = { wallet_id: h.cardHash, opened_at: iso(), expires_at: iso(10 * 60_000) };
     const win = await handleTransferWindowOpen({ pool, cardHash: h.cardHash, authorizationHeader: h.bearer(0), body: { ...(await h.sign('transfer-window', tw)), transfer_window: tw } });
     expect(win.ok).toBe(true);

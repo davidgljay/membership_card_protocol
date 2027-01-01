@@ -193,7 +193,7 @@ describe('part 1: an early-approved recovery adds a device and never evicts', ()
     expect(await status(h.devices[1]!.id)).toBe('removed');
   });
 
-  it('the add is bound to the recovering device, its key and this account; it takes no wrapper; it needs the primary card key', async () => {
+  it('the add is bound to the recovering device, its key and this account; it takes no wrapper; it needs the account key', async () => {
     const h = await makeHolder(pool, { backups: [{ type: 'synced_passkey', channels }] });
     const other = await makeHolder(pool, { backups: [{ type: 'synced_passkey', channels }] });
     const a = new FakeAuthenticator();
@@ -245,7 +245,7 @@ describe('part 2: the synced passkey never undoes a YubiKey', () => {
     const c = await handleRecoveryCancel({ pool, recoveryId: r.recovery_id, body: { assertion: h.backups[0]!.auth!.assert(ch) } });
     expect(c).toMatchObject({ ok: false, statusCode: 403 });
     expect((await findRecoveryWindowById(pool, r.recovery_id))!.status).toBe('pending');
-    // The primary card key can't either (OQ-DEVICE-2); the YubiKey's recovery runs.
+    // The account key can't either (OQ-DEVICE-2); the YubiKey's recovery runs.
     expect((await handleRecoveryCancel({ pool, recoveryId: r.recovery_id, body: { challenge: ch, signature: mlSign(h.sk, Buffer.from(r.recovery_id)) } })).ok).toBe(false);
   });
 

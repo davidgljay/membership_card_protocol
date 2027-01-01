@@ -4,7 +4,7 @@
  * not from the implementation. Each block is an attacker:
  *
  *   A  shortens the 72-hour delay (request fields, clock skew, window abuse)
- *   B  a thief who holds ONE unlocked device (so: the primary card key and a
+ *   B  a thief who holds ONE unlocked device (so: the account key and a
  *      fresh session) tries to lock the holder out or neutralise backups
  *   C  races and confuses recovery cancel / approve / release
  *   D  uses a suspended or removed device's outstanding session token
@@ -415,11 +415,11 @@ describe('A. nothing a client sends shortens the 72-hour device-add delay', () =
 // B. A thief holding one unlocked device
 // ===========================================================================
 
-describe('B. a thief with one unlocked device (primary key + fresh session)', () => {
+describe('B. a thief with one unlocked device (account key + fresh session)', () => {
   it('BUG: keyring PUT with rotate_service_secret:true and a new credential must not silently and irreversibly delete the holder\'s other devices', async () => {
     // Spec trade-off 1: "Locking the holder out is harder: removing another
     // device only suspends it for 72 hours and a backup factor can restore it".
-    // PUT /accounts/{c}/keyring needs only the primary key (no session, no recovery).
+    // PUT /accounts/{c}/keyring needs only the account key (no session, no recovery).
     const h = await makeHolder(pool, { extraDevices: 2, backups: [{ channels }] });
     const attacker = new FakeAuthenticator();
     const before = await jobCount(h);
@@ -431,12 +431,12 @@ describe('B. a thief with one unlocked device (primary key + fresh session)', ()
     // If it was accepted, the holder's devices must at least be restorable by a backup factor
     // (suspended, not removed) and every channel must have been told.
     for (const i of [0, 1, 2]) {
-      expect(await status(h.devices[i]!.id), `device ${i} was destroyed instantly by a primary-key-only request`).not.toBe('removed');
+      expect(await status(h.devices[i]!.id), `device ${i} was destroyed instantly by a account-key-only request`).not.toBe('removed');
     }
     expect(await jobCount(h), 'no notification was sent').toBeGreaterThan(before);
   });
 
-  it('BUG: keyring PUT with rotate_service_secret:true by the primary key alone must notify every channel', async () => {
+  it('BUG: keyring PUT with rotate_service_secret:true by the account key alone must notify every channel', async () => {
     const h = await makeHolder(pool, { backups: [{ channels }] });
     const attacker = new FakeAuthenticator();
     const before = await jobCount(h);
@@ -448,7 +448,7 @@ describe('B. a thief with one unlocked device (primary key + fresh session)', ()
     expect(await jobCount(h)).toBeGreaterThan(before);
   });
 
-  it('BUG: keyring PUT rotate_service_secret:false must not let the primary key overwrite ANOTHER device\'s wrapper (it can only install the caller\'s own)', async () => {
+  it('BUG: keyring PUT rotate_service_secret:false must not let the account key overwrite ANOTHER device\'s wrapper (it can only install the caller\'s own)', async () => {
     const h = await makeHolder(pool, { extraDevices: 1 });
     const victim = h.devices[1]!;
     const wrapperBefore = (await findDeviceById(pool, victim.id))!.device_wrapper;
@@ -491,7 +491,7 @@ describe('B. a thief with one unlocked device (primary key + fresh session)', ()
     const h = await makeHolder(pool, { backups: [{ type: 'synced_passkey', channels }, { type: 'yubikey', channels }] });
     const yubi = h.backups[1]!;
     const rec = await createRecoveryWindow(pool, yubi.id); // the holder, with a YubiKey, starts recovery
-    // the primary key cannot cancel it (control)
+    // the account key cannot cancel it (control)
     expect(await handleRecoveryCancel({ pool, recoveryId: rec.id, body: keyCancel(h, rec.id) })).toMatchObject({ ok: false, statusCode: 403 });
 
     const thief = new FakeAuthenticator();
@@ -543,7 +543,7 @@ describe('B. a thief with one unlocked device (primary key + fresh session)', ()
     expect(await status(holderDevice!.id)).toBe('active');
   });
 
-  it('a stolen device cannot stop the holder\'s YubiKey recovery with the primary key, but can with a passkey/paper one (OQ-DEVICE-2, both directions)', async () => {
+  it('a stolen device cannot stop the holder\'s YubiKey recovery with the account key, but can with a passkey/paper one (OQ-DEVICE-2, both directions)', async () => {
     const h = await makeHolder(pool, { backups: [{ type: 'yubikey', channels }, { type: 'synced_passkey', channels }, { type: 'synced_passkey', cancel: false, channels }] });
     const yRec = await createRecoveryWindow(pool, h.backups[0]!.id);
     const pRec = await createRecoveryWindow(pool, h.backups[1]!.id);
@@ -557,7 +557,7 @@ describe('B. a thief with one unlocked device (primary key + fresh session)', ()
     expect((await findRecoveryWindowById(pool, yRec.id))!.status).toBe('pending');
   });
 
-  it('confused deputy: a cancel body carrying BOTH a valid primary-key signature and a junk assertion does not bypass the YubiKey rule', async () => {
+  it('confused deputy: a cancel body carrying BOTH a valid account-key signature and a junk assertion does not bypass the YubiKey rule', async () => {
     const h = await makeHolder(pool, { backups: [{ type: 'yubikey', channels }, { type: 'synced_passkey', channels }] });
     const rec = await createRecoveryWindow(pool, h.backups[0]!.id);
     const yAuth = h.backups[0]!.auth!;
@@ -633,7 +633,7 @@ describe('C. recovery windows', () => {
     }
   });
 
-  it('after approval no one can cancel: primary key, another backup factor, repeated, or the originating registration', async () => {
+  it('after approval no one can cancel: account key, another backup factor, repeated, or the originating registration', async () => {
     const h = await withBackups();
     const rec = await createRecoveryWindow(pool, h.backups[0]!.id);
     const windowId = await openWindow(h);

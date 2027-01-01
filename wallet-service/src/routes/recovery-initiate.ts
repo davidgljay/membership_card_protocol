@@ -22,7 +22,7 @@
  * Review 3 (spec-change-1.10-review3.md, approved by David as drafted,
  * 2026-12-13):
  *  - Part 1: without a valid proof of the backup factor the answer is 401 and
- *    no window is opened. A thief holding the primary card key and a session
+ *    no window is opened. A thief holding the account key and a session
  *    can no longer start a "recovery" of the holder's backup and rotate.
  *  - Part 2: only calls with a valid proof count toward the 3-a-day limit
  *    (review 4, part 3: counted per backup, and a same-device retry that

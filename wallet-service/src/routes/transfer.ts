@@ -95,7 +95,7 @@ export async function handleTransferWindowOpen(params: {
   const verified = await verifySignedAction({
     pool,
     cardHash,
-    primaryPubkey: session.account.primary_pubkey,
+    accountPubkey: session.account.account_pubkey,
     purpose: 'transfer-window',
     challenge: body?.challenge,
     signature: body?.signature,
@@ -229,7 +229,7 @@ export async function handleTransferAuthorize(params: {
   const verified = await verifySignedAction({
     pool,
     cardHash,
-    primaryPubkey: session.account.primary_pubkey,
+    accountPubkey: session.account.account_pubkey,
     purpose: 'device-add',
     challenge: body?.challenge,
     signature: body?.signature,
@@ -454,7 +454,7 @@ export async function handleDeviceRegister(params: {
   const verified = await verifySignedAction({
     pool,
     cardHash,
-    primaryPubkey: account.primary_pubkey,
+    accountPubkey: account.account_pubkey,
     purpose: 'device-register',
     challenge: body?.challenge,
     signature: body?.signature,
@@ -511,7 +511,7 @@ export async function handleDeviceRegister(params: {
  * Review 4, part 1 (spec-change-1.10-review4.md, approved by David as
  * drafted, 2026-12-14): spending a recovery approved early (Process 2d).
  *
- * Approval needs the primary card key and an open transfer window, the same
+ * Approval needs the account key and an open transfer window, the same
  * as an immediate device add, so it grants exactly that: the recovering
  * device is added. `service_secret` is not rotated, no other device is
  * removed, no pending security action is cancelled and no session is voided.
@@ -566,7 +566,7 @@ async function handleRecoveryDeviceRegister(params: {
   const verified = await verifySignedAction({
     pool,
     cardHash,
-    primaryPubkey: account.primary_pubkey,
+    accountPubkey: account.account_pubkey,
     purpose: 'recovery-device-register',
     challenge: body.challenge,
     signature: body.signature,

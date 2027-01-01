@@ -43,7 +43,7 @@ const yubikeyBody = (auth: FakeAuthenticator, over: object = {}): CreateBackupBo
     ...over,
   }) as CreateBackupBody;
 
-/** A signed (after-setup) backup add body: the primary key signs the body minus challenge and signature. */
+/** A signed (after-setup) backup add body: the account key signs the body minus challenge and signature. */
 async function signed(h: Holder, body: CreateBackupBody): Promise<CreateBackupBody> {
   return { ...body, ...(await h.sign('backup-add', signedBodyPayload(body as Record<string, unknown>))) };
 }

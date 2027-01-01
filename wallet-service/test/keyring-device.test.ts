@@ -75,7 +75,7 @@ describe('PUT /accounts/{card_hash}/keyring with a device wrapper (v0.5)', () =>
     expect((await findDeviceById(pool, o.devices[0]!.id))!.device_wrapper).not.toBeNull();
   });
 
-  it('requires the primary card key: a signature from another key changes nothing', async () => {
+  it('requires the account key: a signature from another key changes nothing', async () => {
     const h = await makeHolder(pool);
     const o = await makeHolder(pool);
     const w = wrapper();

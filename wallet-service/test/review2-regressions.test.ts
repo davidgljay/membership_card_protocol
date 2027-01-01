@@ -3,7 +3,7 @@
  * spec-change-1.10-review2.md, approved by David as drafted, 2026-12-13).
  *
  * The reviewer's scratch exploits A, B and C (a thief holding one unlocked
- * device: the primary card key and that device's session) are reproduced here
+ * device: the account key and that device's session) are reproduced here
  * and must now be blocked, together with the other approved changes: H2
  * (a rotation cancels every pending security action), H3 (stateless security
  * challenges; only failed assertions are limited; X-Forwarded-For only from a
@@ -97,7 +97,7 @@ describe('H1: a recovery is bound to the device that started it', () => {
     const rid = await releasedRecovery(pool, h, 0, holderNew);
     const before = (await findAccountByCardHash(pool, h.cardHash))!;
 
-    // The thief has the primary key and learned the recovery_id (the cancellation code every notice carries).
+    // The thief has the account key and learned the recovery_id (the cancellation code every notice carries).
     const thief = new FakeAuthenticator();
     expect(await rotate(h, { recovery_id: rid, device: deviceBody(thief, 'thief') })).toMatchObject({ ok: false, statusCode: 403 });
     // ...nor with the holder's credential id and his own key
@@ -244,7 +244,7 @@ describe('H2: a rotation cancels every pending security action and keeps only it
 // ===========================================================================
 
 describe('H4: replacing only the keyring', () => {
-  it('A (exploit): the primary key alone, with no session, cannot replace the keyring', async () => {
+  it('A (exploit): the account key alone, with no session, cannot replace the keyring', async () => {
     const h = await makeHolder(pool, { extraDevices: 1, backups: [{ channels }] });
     const before = (await findAccountByCardHash(pool, h.cardHash))!;
     const r = await handleKeyringUpdate({ pool, cardHash: h.cardHash, body: (await signedKeyringBody(h, { new_encrypted_keyring_blob: blob(), rotate_service_secret: false })) as never });

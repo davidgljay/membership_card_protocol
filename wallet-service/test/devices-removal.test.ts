@@ -173,7 +173,7 @@ describe('Process 5: remove another device', () => {
     expect(await status(h.devices[2]!.id)).toBe('active');
   });
 
-  it('only a backup factor restores: the primary key cancelling the removal action is refused, and a backup-factor cancel restores', async () => {
+  it('only a backup factor restores: the account key cancelling the removal action is refused, and a backup-factor cancel restores', async () => {
     const h = await makeHolder(pool, { extraDevices: 1, backups: [{}] });
     const r = await removeVia(h, 0, h.devices[1]!.id);
     if (!r.ok) throw new Error(r.statusMessage);
@@ -330,14 +330,14 @@ describe('POST /security-actions/{id}/cancel', () => {
   }
   const cancelWithKey = async (h: Holder, id: string) => handleSecurityActionCancel({ pool, actionId: id, authorizationHeader: h.bearer(0), body: await h.sign('security-action-cancel', { security_action_id: id }) });
 
-  it('a pending add is cancelled by the primary key from another device: the mailbox is deleted and the target is told it is over', async () => {
+  it('a pending add is cancelled by the account key from another device: the mailbox is deleted and the target is told it is over', async () => {
     const h = await makeHolder(pool, { backups: [{ channels }] });
     const { transferId, actionId } = await pendingAdd(h);
     expect(await cancelWithKey(h, actionId)).toMatchObject({ ok: true, status: 'cancelled' });
     const s = (await findTransferSession(pool, transferId))!;
     expect([s.status, s.mailbox_blob]).toEqual(['cancelled', null]);
     expect(await handleTransferPayloadGet({ pool, transferId, authorizationHeader: readProof(transferId) })).toMatchObject({ ok: false, statusCode: 410 });
-    expect((await findSecurityAction(pool, actionId))!.cancelled_by).toBe('primary_card_key');
+    expect((await findSecurityAction(pool, actionId))!.cancelled_by).toBe('account_key');
     expect((await h.jobs('device_add_cancelled')).map((j) => j.channel).sort()).toEqual(['email', 'sms']);
   });
 
@@ -417,7 +417,7 @@ describe('delayed notification-channel changes and backup removal', () => {
     expect((await findBackupRegistrationById(pool, h.backups[0]!.id))!.notification_channels).toEqual(attackerChannels);
   });
 
-  it('can be cancelled by another device (primary key) or a backup factor before it applies, and then never applies', async () => {
+  it('can be cancelled by another device (account key) or a backup factor before it applies, and then never applies', async () => {
     const h = await makeHolder(pool, { backups: [{ channels }, { type: 'yubikey' }] });
     const r = await changeChannels(h, 0, { email: 'x@example.com' });
     if (!r.ok) throw new Error(r.statusMessage);
@@ -491,7 +491,7 @@ describe('delayed notification-channel changes and backup removal', () => {
     expect(assertion.id).toBe(h.backups[1]!.auth!.credentialId);
   });
 
-  it('refuses removal without the primary key signature, from a suspended device, and for another account\'s backup', async () => {
+  it('refuses removal without the account key signature, from a suspended device, and for another account\'s backup', async () => {
     const h = await makeHolder(pool, { extraDevices: 1, backups: [{}] });
     const o = await makeHolder(pool, { backups: [{}] });
     const backupId = h.backups[0]!.id;
