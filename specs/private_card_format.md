@@ -1,8 +1,14 @@
 # Private Card Format — Exploratory Proposal
 
-**Version:** 0.19 (draft)
+**Version:** 0.20 (draft)
 **Date:** 2026-12-31
 **Status:** Exploratory. For review. Nothing here is built.
+
+**Changes in 0.20 (eighth code review, `plans/private-card-format/security-review-code-8.md`, findings K4 and K7; rule changes W118 to W120; details in `plans/private-card-format/security-fix-log.md`, "Round 8 findings". K4 has the owner's yes; K7 is provisional.)**
+
+- **An edit after a revocation cannot erase the expiry (W118, K4).** When the newest version of a revoked card has no `valid_until`, the verifier takes the earliest date from the revoked versions before it, and from the latest unrevoked version before those (the walk back stops there). A statement signed before that date stays good.
+- **A gap record names the restore it is for (W119, K7; provisional).** The record carries `restore_command`, the hash of the operator's restore command that closed the press; a record for another restore is refused (`GAP_RESTORE_MISMATCH`). An old record cannot be replayed with a new operator `gap` command after the reopened press is lost again.
+- **A gap record names only cards the press knows, and a lost range always alarms (W120, K7; provisional).** A card in `lost_private.freezes` must be one the press holds or the record's lost range names (`GAP_UNKNOWN_CARD`). The alarm `freeze_lost_unknown` is raised for every lost private range, not only with `none_lost`.
 
 **Changes in 0.19 (transport decision, owner preference, coordinator-approved, changeable; W117; analysis in `plans/private-card-format/tor-outbound-analysis.md`)**
 
@@ -587,7 +593,7 @@ Blob size, version count, DID log length and update rates are capped (`press_reg
 
 ### 4.7 Wire format changes in 0.5, 0.6, 0.7, 0.8, 0.9 and 0.10
 
-Every change to bytes or schemas made in 0.5 (W1 to W19), 0.6 (W20 to W34), 0.7 (W35 to W48) 0.8 (W49 to W58), 0.9 (W59), 0.10 (W60 to W66), 0.11 (W67 to W78), 0.12 (W79 to W84), 0.13 (W85 to W88), 0.14 (W89 to W94), 0.15 (W95 to W100), 0.16 (W101 to W106), 0.17 (W107 to W109) and 0.18 (W110 to W116), in one list. **This is the one place where byte and schema changes are settled.** **They must be settled before any test vector is generated** (review-2 §8). Implementations built from 0.4 text must be revised.
+Every change to bytes or schemas made in 0.5 (W1 to W19), 0.6 (W20 to W34), 0.7 (W35 to W48) 0.8 (W49 to W58), 0.9 (W59), 0.10 (W60 to W66), 0.11 (W67 to W78), 0.12 (W79 to W84), 0.13 (W85 to W88), 0.14 (W89 to W94), 0.15 (W95 to W100), 0.16 (W101 to W106), 0.17 (W107 to W109), 0.18 (W110 to W116), 0.19 (W117) and 0.20 (W118 to W120), in one list. **This is the one place where byte and schema changes are settled.** **They must be settled before any test vector is generated** (review-2 §8). Implementations built from 0.4 text must be revised.
 
 | # | Change | Where | Finding |
 |---|---|---|---|
@@ -708,6 +714,9 @@ Every change to bytes or schemas made in 0.5 (W1 to W19), 0.6 (W20 to W34), 0.7 
 | W115 | A raised `subcard_epoch` resets the active sub-card count; older-epoch deregistrations do not lower it | design 1.8, `press_registry.md §5` | E1 |
 | W116 | Backup segments and merges are limited by bytes (about 4 MB); a failed merge does not block new rows | §10.1, `press_registry.md §10.1` | J1 |
 | W117 | One `Transport` interface (Direct, Ohttp, Tor). Alpha: OHTTP through the relay everywhere, including press reads and Matrix fetches. Beta: native Tor on iOS, Android, desktop | §8, `press_registry.md §1.4` | owner request |
+| W118 | The verifier takes `valid_until` from earlier revoked versions when the newest has none | §4.8, §7.1 | K4 |
+| W119 | A gap record carries `restore_command`; a record for another restore is refused (`GAP_RESTORE_MISMATCH`) | §10.1, `press_registry.md §10.1` | K7 |
+| W120 | A gap record's named freezes must be known cards (`GAP_UNKNOWN_CARD`); `freeze_lost_unknown` for every lost range | §10.1, `press_registry.md §10.1` | K7 |
 
 ### 4.8 Schemas of the signed and encrypted objects (R4-M9)
 

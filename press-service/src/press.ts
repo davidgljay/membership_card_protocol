@@ -1202,11 +1202,13 @@ export class PressService {
       c.authed = true;
       const bad = checkOperatorCommand(cmd, 'gap', { net: this.cfg.net, press: this.cfg.pressId }, this.cfg.operatorKey, c.now);
       if (bad) c.fail(bad);
-      const closed = await c.tx.get<{ reason?: string; restored_size: number; need: number; checkpoint: Checkpoint | null; restored_head?: number; witnessed_head?: number }>('meta/closed');
+      const closed = await c.tx.get<{ reason?: string; restored_size: number; need: number; checkpoint: Checkpoint | null; restored_head?: number; witnessed_head?: number; restore_command?: string }>('meta/closed');
       if (!closed) c.fail('NOT_CLOSED');
       const rec = await currentRecord(c);
       if (!rec) c.fail('NOT_GOVERNED');
       if (!g || !Array.isArray(g.signatures) || !verifyGapRecord(g, rec!) || g.press !== this.cfg.pressId) c.fail('GAP_RECORD_INVALID');
+      // round 8 (K7, W119): the record is for THIS restore; an old record with a new operator command is refused
+      if (typeof g.restore_command !== 'string' || !closed!.restore_command || g.restore_command !== closed!.restore_command) c.fail('GAP_RESTORE_MISMATCH');
       const behind = closed!.reason === 'JOURNAL_BEHIND_HOLDER';
       if (!behind && closed!.reason !== 'JOURNAL_SHORTER_THAN_CHECKPOINT') c.fail('GAP_NOT_APPLICABLE');
       const cp = closed!.checkpoint;
@@ -1219,6 +1221,9 @@ export class PressService {
         // round 7 (J4, W112, provisional): an empty list of lost freezes is never read as "none": the committee says so in what it signs, or the record is refused
         if (lp!.freezes.length === 0 && lp!.none_lost !== true) c.fail('GAP_NONE_LOST_REQUIRED');
         if (lp!.freezes.length > 0 && lp!.none_lost !== undefined) c.fail('GAP_RECORD_INVALID');
+        // round 8 (K7, W120): a named card must be one the press knows or the lost range names; an unrelated or made-up card does not satisfy the rule
+        const named = new Set(g.cards);
+        for (const x of lp!.freezes) if (!named.has(x.card) && !(await c.tx.get(`c/${x.card}/st`)) && !(await c.tx.get(`c/${x.card}/issuer`))) c.fail('GAP_UNKNOWN_CARD');
         if (!(lp!.from_row <= lp!.to_row) || lp!.from_row !== (closed!.restored_head ?? -1) + 1 || lp!.to_row !== closed!.witnessed_head) c.fail('GAP_RANGE_MISMATCH');
       } else if (lp) c.fail('GAP_RECORD_INVALID');   // nothing private was lost: the record may not say so
       // the public log: the range between what was restored and the checkpoint (empty only when the log is complete, which is the behind-the-holder case)
@@ -1246,7 +1251,7 @@ export class PressService {
         // every issuer is told that private rows are gone and to send her freezes and orders again, whether or not a freeze is named
         for (const [k] of await c.tx.list('idxseq/')) { const iss = k.slice('idxseq/'.length); if (!HEX64.test(iss)) continue; const ist = await loadState(c, iss); await notice(c, iss, ist, 'journal_rows_lost', { from_row: lp.from_row, to_row: lp.to_row, ...(lp.none_lost ? { none_lost: true } : {}) }); await c.tx.put(`c/${iss}/st`, ist); }
       }
-      if (lp?.none_lost) await c.alarm('freeze_lost_unknown', { from_row: lp.from_row, to_row: lp.to_row });   // the committee knows of no lost freeze: every issuer was told, and each must check her cards
+      if (lp) await c.alarm('freeze_lost_unknown', { from_row: lp.from_row, to_row: lp.to_row, freezes: lp.freezes.length, ...(lp.none_lost ? { none_lost: true } : {}) });   // round 8 (K7, W120): for every lost range, not only none_lost: even a named freeze may not be the only one lost; every issuer was told and each must check her cards
       await freezeCountedOffers(c);   // the true counts of counted offers are unknown after a restore (2.9)
       await c.tx.delete('meta/closed');
       await c.tx.inner.put('meta/state', { state: 'DEGRADED', since: iso(c.now), reason: 'gap_record' } satisfies StoredState);   // not journaled; the health test opens it

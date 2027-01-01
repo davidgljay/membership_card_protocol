@@ -89,7 +89,7 @@ export interface Press {
   beginTakeover(pkg: any): Promise<Res<{ pending: number; final_tree_size: number }>>;
   recertify(r: any): Promise<Res<{ certificate: Certificate; remaining: number }>>;
   acceptRecertifiedList(l: any): Promise<Res<{ batch: number }>>;
-  restoreFromFiles(files: [string, Uint8Array][], keyHex: string, latest: any, from?: { press: string; certPublicKey: Uint8Array }, witnessedHead?: number | null): Promise<{ rows: number; head: number; treeSize: number; closed: boolean; reason?: string; error?: string }>;
+  restoreFromFiles(files: [string, Uint8Array][], keyHex: string, latest: any, from?: { press: string; certPublicKey: Uint8Array }, witnessedHead?: number | null): Promise<{ rows: number; head: number; treeSize: number; closed: boolean; reason?: string; error?: string; restore_command?: string }>;
   journalHeadNote(): Promise<import('../src/press.js').JournalHeadNote>;
   backupState(): Promise<{ shipped: number; head: number; dirty: number[]; failing: { since: number } | null; trust: { seq: number; at: number } | null; manifest: any }>;
   backupRecord(m: any): Promise<void>;

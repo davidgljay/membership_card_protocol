@@ -369,7 +369,7 @@ export function defineOfferSuite(name: string, make: () => Promise<Press>) {
       expect((await second.rawGet(`of/${off.obj}/priv`) as { claims: number }).claims).toBe(1);   // the counter is in the journal
       const { cards, leaves } = gapCards(holder, PID, res.treeSize, cp.tree_size);
       const rec = genesis({ presses: [pressEntry(PID, { cert: pk, attest: pk })], holderPk: holder.publicKey });
-      const body = { v: 1 as const, kind: 'gap-record' as const, net: NET, press: PID, from_position: res.treeSize, to_position: cp.tree_size, from_checkpoint: cp, to_checkpoint: cp, cards, lost_private: { from_row: res.head + 1, to_row: (await press.journalHeadNote()).head, freezes: [], none_lost: true as const } };
+      const body = { v: 1 as const, kind: 'gap-record' as const, net: NET, press: PID, from_position: res.treeSize, to_position: cp.tree_size, from_checkpoint: cp, to_checkpoint: cp, cards, restore_command: res.restore_command!, lost_private: { from_row: res.head + 1, to_row: (await press.journalHeadNote()).head, freezes: [], none_lost: true as const } };
       await second.setGenesis(rec);
       await ok(second.applyGap(signGapRecord(body, committee.slice(0, 2)), leaves, operatorCommand('gap', NET, PID, w.now)));
       w.sealingPk = new World(second, unb64u(sealingKeyOf(await second.getSealingKeys()))).sealingPk;     // M9: the restored press has its own random sealing key; later claims are sealed to it

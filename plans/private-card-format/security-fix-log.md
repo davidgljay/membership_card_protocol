@@ -625,3 +625,17 @@ Source: `security-review-code-7.md`, findings J1 to J8 and the coordinator's que
 **Answer to the coordinator's question.** Yes. A holder who recovers with her recovery key can cut off the lost device's sub-cards without any old document: the recovery entry must raise `subcard_epoch` by exactly one (`RECOVERY_EPOCH_REQUIRED`), only the holder or her own recovery key changes it (`EPOCH_HOLDER_ONLY`), it never goes down or jumps, and the verifier refuses every document of an older epoch with its past signatures (V7), the press refuses to register one (R5). Gap found and fixed: the count of active sub-cards (`max_active_subcards`) could not fall without the old documents. **Not covered, [OWNER]:** a holder with no recovery key who starts over with a new DID cannot cut off the old card; only the issuer revoking it does. A thief with the daily key and the content key can raise the epoch and lock the holder's sub-cards out until she recovers.
 
 **Not done:** the other low findings of J8 (journal numbers after a gap; the gap command naming the record), delivery of notices (no HTTP route), telling parties who may freeze but do not issue, marking every card unconfirmed after `none_lost`, a list of segment lists for a manifest past about 600 segments, the holder service, the HTTP backup store and the production restore command (not in this repository).
+
+## Round 8 findings (round 0.20)
+
+Source: `security-review-code-8.md`, K4 and K7 only. Branch `claude/fixes-6-5`, test first (each new test shown failing before the change). Specs 0.19 to 0.20, rule changes W118 to W120. K6 is not changed (waiting on the owner); K1 to K3, K5 and K8 onward are not in this round.
+
+| Finding | Status | Change | Spec | Tests |
+|---|---|---|---|---|
+| K4 an edit after a revocation can leave out the expiry | Fixed (owner: yes) | the verifier loop over earlier versions takes `valid_until` from revoked versions too (earliest date) and stops at the first unrevoked one | W118 | `card-verifier/test/card.test.ts` K4 (date kept; `NO_EXPIRY` kept, statement before revocation stays good) |
+| K7.1 replay of an old gap record with a new operator command | Fixed (provisional) | `restore_command` (hash of the restore command) is in the signed record, stored in `meta/closed`, and returned by the restore; `GAP_RESTORE_MISMATCH` | W119 | `round6-suite.ts` K7 (old record refused after a second restore, new one opens; missing or made-up value refused) |
+| K7.2 any card satisfies the rule | Fixed (provisional) | `lost_private.freezes` cards must be held by the press or named in `cards` (`GAP_UNKNOWN_CARD`); `freeze_lost_unknown` raised for every lost range | W120 | `round6-suite.ts` K7 (unknown card refused; alarm with a named freeze) |
+
+**Tests changed because the rule changed:** gap records built in `backup-suite.ts`, `offer-suite.ts`, `round6-suite.ts` and `press-core/test/governance.test.ts` now carry `restore_command`. Nothing was weakened or skipped.
+
+**Note.** `cards` (the public lost range) cannot be checked against the press, which never saw those cards; only the private freezes are.

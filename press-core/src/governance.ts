@@ -362,6 +362,8 @@ export const statusAllowance = (sites: LoginSite[], origin: string, dflt = DEFAU
 // ---- recertified list and gap record (PR 8.2, 10.1) ----------------------------------------------------------------------------------------
 export interface RecertifiedList { v: 1; kind: 'recertified-list'; net: string; swap_version: number; batch: number; entries: string[]; signatures: { key_id: string; alg: 'ML-DSA-44'; sig: string }[] }
 export interface GapRecord { v: 1; kind: 'gap-record'; net: string; press: string; from_position: number; to_position: number; from_checkpoint: Checkpoint; to_checkpoint: Checkpoint; cards: string[];
+  /** round 8 (K7, W119): the hash of the operator's restore command that closed this press; a record made for an earlier restore is refused, so it cannot be replayed with a new operator command */
+  restore_command: string;
   /** round 6 (G1): a restore that ends before the journal head the holder signed (`JOURNAL_BEHIND_HOLDER`) has lost private rows, such as a freeze, that no public log shows. The record then names the lost journal rows
    *  (`from_row` is the first row after the restored journal, `to_row` the holder's signed head) and the cards whose freeze may be lost; each issuer is told to send her orders again. */
   lost_private?: { from_row: number; to_row: number; freezes: { card: string }[];

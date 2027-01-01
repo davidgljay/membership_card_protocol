@@ -154,7 +154,7 @@ export function defineBackupSuite(name: string, make: () => Promise<Press>) {
       const rec = genesis({ presses: [pressEntry(PRESS_ID, { cert: pk, attest: pk })], holderPk: holder.publicKey });
       await second.setGenesis(rec);                                   // round 6 (G1): the committee is the one in the press's own chain
       const gapCmd = () => operatorCommand('gap', NET, PRESS_ID, w.now);
-      const body = { v: 1 as const, kind: 'gap-record' as const, net: NET, press: PRESS_ID, from_position: res.treeSize, to_position: cp.tree_size, from_checkpoint: cp, to_checkpoint: cp, cards };
+      const body = { v: 1 as const, kind: 'gap-record' as const, net: NET, press: PRESS_ID, from_position: res.treeSize, to_position: cp.tree_size, from_checkpoint: cp, to_checkpoint: cp, cards, restore_command: res.restore_command! };
       // one key is not enough; a wrong range is refused
       expect(code(await second.applyGap(signGapRecord(body, committee.slice(0, 1)), leaves, gapCmd()))).toBe('GAP_RECORD_INVALID');
       expect(code(await second.applyGap(signGapRecord({ ...body, from_position: 0 }, committee.slice(0, 2)), leaves, gapCmd()))).toBe('GAP_RANGE_MISMATCH');

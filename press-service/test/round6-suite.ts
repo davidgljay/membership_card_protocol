@@ -123,7 +123,7 @@ export function defineRound6Suite(name: string, make: () => Promise<Press>) {
           const rec = genesis({ presses: [pressEntry(PRESS_ID, { cert: pk, attest: pk })], holderPk: sigKeygen().publicKey });
           await second.setGenesis(rec);
           const record = (over: Record<string, unknown> = {}, signers = committee.slice(0, 2)) => signGapRecord({
-            v: 1, kind: 'gap-record', net: NET, press: PRESS_ID, from_position: res.treeSize, to_position: cp.tree_size, from_checkpoint: cp, to_checkpoint: cp, cards: [],
+            v: 1, kind: 'gap-record', net: NET, press: PRESS_ID, from_position: res.treeSize, to_position: cp.tree_size, from_checkpoint: cp, to_checkpoint: cp, cards: [], restore_command: (res as { restore_command?: string }).restore_command,
             lost_private: { from_row: res.head + 1, to_row: holderHead, freezes: [{ card: a.p.card }] }, ...over } as never, signers);
           const cmd = (kind: 'gap' | 'restore' | 'init' = 'gap', sk?: Uint8Array) => operatorCommand(kind, NET, PRESS_ID, w.now, sk);
           return { a, second, res, cp, holderHead, record, cmd };
@@ -162,6 +162,35 @@ export function defineRound6Suite(name: string, make: () => Promise<Press>) {
           expect(code(await second.applyGap(record({ lost_private: { from_row: res.head + 1, to_row: holderHead, freezes: [], none_lost: false as never } }), [], cmd()))).toBe('GAP_NONE_LOST_REQUIRED');
           expect(code(await second.applyGap(record({ lost_private: { from_row: res.head + 1, to_row: holderHead, freezes: [{ card: a.p.card }], none_lost: true } }), [], cmd()))).toBe('GAP_RECORD_INVALID');
           expect((await second.getState()).state).toBe('CLOSED');
+        });
+        it('K7: a record made for one restore is refused after the press is lost again and restored by a new command (the replay of an old record with a new operator command); the record of that restore opens it', async () => {
+          const first = await lostFreeze();
+          const { second: again, res: res2 } = await restoreOn(first.cp, first.holderHead);
+          expect(res2.closed).toBe(true); expect(res2.reason).toBe('JOURNAL_BEHIND_HOLDER');
+          expect((first.res as { restore_command?: string }).restore_command).toMatch(/^[0-9a-f]{64}$/);
+          expect((res2 as { restore_command?: string }).restore_command).not.toBe((first.res as { restore_command?: string }).restore_command);
+          const keys = await press.publicKeys(); const pk = Uint8Array.from(Buffer.from(keys.cert, 'base64url'));
+          await again.setGenesis(genesis({ presses: [pressEntry(PRESS_ID, { cert: pk, attest: pk })], holderPk: sigKeygen().publicKey }));
+          expect(code(await again.applyGap(first.record(), [], first.cmd()))).toBe('GAP_RESTORE_MISMATCH');
+          expect((await again.getState()).state).toBe('CLOSED');
+          const fresh = first.record({ restore_command: (res2 as { restore_command?: string }).restore_command });
+          await ok(again.applyGap(fresh, [], first.cmd()));
+        });
+        it('K7: a record with no restore command, or a made-up one, is refused', async () => {
+          const { second, record, cmd } = await lostFreeze();
+          expect(code(await second.applyGap(record({ restore_command: undefined }), [], cmd()))).toBe('GAP_RESTORE_MISMATCH');
+          expect(code(await second.applyGap(record({ restore_command: 'ab'.repeat(32) }), [], cmd()))).toBe('GAP_RESTORE_MISMATCH');
+          expect((await second.getState()).state).toBe('CLOSED');
+        });
+        it('K7: a record that names a card the press does not know (and the range does not name) is refused, so an unrelated card cannot stand in for the rule', async () => {
+          const { second, record, cmd } = await lostFreeze();
+          expect(code(await second.applyGap(record({ lost_private: { ...(record().lost_private as object), freezes: [{ card: 'ab'.repeat(32) }] } }), [], cmd()))).toBe('GAP_UNKNOWN_CARD');
+          expect((await second.getState()).state).toBe('CLOSED');
+        });
+        it('K7: the alarm freeze_lost_unknown is raised for every lost range, also when a freeze is named', async () => {
+          const { second, record, cmd } = await lostFreeze();
+          await ok(second.applyGap(record(), [], cmd()));
+          expect((await second.getAlarms()).some((x) => x.kind === 'freeze_lost_unknown')).toBe(true);
         });
         it('the committee\'s record plus the operator\'s command reopens it; the lost freeze is reported to the issuer\'s security queue and the card is unconfirmed', async () => {
           const { second, record, cmd, a } = await lostFreeze();

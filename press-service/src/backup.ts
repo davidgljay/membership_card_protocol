@@ -180,7 +180,9 @@ export class Backup {
   }
 }
 
-export interface RestoreResult { rows: number; head: number; treeSize: number; closed: boolean; reason?: string }
+export interface RestoreResult { rows: number; head: number; treeSize: number; closed: boolean; reason?: string;
+  /** round 8 (K7, W119): the hash of the restore command that made this state; a gap record must name it */
+  restore_command?: string }
 /** What the independent holder signed: `{net, press, head}` under CTX_HEAD_ACK. Read from a file; nobody types a number. */
 export interface HolderHead { net: string; press: string; head: number; signature: string }
 export interface RestoreInput {
@@ -246,9 +248,9 @@ async function restoreBody(store: Storage, offsite: OffsiteStore, key: Uint8Arra
       if (rootFromLeaves(leaves) !== latest.root) { closed = true; reason = 'ROOT_DIFFERS_FROM_CHECKPOINT'; }
     }
     const at = iso(Date.parse(cmd.at));
-    if (closed) await tx.put('meta/closed', { reason, restored_size: f.size, need: latest.tree_size, checkpoint: latest, restored_head: man.head, witnessed_head: witnessedHead });
+    if (closed) await tx.put('meta/closed', { reason, restored_size: f.size, need: latest.tree_size, checkpoint: latest, restored_head: man.head, witnessed_head: witnessedHead, restore_command: cmdId });
     await tx.put('meta/state', (closed ? { state: 'CLOSED', since: at, reason } : { state: 'DEGRADED', since: at, reason: 'restore' }) satisfies StoredState);
-    return { rows: rows.length, head: man.head, treeSize: f.size, closed, reason } as RestoreResult;
+    return { rows: rows.length, head: man.head, treeSize: f.size, closed, reason, restore_command: cmdId } as RestoreResult;
   });
 }
 /** Read one manifest and the rows of its segments, or throw. The signature, every segment's hash and key, and the rows' first and last number are checked. */

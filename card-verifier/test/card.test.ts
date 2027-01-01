@@ -58,6 +58,30 @@ describe('G7, J6 (code reviews 6 and 7): a revocation with a NEW content key doe
   });
 });
 
+describe('K4 (code review 8, W118): an edit after a revocation cannot make earlier statements invalid', () => {
+  it('the newest version (an edit after the revocation) leaves the date out: the date of the revoked version counts, so a statement before the date stays good and one after it does not', async () => {
+    const s = await scene(); const m = await s.member('Alice', 61, { name: 'Alice' }, { validUntil: s.w.now + 3_600_000 }); s.keys.set(m, m.K);
+    const until = s.w.now + 3_600_000, before = s.w.now + 1000;
+    await s.w.advance(2 * 3_600_000);
+    const after = s.w.now - 1_800_000;
+    expect((await s.w.submit(m, { updater: m.p, revoke: {}, newK: randomBytes(32), validUntil: until })).ok).toBe(true);
+    s.keys.set(m, m.K);
+    const edit = await s.w.submit(m, { updater: s.w.issuer.p, keepRevoked: true }); expect(edit.ok).toBe(true);   // the press accepts an edit of the revoked card that leaves the date out
+    s.keys.set(m, m.K);
+    const r = await s.verifier.verifyCard(m.p.card, { statementTime: before });
+    expect([r.result, r.was_valid_at]).toEqual(['revoked', true]);
+    expect((await s.verifier.verifyCard(m.p.card, { statementTime: after })).was_valid_at).toBe(false);
+  });
+  it('a card with NO_EXPIRY in the revoked version and a later edit without a date: a statement before the revocation stays good (not "unknown")', async () => {
+    const s = await scene(); const m = await s.member('Alice', 61, { name: 'Alice' }); s.keys.set(m, m.K);
+    await s.w.advance(1000); const stmt = s.w.now; await s.w.advance(1000);
+    expect((await s.w.submit(m, { updater: m.p, revoke: {}, newK: randomBytes(32), validUntil: Date.parse(NO_EXPIRY) })).ok).toBe(true); s.keys.set(m, m.K);
+    expect((await s.w.submit(m, { updater: s.w.issuer.p, keepRevoked: true })).ok).toBe(true); s.keys.set(m, m.K);
+    const r = await s.verifier.verifyCard(m.p.card, { statementTime: stmt });
+    expect([r.result, r.was_valid_at]).toEqual(['revoked', true]);
+  });
+});
+
 describe('J2 (code review 7): a revocation dated by a press clock that was ahead makes the card invalid at once', () => {
   it('the card reads `revoked` with the note REVOCATION_DATE_FUTURE, and a statement signed before the real revocation was still good', async () => {
     const s = await scene(); const m = await s.member('Alice', 61, { name: 'Alice' }); s.keys.set(m, m.K);

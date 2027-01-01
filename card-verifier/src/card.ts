@@ -243,9 +243,10 @@ export class CardVerifier {
       if (main.revoked && head.entry.version >= 1) {
         for (let v = head.entry.version - 1; v >= 0; v--) {
           const pv = await this.loadVersion(run, card, v, K, K);
-          if (isFail(pv)) { expiryUnknown = validUntil === null; break; }
-          if (pv.proof.revoked) continue;
+          if (isFail(pv)) { expiryUnknown = validUntil === null; break; }   // (K4: a date found in a newer revoked version is enough)
+          // round 8 (K4, W118): a revoked version's date counts too, so an edit after the revocation that leaves the date out cannot erase it; the walk ends at the first unrevoked version
           if (pv.proof.valid_until) { const d = Date.parse(pv.proof.valid_until); if (validUntil === null || d < validUntil) validUntil = d; }
+          if (pv.proof.revoked) continue;
           break;
         }
       }

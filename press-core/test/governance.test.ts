@@ -211,7 +211,7 @@ describe('recertified list and gap record are committee acts (PR 8.2, 10.1)', ()
     const l = signRecertifiedList({ v: 1, kind: 'recertified-list', net: NET, swap_version: 2, batch: 1, entries: [hex(H('x'))] }, [committee[0]!, committee[2]!]);
     expect(verifyRecertifiedList(l, v1)).toBe(true);
     expect(verifyRecertifiedList(signRecertifiedList({ ...l, signatures: undefined } as never, [committee[0]!]), v1)).toBe(false);
-    const g = signGapRecord({ v: 1, kind: 'gap-record', net: NET, press: 'press-1', from_position: 10, to_position: 20, from_checkpoint: cp('press-1', 10), to_checkpoint: cp('press-1', 20), cards: ['aa'.repeat(32)] }, [committee[1]!, committee[2]!]);
+    const g = signGapRecord({ v: 1, kind: 'gap-record', net: NET, press: 'press-1', from_position: 10, to_position: 20, from_checkpoint: cp('press-1', 10), to_checkpoint: cp('press-1', 20), cards: ['aa'.repeat(32)], restore_command: 'cc'.repeat(32) }, [committee[1]!, committee[2]!]);
     expect(verifyGapRecord(g, v1)).toBe(true); expect(verifyGapRecord({ ...g, cards: [] }, v1)).toBe(false);
   });
 });
