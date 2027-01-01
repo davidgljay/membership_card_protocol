@@ -184,7 +184,7 @@ PostgreSQL, schema managed via `node-pg-migrate` (`server/db/migrations/`, 10 mi
 |---|---|---|
 | `id` | uuid PK | |
 | `wallet_id` | text, unique, not null | 32 random bytes chosen by the wallet at account creation (hex or base64url). Never derived from a key or a card; never a card id. The holder never types or remembers it: it rides in the recovery passkey's user handle, the YubiKey credential and the paper QR code (`wallet_backup_and_recovery.md` §Recovery Ids). *The request, response, signed-payload and session-token field names are `wallet_id` in the code. The database column is still named `card_hash` until a later migration renames it; the service treats the value as opaque. With `REQUIRE_RANDOM_WALLET_ID` set, `POST /accounts` refuses an id that is not 32 random bytes or that equals `keccak256(account_pubkey)`.* |
-| `account_pubkey` | text, not null | The account key: ML-DSA-44 pubkey, base64url. Replaceable; never a card key (design §1.8). *Column name kept until the code rename.* |
+| `account_pubkey` | text, not null | The account key: ML-DSA-44 pubkey, base64url. Replaceable; never a card key (design §1.8). |
 | `keyring_id` | text, not null | Lookup key into `keyring_blobs` (no hard FK) |
 | `service_secret_enc` | text, not null | AES-256-GCM ciphertext |
 | `service_secret_dek_enc` | text, not null | Envelope-encrypted DEK (§6.4) |
