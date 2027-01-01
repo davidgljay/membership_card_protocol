@@ -76,7 +76,7 @@ function verifierStub(verdict: 'valid' | 'invalid' = 'valid', warnings: string[]
   return {
     verifyServerCard: vi.fn().mockResolvedValue(
       verdict === 'valid'
-        ? { valid: true, server_card: keccak256(server.publicKey), login_service_card: SERVICE_ADDR, login_service_card_pubkey: b64(service.publicKey), domain: 'example.org', login_service: {}, warnings }
+        ? { valid: true, server_card: SERVER_CARD, server_did: SERVER_DID, login_service_card: SERVICE_ADDR, login_service_card_pubkey: b64(service.publicKey), domain: 'example.org', login_service: {}, warnings }
         : { valid: false, code: 'LOGIN_ORIGIN_NOT_BOUND', reason: 'x' }
     ),
   } as unknown as CardVerifier;
@@ -136,6 +136,11 @@ describe('§7a.2 fetchAndValidateLoginRequest (card_login.md steps 10–16)', ()
   it('the signature is checked against the listed key', async () => {
     const r = await fetchAndValidateLoginRequest({ handoff: { requestUri: `${ORIGIN}/r/1`, via: 'router' }, loginSites: SITES, verifier: verifierStub(), transport: fetchJson(makeRequest({}, service)), now: NOW });
     expect(r).toMatchObject({ valid: false, code: 'LOGIN_REQUEST_SIGNATURE_INVALID' });
+  });
+  it('the verifier is given the DID identifier and the list entries, so its server card id is the DID-based one', async () => {
+    const verifier = verifierStub();
+    await run(makeRequest(), verifier);
+    expect(verifier.verifyServerCard).toHaveBeenCalledWith(b64(server.publicKey), expect.objectContaining({ origin: ORIGIN, serverDid: SERVER_DID, loginSites: SITES }));
   });
   it('an unused optional requester_staple is accepted and ignored (reserved for a later option)', async () => {
     expect(await run(makeRequest({ requester_staple: 'reserved' } as never))).toMatchObject({ valid: true });

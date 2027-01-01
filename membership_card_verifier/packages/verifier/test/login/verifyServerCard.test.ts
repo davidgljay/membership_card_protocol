@@ -1,11 +1,12 @@
 // card_verifier.md §6.4 verifyServerCard — card_login.md §Acceptance Criteria (wallet validation, G2).
 import { describe, it, expect } from "vitest";
-import { buildWorld, type WorldOptions } from "./world.js";
+import { buildWorld, SERVER_DID, type WorldOptions } from "./world.js";
+import { cardIdFromScid } from "../../src/login/encoding.js";
 
 const ORIGIN = "https://forum.example.org";
 async function check(opts: WorldOptions = {}, origin = ORIGIN) {
   const w = buildWorld(opts);
-  return w.verifier.verifyServerCard(w.b64(w.keys.server), { origin, now: w.now.toISOString() });
+  return w.verifier.verifyServerCard(w.b64(w.keys.server), { origin, serverDid: SERVER_DID, now: w.now.toISOString() });
 }
 
 describe("verifyServerCard (card_verifier.md §6.4)", () => {
@@ -78,5 +79,56 @@ describe("verifyServerCard (card_verifier.md §6.4)", () => {
 
   it("a real 6xx LogEntry at the head warns → LOGIN_WARN_SERVICE_NEGATIVE", async () => {
     expect(await check({ serviceHeadCode: 600 })).toMatchObject({ valid: true, warnings: ["LOGIN_WARN_SERVICE_NEGATIVE"] });
+  });
+});
+
+describe("verifyServerCard: DID-based card id and login-site list (login-requester-binding.md, option A)", () => {
+  it("reports the server card id as the card id of the DID identifier, not a hash of the key", async () => {
+    const r = await check();
+    expect(r).toMatchObject({ valid: true, server_card: cardIdFromScid(SERVER_DID), server_did: SERVER_DID });
+    if (r.valid) expect(r.server_card).not.toBe(buildWorld().keys.server.address);
+  });
+
+  it("a serverDid that is not a DID identifier -> LOGIN_REQUESTER_BINDING_MISMATCH", async () => {
+    const w = buildWorld();
+    const r = await w.verifier.verifyServerCard(w.b64(w.keys.server), { origin: ORIGIN, serverDid: "did:web:x/../y", now: w.now.toISOString() });
+    expect(r).toMatchObject({ valid: false, code: "LOGIN_REQUESTER_BINDING_MISMATCH" });
+  });
+
+  const listed = (w: ReturnType<typeof buildWorld>, over: Record<string, string> = {}) => [
+    { origin: ORIGIN, requester_did: SERVER_DID, requester_pubkey: w.b64(w.keys.server), ...over },
+  ];
+
+  it("with a list: an entry for origin + DID + key -> valid", async () => {
+    const w = buildWorld();
+    const r = await w.verifier.verifyServerCard(w.b64(w.keys.server), { origin: ORIGIN, serverDid: SERVER_DID, loginSites: listed(w), now: w.now.toISOString() });
+    expect(r.valid).toBe(true);
+  });
+
+  for (const [name, over] of [
+    ["another origin", { origin: "https://other.example.org" }],
+    ["another DID", { requester_did: "OtherDid12345" }],
+    ["another key", { requester_pubkey: "AAAA" }],
+  ] as const) {
+    it(`with a list: entry with ${name} -> LOGIN_REQUESTER_BINDING_MISMATCH`, async () => {
+      const w = buildWorld();
+      const r = await w.verifier.verifyServerCard(w.b64(w.keys.server), { origin: ORIGIN, serverDid: SERVER_DID, loginSites: listed(w, over), now: w.now.toISOString() });
+      expect(r).toMatchObject({ valid: false, code: "LOGIN_REQUESTER_BINDING_MISMATCH" });
+    });
+  }
+
+  it("with an empty list -> LOGIN_REQUESTER_BINDING_MISMATCH (fails closed)", async () => {
+    const w = buildWorld();
+    const r = await w.verifier.verifyServerCard(w.b64(w.keys.server), { origin: ORIGIN, serverDid: SERVER_DID, loginSites: [], now: w.now.toISOString() });
+    expect(r).toMatchObject({ valid: false, code: "LOGIN_REQUESTER_BINDING_MISMATCH" });
+  });
+});
+
+describe("cardIdFromScid", () => {
+  it("matches the app-sdk / press-core vector", () => {
+    expect(cardIdFromScid(SERVER_DID)).toBe("66f5bc2876fad167a61aa90e847e5ed37510359f6105977426870a797c297bb1");
+  });
+  it("refuses anything but a DID identifier", () => {
+    for (const bad of ["", "did:web:x", "a b", "a".repeat(129)]) expect(() => cardIdFromScid(bad)).toThrow("BAD_IDENTIFIER");
   });
 });

@@ -12,6 +12,8 @@ import {
   readCardFields,
   matchMcardQuery,
   type AuthenticationRequest,
+  type DidBoundAuthenticationRequest,
+  type LoginSiteEntry,
   type ChainContext,
   type ServerCardVerificationResult,
 } from '@membership-card-protocol/verifier';
@@ -23,16 +25,9 @@ import { fetchLoginSiteJson, type LoginSiteFetchOptions } from './siteFetch.js';
  * it names the server card by its DID identifier. `requester_staple` is
  * reserved for the later stapled-proof option and is ignored today.
  */
-export type LoginAuthenticationRequest = AuthenticationRequest & { requester_did: string; requester_staple?: string };
+export type LoginAuthenticationRequest = DidBoundAuthenticationRequest;
 
-/** One entry of the committee-signed login-site list in the governance record (alpha). */
-export interface LoginSiteEntry {
-  origin: string;
-  /** The server card's DID identifier (never a full DID). */
-  requester_did: string;
-  /** base64url ML-DSA-44 key the request signature must verify against. */
-  requester_pubkey: string;
-}
+export type { LoginSiteEntry };
 
 /**
  * The committee-signed list of login sites, or a lookup over it by origin.
@@ -153,7 +148,7 @@ export async function fetchAndValidateLoginRequest(
   }
   if (!sigOk) return reject('LOGIN_REQUEST_SIGNATURE_INVALID', 'request_signature does not verify');
   // Steps 13–16 — server card, login service card, domain binding, warnings.
-  const serverCard = await options.verifier.verifyServerCard(request.requester_pubkey, { origin, now: now.toISOString() });
+  const serverCard = await options.verifier.verifyServerCard(request.requester_pubkey, { origin, serverDid: request.requester_did, loginSites: sites, now: now.toISOString() });
   if (!serverCard.valid) return reject(serverCard.code, serverCard.reason);
   return { valid: true, request, requestHash: requestHash(request), origin, serverCard, warnings: [...serverCard.warnings] };
 }
