@@ -1,7 +1,8 @@
 // card_verifier.md §6.3 verifyLoginResponse — card_login.md §Acceptance Criteria (G3).
 import { describe, it, expect } from "vitest";
 import { generateKeypair } from "../fixtures.js";
-import { buildWorld } from "./world.js";
+import { buildWorld, SERVER_DID } from "./world.js";
+import { cardIdFromScid } from "../../src/login/encoding.js";
 
 const ORIGIN = "https://forum.example.org";
 
@@ -88,5 +89,35 @@ describe("verifyLoginResponse (card_verifier.md §6.3)", () => {
     });
     const r = await w.verifier.verifyLoginResponse({ response: w.makeResponse(request), request, expectedOrigin: ORIGIN, now: w.now.toISOString() });
     expect(r.valid).toBe(true);
+  });
+
+  describe("requester binding by DID identifier (login-requester-binding.md, option A)", () => {
+    it("requester_card must be the card id of requester_did, not a hash of the key", async () => {
+      const w = buildWorld();
+      const request = w.makeRequest({ requester_card: w.keys.server.address }); // the old keccak256(pubkey) binding
+      const r = await w.verifier.verifyLoginResponse({ response: w.makeResponse(request), request, expectedOrigin: ORIGIN, now: w.now.toISOString() });
+      expect(r).toMatchObject({ valid: false, code: "LOGIN_REQUESTER_BINDING_MISMATCH" });
+    });
+
+    it("requester_card of a different DID -> LOGIN_REQUESTER_BINDING_MISMATCH", async () => {
+      const w = buildWorld();
+      const request = w.makeRequest({ requester_card: cardIdFromScid("SomeOtherSite99") });
+      const r = await w.verifier.verifyLoginResponse({ response: w.makeResponse(request), request, expectedOrigin: ORIGIN, now: w.now.toISOString() });
+      expect(r).toMatchObject({ valid: false, code: "LOGIN_REQUESTER_BINDING_MISMATCH" });
+    });
+
+    it("a request without requester_did -> LOGIN_REQUESTER_BINDING_MISMATCH", async () => {
+      const w = buildWorld();
+      const request = w.makeRequest();
+      const { requester_did: _omit, ...without } = request;
+      const r = await w.verifier.verifyLoginResponse({ response: w.makeResponse(without as typeof request), request: without as typeof request, expectedOrigin: ORIGIN, now: w.now.toISOString() });
+      expect(r).toMatchObject({ valid: false, code: "LOGIN_REQUESTER_BINDING_MISMATCH" });
+    });
+
+    it("a valid response names the card id of the DID", async () => {
+      const { w, request, verify } = setup();
+      expect(request.requester_card).toBe(cardIdFromScid(SERVER_DID));
+      expect((await verify(w.makeResponse(request))).valid).toBe(true);
+    });
   });
 });

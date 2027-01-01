@@ -30,6 +30,7 @@ import * as walletSdk from '@membership-card-protocol/wallet-sdk';
 import * as verifierPkg from '@membership-card-protocol/verifier';
 import { PRESS_BASE_URL } from '../../support/liveCard.js';
 
+type LoginSite = { origin: string; requester_did: string; requester_pubkey: string };
 const env = (k: string) => process.env[k] ?? '';
 const REQUIRED = [
   'DEV_LOGIN_SERVICE_ROOT', 'DEV_LOGIN_APP_CERT_ROOT', 'DEV_LOGIN_SERVICE_CARD_PK', 'DEV_LOGIN_SERVICE_CARD_SK',
@@ -44,8 +45,10 @@ describe.skipIf(!sdkHasLogin || !provisioned)('card_login.md (dev environment)',
   const ws = walletSdk as unknown as Record<string, (...args: unknown[]) => unknown>;
   const origin = `https://login.${env('DEV_LOGIN_DOMAIN')}`;
   // Typed loosely: the published verifier this suite installs may predate login.
-  let verifier: verifierPkg.CardVerifier & { verifyServerCard: (pk: string, o: { origin: string }) => Promise<unknown> };
-  let server: { pointer: string; pubkey: string; keyId: string };
+  let verifier: verifierPkg.CardVerifier & { verifyServerCard: (pk: string, o: { origin: string; serverDid: string; loginSites?: LoginSite[] }) => Promise<unknown> };
+  let server: { did: string; pointer: string; pubkey: string; keyId: string };
+  // The wallet's login-site list (login-requester-binding.md, option A): one entry for this run's server card.
+  let loginSites: LoginSite[];
   let keyProvider: unknown;
 
   beforeAll(async () => {
@@ -59,10 +62,11 @@ describe.skipIf(!sdkHasLogin || !provisioned)('card_login.md (dev environment)',
     const serviceSk = a['base64UrlToBytes']!(env('DEV_LOGIN_SERVICE_CARD_SK')) as Uint8Array;
     const servicePk = env('DEV_LOGIN_SERVICE_CARD_PK');
     const serviceAddr = a['keccak256']!(a['base64UrlToBytes']!(servicePk)) as string;
-    const req = (await a['createServerCardRequest']!({ loginServiceCard: serviceAddr, loginServiceCardPubkey: servicePk, keyProvider, keyId: `dev-server-${Date.now()}` })) as {
+    const req = (await a['createServerCardRequest']!({ loginServiceCard: serviceAddr, loginServiceCardPubkey: servicePk, serverDid: `Dev${Date.now().toString(36)}`, keyProvider, keyId: `dev-server-${Date.now()}` })) as {
       unsignedDocument: unknown; server: typeof server;
     };
     server = req.server;
+    loginSites = [{ origin, requester_did: server.did, requester_pubkey: server.pubkey }];
     const transport = {
       async request(dest: { baseUrl: string }, o: { method: string; path: string; headers?: Record<string, string>; body?: Uint8Array }) {
         const res = await fetch(dest.baseUrl + o.path, { method: o.method, headers: o.headers, ...(o.body ? { body: o.body as unknown as ArrayBuffer } : {}) });
@@ -84,8 +88,8 @@ describe.skipIf(!sdkHasLogin || !provisioned)('card_login.md (dev environment)',
   }, 900_000);
 
   it('verifyServerCard accepts the server card for the bound domain and rejects another domain', async () => {
-    expect(await verifier.verifyServerCard(server.pubkey, { origin })).toMatchObject({ valid: true });
-    expect(await verifier.verifyServerCard(server.pubkey, { origin: 'https://login.example.net' })).toMatchObject({ valid: false, code: 'LOGIN_ORIGIN_NOT_BOUND' });
+    expect(await verifier.verifyServerCard(server.pubkey, { origin, serverDid: server.did, loginSites })).toMatchObject({ valid: true });
+    expect(await verifier.verifyServerCard(server.pubkey, { origin: 'https://login.example.net', serverDid: server.did })).toMatchObject({ valid: false, code: 'LOGIN_ORIGIN_NOT_BOUND' });
   });
 
   it('same-device form_post login completes, bound to the member card', async () => {
@@ -99,7 +103,7 @@ describe.skipIf(!sdkHasLogin || !provisioned)('card_login.md (dev environment)',
       return new Response(JSON.stringify(r.body ?? null), { status: r.status });
     }) as typeof fetch;
     const { devChain } = await import('../../support/devVerifier.js');
-    const validated = (await ws['fetchAndValidateLoginRequest']!({ handoff: { requestUri: `${origin}/login/r/${issued.requestId}`, via: 'router' }, verifier, bypass: true, fetch: siteFetch })) as { valid: boolean; request: unknown };
+    const validated = (await ws['fetchAndValidateLoginRequest']!({ handoff: { requestUri: `${origin}/login/r/${issued.requestId}`, via: 'router' }, verifier, loginSites, bypass: true, fetch: siteFetch })) as { valid: boolean; request: unknown };
     expect(validated.valid).toBe(true);
     const matches = (await ws['matchLoginCredentials']!({ request: validated.request, heldCards: [{ pubkey: env('DEV_LOGIN_USER_PK') }], chain: devChain() })) as { card: string }[];
     expect(matches.length).toBe(1);

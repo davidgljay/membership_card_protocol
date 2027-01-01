@@ -19,13 +19,15 @@ import { vi } from "vitest";
 import { ml_dsa44 } from "@noble/post-quantum/ml-dsa.js";
 import { canonicalize } from "../../src/canonicalize.js";
 import { CardVerifier } from "../../src/CardVerifier.js";
-import { requestHash } from "../../src/login/encoding.js";
+import { requestHash, cardIdFromScid } from "../../src/login/encoding.js";
 import { generateKeypair, encryptForCard, makeCardDoc, makeSubCardDoc, sign, TEST_PRESS, TEST_PRESS_AUTH } from "../fixtures.js";
 import type { RpcProvider, IpfsProvider, SubCardDocument, LogUpdate, CardChainEvent } from "../../src/types.js";
 import type { AuthenticationRequest, AuthenticationResponse, DomainBindingAttestation } from "../../src/login/types.js";
 
 type Kp = ReturnType<typeof generateKeypair>;
 const b64 = (k: Kp | Uint8Array) => Buffer.from(k instanceof Uint8Array ? k : k.publicKey).toString("base64url");
+/** The server card's DID identifier (login-requester-binding.md, option A). */
+export const SERVER_DID = "5xK2mQvT8nB3wYpLhR7dZaEc";
 const json = (o: unknown) => new TextEncoder().encode(JSON.stringify(o));
 
 export interface WorldOptions {
@@ -219,7 +221,8 @@ export function buildWorld(opts: WorldOptions = {}) {
       expires_at: "2026-11-09T12:10:00Z",
       nonce: b64(new Uint8Array(32).fill(1)),
       purpose: "Log in",
-      requester_card: server.address,
+      requester_card: cardIdFromScid(SERVER_DID),
+      requester_did: SERVER_DID,
       requester_pubkey: b64(server),
       response_mode: "form_post" as const,
       response_uri: "https://forum.example.org/login/cb",

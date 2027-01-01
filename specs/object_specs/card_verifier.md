@@ -553,6 +553,8 @@ interface VerifyCardOptions {
 
 ### 6.3 verifyLoginResponse
 
+*(2026-01-01 — requester binding:)* `request.requester_card` must be the card id of `request.requester_did` (`LOGIN_REQUESTER_BINDING_MISMATCH` otherwise, including a request with no `requester_did`); no check hashes a key. The site checks its own request only; the list check is the wallet's (`verifyServerCard.loginSites`).
+
 *(Added 2026-11-08 — `process_specs/card_login.md` step 24.)* The site's single call for checking a login response. Runs the cheap field checks first, then full envelope verification, then the DCQL match.
 
 ```typescript
@@ -597,18 +599,23 @@ This entry point does not use `VerifierConfig.conditions` (§5), which matches b
 *(Added 2026-11-08 — `process_specs/card_login.md` steps 13–16, and `.well-known` metadata checks.)* Used by wallets to check who is asking before showing a login request.
 
 ```typescript
-verifyServerCard(serverCardPubkey: string, options?: VerifyServerCardOptions): Promise<ServerCardVerificationResult>
+verifyServerCard(serverCardPubkey: string, options: VerifyServerCardOptions): Promise<ServerCardVerificationResult>
 
 interface VerifyServerCardOptions {
   /** Origin to check against the login service card's domain binding (the request's response_uri origin). */
   origin: string;
   /** Capability the server card must hold. Default "auth_request". */
   requiredCapability?: string;
+  /** The server card's DID identifier (the request's `requester_did`). `server_card` in the result is its card id. */
+  serverDid: string;
+  /** Committee-signed login-site list. When given, `{ origin, serverDid, serverCardPubkey }` must be an entry
+   *  (an empty list fails closed) → else `LOGIN_REQUESTER_BINDING_MISMATCH`. Its signature is checked by its supplier. */
+  loginSites?: { origin: string; requester_did: string; requester_pubkey: string }[];
   now?: string;
 }
 
 type ServerCardVerificationResult =
-  | { valid: true; server_card: string; login_service_card: string;
+  | { valid: true; server_card: string /* card id of server_did, never a key hash */; server_did: string; login_service_card: string;
       domain: string; login_service: CardVerificationResult;
       warnings: ("LOGIN_WARN_SERVICE_NEGATIVE" | "LOGIN_WARN_DOMAIN_MONITORED" | "LOGIN_WARN_SERVICE_ROTATED")[] }
   | { valid: false; code: string; reason: string };
@@ -616,6 +623,7 @@ type ServerCardVerificationResult =
 
 **Steps:**
 
+0. `serverDid` is not a DID identifier, or (with `loginSites`) the list has no entry for the origin, `serverDid` and `serverCardPubkey` → `LOGIN_REQUESTER_BINDING_MISMATCH`. The registry read in step 1 is still keyed by the key's registry address until the press replaces the registry; that address is internal and is not the result's `server_card`.
 1. Run Stage 2 (§7.2) for `serverCardPubkey` as a sub-card, with the capability check against `requiredCapability`. It must pass with `app_card_branch == "login_service"` and `app_card == holder_primary_card` (step 16f) and `attestation_level == "S1"` → else `LOGIN_REQUESTER_NOT_SERVER_CARD` (or `LOGIN_SERVICE_NOT_CERTIFIED` if the app card chain did not pass through `loginServiceCertificationRoot`). A deregistered, expired, or revoked server card → `LOGIN_SERVICE_REVOKED`.
 2. `verifyCard(login service card)` (§6.2). Not currently valid (8xx/9xx anywhere on its chain) → `LOGIN_SERVICE_REVOKED`. `successor` set by code 101 → `LOGIN_SERVICE_KEY_COMPROMISED`.
 3. Read the login service card's `domain_binding` (`protocol-objects.md §1.1, §17`). Absent → `LOGIN_DOMAIN_BINDING_MISSING`. Binding checks or `admin_signature` fail → `LOGIN_DOMAIN_BINDING_INVALID`.
