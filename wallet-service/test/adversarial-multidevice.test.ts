@@ -1189,7 +1189,7 @@ describe('G. malformed input fails closed (4xx, never an exception, never succes
       `Bearer ${payload}.${sig.slice(0, -2)}AA`,
       `bearer ${payload}.${sig}`,
       `Bearer ${payload}.${sig} extra`,
-      `Bearer ${Buffer.from('{"card_hash":"x"}').toString('base64url')}.${sig}`,
+      `Bearer ${Buffer.from('{"wallet_id":"x"}').toString('base64url')}.${sig}`,
       `Bearer ${'A'.repeat(100_000)}`,
       `Basic ${payload}.${sig}`,
     ];

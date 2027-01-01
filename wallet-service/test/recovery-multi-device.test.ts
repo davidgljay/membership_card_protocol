@@ -44,15 +44,15 @@ const webauthnCancel = (auth: FakeAuthenticator, recoveryId: string, opts: objec
 });
 
 async function openWindow(h: Holder, expiresInMs = 10 * MIN) {
-  const tw = { card_hash: h.cardHash, opened_at: iso(), expires_at: iso(expiresInMs) };
+  const tw = { wallet_id: h.cardHash, opened_at: iso(), expires_at: iso(expiresInMs) };
   const signed = await h.sign('transfer-window', tw);
   const r = await handleTransferWindowOpen({ pool, cardHash: h.cardHash, authorizationHeader: h.bearer(0), body: { ...signed, transfer_window: tw } });
   if (!r.ok) throw new Error(r.statusMessage);
   return r.transfer_window_id;
 }
 
-function approvalBody(h: Holder, recoveryId: string, windowId: string, over: { sk?: Uint8Array; approved_at?: string; card_hash?: string; recovery_id?: string } = {}) {
-  const approval = { recovery_id: over.recovery_id ?? recoveryId, card_hash: over.card_hash ?? h.cardHash, transfer_window_id: windowId, approved_at: over.approved_at ?? iso() };
+function approvalBody(h: Holder, recoveryId: string, windowId: string, over: { sk?: Uint8Array; approved_at?: string; wallet_id?: string; recovery_id?: string } = {}) {
+  const approval = { recovery_id: over.recovery_id ?? recoveryId, wallet_id: over.wallet_id ?? h.cardHash, transfer_window_id: windowId, approved_at: over.approved_at ?? iso() };
   return { approval, signature: mlSign(over.sk ?? h.sk, recoveryApprovalMessage(approval)) };
 }
 
@@ -275,7 +275,7 @@ describe('POST /recovery/{id}/approve (Process 2d)', () => {
     const created = await handleTransferCreate({ pool, ip: `10.7.${Math.floor(Math.random() * 250)}.1`, body: { target_entry: { a: 1 } } });
     if (!created.ok) throw new Error('create');
     const target = new FakeAuthenticator();
-    const authorization = { card_hash: h.cardHash, transfer_id: created.transfer_id, target_kem_pk_hash: 'k', target_webauthn_credential_id: target.credentialId, transfer_window_id: win, authorized_at: iso() };
+    const authorization = { wallet_id: h.cardHash, transfer_id: created.transfer_id, target_kem_pk_hash: 'k', target_webauthn_credential_id: target.credentialId, transfer_window_id: win, authorized_at: iso() };
     const signed = await h.sign('device-add', authorization);
     const r = await handleTransferAuthorize({ pool, cardHash: h.cardHash, authorizationHeader: h.bearer(0), body: { ...signed, authorization } });
     expect(r.ok && new Date(r.releases_at).getTime() - Date.now()).toBeGreaterThan(71 * HOUR);
@@ -294,7 +294,7 @@ describe('POST /recovery/{id}/approve (Process 2d)', () => {
     expect(await call({ ...good, approval: { ...good.approval, approved_at: iso(5) } })).toMatchObject({ statusCode: 401 });
     expect(await call({ approval: good.approval })).toMatchObject({ statusCode: 400 });
     expect(await call({ signature: good.signature })).toMatchObject({ statusCode: 400 });
-    expect(await approve(h, rec.id, win, { card_hash: o.cardHash })).toMatchObject({ ok: false, statusCode: 404 });
+    expect(await approve(h, rec.id, win, { wallet_id: o.cardHash })).toMatchObject({ ok: false, statusCode: 404 });
     expect(await approve(h, rec.id, win, { recovery_id: otherRec.id })).toMatchObject({ ok: false, statusCode: 400 });
     expect(await handleRecoveryApprove({ pool, recoveryId: otherRec.id, body: good })).toMatchObject({ ok: false, statusCode: 400 });
     expect(await approve(h, rec.id, win, { approved_at: iso(-HOUR) })).toMatchObject({ ok: false, statusCode: 400 });

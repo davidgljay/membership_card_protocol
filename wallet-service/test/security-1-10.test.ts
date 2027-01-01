@@ -268,7 +268,7 @@ describe('backup-factor reversal and restore name their action', () => {
     await pool.query(`UPDATE holder_devices SET added_via_transfer_id = $2, added_at = now() - interval '1 day' WHERE id = $1`, [h.devices[idx]!.id, t.transfer_id]);
   }
   async function removeOther(h: Holder, actor: number, target: number) {
-    const removal = { card_hash: h.cardHash, device_id: h.devices[target]!.id, reason: 'not_mine', signed_at: iso() };
+    const removal = { wallet_id: h.cardHash, device_id: h.devices[target]!.id, reason: 'not_mine', signed_at: iso() };
     return handleDeviceDelete({ pool, cardHash: h.cardHash, deviceId: h.devices[target]!.id, authorizationHeader: h.bearer(actor), body: { ...(await h.sign('device-removal', removal)), removal } });
   }
 

@@ -70,7 +70,7 @@ async function requestBackupRemoval(h: Holder, backupIdx: number, actor: number)
     cardHash: h.cardHash,
     backupId,
     authorizationHeader: h.bearer(actor),
-    body: await h.sign('backup-removal', { card_hash: h.cardHash, backup_id: backupId }),
+    body: await h.sign('backup-removal', { wallet_id: h.cardHash, backup_id: backupId }),
   });
   return r;
 }
@@ -137,7 +137,7 @@ describe('E2: the primary card key cancels a security action only with an active
   async function channelChange(h: Holder, actor: number) {
     const backupId = h.backups[0]!.id;
     const notification_channels = { email: 'new@example.com' };
-    const s = await h.sign('notification-channels-change', { card_hash: h.cardHash, backup_id: backupId, notification_channels });
+    const s = await h.sign('notification-channels-change', { wallet_id: h.cardHash, backup_id: backupId, notification_channels });
     const r = await handleNotificationChannelsChange({ pool, cardHash: h.cardHash, backupId, authorizationHeader: h.bearer(actor), body: { ...s, notification_channels } });
     if (!r.ok) throw new Error(r.statusMessage);
     return r.security_action_id;
@@ -288,15 +288,15 @@ async function deviceAddedByRecovery(h: Holder, backupIdx: number): Promise<{ de
   const n = new FakeAuthenticator();
   const r = await handleRecoveryInitiate({ pool, cardHash: h.cardHash, body: await h.recoveryBody(backupIdx, n) });
   if (!r.ok) throw new Error(r.statusMessage);
-  const tw = { card_hash: h.cardHash, opened_at: iso(), expires_at: iso(10 * 60_000) };
+  const tw = { wallet_id: h.cardHash, opened_at: iso(), expires_at: iso(10 * 60_000) };
   const win = await handleTransferWindowOpen({ pool, cardHash: h.cardHash, authorizationHeader: h.bearer(1), body: { ...(await h.sign('transfer-window', tw)), transfer_window: tw } });
   if (!win.ok) throw new Error(win.statusMessage);
-  const approval = { recovery_id: r.recovery_id, card_hash: h.cardHash, transfer_window_id: win.transfer_window_id, approved_at: iso() };
+  const approval = { recovery_id: r.recovery_id, wallet_id: h.cardHash, transfer_window_id: win.transfer_window_id, approved_at: iso() };
   const approved = await handleRecoveryApprove({ pool, recoveryId: r.recovery_id, body: { approval, signature: mlSign(h.sk, recoveryApprovalMessage(approval)) } });
   if (!approved.ok) throw new Error(approved.statusMessage);
-  const payload = { card_hash: h.cardHash, recovery_id: r.recovery_id, webauthn_credential_id: n.credentialId, webauthn_public_key: n.publicKeyCose, description: 'New phone' };
+  const payload = { wallet_id: h.cardHash, recovery_id: r.recovery_id, webauthn_credential_id: n.credentialId, webauthn_public_key: n.publicKeyCose, description: 'New phone' };
   const signed = await h.sign('recovery-device-register', payload);
-  const { card_hash: _c, ...body } = payload;
+  const { wallet_id: _c, ...body } = payload;
   const reg = await handleDeviceRegister({ pool, cardHash: h.cardHash, body: { ...signed, ...body } });
   if (!reg.ok) throw new Error(reg.statusMessage);
   return { deviceId: (reg as { device_id: string }).device_id, recoveryId: r.recovery_id };

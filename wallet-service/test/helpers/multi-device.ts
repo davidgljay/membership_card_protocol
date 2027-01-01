@@ -200,7 +200,7 @@ export async function makeHolder(
       if (ageMs === 0) return `Bearer ${issueSessionToken(cardHash, secretKey, devices[i]!.id).token}`;
       const issuedAt = Date.now() - ageMs;
       const payload = Buffer.from(
-        JSON.stringify({ card_hash: cardHash, issued_at: issuedAt, expires_at: Date.now() + 600_000, device_id: devices[i]!.id })
+        JSON.stringify({ wallet_id: cardHash, issued_at: issuedAt, expires_at: Date.now() + 600_000, device_id: devices[i]!.id })
       ).toString('base64url');
       return `Bearer ${payload}.${createHmac('sha256', secretKey).update(payload).digest('base64url')}`;
     },
@@ -270,7 +270,7 @@ export function paperVerifierOf(seed: Buffer): string {
  * with node:crypto, independently of the service's own code.
  */
 export function paperProof(seed: Buffer, cardHash: string, backupId: string, credentialId: string, challenge: string): string {
-  const msg = canonicalizeForTest({ purpose: 'paper-recovery', card_hash: cardHash, backup_id: backupId, webauthn_credential_id: credentialId, challenge });
+  const msg = canonicalizeForTest({ purpose: 'paper-recovery', wallet_id: cardHash, backup_id: backupId, webauthn_credential_id: credentialId, challenge });
   return nodeSign(null, msg, ed25519FromSeed(seed)).toString('base64url');
 }
 

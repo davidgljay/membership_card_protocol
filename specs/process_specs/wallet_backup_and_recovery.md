@@ -751,7 +751,7 @@ Authorization: TransferRead 1765584000000.eWlayqRU1KHLG5c6B4aV4zs2G4U3_FM7ZwZetH
 paper_signing_key = HKDF-SHA3-256(ikm=paper_secret, no salt, info="card-paper-recovery-sign-v1", 32 bytes)   (an Ed25519 seed, RFC 8032)
 paper_verifier    = base64url(Ed25519 public key of paper_signing_key)   (32 bytes; registered)
 message           = canonicalize({ purpose: "paper-recovery", wallet_id, backup_id, webauthn_credential_id, challenge })
-                  = {"backup_id":"<uuid>","wallet_id":"<as in the request path>","challenge":"<base64url>","purpose":"paper-recovery","webauthn_credential_id":"<base64url>"}   (RFC 8785 key order)
+                  = {"backup_id":"<uuid>","challenge":"<base64url>","purpose":"paper-recovery","wallet_id":"<as in the request path>","webauthn_credential_id":"<base64url>"}   (RFC 8785 key order)
 paper_proof       = base64url(Ed25519.Sign(paper_signing_key, message))   (64 bytes, 86 characters)
 ```
 The service verifies with RFC 8032 strict (non-ZIP-215) rules, and refuses at registration a `paper_verifier` that is not a valid point or is of small order. Both sides use `@noble/curves` `ed25519`. `wrap_key = HKDF-SHA3-256(ikm=paper_secret, no salt, info="card-paper-wrap-v1", 32 bytes)`. *(Before 2026-12-14: `paper_verifier` was `recovery_mac_key = HKDF(…, info="card-paper-recovery-mac-v1")` and `paper_proof` an HMAC-SHA3-256 under it; that vector, `paper_proof = eV2tB-D9V50hGR6v_OjLR8BFNcagpe6eK7gw7WptMcA`, is withdrawn.)*
@@ -762,7 +762,7 @@ paper_signing_key = 2322e9ebe7a41e3ba5007c0bcf9ba325c8ce9822289c9a02d63aec2de2cb
 paper_verifier    = hE2KLYlo4Tdkt6yW1e8laBvYN0O4T_Jnt5JqCO8yRd4
                     (844d8a2d8968e13764b7ac96d5ef25681bd83743b84ff267b7926a08ef3245de)
 wrap_key          = 8af871cb920ca4c38e745c52eee6e9641e02f8f34f6c446ab4117dc7c2255b69
-paper_proof       = aDjxzDdSvXQcPW_XC0YDet7NNIHb7ZwRIhjDF9xQgBCy4i9HJ3g3VV4rRgpr5TUSX4vk8Sh1WM7BWeq4nxAcDg
+paper_proof       = 84D9oOEw77RxI8v1oClXp8CQO0lX4EvIvuW9UZKrTGOPDWXzaPPMT68PY9k6bRA62dpIZbuJ4Hl7miXPFFhgAg
 ```
 (Ed25519 signatures are deterministic, so the proof is fixed. Pinned in `wallet-sdk` `test/wallet/paperRecovery.test.ts`, checked there against `node:crypto` too, and `wallet-service` `test/review3-backup-proof.test.ts`.)
 

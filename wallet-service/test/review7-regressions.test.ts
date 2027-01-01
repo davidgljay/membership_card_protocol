@@ -50,7 +50,7 @@ async function requestBackupRemoval(h: Holder, backupIdx: number, actor: number)
     cardHash: h.cardHash,
     backupId,
     authorizationHeader: h.bearer(actor),
-    body: await h.sign('backup-removal', { card_hash: h.cardHash, backup_id: backupId }),
+    body: await h.sign('backup-removal', { wallet_id: h.cardHash, backup_id: backupId }),
   });
   if (!r.ok) throw new Error(r.statusMessage);
   return r.security_action_id;
@@ -162,7 +162,7 @@ describe('X1: only the primary card key with an active device session cancels a 
       cardHash: h.cardHash,
       backupId,
       authorizationHeader: h.bearer(1),
-      body: { notification_channels, ...(await h.sign('notification-channels-change', { card_hash: h.cardHash, backup_id: backupId, notification_channels })) },
+      body: { notification_channels, ...(await h.sign('notification-channels-change', { wallet_id: h.cardHash, backup_id: backupId, notification_channels })) },
     });
     if (!ch.ok) throw new Error(ch.statusMessage);
     expect(await backupCancel(h, 0, ch.security_action_id)).toMatchObject({ ok: true, status: 'cancelled' });
