@@ -245,7 +245,7 @@ export async function restoreSuspendedDevice(params: {
       until,
     });
   }
-  auditLog('info', 'device_restored', { wallet_id: account.card_hash, issuer_suspended: issuerSuspended !== null });
+  auditLog('info', 'device_restored', { wallet_id: account.wallet_id, issuer_suspended: issuerSuspended !== null });
   return { ok: true };
 }
 
@@ -549,7 +549,7 @@ export async function handleSecurityActionCancel(params: {
   if (body?.assertion) {
     const factor = await verifyBackupFactorWithSecurityChallenge({
       pool,
-      cardHash: account.card_hash,
+      cardHash: account.wallet_id,
       holderId: account.id,
       challenge: body.challenge,
       assertion: body.assertion,
@@ -560,11 +560,11 @@ export async function handleSecurityActionCancel(params: {
   } else {
     // Review 5 (part 1): the account key alone is not enough; checked
     // before the signature, so a refused call spends no challenge.
-    const session = await requireDeviceSession({ pool, authorizationHeader, cardHash: account.card_hash });
+    const session = await requireDeviceSession({ pool, authorizationHeader, cardHash: account.wallet_id });
     if (!session.ok) return session;
     const verified = await verifySignedAction({
       pool,
-      cardHash: account.card_hash,
+      cardHash: account.wallet_id,
       accountPubkey: account.account_pubkey,
       purpose: 'security-action-cancel',
       challenge: body?.challenge,
@@ -613,7 +613,7 @@ export async function handleSecurityActionCancel(params: {
             : 'A change of notification channels',
     });
   }
-  auditLog('info', 'security_action_cancelled', { wallet_id: account.card_hash, kind: action.kind });
+  auditLog('info', 'security_action_cancelled', { wallet_id: account.wallet_id, kind: action.kind });
   return { ok: true, security_action_id: actionId, status: 'cancelled' };
 }
 

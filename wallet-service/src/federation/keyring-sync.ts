@@ -12,7 +12,7 @@ import { verifyPeerWalletSignature } from '../auth/peer-wallet-signature.js';
 
 export interface KeyringSyncPayload {
   keyring_id: string;
-  card_hash: string;
+  wallet_id: string;
   encrypted_blob: string;
 }
 

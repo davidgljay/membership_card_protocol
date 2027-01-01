@@ -34,7 +34,7 @@ export async function issueChallenge(
   const expiresAt = new Date(Date.now() + CHALLENGE_TTL_SECONDS * 1000);
 
   await pool.query(
-    `INSERT INTO auth_challenges (purpose, card_hash, challenge, expires_at, binding)
+    `INSERT INTO auth_challenges (purpose, wallet_id, challenge, expires_at, binding)
      VALUES ($1, $2, $3, $4, $5)`,
     [purpose, cardHash, challenge, expiresAt, binding]
   );
@@ -62,7 +62,7 @@ export async function consumeChallenge(
        AND challenge = $2
        AND consumed = false
        AND expires_at > now()
-       AND card_hash IS NOT DISTINCT FROM $3
+       AND wallet_id IS NOT DISTINCT FROM $3
        AND binding IS NOT DISTINCT FROM $4
      RETURNING id`,
     [purpose, challenge, cardHash, binding]

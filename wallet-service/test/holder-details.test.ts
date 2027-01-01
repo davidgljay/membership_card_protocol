@@ -55,8 +55,8 @@ describe('holder details storage (wallet.md §5, §7.11)', () => {
       webauthnCredentialId: `cred-${suffix}`,
       webauthnPublicKey: 'cose',
     });
-    const auth = `Bearer ${issueSessionToken(account.card_hash, loadConfig().SESSION_TOKEN_SECRET).token}`;
-    return { cardHash: account.card_hash, auth };
+    const auth = `Bearer ${issueSessionToken(account.wallet_id, loadConfig().SESSION_TOKEN_SECRET).token}`;
+    return { cardHash: account.wallet_id, auth };
   }
 
   describe('PUT/GET details', () => {
@@ -79,7 +79,7 @@ describe('holder details storage (wallet.md §5, §7.11)', () => {
       const b = await handleDetailsPut({ pool, cardHash, authorizationHeader: auth, body: { encrypted_details_blob: b64(64, 2) }, replicate: rep });
       if (!a.ok || !b.ok) throw new Error('put failed');
       expect(deleted).toEqual([a.details_blob_id]);
-      const { rows } = await pool.query('SELECT details_blob_id FROM details_blobs WHERE card_hash = $1', [cardHash]);
+      const { rows } = await pool.query('SELECT details_blob_id FROM details_blobs WHERE wallet_id = $1', [cardHash]);
       expect(rows.map((r) => r.details_blob_id)).toEqual([b.details_blob_id]);
     });
 
@@ -202,7 +202,7 @@ describe('holder details storage (wallet.md §5, §7.11)', () => {
       const a = await makeAccount();
       const r = await handlePhotoPost({ pool, cardHash: a.cardHash, authorizationHeader: a.auth, body: { encrypted_blob: b64(64) } });
       if (!r.ok) throw new Error(r.statusMessage);
-      await pool.query('DELETE FROM holder_accounts WHERE card_hash = $1', [a.cardHash]);
+      await pool.query('DELETE FROM holder_accounts WHERE wallet_id = $1', [a.cardHash]);
       expect(await handlePhotoGet({ pool, blobId: r.blob_id })).toMatchObject({ ok: false, statusCode: 404 });
     });
 
@@ -249,7 +249,7 @@ describe('holder details storage (wallet.md §5, §7.11)', () => {
       const id1 = `id-${crypto.randomUUID()}`;
       await insertDetailsBlob(pool, id1, cardHash, b64(40, 1));
       await insertDetailsBlob(pool, id1, cardHash, b64(40, 1));
-      const { rows } = await pool.query('SELECT 1 FROM details_blobs WHERE card_hash = $1', [cardHash]);
+      const { rows } = await pool.query('SELECT 1 FROM details_blobs WHERE wallet_id = $1', [cardHash]);
       expect(rows).toHaveLength(1);
       expect((await findCurrentDetailsBlob(pool, cardHash))?.details_blob_id).toBe(id1);
     });
@@ -257,9 +257,9 @@ describe('holder details storage (wallet.md §5, §7.11)', () => {
     it('peer signature verifies, a tampered payload does not, and only configured peers are accepted', () => {
       const { secretKey, publicKey } = ml_dsa44.keygen();
       const id = '0x' + Buffer.from(keccak_256(publicKey)).toString('hex');
-      const msg = buildSignedDetailsMessage({ details_blob_id: 'x', card_hash: 'c', encrypted_blob: 'AAAA' }, id, secretKey);
+      const msg = buildSignedDetailsMessage({ details_blob_id: 'x', wallet_id: 'c', encrypted_blob: 'AAAA' }, id, secretKey);
       expect(verifySignedDetailsMessage(msg)).toBe(true);
-      expect(verifySignedDetailsMessage({ ...msg, payload: { ...msg.payload, card_hash: 'other' } })).toBe(false);
+      expect(verifySignedDetailsMessage({ ...msg, payload: { ...msg.payload, wallet_id: 'other' } })).toBe(false);
       expect(isConfiguredPeer(msg, [{ wallet_service_id: id }])).toBe(true);
       expect(isConfiguredPeer(msg, [{ wallet_service_id: '0xabc' }])).toBe(false);
       expect(isConfiguredPeer(msg, [])).toBe(false);

@@ -76,7 +76,7 @@ describe('OHTTP gateway dispatch (client-sdk implementation plan Step 1.4c)', ()
     const rawBody = {
       challenge: Buffer.from('not-a-real-challenge').toString('base64url'),
       signature: Buffer.from('not-a-real-signature').toString('base64url'),
-      wallet_id: '0xtest-invalid-signature-card',
+      wallet_id: `0x${'ab'.repeat(32)}`,
       account_pubkey: Buffer.from('not-a-real-pubkey').toString('base64url'),
       webauthn_credential_id: 'cred-1',
       webauthn_public_key: 'pubkey-1',

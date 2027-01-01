@@ -570,7 +570,7 @@ describe('security challenge', () => {
 describe('restoreSuspendedDevice guard rails', () => {
   it('refuses to restore a device that is not suspended or whose removal is due', async () => {
     const h = await makeHolder(pool, { extraDevices: 1, backups: [{}] });
-    const account = await pool.query('SELECT * FROM holder_accounts WHERE card_hash = $1', [h.cardHash]);
+    const account = await pool.query('SELECT * FROM holder_accounts WHERE wallet_id = $1', [h.cardHash]);
     const device = (await findDeviceById(pool, h.devices[1]!.id))!;
     expect(await restoreSuspendedDevice({ pool, account: account.rows[0], device, backup: (await findBackupRegistrationById(pool, h.backups[0]!.id))! })).toMatchObject({ ok: false, statusCode: 403 });
   });

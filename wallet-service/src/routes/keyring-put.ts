@@ -553,7 +553,7 @@ export async function planKeyringDeletes(
   p: { rotate: boolean; previousKeyringId: string | null; newKeyringId: string }
 ): Promise<string[]> {
   const { rows } = await pool.query<{ held: string | null }>(
-    'SELECT superseded_keyring_id AS held FROM holder_accounts WHERE card_hash = $1',
+    'SELECT superseded_keyring_id AS held FROM holder_accounts WHERE wallet_id = $1',
     [cardHash]
   );
   const held = rows[0]?.held ?? null;
@@ -561,7 +561,7 @@ export async function planKeyringDeletes(
   if (p.rotate) {
     if (held === null) {
       if (p.previousKeyringId && p.previousKeyringId !== p.newKeyringId) {
-        await pool.query('UPDATE holder_accounts SET superseded_keyring_id = $2 WHERE card_hash = $1', [cardHash, p.previousKeyringId]);
+        await pool.query('UPDATE holder_accounts SET superseded_keyring_id = $2 WHERE wallet_id = $1', [cardHash, p.previousKeyringId]);
       }
     } else if (p.previousKeyringId && p.previousKeyringId !== held) {
       out.add(p.previousKeyringId); // an earlier provisional blob of the same, unfinished rotation
@@ -570,7 +570,7 @@ export async function planKeyringDeletes(
     if (p.previousKeyringId) out.add(p.previousKeyringId);
     if (held) {
       out.add(held);
-      await pool.query('UPDATE holder_accounts SET superseded_keyring_id = NULL WHERE card_hash = $1', [cardHash]);
+      await pool.query('UPDATE holder_accounts SET superseded_keyring_id = NULL WHERE wallet_id = $1', [cardHash]);
     }
   }
   out.delete(p.newKeyringId);
@@ -580,10 +580,10 @@ export async function planKeyringDeletes(
   if (out.size > 0) {
     const { rows: refs } = await pool.query<{ keyring_id: string }>(
       `SELECT b.keyring_id FROM backup_registrations b JOIN holder_accounts a ON a.id = b.holder_id
-       WHERE a.card_hash = $1 AND b.removed_at IS NULL
+       WHERE a.wallet_id = $1 AND b.removed_at IS NULL
        UNION
        SELECT s.payload->'backup'->>'keyring_id' FROM pending_security_actions s JOIN holder_accounts a ON a.id = s.holder_id
-       WHERE a.card_hash = $1 AND s.kind = 'backup_add' AND s.status = 'pending'`,
+       WHERE a.wallet_id = $1 AND s.kind = 'backup_add' AND s.status = 'pending'`,
       [cardHash]
     );
     for (const r of refs) if (r.keyring_id) out.delete(r.keyring_id);

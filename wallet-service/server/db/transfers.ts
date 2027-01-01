@@ -14,7 +14,7 @@ export type TransferStatus = 'open' | 'authorized' | 'released' | 'completed' | 
 
 export interface TransferSessionRow {
   transfer_id: string;
-  card_hash: string | null;
+  wallet_id: string | null;
   target_entry: unknown;
   device_add_authorization: Record<string, unknown> | null;
   target_webauthn_credential_id: string | null;
@@ -86,7 +86,7 @@ export async function authorizeTransferSession(
 ): Promise<TransferSessionRow | null> {
   const { rows } = await pool.query<TransferSessionRow>(
     `UPDATE transfer_sessions
-     SET status = 'authorized', card_hash = $2, device_add_authorization = $3, target_webauthn_credential_id = $4,
+     SET status = 'authorized', wallet_id = $2, device_add_authorization = $3, target_webauthn_credential_id = $4,
          target_description = $5,
          releases_at = CASE WHEN $6 = 'now' THEN now() ELSE now() + make_interval(hours => $7) END,
          expires_at = (CASE WHEN $6 = 'now' THEN now() ELSE now() + make_interval(hours => $7) END)

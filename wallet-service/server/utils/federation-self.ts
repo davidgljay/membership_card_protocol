@@ -75,7 +75,7 @@ export async function replicateKeyringBlob(
 ): Promise<void> {
   const config = loadConfig();
   const message = buildSignedKeyringMessage(
-    { keyring_id: keyringId, card_hash: cardHash, encrypted_blob: encryptedBlob },
+    { keyring_id: keyringId, wallet_id: cardHash, encrypted_blob: encryptedBlob },
     config.WALLET_SERVICE_ID,
     privateKeyBytes(config)
   );
@@ -99,7 +99,7 @@ export async function replicateDetailsBlob(
 ): Promise<void> {
   const config = loadConfig();
   const message = buildSignedDetailsMessage(
-    { details_blob_id: detailsBlobId, card_hash: cardHash, encrypted_blob: encryptedBlob },
+    { details_blob_id: detailsBlobId, wallet_id: cardHash, encrypted_blob: encryptedBlob },
     config.WALLET_SERVICE_ID,
     privateKeyBytes(config)
   );

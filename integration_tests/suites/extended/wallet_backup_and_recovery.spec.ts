@@ -17,7 +17,7 @@
  *     only with an active device's session; the YubiKey's credential carries
  *     the recovery ids, so a new device with only the YubiKey starts a
  *     recovery; the holder's device lists open recoveries
- *     (`GET /accounts/{card_hash}/recoveries`).
+ *     (`GET /accounts/{wallet_id}/recoveries`).
  *   § Process 2d (Early Approval): since the fourth 1.10 review
  *     (2026-12-14) an early-approved recovery only adds the recovering
  *     device — unwrap, fetch, decrypt, register the device with its own
@@ -69,13 +69,13 @@
  *     own account, below, is the one exception.) `describe` blocks are ordered
  *     so the one test that changes `sharedSetup`'s account (§Process 2d's
  *     real `recoverWallet` call, which adds a device) runs last.
- *   - `POST /accounts/{card_hash}/recovery` (recovery initiation) is
- *     separately capped at 3 per (`card_hash`, `backup_id`) per 24 hours
+ *   - `POST /accounts/{wallet_id}/recovery` (recovery initiation) is
+ *     separately capped at 3 per (`wallet_id`, `backup_id`) per 24 hours
  *     (`wallet-service/src/routes/recovery-initiate.ts`'s
  *     `RECOVERY_RATE_LIMIT`; per backup since the fourth review, and a
  *     same-device retry of a running recovery uses no slot). Since the third security review only calls
  *     with a valid proof of the backup factor count (wallet.md §7.4); a
- *     refused proof (401) is counted separately, 20 per `card_hash` per
+ *     refused proof (401) is counted separately, 20 per `wallet_id` per
  *     hour, and never uses up the 3. `sharedSetup.walletId` gets exactly 3
  *     valid calls: §Process 2a's first test (initiation, same-device retry,
  *     a third device's replacement; the forged attempt in between is a 401)
@@ -87,8 +87,8 @@
  *     hour (2 per setup: challenge + create); production allows 5, and the
  *     integration stack raises it (ACCOUNT_CREATION_RATE_LIMIT in
  *     `env/wallet-service/.dev.vars`) because every harness here shares one
- *     address. The "unknown card_hash" error-path test uses a throwaway
- *     random `card_hash`, so it doesn't compete for either budget.
+ *     address. The "unknown wallet_id" error-path test uses a throwaway
+ *     random `wallet_id`, so it doesn't compete for either budget.
  *
  * **Other environment limits, confirmed against the actual code, not
  * assumed**:
@@ -389,7 +389,7 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
       expect(body.cancellation_pubkey).toBe(bytesToBase64Url(sharedSetup.accountPublicKey));
     });
 
-    it('Error path: POST /accounts/{card_hash}/backups rejects a registration with no notification channel', async () => {
+    it('Error path: POST /accounts/{wallet_id}/backups rejects a registration with no notification channel', async () => {
       const wrappedBlob = wrapDecryptionKey(new Uint8Array(32).fill(0x42), new Uint8Array(32).fill(0x24));
       const res = await fetch(`${WALLET_SERVICE_BASE_URL}/accounts/${sharedSetup.walletId}/backups`, {
         method: 'POST',
@@ -407,7 +407,7 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
       expect(body.message ?? body.statusMessage).toMatch(/notification channel/i);
     });
 
-    it('Error path: POST /accounts/{card_hash}/backups rejects a request with no bearer token', async () => {
+    it('Error path: POST /accounts/{wallet_id}/backups rejects a request with no bearer token', async () => {
       const res = await fetch(`${WALLET_SERVICE_BASE_URL}/accounts/0xdeadbeef/backups`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -446,7 +446,7 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
       const peerWalletServiceId = '0x' + keccak256(peerKeypair.publicKey);
       const payload = {
         keyring_id: '0x' + keccak256(new TextEncoder().encode(`fake-blob-${Date.now()}`)),
-        card_hash: '0x' + keccak256(mlDsa44GenerateKeypair().publicKey),
+        wallet_id: '0x' + keccak256(mlDsa44GenerateKeypair().publicKey),
         encrypted_blob: bytesToBase64Url(crypto.getRandomValues(new Uint8Array(64))),
       };
       const signature = mlDsa44Sign(peerKeypair.secretKey, canonicalize(payload));
@@ -476,7 +476,7 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
       const peerKeypair = mlDsa44GenerateKeypair();
       const payload = {
         keyring_id: '0x' + keccak256(new TextEncoder().encode(`bad-blob-${Date.now()}`)),
-        card_hash: '0x' + keccak256(mlDsa44GenerateKeypair().publicKey),
+        wallet_id: '0x' + keccak256(mlDsa44GenerateKeypair().publicKey),
         encrypted_blob: bytesToBase64Url(crypto.getRandomValues(new Uint8Array(64))),
       };
       const message = {
@@ -499,7 +499,7 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
       const peerWalletServiceId = '0x' + keccak256(peerKeypair.publicKey);
       const syncPayload = {
         keyring_id: '0x' + keccak256(new TextEncoder().encode(`to-delete-${Date.now()}`)),
-        card_hash: '0x' + keccak256(mlDsa44GenerateKeypair().publicKey),
+        wallet_id: '0x' + keccak256(mlDsa44GenerateKeypair().publicKey),
         encrypted_blob: bytesToBase64Url(crypto.getRandomValues(new Uint8Array(64))),
       };
       const syncSignature = mlDsa44Sign(peerKeypair.secretKey, canonicalize(syncPayload));
@@ -544,7 +544,7 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
 
   describe('§Process 2a: Synced Passkey Recovery — Initiation and Cancellation Window', () => {
     // The first test makes exactly 3 valid calls to POST
-    // /accounts/{card_hash}/recovery against sharedSetup.walletId, this
+    // /accounts/{wallet_id}/recovery against sharedSetup.walletId, this
     // account's entire 24-hour recovery-initiation budget (see the file-level
     // doc comment): the initiation, the same device's retry and a third
     // device's replacement. The forged attempt between them is refused (401)
@@ -811,7 +811,7 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
 
       it('Review 5 part 2 + part 1: phone lost, YubiKey only: the YubiKey gives a new device the ids, the recovery starts, and the holder\'s device lists it', async () => {
         // A YubiKey registered at setup (the setup session registers at once), its
-        // cancel credential discoverable with the handle 0x02 || card_hash || backup_id.
+        // cancel credential discoverable with the handle 0x02 || wallet_id || backup_id.
         const securityKey = newPasskeyProvider();
         const backupId = newBackupId();
         const cancelCredential = await registerCancelCredential(securityKey, { recoveryIds: { walletId: cancelSetup.walletId, backupId } });
@@ -836,7 +836,7 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
         const initiation = await initiateRecovery(bypassTransport(), found.ids!.walletId, found.ids!.backupId, newRecoveringDevice(), viaPasskey(securityKey));
         expect((await releaseRecoveryKey(bypassTransport(), initiation.recoveryId)).status).toBe('too_early');
 
-        // GET /accounts/{card_hash}/recoveries: the holder's device sees it.
+        // GET /accounts/{wallet_id}/recoveries: the holder's device sees it.
         const list = await listRecoveries({ transport: bypassTransport(), walletId: cancelSetup.walletId, sessionToken: cancelSetup.sessionToken });
         expect(list.find((r) => r.recoveryId === initiation.recoveryId)).toEqual({
           recoveryId: initiation.recoveryId,
@@ -852,8 +852,8 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
       }, 30_000);
     });
 
-    it('Error path: initiating recovery against an unregistered card_hash returns 404 (no account)', async () => {
-      // A random, never-set-up card_hash — a distinct rate-limit bucket
+    it('Error path: initiating recovery against an unregistered wallet_id returns 404 (no account)', async () => {
+      // A random, never-set-up wallet_id — a distinct rate-limit bucket
       // from sharedSetup.walletId, so this doesn't compete for that
       // account's 3-per-24h recovery-initiation budget.
       const randomCardHash = '0x' + keccak256(mlDsa44GenerateKeypair().publicKey);
@@ -876,7 +876,7 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
     it('§Process 2d (review 4): a recovery approved early from the original device adds the recovering device — no rotation, no removal, no sub-card deregistration; both devices keep working', async () => {
       // Since the fourth 1.10 review (wallet.md §7.3, §7.12) an early-approved
       // recovery never rotates service_secret: recoverWallet registers the
-      // recovering device (POST /accounts/{card_hash}/devices with
+      // recovering device (POST /accounts/{wallet_id}/devices with
       // recovery_id) and installs its own wrapper, and the account is
       // otherwise unchanged. (This test used to rotate here; that rotation is
       // exactly what review 4 forbids. The rotation after a full, unapproved

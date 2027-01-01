@@ -10,7 +10,7 @@ import type { Pool } from 'pg';
 
 export interface KeyringBlobRow {
   keyring_id: string;
-  card_hash: string;
+  wallet_id: string;
   encrypted_blob: string;
   received_at: Date;
 }
@@ -22,7 +22,7 @@ export async function insertKeyringBlob(
   encryptedBlob: string
 ): Promise<void> {
   await pool.query(
-    `INSERT INTO keyring_blobs (keyring_id, card_hash, encrypted_blob)
+    `INSERT INTO keyring_blobs (keyring_id, wallet_id, encrypted_blob)
      VALUES ($1, $2, $3)
      ON CONFLICT (keyring_id) DO NOTHING`,
     [keyringId, cardHash, encryptedBlob]
