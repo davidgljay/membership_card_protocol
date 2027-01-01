@@ -1,16 +1,44 @@
 {
   "name": "@membership-card-protocol/press-core",
-  "version": "0.0.0",
-  "private": true,
+  "version": "0.0.1",
   "license": "Apache-2.0",
   "type": "module",
   "description": "Runtime-neutral press core library for the private card format 0.10 (step 5.1)",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/davidgljay/membership_card_protocol.git",
+    "directory": "press-core"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./*": {
+      "types": "./dist/*.d.ts",
+      "default": "./dist/*.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "sideEffects": false,
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
   "engines": {
-    "node": ">=24"
+    "node": ">=22"
   },
   "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.build.json",
+    "prepack": "npm run build",
     "test": "vitest run",
     "typecheck": "tsc -p .",
+    "check:publish": "node ../scripts/check-publish.mjs",
     "gen-fixtures": "tsx scripts/gen-fixtures.ts"
   },
   "dependencies": {
