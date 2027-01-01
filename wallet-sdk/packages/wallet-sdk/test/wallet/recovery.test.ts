@@ -13,7 +13,7 @@ import {
 } from '../../src/wallet/recovery.js';
 import { registerPaperBackup } from '../../src/wallet/backupRegistration.js';
 import { decryptKeyring } from '../../src/wallet/keyring.js';
-import { acceptOpenOfferAndCountersign } from '../../src/offers/countersign.js';
+import { acceptTargetedOfferAndCountersign } from '../../src/offers/countersign.js';
 import {
   uploadDetailsBackup,
   decryptDetailsProfiles,
@@ -790,22 +790,21 @@ describe('recovery', () => {
     const deviceA = state.accounts.get(walletId)!;
     const decryptionKeyA = decryptionKeyFor(deviceA, new TextEncoder().encode('device-bound-attestation'), walletId);
     const issuer = mlDsa44GenerateKeypair();
+    // A card accepted through the targeted flow (its staging and keyring custody are what this test is about); the open-offer flow stores its card in
+    // the keyring through the same write path (`keyringOfferCardStore`).
     const approved = {
       approved: true as const,
       offer: {
-        offer_type: 'open' as const,
         policy_id: 'policy-cid',
-        press_card: 'press-card',
         issuer_card: keccak256(issuer.publicKey),
-        issuer_pubkey: bytesToBase64Url(issuer.publicKey),
-        max_acceptances: 10,
-        expires_at: null,
-        proposed_fields: {},
+        press_card: 'press-card',
+        issued_at: '2026-01-01T00:00:00.000Z',
+        ancestry_pubkeys: [],
         issuer_signature: 'sig',
       },
       issuerVerification: {} as never,
     };
-    const accepted = await acceptOpenOfferAndCountersign(approved, {
+    const accepted = await acceptTargetedOfferAndCountersign(approved, {
       transport,
       walletId,
       sessionToken: setup.sessionToken,

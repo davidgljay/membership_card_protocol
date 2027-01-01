@@ -5,8 +5,9 @@ import type {
   CardKeyResolver,
   CardVerifierPort,
   SignedTargetedOffer,
-  SignedOpenCardOffer,
+  OfferBundle,
 } from '@membership-card-protocol/app-sdk';
+import type { FetchedOpenOffer, GovernancePress, OfferLink } from './fetchOpenOffer.js';
 
 /**
  * Pre-display offer verification — the gate every acceptance path shares
@@ -44,7 +45,14 @@ export type OfferRejectionCode =
   | 'issuer_chain_not_trusted'
   | 'issuer_card_not_currently_valid'
   | 'press_not_authorized'
-  | 'verification_error';
+  | 'verification_error'
+  // open offers in the private card format (`reviewOpenOffer`)
+  | 'offer_expired'
+  | 'offer_revoked'
+  | 'offer_unreadable'
+  | 'offer_malformed'
+  | 'offer_frozen'
+  | 'claim_recipients_unavailable';
 
 export interface OfferRejection {
   approved: false;
@@ -71,14 +79,8 @@ export interface ApprovedTargetedOffer {
   issuerVerification: CardCheck;
 }
 
-export interface ApprovedOpenOffer {
-  approved: true;
-  offer: SignedOpenCardOffer;
-  issuerVerification: CardCheck;
-}
 
 export type TargetedOfferReviewResult = ApprovedTargetedOffer | OfferRejection;
-export type OpenOfferReviewResult = ApprovedOpenOffer | OfferRejection;
 
 function rejection(code: OfferRejectionCode, reason: string): OfferRejection {
   return { approved: false, code, reason };
@@ -173,23 +175,132 @@ export async function reviewTargetedOffer(
   return { approved: true, offer, issuerVerification: chainResult.issuerVerification };
 }
 
+// ---- open offers (private card format, design 2.7 steps 2 to 4) -----------------------------------------------------------------------------------------
+
+/** The core of an open offer as card-verifier's `verifyOfferPackage` opens it (press-core `OfferCore`), as much as this package reads. */
+export interface OpenOfferCore {
+  v: 2; net: string; offer_type: 'open'; issuer: { scid: string; key_ref: string }; policy: { scid: string; version: number };
+  max_acceptances: number | null; expires_at: string | null; claim_rate_per_minute?: number; details_hash: string; offer_nonce: string; issuer_signature: string;
+}
+/** The offer's details (press-core `OfferDetails`): everything a screen shows. */
+export interface OpenOfferDetails {
+  details_salt: string; proposed_fields: Record<string, string>; display_message?: string; redirect_url?: string; terms?: string;
+}
+/** What card-verifier's `verifyOfferPackage` answers (structurally), so that this package needs no dependency on it. */
+export type OpenOfferVerdict =
+  | { ok: true; core: OpenOfferCore; details: OpenOfferDetails; bundle: OfferBundle; issuer: CardCheck; obj: string; id: string }
+  | { ok: false; code: string; issuer?: CardCheck };
+/** Who a claimed card is sealed to (card-verifier `openOfferClaimRecipients`). */
+export type OpenOfferClaimRecipients =
+  | { ok: true; sealTo: { card: string; kem_public_key: string }[]; issuerRecoveryReceivingKey: string | null }
+  | { ok: false; code: string };
 /**
- * `open_offer_acceptance_new_wallet.md`/`open_offer_acceptance_existing_
- * wallet.md §Phase 1` step 2: `issuer_signature` must verify under the
- * issuer's DID-log key, and the issuer chain and press are checked. The
- * offer's embedded `issuer_pubkey` is only a hint: it must equal the key the
- * DID log gives, never be trusted on its own.
+ * The card-verifier, as the offer review uses it. Supplied by the host: `verifyOfferPackage: (input) => verifyOfferPackage(verifier, input)` and
+ * `claimRecipients: (verdict) => openOfferClaimRecipients(verifier, verdict)` (both in the card-verifier, reading through the press).
+ */
+export interface OpenOfferVerifierPort {
+  verifyOfferPackage(input: { k: Uint8Array; pkg: FetchedOpenOffer['package']; obj: string; offerId?: string }): Promise<OpenOfferVerdict>;
+  claimRecipients(verdict: Extract<OpenOfferVerdict, { ok: true }>): Promise<OpenOfferClaimRecipients>;
+}
+
+export interface OpenOfferReviewOptions {
+  verifier: OpenOfferVerifierPort;
+  /**
+   * The presses of the governance record. When given, the offer's press must be one of them, by id and by address: the wallet does not accept an offer
+   * hosted by a press the record does not list (design 2.3, L3). Omit to skip (alpha: one press, read from the record by the caller).
+   */
+  governancePresses?: GovernancePress[];
+}
+
+export interface ApprovedOpenOffer {
+  approved: true;
+  link: OfferLink;
+  /** The governance press id the offer was fetched from; a claim is made for it. */
+  pressId: string;
+  /** The epoch of the offer's registry entry; the claim names it. */
+  epoch: number;
+  /** The offer's registry object id (the link's `o`). */
+  obj: string;
+  /** `offer_id`, hex. */
+  id: string;
+  core: OpenOfferCore;
+  details: OpenOfferDetails;
+  bundle: OfferBundle;
+  /** The verifier's verdict on the issuer card (`valid`). */
+  issuerVerification: CardCheck;
+  /** Who the claimed card is sealed to. */
+  recipients: Extract<OpenOfferClaimRecipients, { ok: true }>;
+}
+export type OpenOfferReviewResult = ApprovedOpenOffer | OfferRejection;
+
+const VERDICT_CODES: Record<string, OfferRejectionCode> = {
+  OFFER_SIGNATURE_INVALID: 'issuer_signature_invalid',
+  ISSUER_REVOKED: 'issuer_card_not_currently_valid',
+  BUNDLE_ISSUER_MISSING: 'issuer_binding_mismatch',
+  BUNDLE_POLICY_MISSING: 'issuer_binding_mismatch',
+  OFFER_EXPIRED: 'offer_expired',
+  OFFER_REVOKED: 'offer_revoked',
+  OFFER_MALFORMED: 'offer_malformed',
+  OFFER_DETAILS_MISMATCH: 'offer_malformed',
+  OFFER_NET: 'offer_malformed',
+  KEY_COMMITMENT_MISMATCH: 'offer_unreadable',
+  AEAD_FAILED: 'offer_unreadable',
+  ENVELOPES_HASH_MISMATCH: 'offer_unreadable',
+  BAD_HEADER: 'offer_unreadable',
+  OFFER_UNREADABLE: 'offer_unreadable',
+  OFFER_ID_MISMATCH: 'offer_unreadable',
+  OFFER_PACKAGE_STALE: 'offer_unreadable',
+  OFFER_NOT_REGISTERED: 'offer_unreadable',
+};
+function codeOfVerdict(code: string): OfferRejectionCode {
+  if (VERDICT_CODES[code]) return VERDICT_CODES[code]!;
+  if (code.startsWith('ISSUER_')) return 'issuer_chain_not_trusted';
+  return 'verification_error';
+}
+
+/**
+ * `open_offer_acceptance_new_wallet.md`/`open_offer_acceptance_existing_wallet.md` Phase 1 (design 2.7 steps 3 and 4): the press must be in the governance
+ * list; then the package is opened with the link's key and verified by the card-verifier (it opens, the id and details match, the bundle names the issuer
+ * and the policy, the issuer card verifies to a root with only the bundle's key, the issuer's signature on the core verifies under the key its DID log
+ * gives, the registry head is open and carries this package); then the claim's recipients are read. Nothing is returned for display unless all of that
+ * holds. Results are codes; the verifier's own code is kept in `reason`.
  */
 export async function reviewOpenOffer(
-  offer: SignedOpenCardOffer,
-  options: OfferChainVerificationOptions
+  offer: FetchedOpenOffer,
+  options: OpenOfferReviewOptions
 ): Promise<OpenOfferReviewResult> {
-  const issuerCard = offer.issuer_card.toLowerCase().replace(/^0x/, '');
-  const sig = await verifyIssuerSignature(offer as unknown as { issuer_signature: string } & Record<string, unknown>, issuerCard, options.keys, offer.issuer_pubkey);
-  if (sig) return sig;
+  const { link } = offer;
+  if (options.governancePresses && !options.governancePresses.some((p) => p.press_id === offer.pressId && pressOriginOf(p.url) === link.pressOrigin)) {
+    return rejection('press_not_authorized', 'the offer\'s press is not in the governance record press list.');
+  }
+  if (offer.frozen) {
+    return rejection('offer_frozen', 'the press holds the offer frozen until the issuer confirms it; a claim would be refused.');
+  }
+  let verdict: OpenOfferVerdict;
+  try {
+    verdict = await options.verifier.verifyOfferPackage({ k: link.k, pkg: offer.package, obj: link.offerObj });
+  } catch (err) {
+    return rejection('verification_error', `offer verification failed: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  if (!verdict.ok) return rejection(codeOfVerdict(verdict.code), `verifier: ${verdict.code}`);
+  let recipients: OpenOfferClaimRecipients;
+  try {
+    recipients = await options.verifier.claimRecipients(verdict);
+  } catch (err) {
+    return rejection('claim_recipients_unavailable', `claim recipients failed: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  if (!recipients.ok) return rejection('claim_recipients_unavailable', `verifier: ${recipients.code}`);
+  return {
+    approved: true, link, pressId: offer.pressId, epoch: offer.epoch, obj: verdict.obj, id: verdict.id, core: verdict.core, details: verdict.details, bundle: verdict.bundle,
+    issuerVerification: verdict.issuer, recipients,
+  };
+}
 
-  const chainResult = await verifyIssuerChainAndPress(issuerCard, offer.press_card, options);
-  if ('approved' in chainResult) return chainResult;
-
-  return { approved: true, offer, issuerVerification: chainResult.issuerVerification };
+function pressOriginOf(url: string): string | undefined {
+  try {
+    const u = new URL(url);
+    return u.protocol === 'https:' ? u.origin : undefined;
+  } catch {
+    return undefined;
+  }
 }

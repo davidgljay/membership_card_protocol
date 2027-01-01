@@ -1,193 +1,138 @@
 import { registrationField, type LoginRouterRegistration } from './loginRouterHook.js';
 import { setupWallet, type WalletSetupOptions, type WalletSetupResult } from '../wallet/setupWallet.js';
-import { reviewOpenOffer, type OfferChainVerificationOptions, type OfferRejection } from './offerVerification.js';
-import { acceptOpenOfferAndCountersign, type OpenOfferClaimSubmission } from './countersign.js';
-import { submitOpenOfferClaim, type SubmitOpenOfferClaimResult } from './openOfferClaim.js';
-import type { SignedOpenCardOffer, Scip, ObliviousProtocolTransport } from '@membership-card-protocol/app-sdk';
+import { reviewOpenOffer, type OfferRejection } from './offerVerification.js';
+import { OpenOfferClaimFailedError, type OpenOfferClaimResult } from './claimOpenOffer.js';
+import { submitOpenOfferClaim, type ClaimReceiptWire, type SubmitOpenOfferClaimResult } from './openOfferClaim.js';
+import { ensureSubCardAfterClaim, runClaim, type DeviceSubCardOutcome, type OpenOfferAcceptanceInputs } from './openOfferAcceptanceShared.js';
+import type { Certificate, HeadAttestation, ObliviousProtocolTransport } from '@membership-card-protocol/app-sdk';
 
 /**
- * `open_offer_acceptance_new_wallet.md` end-to-end — a first-time recipient
- * with no existing wallet claims an open offer, creating a wallet as part
- * of the same guided flow (`§Phase 2`'s framing: "the recipient must
- * complete [wallet setup] before countersigning").
+ * `open_offer_acceptance_new_wallet.md` end-to-end: a first-time recipient with no wallet claims an open offer, creating the wallet in the same flow.
  *
- * Phases 1 (offer review), 2 (wallet setup), and 3 (countersign + claim
- * submission) are chained here. Phase 2 is "invoked inline" via
- * `setupWallet`'s `postSetupHook` (see that option's doc) rather than by
- * calling `setupWallet` as an opaque black box and separately re-deriving
- * `decryption_key` afterward — `setupWallet` never exposes it, by design,
- * and this flow doesn't need a new way to re-derive it: the hook runs the
- * claim countersigning while it's still valid, in the same
- * function-scoped lifetime `setupWallet` itself already establishes.
- *
- * If Phase 1 rejects the offer, wallet setup is never attempted — a
- * rejected offer must not create a device/service side effect.
+ * Phase 1 (review through the card-verifier), Phase 2 (`setupWallet`: a random `wallet_id` and an account key, no primary card) and Phase 3 (the card is made,
+ * its secrets stored with the wallet service, then the claim is signed and posted to the offer's press) are chained; Phase 3 runs in `setupWallet`'s
+ * `postSetupHook` so the keyring's `decryption_key` never leaves the function scope `setupWallet` gives it. A rejected offer creates no wallet.
  */
 /**
- * Options for accepting an open offer as part of initial wallet setup.
- *
- * Extends all `WalletSetupOptions` fields (providers, passkey credential, etc.)
- * except `postSetupHook`, which is managed internally to chain the claim
- * countersigning within the account key's scoped lifetime.
- *
- * @property offer - The signed open-card offer to review and accept.
- * @property chainVerification - Chain/press verification inputs for the review gate.
- * @property pressBaseUrl - The offer's named press URL — claim submission destination.
+ * Options: everything `setupWallet` takes (except `postSetupHook`, which the flow owns) and the offer inputs.
+ * `offer` is `fetchOpenOffer`'s answer; `verification` carries the card-verifier port and the governance presses; `kit` is press-core's `openOfferHolderKit`.
  */
-export interface AcceptOpenOfferForNewWalletOptions extends Omit<WalletSetupOptions<void>, 'postSetupHook'> {
-  /** Register with the login router after acceptance (card_login.md §Router Registration). */
+export interface AcceptOpenOfferForNewWalletOptions extends Omit<WalletSetupOptions<void>, 'postSetupHook'>, OpenOfferAcceptanceInputs {
+  /** Register with the login router after acceptance (card_login.md section Router Registration). */
   loginRouter?: LoginRouterRegistration;
-  offer: SignedOpenCardOffer;
-  chainVerification: OfferChainVerificationOptions;
-  pressBaseUrl: string;
 }
 
-/**
- * Result of successfully accepting an open offer during initial wallet setup.
- *
- * @property approved - Always `true` — rejection cases return `OfferRejection` instead.
- * @property walletSetup - The newly-created wallet state (account key, keyring, backups, device sub-card).
- * @property cardCid - IPFS CID of the newly-issued card from the press.
- * @property scip - Short-circuit-issuance proof from the press.
- * @property newCardPublicKey - The newly-generated public key for the accepted card.
- */
+/** The wallet exists and holds the card, and the press has certified it. */
 export interface AcceptedOpenOfferForNewWallet {
   approved: true;
   /** Present when `loginRouter` was supplied and the wallet is not yet registered: navigate here instead of the redirect. */
   routerRegistrationUrl?: string;
   walletSetup: Omit<WalletSetupResult<unknown>, 'postSetupHookResult'>;
-  cardCid: string;
-  scip: Scip;
-  newCardPublicKey: Uint8Array;
+  /** The new card's id (`cardIdFromScid(scid)`). */
+  card: string;
+  scid: string;
+  certificate: Certificate;
+  attestation: HeadAttestation;
+  receipt?: ClaimReceiptWire;
+  /** The offer's `redirect_url`, if it has one. */
+  redirectUrl?: string;
+  /** The signed claim the press accepted. */
+  claim: unknown;
+  /** Present when `deviceSubCard` options were given. */
+  deviceSubCard?: DeviceSubCardOutcome;
 }
 
 export type AcceptOpenOfferForNewWalletResult = AcceptedOpenOfferForNewWallet | OfferRejection;
 
-interface ClaimHookResult {
-  newCardPublicKey: Uint8Array;
-  cardCid: string;
-  scip: Scip;
-}
+type ClaimOk = Extract<OpenOfferClaimResult, { ok: true }>;
 
 /**
  * The wallet was created, but adding the card failed.
  *
- * Precondition: thrown only once `setupWallet` has created the account (the
- * wallet service holds it and this device is registered, so `postSetupHook`
- * started). Anything that fails before that (offer review, passkey, account
- * creation, backups) is thrown as is and leaves no wallet behind; then calling
- * `acceptOpenOfferForNewWallet` again is right. After this error it is not: it
- * would create a second wallet.
- *
- * Two cases, told apart by `claimSubmission`:
- *
- *  - `claimSubmission` absent: the wallet service did not confirm the keyring
- *    with the new card key, so nothing was signed or submitted. Unlock the
- *    wallet `walletId` names and call `acceptOpenOfferForExistingWallet` with
- *    the same offer: it reuses the card key this attempt staged on this device
- *    for that offer.
- *  - `claimSubmission` present: the keyring with the new card key is stored by
- *    the wallet service and the claim was signed, but submitting it failed (or
- *    the step after it did). Resubmit the identical claim, the same key and the
- *    same signature, with {@link WalletCreatedClaimFailedError.resubmitClaim}
- *    (or `submitOpenOfferClaim` with `pressBaseUrl` and `claimSubmission`). It
- *    holds public data only: the offer, the card's public key and the
- *    signature. `acceptOpenOfferForExistingWallet` with the same offer on this
- *    device also signs with the same card key, never a new one.
+ * Thrown only once `setupWallet` has created the account (the wallet service holds it): a second `acceptOpenOfferForNewWallet` would create a second wallet.
+ * `failure` says where it stopped (`step`, `code`). Two cases, told apart by `claim`:
+ *  - `claim` absent: nothing was signed (the wallet service did not confirm the keyring with the card's secrets, or the card could not be built). Unlock the
+ *    wallet `walletId` names and call `acceptOpenOfferForExistingWallet` with the same offer: it reuses the card this attempt stored, if it got that far.
+ *  - `claim` present: the keyring is stored and the claim signed, but the press refused or did not answer. {@link resubmitClaim} sends the identical claim
+ *    (valid for 5 minutes); after that `acceptOpenOfferForExistingWallet` rebuilds it for the same card.
  */
 export class WalletCreatedClaimFailedError extends Error {
   readonly walletId: string;
   readonly cause: unknown;
+  /** The structured failure, when the claim step ran. */
+  readonly failure?: Extract<OpenOfferClaimResult, { ok: false }>;
   /** The signed claim, when signing happened (public data). */
-  readonly claimSubmission?: OpenOfferClaimSubmission;
-  /** The new card's public key, when signing happened. */
-  readonly newCardPublicKey?: Uint8Array;
+  readonly claim?: unknown;
+  /** The card's id, once its secrets were stored. */
+  readonly card?: string;
   /** The press the claim goes to. */
   readonly pressBaseUrl: string;
-  constructor(
-    walletId: string,
-    cause: unknown,
-    pressBaseUrl: string,
-    signed?: { claimSubmission: OpenOfferClaimSubmission; newCardPublicKey: Uint8Array }
-  ) {
+  constructor(walletId: string, cause: unknown, pressBaseUrl: string, failure?: Extract<OpenOfferClaimResult, { ok: false }>) {
     super(
-      `The wallet ${walletId} was created, but accepting the card failed${signed ? ' after the claim was signed (resubmit it)' : ' before any claim was signed'}: ${cause instanceof Error ? cause.message : String(cause)}`
+      `The wallet ${walletId} was created, but accepting the card failed${failure?.claim ? ' after the claim was signed (resubmit it)' : ' before any claim was signed'}: ${cause instanceof Error ? cause.message : String(cause)}`
     );
     this.name = 'WalletCreatedClaimFailedError';
     this.walletId = walletId;
     this.cause = cause;
     this.pressBaseUrl = pressBaseUrl;
-    if (signed) {
-      this.claimSubmission = signed.claimSubmission;
-      this.newCardPublicKey = signed.newCardPublicKey;
+    if (failure) {
+      this.failure = failure;
+      if (failure.claim !== undefined) this.claim = failure.claim;
+      if (failure.card !== undefined) this.card = failure.card;
     }
   }
 
-  /**
-   * Submits the identical signed claim again to the offer's press. Throws if
-   * no claim was signed (`claimSubmission` absent: see the class doc).
-   */
+  /** Submits the identical signed claim again to the offer's press. Throws if no claim was signed. */
   async resubmitClaim(transport: ObliviousProtocolTransport): Promise<SubmitOpenOfferClaimResult> {
-    if (!this.claimSubmission) {
+    if (this.claim === undefined) {
       throw new Error('WalletCreatedClaimFailedError.resubmitClaim: no claim was signed; accept the offer with acceptOpenOfferForExistingWallet instead.');
     }
-    return submitOpenOfferClaim(transport, { baseUrl: this.pressBaseUrl }, this.claimSubmission);
+    return submitOpenOfferClaim(transport, { baseUrl: this.pressBaseUrl }, this.claim as never);
   }
 }
 
 export async function acceptOpenOfferForNewWallet(
   options: AcceptOpenOfferForNewWalletOptions
 ): Promise<AcceptOpenOfferForNewWalletResult> {
-  const review = await reviewOpenOffer(options.offer, options.chainVerification);
-  if (!review.approved) {
-    return review;
-  }
+  const review = await reviewOpenOffer(options.offer, options.verification);
+  if (!review.approved) return review;
 
-  let createdCardHash: string | undefined;
-  let signed: { claimSubmission: OpenOfferClaimSubmission; newCardPublicKey: Uint8Array } | undefined;
-  let walletSetup: WalletSetupResult<ClaimHookResult>;
+  const pressBaseUrl = review.link.pressOrigin;
+  let createdWalletId: string | undefined;
+  let failure: Extract<OpenOfferClaimResult, { ok: false }> | undefined;
+  let walletSetup: WalletSetupResult<ClaimOk>;
   try {
-    walletSetup = await setupWallet<ClaimHookResult>({
+    walletSetup = await setupWallet<ClaimOk>({
       ...options,
       postSetupHook: async (decryptionKey, wallet) => {
-        createdCardHash = wallet.walletId;
-        // The keyring setupWallet just uploaded holds the account key only: the
-        // new card key is added and the whole keyring stored by the wallet
-        // service (Phase 3 step 11; error table: no claim until the keyring blob
-        // is stored and replicated) before the claim is signed or submitted.
-        const { claimSubmission, newCardPublicKey } = await acceptOpenOfferAndCountersign(review, {
-          transport: options.transport,
-          walletId: wallet.walletId,
-          sessionToken: wallet.sessionToken,
-          storageProvider: options.storageProvider,
-          decryptionKey,
-          ...(options.storageKey ? { storageKey: options.storageKey } : {}),
-        });
-        signed = { claimSubmission, newCardPublicKey };
-        const { cardCid, scip } = await submitOpenOfferClaim(
-          options.transport,
-          { baseUrl: options.pressBaseUrl },
-          claimSubmission
-        );
-        return { newCardPublicKey, cardCid, scip };
+        createdWalletId = wallet.walletId;
+        // The keyring setupWallet just stored holds the account key only. The card's secrets are added and the whole keyring stored by the wallet service
+        // (claimOpenOffer waits for its confirmation) before the claim is signed or sent.
+        try {
+          return await runClaim(options, review, {
+            transport: options.transport, storageProvider: options.storageProvider, decryptionKey,
+            ...(options.storageKey ? { storageKey: options.storageKey } : {}), walletId: wallet.walletId, sessionToken: wallet.sessionToken,
+          });
+        } catch (e) {
+          if (e instanceof OpenOfferClaimFailedError) failure = e.failure;
+          throw e;
+        }
       },
     });
   } catch (err) {
-    // The wallet exists (setup finished before the hook ran): a retry must
-    // not set up a second wallet. It resubmits the signed claim, or goes
-    // through the existing-wallet flow, which reuses this attempt's card key.
-    if (createdCardHash !== undefined) throw new WalletCreatedClaimFailedError(createdCardHash, err, options.pressBaseUrl, signed);
+    // The wallet exists (setup finished before the hook ran): a retry must not set up a second wallet.
+    if (createdWalletId !== undefined) throw new WalletCreatedClaimFailedError(createdWalletId, err, pressBaseUrl, failure);
     throw err;
   }
 
-  const { postSetupHookResult, ...walletSetupWithoutHookResult } = walletSetup;
-
+  const { postSetupHookResult: r, ...walletSetupWithoutHookResult } = walletSetup;
+  const deviceSubCard = await ensureSubCardAfterClaim(options, options.storageProvider, r.card);
   return {
     approved: true,
     ...registrationField(options.loginRouter),
     walletSetup: walletSetupWithoutHookResult,
-    cardCid: postSetupHookResult.cardCid,
-    scip: postSetupHookResult.scip,
-    newCardPublicKey: postSetupHookResult.newCardPublicKey,
+    card: r.card, scid: r.scid, certificate: r.certificate, attestation: r.attestation,
+    ...(r.receipt ? { receipt: r.receipt } : {}), ...(r.redirectUrl ? { redirectUrl: r.redirectUrl } : {}), claim: r.claim,
+    ...(deviceSubCard ? { deviceSubCard } : {}),
   };
 }

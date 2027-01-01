@@ -11,4 +11,4 @@ export type { LinkResult, LinkOptions } from './link.js';
 export * from './http-client.js';
 export { CardKeyResolver, CardOpener } from './ports.js';
 export * from './governance.js';
-export { verifyOfferPackage, type OfferVerdict, type OfferPackageWire } from './offer.js';
+export { verifyOfferPackage, openOfferClaimRecipients, type OfferVerdict, type OfferPackageWire, type ClaimRecipients } from './offer.js';

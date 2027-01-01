@@ -13,12 +13,9 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { randomBytes } from 'node:crypto';
 import {
-  assembleAndSignOpenOffer,
   createCardVerifier,
   keccak256,
   mlDsa44GenerateKeypair,
-  mlDsa44GetPublicKey,
-  mlDsa44Sign,
 } from '@membership-card-protocol/app-sdk';
 import type {
   IpfsProvider,
@@ -26,10 +23,10 @@ import type {
   RpcProvider,
   SecureKeyProvider,
 } from '@membership-card-protocol/app-sdk';
+import { GOVERNANCE_PRESSES, NOW, makeOffer } from '../helpers/openOfferWorld.js';
 import { startInProcessService, type InProcessService } from '../helpers/inProcessService.js';
 import { FakeAuthenticator } from '../helpers/webauthn.js';
 import { makeStorage, makeSecureKeyProvider, makeWalletAppCard, makeRegisterSubCard, makeTrustingCardVerifier } from '../helpers/walletFixtures.js';
-import { ISSUER_CARD, WRONG_ISSUER_CARD, bundleFor, reviewOptions } from '../helpers/offerReview.js';
 import { acceptOpenOfferForNewWallet } from '../../src/offers/newWalletOpenOfferAcceptance.js';
 import { acceptOpenOfferForExistingWallet } from '../../src/offers/existingWalletOpenOfferAcceptance.js';
 import { withUnlockedWallet } from '../../src/wallet/deviceSession.js';
@@ -40,8 +37,6 @@ import { computeKeyringId, decryptKeyring } from '../../src/wallet/keyring.js';
 
 const NOTIFY = { email: 'holder@example.com' };
 const POLICY_ADDRESS = 'cc'.repeat(32);
-const PRESS_CARD = 'dd'.repeat(32);
-const PRESS_BASE_URL = 'https://press.example';
 
 let svc: InProcessService;
 
@@ -52,27 +47,10 @@ const fakeIpfs: IpfsProvider = {
 };
 
 
-/** A signed open offer and what reviewing it needs. */
-async function openOffer() {
-  const issuer = mlDsa44GenerateKeypair();
-  const issuerAddress = ISSUER_CARD;
-  const signer: SecureKeyProvider = {
-    generateKey: async () => issuer.publicKey,
-    sign: async (_id: string, m: Uint8Array) => mlDsa44Sign(issuer.secretKey, m),
-    getPublicKey: async () => issuer.publicKey,
-    delete: async () => {},
-  };
-  const { offer } = await assembleAndSignOpenOffer({
-    secureKeyProvider: signer,
-    issuerSigningKeyId: 'issuer-key',
-    policyId: 'policy-cid',
-    pressCard: PRESS_CARD,
-    issuerCard: issuerAddress,
-    issuerPubkey: issuer.publicKey,
-    maxAcceptances: 10,
-    proposedFields: {},
-  });
-  return { offer, chainVerification: reviewOptions(issuer.publicKey) };
+/** A real open offer (press-core objects) as the acceptance flows take it: the fetched package, the verifier port, press-core's holder kit. */
+function openOffer() {
+  const o = makeOffer();
+  return { offer: o.fetched, verification: { verifier: o.verifier, governancePresses: GOVERNANCE_PRESSES }, kit: o.kit, sealingPublicKey: o.sealingPublicKey, host: 'example.com', now: NOW };
 }
 
 /** The real wallet service, plus a stub press; records the order of keyring PUTs and claims. */
@@ -81,13 +59,11 @@ function withPress(events: string[]): ObliviousProtocolTransport {
     async request(dest, options) {
       if (dest.kind === 'press') {
         events.push('claim');
-        const body = JSON.parse(new TextDecoder().decode(options.body!)) as { claim_payload: { recipient_pubkey: string } };
-        const cid = `card-${body.claim_payload.recipient_pubkey.slice(0, 8)}`;
         return {
           status: 200,
           headers: {},
           body: new TextEncoder().encode(
-            JSON.stringify({ card_cid: cid, scip: { card_cid: cid, policy_log_entry_index: 1, policy_log_root_at_inclusion: 'r', issued_at: new Date().toISOString(), press_signature: { public_key: 'p', signature: 's' } } })
+            JSON.stringify({ ok: true, certificate: { time: new Date().toISOString(), recertified: false }, attestation: { as_of: new Date().toISOString() }, receipt: { claim_no: 1 } })
           ),
         };
       }
@@ -116,10 +92,9 @@ describe.skipIf(!process.env['DATABASE_URL'])('accepted card keys are stored wit
     const storageA = makeStorage();
 
     // --- Device A: a first-time recipient claims an open offer, creating the wallet. ---
-    const first = await openOffer();
+    const first = openOffer();
     const created = await acceptOpenOfferForNewWallet({
       ...first,
-      pressBaseUrl: PRESS_BASE_URL,
       passkeyProvider: phone,
       storageProvider: storageA,
       transport: transportA,
@@ -135,7 +110,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('accepted card keys are stored wit
     });
     if (!created.approved) throw new Error(`rejected: ${created.code}`);
     const walletId = created.walletSetup.walletId;
-    const firstCard = keccak256(created.newCardPublicKey);
+    const firstCard = created.card;
     // The keyring carrying the card key was stored (200) before the claim was sent.
     expect(events.slice(-2)).toEqual(['keyring-put:200', 'claim']);
     const [account] = await svc.query<{ keyring_id: string; id: string }>('SELECT id, keyring_id FROM holder_accounts WHERE wallet_id = $1', [walletId]);
@@ -144,11 +119,10 @@ describe.skipIf(!process.env['DATABASE_URL'])('accepted card keys are stored wit
 
     // --- Device A: a second card, from the unlocked existing wallet. ---
     const unlockA = { transport: transportA, passkeyProvider: phone, walletId, storageProvider: storageA };
-    const second = await openOffer();
+    const second = openOffer();
     const accepted = await withUnlockedWallet(unlockA, (w) =>
       acceptOpenOfferForExistingWallet({
         ...second,
-        pressBaseUrl: PRESS_BASE_URL,
         transport: transportA,
         storageProvider: storageA,
         decryptionKey: w.decryptionKey,
@@ -157,7 +131,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('accepted card keys are stored wit
       })
     );
     if (!accepted.approved) throw new Error(`rejected: ${accepted.code}`);
-    const secondCard = keccak256(accepted.newCardPublicKey);
+    const secondCard = accepted.card;
     expect(events.slice(-2)).toEqual(['keyring-put:200', 'claim']);
 
     // Both card keys are in the keyring the service holds now (the device
@@ -205,15 +179,13 @@ describe.skipIf(!process.env['DATABASE_URL'])('accepted card keys are stored wit
     });
     expect(recovered.completion).toBe('rotated');
     expect(recovered.cardKeys.map((k) => k.cardAddress)).toEqual([firstCard, secondCard]);
-    expect(recovered.cardKeys[0]!.publicKey).toEqual(created.newCardPublicKey);
-    expect(recovered.cardKeys[1]!.publicKey).toEqual(accepted.newCardPublicKey);
-
+    
     // Device B's unlocked keyring (rotated under a new decryption_key) holds
     // both cards' private keys, byte for byte.
     await withUnlockedWallet({ transport: svc.transport, passkeyProvider: phoneB, walletId, storageProvider: storageB }, async (w) => {
       expect(w.entries.map((e) => e.cardAddress)).toEqual([walletId, firstCard, secondCard]);
       for (const e of w.entries) expect(e.privateKey).toEqual(keysOnA.get(e.cardAddress));
-      expect(mlDsa44GetPublicKey(w.entries[1]!.privateKey)).toEqual(created.newCardPublicKey);
+      expect(w.entries[1]!.secrets).toMatchObject({ kind: 'open-offer-card', card: created.card });
     });
   });
 
@@ -223,8 +195,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('accepted card keys are stored wit
     const phone = new FakeAuthenticator();
     const storage = makeStorage();
     const created = await acceptOpenOfferForNewWallet({
-      ...(await openOffer()),
-      pressBaseUrl: PRESS_BASE_URL,
+      ...openOffer(),
       passkeyProvider: phone,
       storageProvider: storage,
       transport,
@@ -251,7 +222,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('accepted card keys are stored wit
       syncKeyringWithService({ transport, walletId, sessionToken: w.sessionToken, storageProvider: storage, decryptionKey: w.decryptionKey })
     );
     expect(synced.outcome).toBe('uploaded');
-    expect(synced.cardAddresses).toEqual([walletId, keccak256(created.newCardPublicKey), localOnlyAddress]);
+    expect(synced.cardAddresses).toEqual([walletId, created.card, localOnlyAddress]);
     const [row] = await svc.query<{ keyring_id: string }>('SELECT keyring_id FROM holder_accounts WHERE wallet_id = $1', [walletId]);
     expect(row!.keyring_id).toBe(synced.keyringId);
     const again = await withUnlockedWallet(unlock, (w) =>

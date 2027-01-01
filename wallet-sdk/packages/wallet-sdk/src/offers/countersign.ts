@@ -17,10 +17,9 @@ import {
 } from '../wallet/keyringSync.js';
 import type {
   StorageProvider,
-  SignedOpenCardOffer,
   CountersignedTargetedOffer,
 } from '@membership-card-protocol/app-sdk';
-import type { ApprovedTargetedOffer, ApprovedOpenOffer } from './offerVerification.js';
+import type { ApprovedTargetedOffer } from './offerVerification.js';
 
 
 /**
@@ -272,6 +271,17 @@ function platformLock(): KeyringLock | undefined {
 }
 
 /**
+ * Runs `fn` while holding the keyring-write lock of `options.storageKey`: one call at a time in this JavaScript context (an in-process queue) and, across
+ * contexts sharing the storage, through Web Locks or `options.lock`. Every writer of the cached keyring takes it, so two writes never start from the same
+ * cached keyring.
+ */
+export function withKeyringWriteLock<T>(options: Pick<KeyringWriteOptions, 'storageKey' | 'lock'>, fn: () => Promise<T>): Promise<T> {
+  const storageKey = options.storageKey ?? 'keyring';
+  const crossContext = options.lock ?? platformLock();
+  return withInProcessMutex(storageKey, () => (crossContext ? crossContext(CARD_KEY_LOCK_PREFIX + storageKey, fn) : fn()));
+}
+
+/**
  * Not exported from the package. The sole path to a card keypair in this
  * module, for the offer whose {@link offerDigest} is `digest`: one call at a
  * time per `storageKey` (in this context, and across contexts through the
@@ -424,52 +434,6 @@ export async function acceptTargetedOfferAndCountersign(
 
   return {
     countersignedOffer: { ...withRecipient, holder_signature: bytesToBase64Url(holderSignature) },
-    newCardPublicKey: publicKey,
-  };
-}
-
-export interface OpenOfferClaimPayload {
-  offer: SignedOpenCardOffer;
-  recipient_pubkey: string;
-}
-
-export interface OpenOfferClaimSubmission {
-  claim_payload: OpenOfferClaimPayload;
-  recipient_signature: string;
-}
-
-export interface AcceptOpenOfferResult {
-  claimSubmission: OpenOfferClaimSubmission;
-  newCardPublicKey: Uint8Array;
-}
-
-/**
- * `open_offer_acceptance_new_wallet.md §Phase 3 Step 11` /
- * `open_offer_acceptance_existing_wallet.md §Phase 2 Step 6`: generate the
- * new card key, store the keyring with the wallet service and wait for its
- * confirmation (see the module doc), then sign `claim_payload = { offer,
- * recipient_pubkey }` with it → `recipient_signature`
- * (`protocol-objects.md §7 OpenOfferClaimSubmission`).
- */
-export async function acceptOpenOfferAndCountersign(
-  approved: ApprovedOpenOffer,
-  keyringWrite: KeyringWriteOptions
-): Promise<AcceptOpenOfferResult> {
-  const { publicKey, secretKey } = await generateAndPersistCardKey(keyringWrite, offerDigest(approved.offer));
-
-  const claimPayload: OpenOfferClaimPayload = {
-    offer: approved.offer,
-    recipient_pubkey: bytesToBase64Url(publicKey),
-  };
-  let recipientSignature: Uint8Array;
-  try {
-    recipientSignature = mlDsa44Sign(secretKey, canonicalize(claimPayload));
-  } finally {
-    secretKey.fill(0);
-  }
-
-  return {
-    claimSubmission: { claim_payload: claimPayload, recipient_signature: bytesToBase64Url(recipientSignature) },
     newCardPublicKey: publicKey,
   };
 }

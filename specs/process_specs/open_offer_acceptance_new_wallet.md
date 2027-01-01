@@ -52,6 +52,7 @@ For recipients who already have a wallet, see `open_offer_acceptance_existing_wa
 3. **Claim.** One atomic request to the press; the press re-checks, counts privately, writes **only the new card's entry** and answers after the off-site journal confirms. No claim code, no public claim entry, no public counter (design §2.9, §2.10).
 4. **Completion.** The holder receives the certificate and the card; the issuer gets a `card_issued` notice with the sealed envelope (design §1.11).
 
+**Wallet SDK (`wallet-sdk`, `src/offers`).** `fetchOpenOffer` (link, `POST /v1/offer/:obj/fetch` with the fetch token) gives a `FetchedOpenOffer`; `acceptOpenOfferForNewWallet({ offer, verification: { verifier, governancePresses }, kit, sealingPublicKey, host, ...setupWalletOptions })` reviews it through the card-verifier port, runs `setupWallet` (random `wallet_id`, account key, no primary card and no device sub-card), and in the setup hook stores the new card's secrets in the keyring with the wallet service (`keyringOfferCardStore`: stored means confirmed) before the claim is signed and posted to `/v1/offer/claim` (`claimOpenOffer`). The card id is `cardIdFromScid(scid)`. A failure after the wallet exists throws `WalletCreatedClaimFailedError` (`failure.step` and `code`; `claim` and `resubmitClaim` when a claim was signed, valid 5 minutes). The device sub-card for the new card is made on first use (`deviceSubCard` option, `ensureDeviceSubCard`); its refusal does not undo the acceptance.
 New wallet only: wallet setup with `wallet_id` (separate from any card), and the first device sub-card is created on first use. Existing wallet only: confirm which keyring receives the card.
 
 ---
@@ -93,8 +94,7 @@ New wallet only: wallet setup with `wallet_id` (separate from any card), and the
 - `card_offering_and_acceptance.md` — targeted issuance alternative
 - `card_protocol_spec.md §3` — keyring setup feature spec
 - `card_protocol_spec.md §4` — receiving a card feature spec
-- `protocol-objects.md §6` — `OpenCardOffer` object reference
-- `protocol-objects.md §7` — `OpenOfferClaimSubmission` object reference
+- `plans/private-card-format/design-subcards-open-offers.md` — the offer, the claim and the press routes
 - `specs/object_specs/wallet.md` — wallet service wire protocol for account creation and keyring storage
 
 ---

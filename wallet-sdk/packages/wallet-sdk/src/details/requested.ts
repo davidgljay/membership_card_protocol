@@ -98,7 +98,7 @@ export type RequestedDetailsOutcome =
  *
  * It never goes to the press: `issuerCard` is the only recipient, and the call
  * refuses if it equals `pressCard`. Values never travel in `card_offer_accepted`,
- * the countersigned offer or an `OpenOfferClaimSubmission`, because those reach
+ * the countersigned offer or an open-offer claim, because those reach
  * the press.
  */
 export async function sendRequestedDetailsToIssuer(options: {
