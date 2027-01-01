@@ -1,8 +1,12 @@
 # Press-Hosted Registry — Exploratory Spec
 
-**Version:** 0.19 (draft) — uses the private card format 0.19
+**Version:** 0.20 (draft) — uses the private card format 0.21
 **Date:** 2026-12-31
 **Status:** Exploratory. For review. Nothing here is built, and no code should be written from it until David approves it.
+
+**Changes in 0.20 (W123 in `private_card_format.md`, "Changes in 0.21")**
+
+- **Revocation date while not `OPEN` (§10, W96, W123).** "Now" is the later of the press time and the last certified time. The window of 30 seconds is around that time, a refusal returns it as `press_time`, and the check of the DID log in an update uses it too. The answer of a revocation dated this way has `revocation_clock_in_doubt: {dated, press_time, last_certified}`; the notice `revocation_clock_in_doubt` goes to the card and to its issuer, and the alarm `revocation_dated_clock_in_doubt` is raised.
 
 **Changes in 0.19 (transport decision, W117 in `private_card_format.md`)**
 

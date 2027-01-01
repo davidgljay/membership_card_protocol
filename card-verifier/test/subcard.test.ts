@@ -147,6 +147,40 @@ describe('sub-card statements (design 1.9): V0 to V10 and V3b', () => {
     expect(code(await v.verifySubcardStatement(show(d, sub, { statement: backdated, receivedAt: s.w.now + 1000 })))).toBe('SUBCARD_DEREGISTERED');
   });
 
+  it('K2 (W122): a primary revoked under a press clock 20 days ahead is not excused by the relying party\'s own receipt; the statement is refused and was_valid_at is false', async () => {
+    const { d, sub } = mkDoc(); await register(d);
+    await s.w.advance(1000); const truth = s.w.now; const day = 86_400_000;
+    await s.w.press.setClock(truth + 20 * day); await s.w.press.setOutside([truth]);
+    const wired = { time: truth + 20 * day };
+    const first = (await s.w.submit(holder, { updater: s.w.issuer.p, revoke: { at: truth }, ...wired })) as { press_time?: string };
+    expect((await s.w.submit(holder, { updater: s.w.issuer.p, revoke: { at: Date.parse(first.press_time!) }, ...wired })).ok).toBe(true);
+    await s.w.press.setClock(truth); await s.w.press.setOutside([truth]);
+    await s.w.advance(5 * day);   // the thief signs five days after the real revocation; the revocation date is 15 days ahead
+    const theft = { type: 'sign', holder: d.holder.scid, text: 'thief', timestamp: iso(s.w.now) };
+    const late = vw({ freshnessWindowMs: 10 * day, maxHeadAgeMs: 10 * day });
+    const r = await late.verifySubcardStatement(show(d, sub, { statement: theft, receivedAt: s.w.now }));
+    expect([r.result, r.reason, r.valid]).toEqual(['revoked', 'CARD_REVOKED', false]);
+    expect(r.notes ?? []).not.toContain('ACCEPTED_ON_OWN_RECEIPT');
+    s.keys.set(holder, holder.K);
+    const cv = await s.verifier.verifyCard(holder.p.card, { statementTime: s.w.now });
+    expect(cv.was_valid_at).toBe(false);
+  });
+
+  it('K2 (W122): a sub-card deregistered under a press clock 20 days ahead is not excused by the own receipt', async () => {
+    const { d, sub } = mkDoc(); await register(d);
+    await s.w.advance(1000); const truth = s.w.now; const day = 86_400_000;
+    await s.w.press.setClock(truth + 20 * day); await s.w.press.setOutside([truth]);
+    const dr = signDeregOrder({ v: 1, kind: 'subcard-dereg', net: NET, obj: subObj(holder.p.scid, sub.publicKey), doc: docHash(d), document: d, version: 0, role: 'holder', key_ref: holder.p.keyRef, reason: 801, ordered_at: iso(truth + 20 * day) }, holder.p.sig.secretKey, true);
+    expect((await s.press.deregisterSubcard(dr)).ok).toBe(true);
+    await s.w.press.setClock(truth); await s.w.press.setOutside([truth]);
+    await s.w.advance(5 * day);
+    const theft = { type: 'sign', holder: d.holder.scid, text: 'thief', timestamp: iso(s.w.now) };
+    const late = vw({ freshnessWindowMs: 10 * day, maxHeadAgeMs: 10 * day });
+    const r = await late.verifySubcardStatement(show(d, sub, { statement: theft, receivedAt: s.w.now }));
+    expect([r.result, r.reason, r.valid]).toEqual(['invalid', 'SUBCARD_DEREGISTERED', false]);
+    expect(r.notes ?? []).not.toContain('ACCEPTED_ON_OWN_RECEIPT');
+  });
+
   it('82: a copied document under another holder is refused; a statement that does not sign the holder identifier is refused', async () => {
     const { d, sub } = mkDoc(); await register(d);
     const other = await s.member('Other', 12);

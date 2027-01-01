@@ -1,8 +1,13 @@
 # Private Card Format — Exploratory Proposal
 
-**Version:** 0.20 (draft)
+**Version:** 0.21 (draft)
 **Date:** 2026-12-31
 **Status:** Exploratory. For review. Nothing here is built.
+
+**Changes in 0.21 (eighth code review, findings K2 and K3; rule changes W122 and W123; details in `plans/private-card-format/security-fix-log.md`, "Round 9 findings". Both rules are provisional: the owner has not confirmed them.)**
+
+- **A future revocation or deregistration date never lets an old statement through (W122, K2).** When the date of a revocation (V6) or of a sub-card deregistration (V5) lies after the verifier's own time, the relying party's own receipt (`receivedAt`, note `ACCEPTED_ON_OWN_RECEIPT`) is not accepted: the statement is `revoked` (`CARD_REVOKED`) or `SUBCARD_DEREGISTERED`. `was_valid_at` of a card answers **false** (the most careful answer; "unknown" would need a third value) for every statement time while the revocation date is in the future, because the true date cannot be known and a thief's statement signed after the real revocation looks the same as a good one before it. When the date-setting party's daily key moves the date to now (W110), the date places statements again. A deregistration date cannot be corrected, so a deregistration dated in the future refuses every receipt for good.
+- **While the press is not `OPEN`, "now" for the date of a revocation is the later of the press time and the last certified time (W123, K3).** A recent card can be revoked when the press clock is behind; the refusal returns that later time as `press_time`, and a date within 30 seconds of it is accepted. Nobody backdates before it, and an `OPEN` press with the right clock still refuses a date before version 0. The DID-log check of an update uses the same later time. The revocation answer carries `revocation_clock_in_doubt`, the card and its issuer get the notice `revocation_clock_in_doubt`, and the alarm `revocation_dated_clock_in_doubt` is raised. The issuer corrects the date afterwards with her recovery key.
 
 **Changes in 0.20 (eighth code review, `plans/private-card-format/security-review-code-8.md`, findings K4 and K7; rule changes W118 to W120; details in `plans/private-card-format/security-fix-log.md`, "Round 8 findings". K4 has the owner's yes; K7 is provisional.)**
 
@@ -594,7 +599,7 @@ Blob size, version count, DID log length and update rates are capped (`press_reg
 
 ### 4.7 Wire format changes in 0.5, 0.6, 0.7, 0.8, 0.9 and 0.10
 
-Every change to bytes or schemas made in 0.5 (W1 to W19), 0.6 (W20 to W34), 0.7 (W35 to W48) 0.8 (W49 to W58), 0.9 (W59), 0.10 (W60 to W66), 0.11 (W67 to W78), 0.12 (W79 to W84), 0.13 (W85 to W88), 0.14 (W89 to W94), 0.15 (W95 to W100), 0.16 (W101 to W106), 0.17 (W107 to W109), 0.18 (W110 to W116), 0.19 (W117) and 0.20 (W118 to W120), in one list. **This is the one place where byte and schema changes are settled.** **They must be settled before any test vector is generated** (review-2 §8). Implementations built from 0.4 text must be revised.
+Every change to bytes or schemas made in 0.5 (W1 to W19), 0.6 (W20 to W34), 0.7 (W35 to W48) 0.8 (W49 to W58), 0.9 (W59), 0.10 (W60 to W66), 0.11 (W67 to W78), 0.12 (W79 to W84), 0.13 (W85 to W88), 0.14 (W89 to W94), 0.15 (W95 to W100), 0.16 (W101 to W106), 0.17 (W107 to W109), 0.18 (W110 to W116), 0.19 (W117), 0.20 (W118 to W120) and 0.21 (W122 and W123), in one list. **This is the one place where byte and schema changes are settled.** **They must be settled before any test vector is generated** (review-2 §8). Implementations built from 0.4 text must be revised.
 
 | # | Change | Where | Finding |
 |---|---|---|---|
@@ -718,6 +723,8 @@ Every change to bytes or schemas made in 0.5 (W1 to W19), 0.6 (W20 to W34), 0.7 
 | W118 | The verifier takes `valid_until` from earlier revoked versions when the newest has none | §4.8, §7.1 | K4 |
 | W119 | A gap record carries `restore_command`; a record for another restore is refused (`GAP_RESTORE_MISMATCH`) | §10.1, `press_registry.md §10.1` | K7 |
 | W120 | A gap record's named freezes must be known cards (`GAP_UNKNOWN_CARD`); `freeze_lost_unknown` for every lost range | §10.1, `press_registry.md §10.1` | K7 |
+| W122 | A revocation or deregistration dated after the verifier's time is not accepted on the relying party's own receipt; `was_valid_at` is false while a revocation date lies in the future | §7.1, design §1.9 (V5, V6) | K2 |
+| W123 | While the press is not `OPEN`, the date of a revocation is judged against the later of the press time and the last certified time; `revocation_clock_in_doubt` answer, notice and alarm | `press_registry.md §10.0` | K3 |
 
 ### 4.8 Schemas of the signed and encrypted objects (R4-M9)
 

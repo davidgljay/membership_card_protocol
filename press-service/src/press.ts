@@ -241,17 +241,22 @@ export class PressService {
    * The revocation date rule, against the press's own clock whatever the outside sources say. Not OPEN: the date must be now, within 30 seconds, whoever signs it
    * (nobody backdates). A refusal for the date returns the press time, so a wallet whose clock is the wrong one retries with the press's.
    */
-  /** @internal */ checkRevocationDateNow(c: Ctx, i: Omit<Parameters<typeof checkRevocationDate>[0], 'certTime'>): void {
+  /** @internal */ async checkRevocationDateNow(c: Ctx, i: Omit<Parameters<typeof checkRevocationDate>[0], 'certTime'>): Promise<{ doubt: { press_time: number; last_certified: number; now: number } | null }> {
+    // Round 9 (K3, W123): while not OPEN the clock is in doubt, and the date is judged against the LATER of the press time and the last certified time (the time certificates already use).
+    // A press clock that is behind then no longer blocks the revocation of a card younger than the error (the press time alone is before version 0).
+    const last = (await c.tx.get<number>('meta/last_time')) ?? 0;
+    const base = c.state === 'OPEN' ? c.now : Math.max(c.now, last);
     try {
       if (c.state !== 'OPEN') {
-        if (i.effective > c.now + DEGRADED_DATE_WINDOW_MS) throw new FormatError('REVOCATION_DATE_IN_FUTURE');
-        if (i.effective < c.now - DEGRADED_DATE_WINDOW_MS) throw new FormatError('BACKDATE_NOT_ALLOWED');
+        if (i.effective > base + DEGRADED_DATE_WINDOW_MS) throw new FormatError('REVOCATION_DATE_IN_FUTURE');
+        if (i.effective < base - DEGRADED_DATE_WINDOW_MS) throw new FormatError('BACKDATE_NOT_ALLOWED');
       }
-      checkRevocationDate({ ...i, certTime: c.now });
+      checkRevocationDate({ ...i, certTime: base });
     } catch (e) {
-      if (e instanceof FormatError && (e.code === 'REVOCATION_DATE_IN_FUTURE' || e.code === 'BACKDATE_NOT_ALLOWED')) throw new Refuse(e.code, undefined, iso(c.now), e.code);
+      if (e instanceof FormatError && (e.code === 'REVOCATION_DATE_IN_FUTURE' || e.code === 'BACKDATE_NOT_ALLOWED')) throw new Refuse(e.code, undefined, iso(base), e.code);
       throw e;
     }
+    return { doubt: c.state === 'OPEN' ? null : { press_time: c.now, last_certified: last, now: base } };
   }
 
   // ---- helpers ------------------------------------------------------------------------------------------------------------
@@ -400,7 +405,7 @@ export class PressService {
       // 5. DID log: valid, extends the certified one by at most one entry, matches the registry entry
       const sub = req.did_log;
       if (stored) {
-        vr = verifyDidLog(sub, { now: c.now, expectedCard: card });
+        vr = verifyDidLog(sub, { now: Math.max(c.now, time), expectedCard: card });   // round 9 (K3): the later of the press time and the certificate time, so a press clock behind does not make an older log 'from the future'
         if (!vr.ok) c.fail('DID_LOG_INVALID', vr.errors[0]);
         if (!logExtends(stored, sub)) c.fail('DID_LOG_NOT_EXTENDING');
         if (sub.length - stored.length > 1) c.fail('DID_LOG_TOO_MANY_ENTRIES');
@@ -478,15 +483,16 @@ export class PressService {
       if (prev?.revoked && proof.revoked_at !== prev.revoked_at) c.gate('update.date_correction');
       // Round 7 (J2, W110): a revocation dated in the FUTURE (a press clock that was ahead) is moved back to now by the card's date-setting party's daily key; nothing else is moved without the recovery key
       const futureFix = !!prev?.revoked && !selfRecov && !recov && !!proof.revoked_at && !!prev.revoked_at && dateSetter !== 'committee' && dateSetter.card === updaterCard
-        && Date.parse(prev.revoked_at) > c.now + DEGRADED_DATE_WINDOW_MS && Math.abs(Date.parse(proof.revoked_at) - c.now) <= DEGRADED_DATE_WINDOW_MS;
+        && Date.parse(prev.revoked_at) > Math.max(c.now, time) + DEGRADED_DATE_WINDOW_MS && Math.abs(Date.parse(proof.revoked_at) - Math.max(c.now, time)) <= DEGRADED_DATE_WINDOW_MS;
       if (prev?.revoked) checkUpdateOfRevoked(prev, proof, { updaterIsHolder: isHolder, updaterAllowedByPolicy: isIssuer || named || otherRecov || successorBy === 'policy_party', successorSetBy: successorBy, dateCorrection: { authorised: otherRecov || futureFix } });
+      let dateDoubt: { press_time: number; last_certified: number; now: number } | null = null;
       if (newRevocation) {
         if (!(isIssuer || perms.revoke || isHolder)) c.fail('REVOCATION_NOT_ALLOWED');
         if (isHolder) checkRevoker(selfRecov ? 'self_recovery' : 'self_daily', { usedAsPolicyRootOrIssuer: st.issuing || issuerCard === card, hasRecoveryKey: !isNoneRecovery(info) });
         const fz0 = st.freeze;
         const isDateSetter = dateSetter !== 'committee' && dateSetter.card === updaterCard;
-        this.checkRevocationDateNow(c, { effective: Date.parse(proof.revoked_at!), signer: isHolder ? (selfRecov ? 'self_recovery' : 'self') : isDateSetter ? 'date_setting_daily' : 'named_party',
-          cardIssuedOthers: st.issuing, isRoot: false, endedFreezeByNamedParty: !!fz0 && fz0.signer_card !== updaterCard });
+        dateDoubt = (await this.checkRevocationDateNow(c, { effective: Date.parse(proof.revoked_at!), signer: isHolder ? (selfRecov ? 'self_recovery' : 'self') : isDateSetter ? 'date_setting_daily' : 'named_party',
+          cardIssuedOthers: st.issuing, isRoot: false, endedFreezeByNamedParty: !!fz0 && fz0.signer_card !== updaterCard })).doubt;
       }
       // a date before version 0 of the card has no meaning (C3), for a new revocation and for a correction
       if (proof.revoked && head && (newRevocation || (prev?.revoked && prev.revoked_at !== proof.revoked_at))) {
@@ -626,6 +632,12 @@ export class PressService {
           }
         }
       }
+      if (dateDoubt && newRevocation) {   // round 9 (K3, W123): the date came from a clock in doubt; the card and its issuer are told, and so is the caller
+        const info9 = { dated: proof.revoked_at!, press_time: iso(dateDoubt.press_time), last_certified: iso(dateDoubt.last_certified), version: e.version };
+        await notice(c, card, st, 'revocation_clock_in_doubt', info9);
+        if (issuerCard !== card) await notice(c, issuerCard, ist, 'revocation_clock_in_doubt', { ...info9, card });
+        await c.alarm('revocation_dated_clock_in_doubt', { card, ...info9 });
+      }
       if (linkChanged) {   // a successor_link notice to the old card's security queue and to the successor card's (PCF 3.5, 7.3; test 138)
         const link = proof.successor as unknown as { new_card: string };
         await notice(c, card, st, 'successor_link', { old_card: card, new_card: link.new_card, version: e.version });
@@ -647,7 +659,7 @@ export class PressService {
       st.epoch = proof.subcard_epoch;
       st.valid_until = proof.revoked && st.valid_until && !isNoExpiry(st.valid_until) && (!proof.valid_until || Date.parse(proof.valid_until) > Date.parse(st.valid_until)) ? st.valid_until : (proof.valid_until ?? null);
       await c.tx.put(`c/${card}/st`, st);
-      return { certificate: cert, attestation: await attestation(c, e, c.now) };
+      return { certificate: cert, attestation: await attestation(c, e, c.now), ...(dateDoubt && newRevocation ? { revocation_clock_in_doubt: { dated: proof.revoked_at!, press_time: iso(dateDoubt.press_time), last_certified: iso(dateDoubt.last_certified) } } : {}) };
     }
   }
 

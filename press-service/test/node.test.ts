@@ -48,3 +48,5 @@ defineStateSuite('press state redesign on the node adapter', async () => new Tes
 defineRound6Suite('round 6 findings on the node adapter', async () => new TestNodePress(SEEDS) as never);
 import { defineRound7Suite } from './round7-suite.js';
 defineRound7Suite('round 7 findings on the node adapter', async () => new TestNodePress(SEEDS) as never);
+import { defineRound9Suite } from './round9-suite.js';
+defineRound9Suite('round 9 findings on the node adapter', async () => new TestNodePress(SEEDS) as never);
