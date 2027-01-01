@@ -159,4 +159,29 @@ describe('deregisterSubCardsAfterRecovery', () => {
     expect(outcomes[0]!.error).toMatch(/no key for card unknown-card/);
     expect(transport.request).not.toHaveBeenCalled();
   });
+  it('signs each item with its own card\'s key', async () => {
+    const keyA = mlDsa44GenerateKeypair();
+    const keyB = mlDsa44GenerateKeypair();
+    const subA = mlDsa44GenerateKeypair();
+    const subB = mlDsa44GenerateKeypair();
+    const bodies: Record<string, unknown>[] = [];
+    const transport: ObliviousProtocolTransport = {
+      request: vi.fn(async (_d: ObliviousDestination, options: RequestOptions) => {
+        bodies.push(readJsonBody(options));
+        return jsonResponse(200, { tx_hash: 'tx' });
+      }),
+    };
+    const keys: Record<string, Uint8Array> = { cardA: keyA.secretKey, cardB: keyB.secretKey };
+    const outcomes = await deregisterSubCardsAfterRecovery(transport, (id) => keys[id], [
+      { cardId: 'cardA', subCardPublicKey: subA.publicKey, press: { baseUrl: 'https://p.example' } },
+      { cardId: 'cardB', subCardPublicKey: subB.publicKey, press: { baseUrl: 'https://p.example' } },
+    ]);
+    expect(outcomes.every((o) => o.deregistered)).toBe(true);
+    const verify = (pk: Uint8Array, b: Record<string, unknown>) =>
+      mlDsa44Verify(pk, canonicalize(b.sig_payload), base64UrlToBytes(b.primary_signature as string));
+    expect(verify(keyA.publicKey, bodies[0]!)).toBe(true);
+    expect(verify(keyB.publicKey, bodies[0]!)).toBe(false);
+    expect(verify(keyB.publicKey, bodies[1]!)).toBe(true);
+    expect(verify(keyA.publicKey, bodies[1]!)).toBe(false);
+  });
 });

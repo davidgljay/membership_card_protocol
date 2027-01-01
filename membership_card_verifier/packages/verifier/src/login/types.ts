@@ -42,7 +42,11 @@ export interface AuthenticationRequest {
   purpose: string;
   request_signature: string;
   requester_card: string;
+  /** DID identifier of the server card (login-requester-binding.md, option A). */
+  requester_did?: string;
   requester_pubkey: string;
+  /** Reserved for the stapled-proof option; ignored today. */
+  requester_staple?: string;
   response_mode: ResponseMode;
   response_uri: string;
   state: string;
