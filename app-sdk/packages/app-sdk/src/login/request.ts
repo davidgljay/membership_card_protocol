@@ -5,13 +5,14 @@
 import { requestHash, httpsOrigin } from '@membership-card-protocol/verifier';
 import type {
   AuthenticationRequest,
+  DidBoundAuthenticationRequest,
   CardPredicate,
   McardPolicyRef,
   ResponseMode,
-  UnsignedAuthenticationRequest,
+  UnsignedDidBoundAuthenticationRequest,
 } from '@membership-card-protocol/verifier';
 import { canonicalize } from '../crypto/canonicalize.js';
-import { keccak256 } from '../crypto/hashes.js';
+import { cardIdFromScid } from '../press/ids.js';
 import { bytesToBase64Url } from '../util/base64url.js';
 import type { SecureKeyProvider } from '../providers/SecureKeyProvider.js';
 import type { SubCardDocumentFields } from '../subcards/types.js';
@@ -24,7 +25,9 @@ export const MAX_REQUEST_TTL_SECONDS = 600;
 
 /** The server card's identity, as the login functions need it. */
 export interface ServerCardIdentity {
-  /** keccak256(pubkey), lowercase hex. */
+  /** The server card's DID identifier (the SCID text, never a full DID). */
+  did: string;
+  /** The server card's id: `cardIdFromScid(did)`, lowercase hex. Never a hash of a key. */
   pointer: string;
   /** base64url ML-DSA-44 public key. */
   pubkey: string;
@@ -40,11 +43,14 @@ export interface ServerCardIdentity {
 export async function createServerCardRequest(options: {
   loginServiceCard: string;
   loginServiceCardPubkey: string;
+  /** The server card's DID identifier (login-requester-binding.md, option A). */
+  serverDid: string;
   keyProvider: SecureKeyProvider;
   keyId: string;
   validUntil?: string;
   issuedAt?: string;
 }): Promise<{ unsignedDocument: SubCardDocumentFields; server: ServerCardIdentity }> {
+  const pointer = cardIdFromScid(options.serverDid); // throws BAD_IDENTIFIER for anything but a DID identifier
   const publicKey = await options.keyProvider.generateKey(options.keyId);
   const pubkey = bytesToBase64Url(publicKey);
   const unsignedDocument: SubCardDocumentFields = {
@@ -58,7 +64,7 @@ export async function createServerCardRequest(options: {
     ...(options.validUntil ? { valid_until: options.validUntil } : {}),
     attestation_level: 'S1',
   };
-  return { unsignedDocument, server: { pointer: keccak256(publicKey), pubkey, keyId: options.keyId } };
+  return { unsignedDocument, server: { did: options.serverDid, pointer, pubkey, keyId: options.keyId } };
 }
 
 export interface CreateLoginRequestOptions {
@@ -86,7 +92,7 @@ export interface CreateLoginRequestOptions {
  * and serves it with serveLoginRequest.
  */
 export async function createLoginRequest(options: CreateLoginRequestOptions): Promise<{
-  request: AuthenticationRequest;
+  request: DidBoundAuthenticationRequest;
   requestId: string;
   state: string;
   requestHash: string;
@@ -100,7 +106,7 @@ export async function createLoginRequest(options: CreateLoginRequestOptions): Pr
   const now = options.now ?? new Date();
 
   const state = randomB64(16);
-  const unsigned: UnsignedAuthenticationRequest = {
+  const unsigned: UnsignedDidBoundAuthenticationRequest = {
     ...(options.context ? { context: options.context } : {}),
     dcql_query: {
       credentials: [
@@ -114,7 +120,8 @@ export async function createLoginRequest(options: CreateLoginRequestOptions): Pr
     expires_at: new Date(now.getTime() + ttl * 1000).toISOString(),
     nonce: randomB64(32),
     purpose: options.purpose,
-    requester_card: options.server.pointer,
+    requester_card: cardIdFromScid(options.server.did),
+    requester_did: options.server.did,
     requester_pubkey: options.server.pubkey,
     response_mode: options.responseMode,
     response_uri: options.responseUri,
@@ -124,7 +131,7 @@ export async function createLoginRequest(options: CreateLoginRequestOptions): Pr
     ...(options.walletNonce ? { wallet_nonce: options.walletNonce } : {}),
   };
   const signature = await options.keyProvider.sign(options.server.keyId, canonicalize(unsigned));
-  const request: AuthenticationRequest = { ...unsigned, request_signature: bytesToBase64Url(signature) };
+  const request: DidBoundAuthenticationRequest = { ...unsigned, request_signature: bytesToBase64Url(signature) };
   const hash = requestHash(request);
   const requestId = randomB64(16);
   await options.store.putPending({

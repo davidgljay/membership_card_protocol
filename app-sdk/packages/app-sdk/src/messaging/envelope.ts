@@ -207,8 +207,8 @@ export interface BuildMessagePayloadOptions<T extends MessageType> {
  * the same `{ sign }`-callback shape as `UpdateIntentSigner`
  * (`subcards/revocation.ts`) and `WalletAppCardIdentity`
  * (`wallet/deviceSubCard.ts`), so a device sub-card key (routine signing,
- * never the primary key — `auth_response` in particular "signed by the
- * holder's current device sub-card, not the primary key") can be adapted to
+ * never the account key — `auth_response` in particular "signed by the
+ * holder's current device sub-card, not the account key") can be adapted to
  * this with the same one-line closure pattern already established
  * elsewhere in this SDK.
  */

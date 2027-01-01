@@ -13,7 +13,7 @@ import type { PhotoProfileValue } from './profile.js';
  * Profile photos (`holder_details.md §1`). The image never travels in an
  * envelope. The wallet encrypts it under a fresh AES-256-GCM key per photo
  * version and uploads only ciphertext to its own wallet service
- * (`POST /accounts/{card_hash}/photos`); the key reaches recipients only inside
+ * (`POST /accounts/{wallet_id}/photos`); the key reaches recipients only inside
  * the signed attachment, next to a SHA-256 of the plaintext so a swapped blob is
  * detected. Changing the photo is a new blob, a new key and a new URL.
  */
@@ -130,7 +130,7 @@ export function encryptPhoto(image: Uint8Array): EncryptedPhoto {
 export interface UploadPhotoOptions {
   transport: ObliviousProtocolTransport;
   sessionToken: string;
-  cardHash: string;
+  walletId: string;
   /** The photo, already scaled to at most 512x512. Embedded metadata is stripped here regardless. */
   image: Uint8Array;
   /** The version this one replaces; its blob is deleted once the new one is safely uploaded. */
@@ -151,7 +151,7 @@ export async function uploadPhoto(options: UploadPhotoOptions): Promise<UploadPh
   const posted = await requestJson<{ blob_id: string; url: string }>(
     options.transport,
     'POST',
-    `/accounts/${options.cardHash}/photos`,
+    `/accounts/${options.walletId}/photos`,
     { encrypted_blob: bytesToBase64Url(encrypted.ciphertext) },
     { authorization: `Bearer ${options.sessionToken}` }
   );
@@ -164,22 +164,22 @@ export async function uploadPhoto(options: UploadPhotoOptions): Promise<UploadPh
   const value: PhotoProfileValue = { image: bytesToBase64Url(clean), reference, blob_id: posted.blob_id };
   let previousDeleted: boolean | null = null;
   if (options.previous) {
-    previousDeleted = await deletePhoto({ transport: options.transport, sessionToken: options.sessionToken, cardHash: options.cardHash, blobId: options.previous.blob_id });
+    previousDeleted = await deletePhoto({ transport: options.transport, sessionToken: options.sessionToken, walletId: options.walletId, blobId: options.previous.blob_id });
   }
   return { value, previousDeleted };
 }
 
-/** `DELETE /accounts/{card_hash}/photos/{blob_id}`. Returns false (never throws) if the service refuses or is unreachable. */
+/** `DELETE /accounts/{wallet_id}/photos/{blob_id}`. Returns false (never throws) if the service refuses or is unreachable. */
 export async function deletePhoto(options: {
   transport: ObliviousProtocolTransport;
   sessionToken: string;
-  cardHash: string;
+  walletId: string;
   blobId: string;
 }): Promise<boolean> {
   try {
     const res = await options.transport.request(
       { kind: 'wallet_service' },
-      { method: 'DELETE', path: `/accounts/${options.cardHash}/photos/${options.blobId}`, headers: { authorization: `Bearer ${options.sessionToken}` } }
+      { method: 'DELETE', path: `/accounts/${options.walletId}/photos/${options.blobId}`, headers: { authorization: `Bearer ${options.sessionToken}` } }
     );
     return res.status >= 200 && res.status < 300;
   } catch {

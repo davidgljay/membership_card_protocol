@@ -71,18 +71,18 @@ const secretEnc = async (h: Holder) =>
 
 /** Opens a transfer window from device `i` and approves `recoveryId` with it (Process 2d). */
 async function approveEarly(h: Holder, recoveryId: string, i = 0) {
-  const tw = { card_hash: h.cardHash, opened_at: iso(), expires_at: iso(10 * 60_000) };
+  const tw = { wallet_id: h.cardHash, opened_at: iso(), expires_at: iso(10 * 60_000) };
   const win = await handleTransferWindowOpen({ pool, cardHash: h.cardHash, authorizationHeader: h.bearer(i), body: { ...(await h.sign('transfer-window', tw)), transfer_window: tw } });
   if (!win.ok) throw new Error(JSON.stringify(win));
-  const approval = { recovery_id: recoveryId, card_hash: h.cardHash, transfer_window_id: (win as { transfer_window_id: string }).transfer_window_id, approved_at: iso() };
+  const approval = { recovery_id: recoveryId, wallet_id: h.cardHash, transfer_window_id: (win as { transfer_window_id: string }).transfer_window_id, approved_at: iso() };
   return handleRecoveryApprove({ pool, recoveryId, body: { approval, signature: mlSign(h.sk, recoveryApprovalMessage(approval)) } });
 }
 
 /** POST /accounts/{c}/devices with recovery_id, signed (purpose recovery-device-register). */
 async function registerByRecovery(h: Holder, recoveryId: string, a: FakeAuthenticator, over: Record<string, unknown> = {}) {
-  const payload = { card_hash: h.cardHash, recovery_id: recoveryId, webauthn_credential_id: a.credentialId, webauthn_public_key: a.publicKeyCose, description: 'Recovered phone', ...over };
+  const payload = { wallet_id: h.cardHash, recovery_id: recoveryId, webauthn_credential_id: a.credentialId, webauthn_public_key: a.publicKeyCose, description: 'Recovered phone', ...over };
   const signed = await h.sign('recovery-device-register', payload);
-  const { card_hash: _c, ...body } = payload;
+  const { wallet_id: _c, ...body } = payload;
   return handleDeviceRegister({ pool, cardHash: h.cardHash, body: { ...signed, ...body } });
 }
 
@@ -193,7 +193,7 @@ describe('part 1: an early-approved recovery adds a device and never evicts', ()
     expect(await status(h.devices[1]!.id)).toBe('removed');
   });
 
-  it('the add is bound to the recovering device, its key and this account; it takes no wrapper; it needs the primary card key', async () => {
+  it('the add is bound to the recovering device, its key and this account; it takes no wrapper; it needs the account key', async () => {
     const h = await makeHolder(pool, { backups: [{ type: 'synced_passkey', channels }] });
     const other = await makeHolder(pool, { backups: [{ type: 'synced_passkey', channels }] });
     const a = new FakeAuthenticator();
@@ -206,7 +206,7 @@ describe('part 1: an early-approved recovery adds a device and never evicts', ()
     expect(await registerByRecovery(h, recoveryId, a, { webauthn_public_key: new FakeAuthenticator().publicKeyCose })).toMatchObject({ ok: false, statusCode: 403 });
     expect(await registerByRecovery(other, recoveryId, a)).toMatchObject({ ok: false, statusCode: 404 });
     expect(await registerByRecovery(h, recoveryId, a, { device_wrapper: 'AAAA' })).toMatchObject({ ok: false, statusCode: 400 });
-    const payload = { card_hash: h.cardHash, recovery_id: recoveryId, webauthn_credential_id: a.credentialId, webauthn_public_key: a.publicKeyCose, description: 'x' };
+    const payload = { wallet_id: h.cardHash, recovery_id: recoveryId, webauthn_credential_id: a.credentialId, webauthn_public_key: a.publicKeyCose, description: 'x' };
     const signed = await other.sign('recovery-device-register', payload); // signed by another card's key
     expect((await handleDeviceRegister({ pool, cardHash: h.cardHash, body: { ...signed, ...payload } })).ok).toBe(false);
     // A signature for the transfer purpose does not do: the purposes are separate.
@@ -245,7 +245,7 @@ describe('part 2: the synced passkey never undoes a YubiKey', () => {
     const c = await handleRecoveryCancel({ pool, recoveryId: r.recovery_id, body: { assertion: h.backups[0]!.auth!.assert(ch) } });
     expect(c).toMatchObject({ ok: false, statusCode: 403 });
     expect((await findRecoveryWindowById(pool, r.recovery_id))!.status).toBe('pending');
-    // The primary card key can't either (OQ-DEVICE-2); the YubiKey's recovery runs.
+    // The account key can't either (OQ-DEVICE-2); the YubiKey's recovery runs.
     expect((await handleRecoveryCancel({ pool, recoveryId: r.recovery_id, body: { challenge: ch, signature: mlSign(h.sk, Buffer.from(r.recovery_id)) } })).ok).toBe(false);
   });
 
@@ -261,7 +261,7 @@ describe('part 2: the synced passkey never undoes a YubiKey', () => {
   /** Thief's phone (device 0) suspends the holder's device 1; the YubiKey restores it, which suspends the phone. */
   async function yubikeyRestoresAfterThiefRemoval() {
     const h = await makeHolder(pool, { extraDevices: 1, backups: [{ type: 'synced_passkey', channels }, { type: 'yubikey', channels }] });
-    const removal = { card_hash: h.cardHash, device_id: h.devices[1]!.id, reason: 'not_mine' as const, signed_at: iso() };
+    const removal = { wallet_id: h.cardHash, device_id: h.devices[1]!.id, reason: 'not_mine' as const, signed_at: iso() };
     const suspended = await handleDeviceDelete({ pool, cardHash: h.cardHash, deviceId: h.devices[1]!.id, authorizationHeader: h.bearer(0), body: { ...(await h.sign('device-removal', removal)), removal } });
     expect(suspended).toMatchObject({ ok: true, status: 'suspended' });
     const y = await h.backupAssertion(1, forDevice(h.devices[1]!.id, 'restore'));
@@ -291,7 +291,7 @@ describe('part 2: the synced passkey never undoes a YubiKey', () => {
 
   it('a suspension caused by a synced-passkey restore can still be undone by the synced passkey (no new restriction there)', async () => {
     const h = await makeHolder(pool, { extraDevices: 1, backups: [{ type: 'synced_passkey', channels }, { type: 'synced_passkey', channels }] });
-    const removal = { card_hash: h.cardHash, device_id: h.devices[1]!.id, reason: 'lost' as const, signed_at: iso() };
+    const removal = { wallet_id: h.cardHash, device_id: h.devices[1]!.id, reason: 'lost' as const, signed_at: iso() };
     await handleDeviceDelete({ pool, cardHash: h.cardHash, deviceId: h.devices[1]!.id, authorizationHeader: h.bearer(0), body: { ...(await h.sign('device-removal', removal)), removal } });
     const a = await h.backupAssertion(0, forDevice(h.devices[1]!.id, 'restore'));
     expect((await handleDeviceDelete({ pool, cardHash: h.cardHash, deviceId: h.devices[1]!.id, authorizationHeader: undefined, body: { ...a, action: 'restore' } })).ok).toBe(true);
@@ -308,7 +308,7 @@ describe('part 2: the synced passkey never undoes a YubiKey', () => {
     const reg = await registerByRecovery(h, recoveryId, a);
     if (!reg.ok) throw new Error(reg.statusMessage);
     const added = reg.device_id;
-    const removal = { card_hash: h.cardHash, device_id: added, reason: 'not_mine' as const, signed_at: iso() };
+    const removal = { wallet_id: h.cardHash, device_id: added, reason: 'not_mine' as const, signed_at: iso() };
     await handleDeviceDelete({ pool, cardHash: h.cardHash, deviceId: added, authorizationHeader: h.bearer(0), body: { ...(await h.sign('device-removal', removal)), removal } });
     const y = await h.backupAssertion(1, forDevice(added, 'restore'));
     expect((await handleDeviceDelete({ pool, cardHash: h.cardHash, deviceId: added, authorizationHeader: undefined, body: { ...y, action: 'restore' } })).ok).toBe(true);

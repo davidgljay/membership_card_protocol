@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { resolveActiveSubCardTargets } from '../../src/index.js';
-import { keccak256 } from '@membership-card-protocol/app-sdk';
+import { routeIdFromPubkey, keccak256 } from '@membership-card-protocol/app-sdk';
 import type { CardDocument } from '@membership-card-protocol/app-sdk';
 
 describe('resolveActiveSubCardTargets', () => {
@@ -44,7 +44,7 @@ describe('resolveActiveSubCardTargets', () => {
   it('resolves single active_subcard entry', () => {
     const pubkeyBytes = new Uint8Array(56).fill(1); // 56 bytes = 1312 bits (ML-DSA-44)
     const pubkeyB64 = Buffer.from(pubkeyBytes).toString('base64url');
-    const expectedAddress = keccak256(pubkeyBytes);
+    const expectedAddress = routeIdFromPubkey(pubkeyBytes);
 
     const primaryCard: CardDocument = {
       policy_id: 'QmTest',
@@ -64,6 +64,8 @@ describe('resolveActiveSubCardTargets', () => {
     expect(result).toHaveLength(1);
     expect(result[0]!.pubkey).toBe(pubkeyB64);
     expect(result[0]!.address).toBe(expectedAddress);
+    // The sub-card is named by its route id (design A2), never keccak256 of its key.
+    expect(result[0]!.address).not.toBe(keccak256(pubkeyBytes));
   });
 
   it('resolves multiple active_subcard entries', () => {

@@ -5,16 +5,18 @@ import { base64UrlToBytes, bytesToBase64Url, keccak256, mlDsa44GetPublicKey } fr
 /**
  * The append-only encrypted keyring blob (`wallet_backup_and_recovery.md
  * §Process 1` Step 5, `ARCHITECTURE.md` ADR-009): "the blob contains the
- * primary card private key, keyed by card address" and "is encrypted with
+ * account private key, keyed by card address" and "is encrypted with
  * `decryption_key` (AES-GCM)".
  *
- * Step 2.1 only ever initializes a keyring containing the single primary
- * card private key entry; later steps (device sub-card issuance, additional
- * cards accepted via offers) append further entries — this module only
+ * Step 2.1 only ever initializes a keyring containing the single account
+ * key entry; later steps (additional cards accepted via offers) append further entries — this module only
  * covers the shape needed for initial setup.
  */
 export interface KeyringEntry {
-  /** keccak256 address the entry's private key corresponds to, hex (no 0x prefix, matching app-sdk's `keccak256`'s output shape). */
+  /**
+   * What the entry is: the slot's `wallet_id` for the account key, otherwise the card id (`cardIdFromScid`, lowercase hex, no 0x
+   * prefix). The keyring is opaque to the wallet service, so the two kinds sit in one list without the service learning which is which.
+   */
   cardAddress: string;
   /** Raw ML-DSA-44 private key bytes for this entry. */
   privateKey: Uint8Array;
@@ -89,17 +91,29 @@ function base64ToBytes(value: string): Uint8Array {
   return base64UrlToBytes(value);
 }
 
-/** A card key of the keyring other than the primary card's, as public facts. */
+/**
+ * The account key of a keyring: the entry named by the slot's `wallet_id` (wallet.md 0.3 section 5,
+ * `account_pubkey`). It is a separate ML-DSA-44 key that signs account calls (keyring updates, device
+ * and backup actions) and is not a card key: no card id is ever equal to a `wallet_id`. `wallet_id` is
+ * random, so nothing here checks a hash of the public key against it.
+ */
+export function accountKeyOf(entries: KeyringEntry[], walletId: string): { secretKey: Uint8Array; publicKey: Uint8Array } | undefined {
+  const entry = entries.find((e) => e.cardAddress === walletId);
+  if (!entry) return undefined;
+  return { secretKey: entry.privateKey, publicKey: mlDsa44GetPublicKey(entry.privateKey) };
+}
+
+/** A card key of the keyring other than the account key, as public facts. */
 export interface RecoveredCardKey {
-  /** keccak256 of the card's public key (hex, no 0x), as the keyring records it. */
+  /** The card id, as the keyring records it. */
   cardAddress: string;
   /** The card's ML-DSA-44 public key (its `recipient_pubkey`). Public. */
   publicKey: Uint8Array;
 }
 
-/** The non-primary keys of a keyring (cards accepted with this wallet), as public facts. */
-export function cardKeysOf(entries: KeyringEntry[], cardHash: string): RecoveredCardKey[] {
+/** The card keys of a keyring (every entry except the account key), as public facts. */
+export function cardKeysOf(entries: KeyringEntry[], walletId: string): RecoveredCardKey[] {
   return entries
-    .filter((e) => e.cardAddress !== cardHash)
+    .filter((e) => e.cardAddress !== walletId)
     .map((e) => ({ cardAddress: e.cardAddress, publicKey: mlDsa44GetPublicKey(e.privateKey) }));
 }

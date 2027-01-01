@@ -9,7 +9,7 @@ import { canonicalize } from '../canonicalize.js';
 import { cardIdFromScid } from '../press/ids.js';
 import type { CardKeyResolver } from '../press/interfaces.js';
 import { verifyPeerWalletSignature } from '../auth/peer-wallet-signature.js';
-import { verifyPrimaryCardSignature } from '../auth/primary-card-signature.js';
+import { verifyAccountKeySignature } from '../auth/account-key-signature.js';
 import type { BindingType, RoutingTableRow } from '../../server/db/routing.js';
 
 export interface CardBindingAnnouncementPayload {
@@ -125,7 +125,7 @@ export async function verifyAnnouncementEnvelope(
     if (!resolvedKey || Buffer.from(resolvedKey).toString('base64url') !== cardholderSig.public_key) {
       return { ok: false, code: 'CARDHOLDER_KEY_MISMATCH', reason: 'cardholder public key is not the signing key of card_hash' };
     }
-    const cardholderValid = verifyPrimaryCardSignature(message, cardholderSig.signature, cardholderSig.public_key);
+    const cardholderValid = verifyAccountKeySignature(message, cardholderSig.signature, cardholderSig.public_key);
     if (!cardholderValid) {
       return { ok: false, reason: 'invalid cardholder signature' };
     }

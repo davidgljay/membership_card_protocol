@@ -28,7 +28,7 @@ import type { SignedOpenCardOffer, Scip, ObliviousProtocolTransport } from '@mem
  *
  * Extends all `WalletSetupOptions` fields (providers, passkey credential, etc.)
  * except `postSetupHook`, which is managed internally to chain the claim
- * countersigning within the primary-key's scoped lifetime.
+ * countersigning within the account key's scoped lifetime.
  *
  * @property offer - The signed open-card offer to review and accept.
  * @property chainVerification - Chain/press verification inputs for the review gate.
@@ -46,7 +46,7 @@ export interface AcceptOpenOfferForNewWalletOptions extends Omit<WalletSetupOpti
  * Result of successfully accepting an open offer during initial wallet setup.
  *
  * @property approved - Always `true` — rejection cases return `OfferRejection` instead.
- * @property walletSetup - The newly-created wallet state (primary key, keyring, backups, device sub-card).
+ * @property walletSetup - The newly-created wallet state (account key, keyring, backups, device sub-card).
  * @property cardCid - IPFS CID of the newly-issued card from the press.
  * @property scip - Short-circuit-issuance proof from the press.
  * @property newCardPublicKey - The newly-generated public key for the accepted card.
@@ -83,7 +83,7 @@ interface ClaimHookResult {
  *
  *  - `claimSubmission` absent: the wallet service did not confirm the keyring
  *    with the new card key, so nothing was signed or submitted. Unlock the
- *    wallet `cardHash` names and call `acceptOpenOfferForExistingWallet` with
+ *    wallet `walletId` names and call `acceptOpenOfferForExistingWallet` with
  *    the same offer: it reuses the card key this attempt staged on this device
  *    for that offer.
  *  - `claimSubmission` present: the keyring with the new card key is stored by
@@ -96,7 +96,7 @@ interface ClaimHookResult {
  *    device also signs with the same card key, never a new one.
  */
 export class WalletCreatedClaimFailedError extends Error {
-  readonly cardHash: string;
+  readonly walletId: string;
   readonly cause: unknown;
   /** The signed claim, when signing happened (public data). */
   readonly claimSubmission?: OpenOfferClaimSubmission;
@@ -105,16 +105,16 @@ export class WalletCreatedClaimFailedError extends Error {
   /** The press the claim goes to. */
   readonly pressBaseUrl: string;
   constructor(
-    cardHash: string,
+    walletId: string,
     cause: unknown,
     pressBaseUrl: string,
     signed?: { claimSubmission: OpenOfferClaimSubmission; newCardPublicKey: Uint8Array }
   ) {
     super(
-      `The wallet ${cardHash} was created, but accepting the card failed${signed ? ' after the claim was signed (resubmit it)' : ' before any claim was signed'}: ${cause instanceof Error ? cause.message : String(cause)}`
+      `The wallet ${walletId} was created, but accepting the card failed${signed ? ' after the claim was signed (resubmit it)' : ' before any claim was signed'}: ${cause instanceof Error ? cause.message : String(cause)}`
     );
     this.name = 'WalletCreatedClaimFailedError';
-    this.cardHash = cardHash;
+    this.walletId = walletId;
     this.cause = cause;
     this.pressBaseUrl = pressBaseUrl;
     if (signed) {
@@ -150,14 +150,14 @@ export async function acceptOpenOfferForNewWallet(
     walletSetup = await setupWallet<ClaimHookResult>({
       ...options,
       postSetupHook: async (decryptionKey, wallet) => {
-        createdCardHash = wallet.cardHash;
-        // The keyring setupWallet just uploaded holds the primary key only: the
+        createdCardHash = wallet.walletId;
+        // The keyring setupWallet just uploaded holds the account key only: the
         // new card key is added and the whole keyring stored by the wallet
         // service (Phase 3 step 11; error table: no claim until the keyring blob
         // is stored and replicated) before the claim is signed or submitted.
         const { claimSubmission, newCardPublicKey } = await acceptOpenOfferAndCountersign(review, {
           transport: options.transport,
-          cardHash: wallet.cardHash,
+          walletId: wallet.walletId,
           sessionToken: wallet.sessionToken,
           storageProvider: options.storageProvider,
           decryptionKey,

@@ -4,7 +4,7 @@
  * drafted, 2026-12-13). Each exploit the reviewer demonstrated (scratch
  * tests X1-X4 and finding 4) is replayed here and shown to be blocked:
  *
- *  X1  a thief holding the primary card key and a session starts a recovery
+ *  X1  a thief holding the account key and a session starts a recovery
  *      of the holder's YubiKey backup with his own credential, approves it
  *      from a transfer window (Process 2d), releases and rotates;
  *  X2  the same thief waits out the 72 hours instead of approving;
@@ -86,7 +86,7 @@ describe('part 1 (X1, X2): a recovery must prove the backup factor', () => {
     h = await makeHolder(pool, { extraDevices: 1, backups: [{ type: 'yubikey', channels }] });
   });
 
-  it('X1: the thief (primary key + session, no YubiKey) cannot open a window, so has nothing to approve, release or rotate', async () => {
+  it('X1: the thief (account key + session, no YubiKey) cannot open a window, so has nothing to approve, release or rotate', async () => {
     const thief = new FakeAuthenticator();
     // No proof at all: 401, no window.
     const none = await initiate(h, bare(h, thief));
@@ -107,12 +107,12 @@ describe('part 1 (X1, X2): a recovery must prove the backup factor', () => {
     expect(await windowsOf(h)).toEqual([]);
 
     // The rest of the X1 chain has nothing to act on: a transfer window can be
-    // opened with the primary key, but no recovery exists to approve or rotate with.
-    const tw = { card_hash: h.cardHash, opened_at: iso(), expires_at: iso(10 * 60_000) };
+    // opened with the account key, but no recovery exists to approve or rotate with.
+    const tw = { wallet_id: h.cardHash, opened_at: iso(), expires_at: iso(10 * 60_000) };
     const win = await handleTransferWindowOpen({ pool, cardHash: h.cardHash, authorizationHeader: h.bearer(0), body: { ...(await h.sign('transfer-window', tw)), transfer_window: tw } });
     expect(win.ok).toBe(true);
     const made = randomBytes(16).toString('hex').replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5');
-    const approval = { recovery_id: made, card_hash: h.cardHash, transfer_window_id: (win as { transfer_window_id: string }).transfer_window_id, approved_at: iso() };
+    const approval = { recovery_id: made, wallet_id: h.cardHash, transfer_window_id: (win as { transfer_window_id: string }).transfer_window_id, approved_at: iso() };
     expect((await handleRecoveryApprove({ pool, recoveryId: made, body: { approval, signature: mlSign(h.sk, recoveryApprovalMessage(approval)) } })).ok).toBe(false);
     const r = await handleKeyringUpdate({ pool, cardHash: h.cardHash, body: (await signedKeyringBody(h, { new_encrypted_keyring_blob: blob(), recovery_id: made, device: devBody(thief) })) as never });
     expect(r).toMatchObject({ ok: false, statusCode: 403 });
@@ -199,10 +199,10 @@ describe('Byte Formats: Paper recovery proof test vector (wallet_backup_and_reco
       challenge: 'Y2hhbGxlbmdl',
     });
     expect(Buffer.from(msg).toString('utf8')).toBe(
-      '{"backup_id":"00000000-0000-4000-8000-000000000001","card_hash":"0x1111111111111111111111111111111111111111111111111111111111111111","challenge":"Y2hhbGxlbmdl","purpose":"paper-recovery","webauthn_credential_id":"AQIDBA"}'
+      '{"backup_id":"00000000-0000-4000-8000-000000000001","challenge":"Y2hhbGxlbmdl","purpose":"paper-recovery","wallet_id":"0x1111111111111111111111111111111111111111111111111111111111111111","webauthn_credential_id":"AQIDBA"}'
     );
     const verifier = 'hE2KLYlo4Tdkt6yW1e8laBvYN0O4T_Jnt5JqCO8yRd4';
-    const proof = 'aDjxzDdSvXQcPW_XC0YDet7NNIHb7ZwRIhjDF9xQgBCy4i9HJ3g3VV4rRgpr5TUSX4vk8Sh1WM7BWeq4nxAcDg';
+    const proof = '84D9oOEw77RxI8v1oClXp8CQO0lX4EvIvuW9UZKrTGOPDWXzaPPMT68PY9k6bRA62dpIZbuJ4Hl7miXPFFhgAg';
     expect(Buffer.from(verifier, 'base64url').toString('hex')).toBe('844d8a2d8968e13764b7ac96d5ef25681bd83743b84ff267b7926a08ef3245de');
     // Independently, with node:crypto's Ed25519.
     const pub = createPublicKey({ key: { kty: 'OKP', crv: 'Ed25519', x: verifier }, format: 'jwk' });

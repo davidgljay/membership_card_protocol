@@ -172,7 +172,7 @@ describe('login: holder_details bound to the AuthenticationResponse (card_login.
 
   async function setupLogin(mode: 'form_post' | 'mcard_message') {
     const keyProvider = createDevSecureKeyProvider();
-    const { server } = await createServerCardRequest({ loginServiceCard: SERVICE, loginServiceCardPubkey: 'svc-pk', keyProvider, keyId: 'server' });
+    const { server } = await createServerCardRequest({ loginServiceCard: SERVICE, loginServiceCardPubkey: 'svc-pk', serverDid: 'serverDidIdentifier01', keyProvider, keyId: 'server' });
     const store = createInMemoryLoginStore();
     const verifierStub = { verifyLoginResponse: vi.fn().mockResolvedValue(ok), verifyEnvelope: vi.fn().mockResolvedValue({ signatures: [{ signature_valid: true }] }) } as unknown as CardVerifier;
     const { state } = await createLoginRequest({ server, keyProvider, store, policies: [{ id: 'aa'.repeat(32), include_children: true }], responseMode: mode, responseUri: `${ORIGIN}/login/cb`, purpose: 'Log in', now: NOW });

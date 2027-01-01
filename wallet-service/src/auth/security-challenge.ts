@@ -10,7 +10,7 @@
  * Now issuing a challenge stores nothing and is not limited:
  *
  *   payload   = 0x01 || expires_at (uint64 BE, ms since the epoch) || nonce (16 random bytes)
- *   mac       = HMAC-SHA256(key, payload || 0x00 || card_hash || 0x00 || binding)
+ *   mac       = HMAC-SHA256(key, payload || 0x00 || wallet_id || 0x00 || binding)
  *   challenge = base64url(payload || mac)
  *
  * `binding` is the action it is for (`device:<action>:<id>` or
@@ -18,7 +18,7 @@
  * derived from SESSION_TOKEN_SECRET with its own HKDF label, and the TTL is 5
  * minutes. A challenge is checked against the card and the action the
  * assertion is used for; it is made single-use when an assertion spends it
- * (`spendSecurityChallenge`, a primary-key insert of its hash).
+ * (`spendSecurityChallenge`, a account-key insert of its hash).
  *
  * Only failed assertions are rate-limited, per card
  * (`verifyBackupFactorWithSecurityChallenge`), and a valid one is always
@@ -91,7 +91,7 @@ export const SPENT_CHALLENGE_RETENTION_MARGIN_MS = 60 * 60 * 1000;
 
 /**
  * Makes a challenge single-use: true the first time it is spent, false ever
- * after. Atomic (primary-key insert), so of two concurrent assertions over one
+ * after. Atomic (account-key insert), so of two concurrent assertions over one
  * challenge exactly one succeeds. Rows past their expiry plus
  * `SPENT_CHALLENGE_RETENTION_MARGIN_MS`, by the app clock, are pruned on the way.
  */

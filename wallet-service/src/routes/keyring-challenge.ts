@@ -28,12 +28,12 @@ export async function handleKeyringChallenge(params: {
 }): Promise<KeyringChallengeOutcome> {
   const { pool, cardHash } = params;
   if (!cardHash) {
-    return { ok: false, statusCode: 400, statusMessage: 'card_hash is required.' };
+    return { ok: false, statusCode: 400, statusMessage: 'wallet_id is required.' };
   }
 
   const account = await findAccountByCardHash(pool, cardHash);
   if (!account) {
-    return { ok: false, statusCode: 404, statusMessage: 'No account found for this card_hash.' };
+    return { ok: false, statusCode: 404, statusMessage: 'No account found for this wallet_id.' };
   }
 
   const { challenge, expiresAt } = await issueChallenge(pool, 'keyring_rotation', cardHash);

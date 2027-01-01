@@ -1,6 +1,6 @@
 /**
  * Step 1.10 (D23) against a DB-free fake wallet service that verifies every
- * primary-card-key signature exactly as the real `verifySignedAction` does
+ * account-key signature exactly as the real `verifySignedAction` does
  * (`test/helpers/fakeWalletService.ts`). Runs everywhere; the same flows run
  * against the real handlers in `multiDevice.inprocess.test.ts` when Postgres
  * is available.
@@ -11,10 +11,12 @@
  * rules (PRF feature detection, no software key storage), and the sub-card
  * revocation codes of Process 5.
  */
+import { newWalletId } from '../../src/wallet/walletId.js';
 import { describe, it, expect } from 'vitest';
 import { randomBytes } from 'node:crypto';
 import {
   keccak256,
+  cardIdFromScid,
   mlDsa44GenerateKeypair,
   mlDsa44Verify,
   canonicalize,
@@ -58,20 +60,26 @@ import {
   retryDeferredSubCardRevocations,
 } from '../../src/wallet/devices.js';
 
-async function seedWallet(svc: FakeWalletService) {
+async function seedWallet(svc: FakeWalletService, opts: { withCard?: boolean } = {}) {
   const auth = new FakeAuthenticator();
   const reg = await auth.register(new Uint8Array(32));
-  const primary = mlDsa44GenerateKeypair();
-  const cardHash = keccak256(primary.publicKey);
+  const account = mlDsa44GenerateKeypair();
+  const walletId = newWalletId();
   const decryptionKey = generateKeyringKey();
   const serviceSecret = new Uint8Array(randomBytes(32));
-  const blob = encryptKeyring([{ cardAddress: cardHash, privateKey: primary.secretKey.slice() }], decryptionKey);
+  // One card in the keyring besides the account key, so card-scoped signing (a sub-card revocation) has a card key of its own.
+  const card = mlDsa44GenerateKeypair();
+  const cardId = cardIdFromScid('QmSeedCardScid0001');
+  const blob = encryptKeyring(
+    [{ cardAddress: walletId, privateKey: account.secretKey.slice() }, ...(opts.withCard ? [{ cardAddress: cardId, privateKey: card.secretKey.slice() }] : [])],
+    decryptionKey
+  );
   const keyringId = computeKeyringId(blob);
-  const wrapper = wrapForDevice(decryptionKey, passkeyOutputFromPrf(reg.prfOutput!), serviceSecret, { cardHash, credentialId: reg.credentialId });
+  const wrapper = wrapForDevice(decryptionKey, passkeyOutputFromPrf(reg.prfOutput!), serviceSecret, { walletId, credentialId: reg.credentialId });
   const device = svc.addAccount(
     {
-      cardHash,
-      primaryPublicKey: primary.publicKey,
+      walletId,
+      accountPublicKey: account.publicKey,
       serviceSecret: serviceSecret.slice(),
       keyringId,
       device: { credentialId: bytesToBase64Url(reg.credentialId), publicKey: bytesToBase64Url(auth.coseFor(reg.credentialId)), wrapper: bytesToBase64Url(wrapper) },
@@ -84,13 +92,15 @@ async function seedWallet(svc: FakeWalletService) {
   return {
     auth,
     storage,
-    cardHash,
-    primary,
+    walletId,
+    account,
+    card,
+    cardId,
     decryptionKey,
     serviceSecret,
     device,
     credentialId: reg.credentialId,
-    unlock: { transport: svc.transport, passkeyProvider: auth as PasskeyProvider, cardHash, storageProvider: storage },
+    unlock: { transport: svc.transport, passkeyProvider: auth as PasskeyProvider, walletId, storageProvider: storage },
   };
 }
 
@@ -136,15 +146,15 @@ describe('unlock (withUnlockedWallet): passkey login → service secret → devi
     const result = await withUnlockedWallet(w.unlock, async (u) => {
       seen = u;
       expect(u.decryptionKey).toEqual(w.decryptionKey);
-      expect(u.primarySecretKey).toEqual(w.primary.secretKey);
-      expect(u.primaryPublicKey).toEqual(w.primary.publicKey);
+      expect(u.accountSecretKey).toEqual(w.account.secretKey);
+      expect(u.accountPublicKey).toEqual(w.account.publicKey);
       expect(u.serviceSecret).toEqual(w.serviceSecret);
       return 'done';
     });
     expect(result).toBe('done');
     const zero = (a: Uint8Array) => a.every((b) => b === 0);
     expect(zero(seen!.decryptionKey)).toBe(true);
-    expect(zero(seen!.primarySecretKey)).toBe(true);
+    expect(zero(seen!.accountSecretKey)).toBe(true);
     expect(zero(seen!.devicePasskeyOutput)).toBe(true);
     expect(zero(seen!.serviceSecret)).toBe(true);
     expect(seen!.entries.every((e) => zero(e.privateKey))).toBe(true);
@@ -157,12 +167,12 @@ describe('unlock (withUnlockedWallet): passkey login → service secret → devi
       })
     ).rejects.toThrow('boom');
     expect(zero(seen2!.decryptionKey)).toBe(true);
-    expect(zero(seen2!.primarySecretKey)).toBe(true);
+    expect(zero(seen2!.accountSecretKey)).toBe(true);
 
     // Nothing secret went to the service.
     for (const req of svc.log) {
       const text = JSON.stringify(req);
-      for (const s of [w.decryptionKey, w.primary.secretKey, w.auth.prfFor(w.credentialId), passkeyOutputFromPrf(w.auth.prfFor(w.credentialId))]) {
+      for (const s of [w.decryptionKey, w.account.secretKey, w.auth.prfFor(w.credentialId), passkeyOutputFromPrf(w.auth.prfFor(w.credentialId))]) {
         expect(textContainsSecret(text, s)).toBe(false);
       }
     }
@@ -178,21 +188,21 @@ describe('unlock (withUnlockedWallet): passkey login → service secret → devi
     const other = mlDsa44GenerateKeypair();
     const newer = encryptKeyring(
       [
-        { cardAddress: w.cardHash, privateKey: w.primary.secretKey.slice() },
+        { cardAddress: w.walletId, privateKey: w.account.secretKey.slice() },
         { cardAddress: keccak256(other.publicKey), privateKey: other.secretKey },
       ],
       w.decryptionKey
     );
     const newerId = computeKeyringId(newer);
     svc.keyrings.set(newerId, newer);
-    svc.accounts.get(w.cardHash)!.keyringId = newerId;
+    svc.accounts.get(w.walletId)!.keyringId = newerId;
 
     // The raw bytes of the service-secret answer, as handed to the SDK.
     const answers: Uint8Array[] = [];
     const transport: ObliviousProtocolTransport = {
       async request(dest, options) {
         const r = await svc.transport.request(dest, options);
-        if (options.path === `/accounts/${w.cardHash}/service-secret`) answers.push(r.body);
+        if (options.path === `/accounts/${w.walletId}/service-secret`) answers.push(r.body);
         return r;
       },
     };
@@ -202,7 +212,7 @@ describe('unlock (withUnlockedWallet): passkey login → service secret → devi
       keyringId: u.keyringId,
       addresses: u.entries.map((e) => e.cardAddress),
     }));
-    expect(seen).toEqual({ behind: true, serviceKeyringId: newerId, keyringId: cachedId, addresses: [w.cardHash] });
+    expect(seen).toEqual({ behind: true, serviceKeyringId: newerId, keyringId: cachedId, addresses: [w.walletId] });
     // Not adopted: the cache is unchanged.
     expect(computeKeyringId((await w.storage.get('keyring'))!)).toBe(cachedId);
     expect(answers).toHaveLength(1);
@@ -219,7 +229,7 @@ describe('unlock (withUnlockedWallet): passkey login → service secret → devi
     const localAddress = keccak256(local.publicKey);
     const cached = encryptKeyring(
       [
-        { cardAddress: w.cardHash, privateKey: w.primary.secretKey.slice() },
+        { cardAddress: w.walletId, privateKey: w.account.secretKey.slice() },
         { cardAddress: localAddress, privateKey: local.secretKey.slice() },
       ],
       w.decryptionKey
@@ -228,8 +238,8 @@ describe('unlock (withUnlockedWallet): passkey login → service secret → devi
 
     const uploaded = await backUpKeyring(w.unlock);
     expect(uploaded.outcome).toBe('uploaded');
-    expect(uploaded.cardAddresses).toEqual([w.cardHash, localAddress]);
-    expect(svc.accounts.get(w.cardHash)!.keyringId).toBe(uploaded.keyringId);
+    expect(uploaded.cardAddresses).toEqual([w.walletId, localAddress]);
+    expect(svc.accounts.get(w.walletId)!.keyringId).toBe(uploaded.keyringId);
     expect(textContainsSecret(JSON.stringify(uploaded), local.secretKey)).toBe(false);
     expect(textContainsSecret(JSON.stringify(uploaded), w.decryptionKey)).toBe(false);
 
@@ -241,7 +251,7 @@ describe('unlock (withUnlockedWallet): passkey login → service secret → devi
     const otherAddress = keccak256(other.publicKey);
     const newer = encryptKeyring(
       [
-        { cardAddress: w.cardHash, privateKey: w.primary.secretKey.slice() },
+        { cardAddress: w.walletId, privateKey: w.account.secretKey.slice() },
         { cardAddress: localAddress, privateKey: local.secretKey.slice() },
         { cardAddress: otherAddress, privateKey: other.secretKey.slice() },
       ],
@@ -249,10 +259,10 @@ describe('unlock (withUnlockedWallet): passkey login → service secret → devi
     );
     const newerId = computeKeyringId(newer);
     svc.keyrings.set(newerId, newer);
-    svc.accounts.get(w.cardHash)!.keyringId = newerId;
+    svc.accounts.get(w.walletId)!.keyringId = newerId;
     const adopted = await backUpKeyring(w.unlock);
     expect(adopted).toMatchObject({ outcome: 'adopted', keyringId: newerId });
-    expect(adopted.cardAddresses).toEqual([w.cardHash, localAddress, otherAddress]);
+    expect(adopted.cardAddresses).toEqual([w.walletId, localAddress, otherAddress]);
     expect(computeKeyringId((await w.storage.get('keyring'))!)).toBe(newerId);
   });
 
@@ -282,7 +292,7 @@ describe('unlock (withUnlockedWallet): passkey login → service secret → devi
 
     const otherKeyring = makeStorage();
     await saveDeviceCredentialId(otherKeyring, w.credentialId);
-    await otherKeyring.set('keyring', encryptKeyring([{ cardAddress: w.cardHash, privateKey: w.primary.secretKey.slice() }], generateKeyringKey()));
+    await otherKeyring.set('keyring', encryptKeyring([{ cardAddress: w.walletId, privateKey: w.account.secretKey.slice() }], generateKeyringKey()));
     expect(await code(withUnlockedWallet({ ...w.unlock, storageProvider: otherKeyring }, async () => 1))).toBe('keyring_mismatch');
 
     const wrapper = w.device.wrapper;
@@ -314,7 +324,7 @@ describe('unlock (withUnlockedWallet): passkey login → service secret → devi
     const w = await seedWallet(svc);
     const s = await passkeyLogin(w.unlock);
     expect(Object.keys(s).sort()).toEqual(['credentialId', 'expiresAt', 'sessionToken']);
-    expect((await listDevices({ transport: svc.transport, cardHash: w.cardHash, sessionToken: s.sessionToken }))[0]).toMatchObject({ isCurrent: true, addedViaTransfer: false });
+    expect((await listDevices({ transport: svc.transport, walletId: w.walletId, sessionToken: s.sessionToken }))[0]).toMatchObject({ isCurrent: true, addedViaTransfer: false });
   });
 });
 
@@ -344,10 +354,10 @@ describe('Process 4 against the fake service', () => {
 
     const out = await authorizeDeviceAdd({ ...w.unlock, pairing: pairing.qrPayload, confirmationCode: `${pairing.confirmationCode.slice(0, 3)} ${pairing.confirmationCode.slice(3)}`, transferWindowId: win.transferWindowId });
     expect(out).toMatchObject({ ok: true, path: 'immediate' });
-    const authReq = svc.log.find((r) => r.method === 'POST' && r.path === `/accounts/${w.cardHash}/transfer`)!;
+    const authReq = svc.log.find((r) => r.method === 'POST' && r.path === `/accounts/${w.walletId}/transfer`)!;
     const authorization = authReq.body!['authorization'] as Record<string, unknown>;
     expect(authorization).toMatchObject({
-      card_hash: w.cardHash,
+      wallet_id: w.walletId,
       transfer_id: pairing.transferId,
       target_kem_pk_hash: svc.keccakOfEntryKem(pairing.transferId),
       target_webauthn_credential_id: bytesToBase64Url(pairing.credentialId),
@@ -357,7 +367,7 @@ describe('Process 4 against the fake service', () => {
 
     const done = await t.complete();
     expect(done.status).toBe('completed');
-    const u = await withUnlockedWallet({ transport: svc.transport, passkeyProvider: t.auth, cardHash: w.cardHash, storageProvider: t.storage }, async (x) => x.decryptionKey.slice());
+    const u = await withUnlockedWallet({ transport: svc.transport, passkeyProvider: t.auth, walletId: w.walletId, storageProvider: t.storage }, async (x) => x.decryptionKey.slice());
     expect(u).toEqual(w.decryptionKey);
   });
 
@@ -463,14 +473,14 @@ describe('Process 4 against the fake service', () => {
       };
       await expect(t.complete()).rejects.toMatchObject({ code: 'handoff_invalid', retryable: true });
       expect(await t.storage.get('keyring')).toBeUndefined();
-      expect(svc.accounts.get(w.cardHash)!.devices).toHaveLength(1);
+      expect(svc.accounts.get(w.walletId)!.devices).toHaveLength(1);
       // Review 2 L4: the add is kept (the mailbox is re-readable), and a later
       // call that reads the genuine blob completes it.
       expect(await getPendingDeviceAdd(t.storage)).not.toBeNull();
       await expect(t.complete()).rejects.toMatchObject({ code: 'handoff_invalid', retryable: true });
       delete svc.overrides.mailbox;
       expect((await t.complete()).status).toBe('completed');
-      expect(svc.accounts.get(w.cardHash)!.devices).toHaveLength(2);
+      expect(svc.accounts.get(w.walletId)!.devices).toHaveLength(2);
     }
     // (b) the keyring served under keyring_id is not the one hashed
     {
@@ -479,11 +489,11 @@ describe('Process 4 against the fake service', () => {
       const t = target(svc);
       const p = await t.begin();
       await authorizeDeviceAdd({ ...w.unlock, pairing: p.qrPayload, confirmationCode: p.confirmationCode, transferWindowId: (await openTransferWindow(w.unlock)).transferWindowId });
-      const evil = encryptKeyring([{ cardAddress: w.cardHash, privateKey: mlDsa44GenerateKeypair().secretKey }], w.decryptionKey);
+      const evil = encryptKeyring([{ cardAddress: w.walletId, privateKey: mlDsa44GenerateKeypair().secretKey }], w.decryptionKey);
       svc.overrides.keyringBlob = () => evil;
       await expect(t.complete()).rejects.toMatchObject({ code: 'keyring_mismatch' });
       expect(await t.storage.get('keyring')).toBeUndefined();
-      expect(svc.accounts.get(w.cardHash)!.devices).toHaveLength(1);
+      expect(svc.accounts.get(w.walletId)!.devices).toHaveLength(1);
     }
     // (c) the service secret changed between authorization and registration
     {
@@ -506,7 +516,7 @@ describe('Process 4 against the fake service', () => {
     svc.overrides.keyringBlob = (_id, blob) => Uint8Array.of(...blob, 0);
     const out = await authorizeDeviceAdd({ ...w.unlock, pairing: p.qrPayload, confirmationCode: p.confirmationCode });
     expect(out).toMatchObject({ ok: false, reason: 'keyring_stale' });
-    expect(svc.log.some((r) => r.path === `/accounts/${w.cardHash}/transfer`)).toBe(false);
+    expect(svc.log.some((r) => r.path === `/accounts/${w.walletId}/transfer`)).toBe(false);
   });
 });
 
@@ -558,7 +568,7 @@ describe('Process 4: a mailbox read refused for clock skew (review 2 L4)', () =>
     expect(err!.clockSkewMs!).toBeLessThan(11 * 60_000);
     expect(await getPendingDeviceAdd(t.storage)).not.toBeNull();
     expect((await completeWith(t, transport)).status).toBe('completed');
-    expect(svc.accounts.get(w.cardHash)!.devices).toHaveLength(2);
+    expect(svc.accounts.get(w.walletId)!.devices).toHaveLength(2);
   });
 
   it('the H3 error shape (server_time under data) and a stale message without a time are also mailbox_clock_skew; any other 401 is mailbox_failed', async () => {
@@ -580,6 +590,47 @@ describe('Process 4: a mailbox read refused for clock skew (review 2 L4)', () =>
   });
 });
 
+describe('Process 5: retiring this device deregisters its per-card sub-cards apart from the slot', () => {
+  it('each (device, card) sub-card is deregistered by its own key, with no wallet_id and no slot session on those requests', async () => {
+    const svc = new FakeWalletService();
+    const w = await seedWallet(svc, { withCard: true });
+    const secureKeyProvider = makeSecureKeyProvider();
+    const { ensureDeviceSubCard } = await import('../../src/wallet/deviceSubCard.js');
+    const made = await ensureDeviceSubCard({
+      cardId: w.cardId,
+      storageProvider: w.storage,
+      secureKeyProvider,
+      build: async (i) => ({ card: i.cardId }),
+      registerSubCard: async () => ({ registered: true }),
+      capabilities: ['auth_response'],
+    });
+    const perCard: Array<{ method: string; path: string; authorization: string | undefined; body: string }> = [];
+    const transport: ObliviousProtocolTransport = {
+      request: async (dest, options) => {
+        if (options.path.startsWith('/cards/')) {
+          perCard.push({ method: options.method, path: options.path, authorization: options.headers?.['authorization'], body: new TextDecoder().decode(options.body ?? new Uint8Array()) });
+          return { status: 204, headers: {}, body: new Uint8Array() };
+        }
+        return svc.transport.request(dest, options);
+      },
+    };
+    const removed = await removeDevice({
+      transport,
+      walletId: w.walletId,
+      deviceId: w.device.id,
+      reason: 'retired',
+      auth: { kind: 'device', passkeyProvider: w.auth, storageProvider: w.storage },
+      retire: { secureKeyProvider },
+    });
+    expect(removed).toMatchObject({ ok: true, status: 'removed', uuidPoolDeregistered: true, localStateWiped: true });
+    expect(perCard).toHaveLength(1);
+    expect(perCard[0]!.method).toBe('DELETE');
+    expect(perCard[0]!.path).toBe(`/cards/${w.cardId}/subcards/${made.routeId}`);
+    expect(perCard[0]!.authorization).toBeUndefined();
+    expect(perCard[0]!.body).not.toContain(w.walletId);
+  });
+});
+
 describe('Process 5: sub-card revocation codes and the card update flow', () => {
   it('codes: retired 811, not_mine 810, lost 810 (811 only when compromise is not suspected)', () => {
     expect(revocationCodeFor('retired')).toBe(811);
@@ -592,7 +643,7 @@ describe('Process 5: sub-card revocation codes and the card update flow', () => 
 
   async function removalWithRevocation(reason: 'retired' | 'lost' | 'not_mine', pressStatus = 200, lostKeyCompromise?: 'suspected' | 'not_suspected') {
     const svc = new FakeWalletService();
-    const w = await seedWallet(svc);
+    const w = await seedWallet(svc, { withCard: true });
     const t = target(svc);
     const p = await t.begin();
     await authorizeDeviceAdd({ ...w.unlock, pairing: p.qrPayload, confirmationCode: p.confirmationCode, transferWindowId: (await openTransferWindow(w.unlock)).transferWindowId });
@@ -608,10 +659,10 @@ describe('Process 5: sub-card revocation codes and the card update flow', () => 
         return svc.transport.request(dest, options);
       },
     };
-    const subCardRevocation = { pressBaseUrl: 'https://press.example', targetSubCard: 'sub-card-ptr', targetSubCardPublicKey: 'sub-pk', primaryCardPointer: w.cardHash };
+    const subCardRevocation = { pressBaseUrl: 'https://press.example', targetSubCard: 'sub-card-ptr', targetSubCardPublicKey: 'sub-pk', cardId: w.cardId };
     const removed = await removeDevice({
       transport,
-      cardHash: w.cardHash,
+      walletId: w.walletId,
       deviceId: done.deviceId,
       reason,
       ...(lostKeyCompromise ? { lostKeyCompromise } : {}),
@@ -634,7 +685,7 @@ describe('Process 5: sub-card revocation codes and the card update flow', () => 
     expect(await revokeRemovedDeviceSubCard(revokeOptions)).toEqual({ ok: false, reason: 'removal_not_final', status: 'suspended' });
     expect(pressCalls).toHaveLength(0);
     // The 72 hours pass with no restore: the service makes the removal final.
-    svc.accounts.get(w.cardHash)!.devices.find((d) => d.id === done.deviceId)!.status = 'removed';
+    svc.accounts.get(w.walletId)!.devices.find((d) => d.id === done.deviceId)!.status = 'removed';
     const out = await revokeRemovedDeviceSubCard(revokeOptions);
     return { out, pressCalls, w };
   }
@@ -643,14 +694,16 @@ describe('Process 5: sub-card revocation codes and the card update flow', () => 
     ['lost', undefined, 810],
     ['lost', 'not_suspected', 811],
     ['not_mine', undefined, 810],
-  ] as const)('removing another device (%s, %s) suspends it and, once the removal is final, revokes its sub-card with %i, signed by the primary card key', async (reason, compromise, code) => {
+  ] as const)('removing another device (%s, %s) suspends it and, once the removal is final, revokes its sub-card with %i, signed by the account key', async (reason, compromise, code) => {
     const { out, pressCalls, w } = await removalWithRevocation(reason, 200, compromise);
     expect(out).toMatchObject({ ok: true, revocation: { code, ok: true, logEntryCid: 'cid-1' } });
     expect(pressCalls).toHaveLength(1);
     const intent = pressCalls[0]!['update_intent'] as Record<string, unknown>;
-    expect(intent).toMatchObject({ target_card: 'sub-card-ptr', updater_card: w.cardHash, code });
+    expect(intent).toMatchObject({ target_card: 'sub-card-ptr', updater_card: w.cardId, code });
     const sig = base64UrlToBytes((pressCalls[0]!['intent_signature'] as { signature: string }).signature);
-    expect(mlDsa44Verify(w.primary.publicKey, canonicalize(intent), sig)).toBe(true);
+    expect(mlDsa44Verify(w.card.publicKey, canonicalize(intent), sig)).toBe(true);
+    // the account key is not a card key and signs no card update
+    expect(mlDsa44Verify(w.account.publicKey, canonicalize(intent), sig)).toBe(false);
     // the explicit revocation settled the stored deferral
     expect(await getDeferredSubCardRevocations(w.storage)).toEqual([]);
   });
@@ -666,7 +719,7 @@ describe('Process 5: sub-card revocation codes and the card update flow', () => 
     const svc = new FakeWalletService();
     const w = await seedWallet(svc);
     await expect(
-      removeDevice({ transport: svc.transport, cardHash: w.cardHash, deviceId: w.device.id, auth: { kind: 'device', passkeyProvider: w.auth, storageProvider: w.storage } })
+      removeDevice({ transport: svc.transport, walletId: w.walletId, deviceId: w.device.id, auth: { kind: 'device', passkeyProvider: w.auth, storageProvider: w.storage } })
     ).rejects.toThrow(/reason/);
   });
 });
@@ -674,7 +727,7 @@ describe('Process 5: sub-card revocation codes and the card update flow', () => 
 describe('Process 5 step 3: a deferred sub-card revocation is persisted and retried on later unlocks (review 2 L2)', () => {
   async function deferred() {
     const svc = new FakeWalletService();
-    const w = await seedWallet(svc);
+    const w = await seedWallet(svc, { withCard: true });
     const t = target(svc);
     const p = await t.begin();
     await authorizeDeviceAdd({ ...w.unlock, pairing: p.qrPayload, confirmationCode: p.confirmationCode, transferWindowId: (await openTransferWindow(w.unlock)).transferWindowId });
@@ -690,10 +743,10 @@ describe('Process 5 step 3: a deferred sub-card revocation is persisted and retr
         return svc.transport.request(dest, options);
       },
     };
-    const subCardRevocation = { pressBaseUrl: 'https://press.example', targetSubCard: 'sub-card-ptr', targetSubCardPublicKey: 'sub-pk', primaryCardPointer: w.cardHash };
+    const subCardRevocation = { pressBaseUrl: 'https://press.example', targetSubCard: 'sub-card-ptr', targetSubCardPublicKey: 'sub-pk', cardId: w.cardId };
     const removed = await removeDevice({
       transport,
-      cardHash: w.cardHash,
+      walletId: w.walletId,
       deviceId: done.deviceId,
       reason: 'lost',
       lostKeyCompromise: 'not_suspected',
@@ -702,7 +755,7 @@ describe('Process 5 step 3: a deferred sub-card revocation is persisted and retr
     });
     expect(removed).toMatchObject({ ok: true, status: 'suspended', subCardRevocationDeferred: true });
     const unlock = { ...w.unlock, transport };
-    const deviceRow = () => svc.accounts.get(w.cardHash)!.devices.find((d) => d.id === done.deviceId)!;
+    const deviceRow = () => svc.accounts.get(w.walletId)!.devices.find((d) => d.id === done.deviceId)!;
     return { svc, w, press, unlock, deviceId: done.deviceId, subCardRevocation, deviceRow };
   }
   const anyUnlock = (unlock: Parameters<typeof withUnlockedWallet>[0]) => withUnlockedWallet(unlock, async () => 'ok');
@@ -710,7 +763,7 @@ describe('Process 5 step 3: a deferred sub-card revocation is persisted and retr
   it('stores the deferral; unlocks retry it: nothing while suspended, kept on a press failure, revoked and cleared once, never twice', async () => {
     const d = await deferred();
     expect(await getDeferredSubCardRevocations(d.w.storage)).toEqual([
-      expect.objectContaining({ card_hash: d.w.cardHash, device_id: d.deviceId, reason: 'lost', lost_key_compromise: 'not_suspected', sub_card_revocation: d.subCardRevocation, attempts: 0 }),
+      expect.objectContaining({ wallet_id: d.w.walletId, device_id: d.deviceId, reason: 'lost', lost_key_compromise: 'not_suspected', sub_card_revocation: d.subCardRevocation, attempts: 0 }),
     ]);
 
     // still suspended: an unlock leaves it alone and never reaches the press
@@ -725,14 +778,15 @@ describe('Process 5 step 3: a deferred sub-card revocation is persisted and retr
     expect(d.press.calls).toHaveLength(1);
     expect(await getDeferredSubCardRevocations(d.w.storage)).toEqual([expect.objectContaining({ device_id: d.deviceId, attempts: 1, last_error: expect.any(String) })]);
 
-    // next unlock: revoked with the primary card key (lost, not suspected: 811) and cleared
+    // next unlock: revoked with the account key (lost, not suspected: 811) and cleared
     d.press.status = 200;
     expect(await anyUnlock(d.unlock)).toBe('ok');
     expect(d.press.calls).toHaveLength(2);
     const intent = d.press.calls[1]!['update_intent'] as Record<string, unknown>;
-    expect(intent).toMatchObject({ target_card: 'sub-card-ptr', updater_card: d.w.cardHash, code: 811 });
+    expect(intent).toMatchObject({ target_card: 'sub-card-ptr', updater_card: d.w.cardId, code: 811 });
     const sig = base64UrlToBytes((d.press.calls[1]!['intent_signature'] as { signature: string }).signature);
-    expect(mlDsa44Verify(d.w.primary.publicKey, canonicalize(intent), sig)).toBe(true);
+    expect(mlDsa44Verify(d.w.card.publicKey, canonicalize(intent), sig)).toBe(true);
+    expect(mlDsa44Verify(d.w.account.publicKey, canonicalize(intent), sig)).toBe(false);
     expect(await getDeferredSubCardRevocations(d.w.storage)).toEqual([]);
 
     // idempotent: later unlocks and an explicit retry send nothing more
@@ -759,15 +813,15 @@ describe('Process 5 step 3: a deferred sub-card revocation is persisted and retr
 });
 
 describe('Process 2d: early approval', () => {
-  it('signs canonical(RecoveryApproval) with the primary key; needs an unconsumed window; once only', async () => {
+  it('signs canonical(RecoveryApproval) with the account key; needs an unconsumed window; once only', async () => {
     const svc = new FakeWalletService();
     const w = await seedWallet(svc);
-    svc.recoveries.set('rec-1', { cardHash: w.cardHash, approved: false, cancelled: false });
+    svc.recoveries.set('rec-1', { walletId: w.walletId, approved: false, cancelled: false });
     expect(await approveRecovery({ ...w.unlock, recoveryId: 'rec-1', transferWindowId: 'nope' })).toMatchObject({ ok: false, reason: 'window_not_open' });
     const win = await openTransferWindow(w.unlock);
     expect(await approveRecovery({ ...w.unlock, recoveryId: 'rec-1', transferWindowId: win.transferWindowId })).toMatchObject({ ok: true });
     const req = svc.log.filter((r) => r.path === '/recovery/rec-1/approve').at(-1)!;
-    expect(Object.keys(req.body!['approval'] as object).sort()).toEqual(['approved_at', 'card_hash', 'recovery_id', 'transfer_window_id']);
+    expect(Object.keys(req.body!['approval'] as object).sort()).toEqual(['approved_at', 'recovery_id', 'transfer_window_id', 'wallet_id']);
     expect(await approveRecovery({ ...w.unlock, recoveryId: 'rec-1', transferWindowId: win.transferWindowId })).toMatchObject({ ok: false, reason: 'recovery_closed' });
     expect(await approveRecovery({ ...w.unlock, recoveryId: 'missing', transferWindowId: win.transferWindowId })).toMatchObject({ ok: false, reason: 'not_found' });
   });

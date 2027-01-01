@@ -125,7 +125,7 @@ describe('assertionToJson / bytesEqual', () => {
 });
 
 describe('device wrappers', () => {
-  const BIND = { cardHash: 'ab'.repeat(32), credentialId: Uint8Array.of(9, 8, 7, 6) };
+  const BIND = { walletId: 'ab'.repeat(32), credentialId: Uint8Array.of(9, 8, 7, 6) };
   it('round-trips, and needs BOTH the device passkey output and the service secret', () => {
     const dk = generateKeyringKey();
     const passkeyOutput = new Uint8Array(randomBytes(32));
@@ -134,7 +134,7 @@ describe('device wrappers', () => {
     expect(wrapper).toHaveLength(60);
     expect(unwrapDeviceWrapper(passkeyOutput, secret, wrapper, BIND)).toEqual(dk);
     // L5: bound to its account and device record (AES-GCM associated data).
-    expect(() => unwrapDeviceWrapper(passkeyOutput, secret, wrapper, { ...BIND, cardHash: 'cd'.repeat(32) })).toThrow();
+    expect(() => unwrapDeviceWrapper(passkeyOutput, secret, wrapper, { ...BIND, walletId: 'cd'.repeat(32) })).toThrow();
     expect(() => unwrapDeviceWrapper(passkeyOutput, secret, wrapper, { ...BIND, credentialId: Uint8Array.of(9, 8, 7, 5) })).toThrow();
     expect(() => unwrapDeviceWrapper(new Uint8Array(randomBytes(32)), secret, wrapper, BIND)).toThrow();
     expect(() => unwrapDeviceWrapper(passkeyOutput, new Uint8Array(randomBytes(32)), wrapper, BIND)).toThrow();

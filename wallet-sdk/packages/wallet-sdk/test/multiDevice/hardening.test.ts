@@ -86,7 +86,7 @@ describe('public surface (M6)', () => {
 
 describe('recovery approval signature (L4)', () => {
   it('signs a purpose-labelled message, never the bare approval struct', () => {
-    const approval = { recovery_id: 'r', card_hash: 'c', transfer_window_id: 'w', approved_at: 't' };
+    const approval = { recovery_id: 'r', wallet_id: 'c', transfer_window_id: 'w', approved_at: 't' };
     const msg = new TextDecoder().decode(recoveryApprovalMessage(approval));
     expect(JSON.parse(msg)).toEqual({ purpose: 'recovery-approval', payload: approval });
     expect(msg).not.toBe(new TextDecoder().decode(canonicalize(approval)));

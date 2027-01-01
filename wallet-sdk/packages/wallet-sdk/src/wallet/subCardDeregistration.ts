@@ -77,6 +77,8 @@ export async function deregisterSubCard(options: DeregisterSubCardOptions): Prom
 }
 
 export interface PreviouslyActiveSubCard {
+  /** The card the sub-card belongs to: its key (from the keyring) signs the deregistration. */
+  cardId: string;
   subCardPublicKey: Uint8Array;
   press: { baseUrl: string };
 }
@@ -110,13 +112,16 @@ export interface SubCardDeregistrationOutcome {
  */
 export async function deregisterSubCardsAfterRecovery(
   transport: ObliviousProtocolTransport,
-  primarySecretKey: Uint8Array,
+  cardKeyOf: (cardId: string) => Uint8Array | undefined,
   previouslyActiveSubCards: PreviouslyActiveSubCard[]
 ): Promise<SubCardDeregistrationOutcome[]> {
   const outcomes: SubCardDeregistrationOutcome[] = [];
   for (const subCard of previouslyActiveSubCards) {
     const subCardAddress = keccak256(subCard.subCardPublicKey);
     try {
+      // A card whose key the keyring does not hold cannot be deregistered from here (the account key is not a card key).
+      const primarySecretKey = cardKeyOf(subCard.cardId);
+      if (!primarySecretKey) throw new Error(`no key for card ${subCard.cardId} in the keyring`);
       const { txHash } = await deregisterSubCard({
         transport,
         press: subCard.press,

@@ -12,11 +12,29 @@ import {
   readCardFields,
   matchMcardQuery,
   type AuthenticationRequest,
+  type DidBoundAuthenticationRequest,
+  type LoginSiteEntry,
   type ChainContext,
   type ServerCardVerificationResult,
 } from '@membership-card-protocol/verifier';
-import { base64UrlToBytes, bytesToBase64Url, keccak256 } from '@membership-card-protocol/app-sdk';
+import { base64UrlToBytes, bytesToBase64Url, cardIdFromScid } from '@membership-card-protocol/app-sdk';
 import { fetchLoginSiteJson, type LoginSiteFetchOptions } from './siteFetch.js';
+
+/**
+ * A login request as issued under option A of `login-requester-binding.md`:
+ * it names the server card by its DID identifier. `requester_staple` is
+ * reserved for the later stapled-proof option and is ignored today.
+ */
+export type LoginAuthenticationRequest = DidBoundAuthenticationRequest;
+
+export type { LoginSiteEntry };
+
+/**
+ * The committee-signed list of login sites, or a lookup over it by origin.
+ * The list's own signature is checked by whatever supplies it; this module
+ * only reads entries. No network call happens at request time.
+ */
+export type LoginSiteList = readonly LoginSiteEntry[] | ((origin: string) => readonly LoginSiteEntry[] | Promise<readonly LoginSiteEntry[]>);
 
 export type LoginHandoff = { requestUri: string; via: 'router' | 'deeplink' | 'qr' };
 
@@ -50,7 +68,7 @@ export function parseLoginHandoff(input: { url: string; scanned?: boolean }): Lo
 
 export type ValidatedLoginRequest = {
   valid: true;
-  request: AuthenticationRequest;
+  request: LoginAuthenticationRequest;
   requestHash: string;
   origin: string;
   serverCard: Extract<ServerCardVerificationResult, { valid: true }>;
@@ -60,8 +78,8 @@ export type ValidatedLoginRequest = {
 const reject = (code: string, reason: string) => ({ valid: false as const, code, reason });
 
 /** Shape checks from card_login.md step 11. Returns a reason, or null if well-formed. */
-function shapeProblem(r: Partial<AuthenticationRequest>): string | null {
-  for (const f of ['dcql_query', 'expires_at', 'nonce', 'purpose', 'request_signature', 'requester_card', 'requester_pubkey', 'response_mode', 'response_uri', 'state', 'statement', 'version'] as const) {
+function shapeProblem(r: Partial<LoginAuthenticationRequest>): string | null {
+  for (const f of ['dcql_query', 'expires_at', 'nonce', 'purpose', 'request_signature', 'requester_card', 'requester_did', 'requester_pubkey', 'response_mode', 'response_uri', 'state', 'statement', 'version'] as const) {
     if (r[f] === undefined || r[f] === null || r[f] === '') return `missing ${f}`;
   }
   if (r.version !== '2') return `unknown version ${String(r.version)}`;
@@ -85,12 +103,14 @@ export async function fetchAndValidateLoginRequest(
   options: {
     handoff: LoginHandoff;
     verifier: CardVerifier;
+    /** The committee-signed login-site list: the only source of the requester's key. */
+    loginSites: LoginSiteList;
     now?: Date;
   } & LoginSiteFetchOptions
 ): Promise<ValidatedLoginRequest | { valid: false; code: string; reason: string }> {
   const now = options.now ?? new Date();
   // Step 10 — fetch with no credentials, through oblivious fetch.
-  const fetched = await fetchLoginSiteJson<AuthenticationRequest>(options.handoff.requestUri, options);
+  const fetched = await fetchLoginSiteJson<LoginAuthenticationRequest>(options.handoff.requestUri, options);
   if (!fetched.ok) return reject('LOGIN_REQUEST_UNAVAILABLE', fetched.reason);
   const request = fetched.value;
   if (!request || typeof request !== 'object' || Array.isArray(request)) return reject('LOGIN_REQUEST_MALFORMED', 'request is not a JSON object');
@@ -101,26 +121,34 @@ export async function fetchAndValidateLoginRequest(
   if (Number.isNaN(expires) || expires <= now.getTime() || expires > now.getTime() + MAX_REQUEST_LIFETIME_MS + CLOCK_SKEW_MS) {
     return reject('LOGIN_REQUEST_EXPIRED', 'request is expired or expires too far in the future');
   }
-  // Step 12 — binding and signature.
-  let pk: Uint8Array;
+  // Step 12 — binding and signature (login-requester-binding.md, option A).
+  // The card id is the hash of the DID identifier; the origin and DID must be on
+  // the committee-signed list; the signature verifies against the LISTED key.
+  const origin = httpsOrigin(request.response_uri)!;
+  let expectedCard: string;
   try {
-    pk = base64UrlToBytes(request.requester_pubkey);
+    expectedCard = cardIdFromScid(request.requester_did);
   } catch {
-    return reject('LOGIN_REQUEST_MALFORMED', 'requester_pubkey is not base64url');
+    return reject('LOGIN_REQUESTER_BINDING_MISMATCH', 'requester_did is not a DID identifier');
   }
-  if (keccak256(pk) !== request.requester_card.toLowerCase().replace(/^0x/, '')) {
-    return reject('LOGIN_REQUESTER_BINDING_MISMATCH', 'keccak256(requester_pubkey) != requester_card');
+  if (expectedCard !== request.requester_card.toLowerCase().replace(/^0x/, '')) {
+    return reject('LOGIN_REQUESTER_BINDING_MISMATCH', 'requester_card is not the card id of requester_did');
+  }
+  const sites = typeof options.loginSites === 'function' ? await options.loginSites(origin) : options.loginSites;
+  const listed = sites.find((e) => e.origin === origin && e.requester_did === request.requester_did);
+  if (!listed) return reject('LOGIN_REQUESTER_BINDING_MISMATCH', 'origin and requester_did are not on the login-site list');
+  if (listed.requester_pubkey !== request.requester_pubkey) {
+    return reject('LOGIN_REQUESTER_BINDING_MISMATCH', 'requester_pubkey is not the listed key');
   }
   let sigOk = false;
   try {
-    sigOk = mlDsa44Verify(pk, signingBytes(request, 'request_signature'), base64UrlToBytes(request.request_signature));
+    sigOk = mlDsa44Verify(base64UrlToBytes(listed.requester_pubkey), signingBytes(request, 'request_signature'), base64UrlToBytes(request.request_signature));
   } catch {
     sigOk = false;
   }
   if (!sigOk) return reject('LOGIN_REQUEST_SIGNATURE_INVALID', 'request_signature does not verify');
   // Steps 13–16 — server card, login service card, domain binding, warnings.
-  const origin = httpsOrigin(request.response_uri)!;
-  const serverCard = await options.verifier.verifyServerCard(request.requester_pubkey, { origin, now: now.toISOString() });
+  const serverCard = await options.verifier.verifyServerCard(request.requester_pubkey, { origin, serverDid: request.requester_did, loginSites: sites, now: now.toISOString() });
   if (!serverCard.valid) return reject(serverCard.code, serverCard.reason);
   return { valid: true, request, requestHash: requestHash(request), origin, serverCard, warnings: [...serverCard.warnings] };
 }

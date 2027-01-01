@@ -8,6 +8,7 @@ import {
   mlDsa44Verify,
   canonicalize,
   keccak256,
+  cardIdFromScid,
   bytesToBase64Url,
   base64UrlToBytes,
   buildMessagePayload,
@@ -46,15 +47,19 @@ const service = kp(0x82);
 const device = kp(0x83);
 const b64 = (u: Uint8Array) => bytesToBase64Url(u);
 const SERVICE_ADDR = keccak256(service.publicKey);
+const SERVER_DID = 'forumServerDid01';
+const SERVER_CARD = cardIdFromScid(SERVER_DID);
+const SITES = [{ origin: ORIGIN, requester_did: SERVER_DID, requester_pubkey: b64(server.publicKey) }];
 const USER_CARD = 'ab'.repeat(32);
 
-function makeRequest(over: Partial<AuthenticationRequest> = {}, signer = server): AuthenticationRequest {
+function makeRequest(over: Partial<AuthenticationRequest & { requester_did: string }> = {}, signer = server): AuthenticationRequest {
   const unsigned = {
     dcql_query: { credentials: [{ id: 'm', format: 'mcard' as const, meta: { policies: [{ id: 'aa'.repeat(32), include_children: true }] } }] },
     expires_at: '2026-11-09T12:05:00Z',
     nonce: 'n'.repeat(43),
     purpose: 'Log in',
-    requester_card: keccak256(server.publicKey),
+    requester_card: SERVER_CARD,
+    requester_did: SERVER_DID,
     requester_pubkey: b64(server.publicKey),
     response_mode: 'form_post' as const,
     response_uri: `${ORIGIN}/login/cb`,
@@ -63,7 +68,7 @@ function makeRequest(over: Partial<AuthenticationRequest> = {}, signer = server)
     version: '2' as const,
     ...over,
   };
-  const { request_signature: _x, ...toSign } = unsigned as AuthenticationRequest;
+  const { request_signature: _x, ...toSign } = unsigned as unknown as AuthenticationRequest;
   return { ...toSign, request_signature: b64(mlDsa44Sign(signer.secretKey, canonicalize(toSign))) } as AuthenticationRequest;
 }
 
@@ -71,7 +76,7 @@ function verifierStub(verdict: 'valid' | 'invalid' = 'valid', warnings: string[]
   return {
     verifyServerCard: vi.fn().mockResolvedValue(
       verdict === 'valid'
-        ? { valid: true, server_card: keccak256(server.publicKey), login_service_card: SERVICE_ADDR, login_service_card_pubkey: b64(service.publicKey), domain: 'example.org', login_service: {}, warnings }
+        ? { valid: true, server_card: SERVER_CARD, server_did: SERVER_DID, login_service_card: SERVICE_ADDR, login_service_card_pubkey: b64(service.publicKey), domain: 'example.org', login_service: {}, warnings }
         : { valid: false, code: 'LOGIN_ORIGIN_NOT_BOUND', reason: 'x' }
     ),
   } as unknown as CardVerifier;
@@ -96,8 +101,8 @@ function siteTransport(serve: (url: string) => { status: number; body: unknown }
 }
 const fetchJson = (body: unknown, status = 200) => siteTransport(() => ({ status, body }));
 
-async function validated(over: Partial<AuthenticationRequest> = {}, warnings: string[] = []): Promise<ValidatedLoginRequest> {
-  const r = await fetchAndValidateLoginRequest({ handoff: { requestUri: `${ORIGIN}/r/1`, via: 'router' }, verifier: verifierStub('valid', warnings), transport: fetchJson(makeRequest(over)), now: NOW });
+async function validated(over: Partial<AuthenticationRequest & { requester_did: string }> = {}, warnings: string[] = []): Promise<ValidatedLoginRequest> {
+  const r = await fetchAndValidateLoginRequest({ loginSites: SITES, handoff: { requestUri: `${ORIGIN}/r/1`, via: 'router' }, verifier: verifierStub('valid', warnings), transport: fetchJson(makeRequest(over)), now: NOW });
   if (!r.valid) throw new Error(r.code);
   return r;
 }
@@ -116,8 +121,30 @@ describe('§7a.1 parseLoginHandoff', () => {
 
 describe('§7a.2 fetchAndValidateLoginRequest (card_login.md steps 10–16)', () => {
   const run = (body: unknown, verifier = verifierStub(), status = 200) =>
-    fetchAndValidateLoginRequest({ handoff: { requestUri: `${ORIGIN}/r/1`, via: 'router' }, verifier, transport: fetchJson(body, status), now: NOW });
+    fetchAndValidateLoginRequest({ loginSites: SITES, handoff: { requestUri: `${ORIGIN}/r/1`, via: 'router' }, verifier, transport: fetchJson(body, status), now: NOW });
 
+  it('an origin with no list entry is rejected, and the list is asked for the request origin', async () => {
+    const provider = vi.fn(async () => []);
+    const r = await fetchAndValidateLoginRequest({ handoff: { requestUri: `${ORIGIN}/r/1`, via: 'router' }, loginSites: provider, verifier: verifierStub(), transport: fetchJson(makeRequest()), now: NOW });
+    expect(r).toMatchObject({ valid: false, code: 'LOGIN_REQUESTER_BINDING_MISMATCH' });
+    expect(provider).toHaveBeenCalledWith(ORIGIN);
+  });
+  it('an entry listed for another origin does not cover this one', async () => {
+    const r = await fetchAndValidateLoginRequest({ handoff: { requestUri: `${ORIGIN}/r/1`, via: 'router' }, loginSites: [{ ...SITES[0]!, origin: 'https://evil.example.org' }], verifier: verifierStub(), transport: fetchJson(makeRequest()), now: NOW });
+    expect(r).toMatchObject({ valid: false, code: 'LOGIN_REQUESTER_BINDING_MISMATCH' });
+  });
+  it('the signature is checked against the listed key', async () => {
+    const r = await fetchAndValidateLoginRequest({ handoff: { requestUri: `${ORIGIN}/r/1`, via: 'router' }, loginSites: SITES, verifier: verifierStub(), transport: fetchJson(makeRequest({}, service)), now: NOW });
+    expect(r).toMatchObject({ valid: false, code: 'LOGIN_REQUEST_SIGNATURE_INVALID' });
+  });
+  it('the verifier is given the DID identifier and the list entries, so its server card id is the DID-based one', async () => {
+    const verifier = verifierStub();
+    await run(makeRequest(), verifier);
+    expect(verifier.verifyServerCard).toHaveBeenCalledWith(b64(server.publicKey), expect.objectContaining({ origin: ORIGIN, serverDid: SERVER_DID, loginSites: SITES }));
+  });
+  it('an unused optional requester_staple is accepted and ignored (reserved for a later option)', async () => {
+    expect(await run(makeRequest({ requester_staple: 'reserved' } as never))).toMatchObject({ valid: true });
+  });
   it('valid request → valid with origin, hash, and the login service card', async () => {
     const request = makeRequest();
     const r = await run(request);
@@ -130,7 +157,12 @@ describe('§7a.2 fetchAndValidateLoginRequest (card_login.md steps 10–16)', ()
     ['http response_uri → LOGIN_REQUEST_MALFORMED', () => run(makeRequest({ response_uri: 'http://forum.example.org/cb' })), 'LOGIN_REQUEST_MALFORMED'],
     ['card_login §AC: expired → LOGIN_REQUEST_EXPIRED', () => run(makeRequest({ expires_at: '2026-11-09T11:59:00Z' })), 'LOGIN_REQUEST_EXPIRED'],
     ['expires too far ahead → LOGIN_REQUEST_EXPIRED', () => run(makeRequest({ expires_at: '2026-11-09T13:00:00Z' })), 'LOGIN_REQUEST_EXPIRED'],
-    ['card_login §AC: pubkey/pointer mismatch → LOGIN_REQUESTER_BINDING_MISMATCH', () => run(makeRequest({ requester_card: 'ff'.repeat(32) })), 'LOGIN_REQUESTER_BINDING_MISMATCH'],
+    ['requester_card is not the card id of requester_did → LOGIN_REQUESTER_BINDING_MISMATCH', () => run(makeRequest({ requester_card: 'ff'.repeat(32) })), 'LOGIN_REQUESTER_BINDING_MISMATCH'],
+    ['the old rule (keccak256 of the key) no longer binds → LOGIN_REQUESTER_BINDING_MISMATCH', () => run(makeRequest({ requester_card: keccak256(server.publicKey) })), 'LOGIN_REQUESTER_BINDING_MISMATCH'],
+    ['requester_did missing → LOGIN_REQUEST_MALFORMED', () => run(((): unknown => { const { requester_did: _d, ...rest } = makeRequest(); return rest; })()), 'LOGIN_REQUEST_MALFORMED'],
+    ['requester_did not a DID identifier → LOGIN_REQUESTER_BINDING_MISMATCH', () => run(makeRequest({ requester_did: 'did:web:x', requester_card: SERVER_CARD })), 'LOGIN_REQUESTER_BINDING_MISMATCH'],
+    ['a DID that is not on the list for this origin → LOGIN_REQUESTER_BINDING_MISMATCH', () => run(makeRequest({ requester_did: 'otherDid', requester_card: cardIdFromScid('otherDid') })), 'LOGIN_REQUESTER_BINDING_MISMATCH'],
+    ['a key that is not the listed key → LOGIN_REQUESTER_BINDING_MISMATCH', () => run(makeRequest({ requester_pubkey: b64(service.publicKey) }, service)), 'LOGIN_REQUESTER_BINDING_MISMATCH'],
     ['card_login §AC: bad signature → LOGIN_REQUEST_SIGNATURE_INVALID', () => run({ ...makeRequest(), purpose: 'changed' }), 'LOGIN_REQUEST_SIGNATURE_INVALID'],
     ['server card rejected by the verifier → its code', () => run(makeRequest(), verifierStub('invalid')), 'LOGIN_ORIGIN_NOT_BOUND'],
   ])('%s', async (_label, call, code) => {
@@ -144,7 +176,7 @@ describe('login-site fetches go through oblivious fetch (card_login.md step 10, 
   it('step 10 asks the wallet service gateway for GET /fetch { url: request_uri }, and nothing goes to the site', async () => {
     const t = fetchJson(makeRequest());
     const siteFetch = vi.fn();
-    const r = await fetchAndValidateLoginRequest({ handoff, verifier: verifierStub(), transport: t, now: NOW });
+    const r = await fetchAndValidateLoginRequest({ loginSites: SITES, handoff, verifier: verifierStub(), transport: t, now: NOW });
     expect(r.valid).toBe(true);
     expect(t.request).toHaveBeenCalledTimes(1);
     expect(t.request.mock.calls[0]![0]).toEqual({ kind: 'wallet_service' });
@@ -156,33 +188,33 @@ describe('login-site fetches go through oblivious fetch (card_login.md step 10, 
     'a gateway refusal %s → LOGIN_REQUEST_UNAVAILABLE',
     async (code) => {
       const transport = { request: vi.fn(async () => ({ status: 502, headers: {}, body: new TextEncoder().encode(JSON.stringify({ error: code })) })) } as ObliviousProtocolTransport;
-      expect(await fetchAndValidateLoginRequest({ handoff, verifier: verifierStub(), transport, now: NOW })).toMatchObject({ valid: false, code: 'LOGIN_REQUEST_UNAVAILABLE', reason: code });
+      expect(await fetchAndValidateLoginRequest({ loginSites: SITES, handoff, verifier: verifierStub(), transport, now: NOW })).toMatchObject({ valid: false, code: 'LOGIN_REQUEST_UNAVAILABLE', reason: code });
     }
   );
 
   it('a JSON body that is not an object → LOGIN_REQUEST_MALFORMED; a non-JSON body → LOGIN_REQUEST_UNAVAILABLE', async () => {
-    expect(await fetchAndValidateLoginRequest({ handoff, verifier: verifierStub(), transport: fetchJson(null), now: NOW })).toMatchObject({ code: 'LOGIN_REQUEST_MALFORMED' });
+    expect(await fetchAndValidateLoginRequest({ loginSites: SITES, handoff, verifier: verifierStub(), transport: fetchJson(null), now: NOW })).toMatchObject({ code: 'LOGIN_REQUEST_MALFORMED' });
     const notJson = { request: vi.fn(async () => ({ status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ status: 200, content_type: 'application/json', body: b64(new TextEncoder().encode('<html>')) })) })) } as ObliviousProtocolTransport;
-    expect(await fetchAndValidateLoginRequest({ handoff, verifier: verifierStub(), transport: notJson, now: NOW })).toMatchObject({ code: 'LOGIN_REQUEST_UNAVAILABLE' });
+    expect(await fetchAndValidateLoginRequest({ loginSites: SITES, handoff, verifier: verifierStub(), transport: notJson, now: NOW })).toMatchObject({ code: 'LOGIN_REQUEST_UNAVAILABLE' });
   });
 
   it('bypass: true with fetch reads the site directly (tests only), with no credentials', async () => {
     const f = vi.fn(async () => new Response(JSON.stringify(makeRequest()), { status: 200, headers: { 'content-type': 'application/json' } }));
-    const r = await fetchAndValidateLoginRequest({ handoff, verifier: verifierStub(), bypass: true, fetch: f as unknown as typeof fetch, now: NOW });
+    const r = await fetchAndValidateLoginRequest({ loginSites: SITES, handoff, verifier: verifierStub(), bypass: true, fetch: f as unknown as typeof fetch, now: NOW });
     expect(r.valid).toBe(true);
     expect(f).toHaveBeenCalledWith(`${ORIGIN}/r/1`, { method: 'GET', credentials: 'omit', headers: { accept: 'application/json' } });
     const gone = vi.fn(async () => new Response('gone', { status: 410 }));
-    expect(await fetchAndValidateLoginRequest({ handoff, verifier: verifierStub(), bypass: true, fetch: gone as unknown as typeof fetch, now: NOW })).toMatchObject({ code: 'LOGIN_REQUEST_UNAVAILABLE' });
+    expect(await fetchAndValidateLoginRequest({ loginSites: SITES, handoff, verifier: verifierStub(), bypass: true, fetch: gone as unknown as typeof fetch, now: NOW })).toMatchObject({ code: 'LOGIN_REQUEST_UNAVAILABLE' });
   });
 
   it('without a transport (and without bypass) it refuses to fetch at all', async () => {
-    await expect(fetchAndValidateLoginRequest({ handoff, verifier: verifierStub(), fetch: vi.fn() } as never)).rejects.toThrow(/oblivious transport/);
-    await expect(fetchLoginServiceMetadata({ origin: ORIGIN, verifier: verifierStub() } as never)).rejects.toThrow(/oblivious transport/);
+    await expect(fetchAndValidateLoginRequest({ loginSites: SITES, handoff, verifier: verifierStub(), fetch: vi.fn() } as never)).rejects.toThrow(/oblivious transport/);
+    await expect(fetchLoginServiceMetadata({ loginSites: SITES, origin: ORIGIN, verifier: verifierStub() } as never)).rejects.toThrow(/oblivious transport/);
   });
 
   it('discovery: a gateway refusal means the service is unavailable (null)', async () => {
     const transport = { request: vi.fn(async () => ({ status: 403, headers: {}, body: new TextEncoder().encode(JSON.stringify({ error: 'FETCH_REFUSED_ADDRESS' })) })) } as ObliviousProtocolTransport;
-    expect(await fetchLoginServiceMetadata({ origin: ORIGIN, verifier: verifierStub(), transport, now: NOW })).toBeNull();
+    expect(await fetchLoginServiceMetadata({ loginSites: SITES, origin: ORIGIN, verifier: verifierStub(), transport, now: NOW })).toBeNull();
   });
 
   it('runs without touching Buffer', async () => {
@@ -205,7 +237,7 @@ describe('login-site fetches go through oblivious fetch (card_login.md step 10, 
       construct(target, args, newTarget) { guard(); return Reflect.construct(target as unknown as new (...a: unknown[]) => object, args, newTarget); },
     });
     try {
-      expect((await fetchAndValidateLoginRequest({ handoff, verifier: verifierStub(), transport: t, now: NOW })).valid).toBe(true);
+      expect((await fetchAndValidateLoginRequest({ loginSites: SITES, handoff, verifier: verifierStub(), transport: t, now: NOW })).valid).toBe(true);
     } finally {
       globalThis.Buffer = NodeBuffer;
     }
@@ -365,13 +397,13 @@ describe('§7a.8 resolveEffectiveServices', () => {
     };
     const metaBody = (accepts: string) => ({
       accepts: [{ id: accepts, include_children: true }], name: 'Site name', origin: ORIGIN, response_modes: ['form_post'],
-      server_card: keccak256(server.publicKey), server_card_pubkey: b64(server.publicKey), start_url: `${ORIGIN}/start`, updated_at: NOW.toISOString(), version: '1',
+      server_card: SERVER_CARD, server_card_pubkey: b64(server.publicKey), start_url: `${ORIGIN}/start`, updated_at: NOW.toISOString(), version: '1',
     });
     const signed = (body: object) => ({ metadata: body, signature: b64(mlDsa44Sign(server.secretKey, canonicalize(body))) });
     const transport = siteTransport((url) =>
       url.startsWith(ORIGIN) ? { status: 200, body: signed(metaBody(policyAddr)) } : { status: 200, body: signed({ ...metaBody(policyAddr), origin: 'https://other.example.org' }) }
     );
-    const services = await resolveEffectiveServices({ cardFields: { policy_id: 'bafypolicy' }, chain, verifier: verifierStub(), transport, now: NOW });
+    const services = await resolveEffectiveServices({ loginSites: SITES, cardFields: { policy_id: 'bafypolicy' }, chain, verifier: verifierStub(), transport, now: NOW });
     // Discovery went through oblivious fetch, for each listed origin's well-known document.
     expect(transport.request.mock.calls.map((c) => JSON.parse(new TextDecoder().decode((c[1] as { body: Uint8Array }).body)).url)).toEqual([
       `${ORIGIN}/.well-known/membership-login`,
@@ -379,6 +411,26 @@ describe('§7a.8 resolveEffectiveServices', () => {
     ]);
     // The second service's metadata names a start_url on another origin, so it is dropped.
     expect(services.map((s) => s.name)).toEqual(['Forum (from policy)']);
+  });
+});
+
+describe('§7a.8 metadata is bound to the login-site list', () => {
+  const body = (over: object = {}) => ({
+    accepts: [], name: 'Site', origin: ORIGIN, response_modes: ['form_post'],
+    server_card: SERVER_CARD, server_card_pubkey: b64(server.publicKey), start_url: `${ORIGIN}/start`, updated_at: NOW.toISOString(), version: '1', ...over,
+  });
+  const signedBy = (b: object, k = server) => ({ metadata: b, signature: b64(mlDsa44Sign(k.secretKey, canonicalize(b))) });
+  const fetchMeta = (doc: unknown, sites: typeof SITES | []) =>
+    fetchLoginServiceMetadata({ loginSites: sites, origin: ORIGIN, verifier: verifierStub(), transport: fetchJson(doc), now: NOW });
+  it('accepts metadata whose key is the listed key and whose server_card is the card id of the listed DID', async () => {
+    expect(await fetchMeta(signedBy(body()), SITES)).not.toBeNull();
+  });
+  it('rejects a card id that is not the card id of the listed DID (the old keccak256(key) id no longer binds)', async () => {
+    expect(await fetchMeta(signedBy(body({ server_card: keccak256(server.publicKey) })), SITES)).toBeNull();
+  });
+  it('rejects an unlisted origin, and a key that is not the listed key', async () => {
+    expect(await fetchMeta(signedBy(body()), [])).toBeNull();
+    expect(await fetchMeta(signedBy(body({ server_card_pubkey: b64(service.publicKey) }), service), SITES)).toBeNull();
   });
 });
 
@@ -393,7 +445,7 @@ describe('§7a.8 discovery hardening (security review 2026-12-15)', () => {
     'not an origin',
   ])('refuses a non-origin %j before any fetch: only https://<origin>/.well-known/membership-login is ever asked for', async (origin) => {
     const transport = { request: vi.fn() } as unknown as ObliviousProtocolTransport;
-    expect(await fetchLoginServiceMetadata({ origin, verifier: verifierStub(), transport, now: NOW })).toBeNull();
+    expect(await fetchLoginServiceMetadata({ loginSites: SITES, origin, verifier: verifierStub(), transport, now: NOW })).toBeNull();
     expect((transport.request as ReturnType<typeof vi.fn>)).not.toHaveBeenCalled();
   });
 
@@ -408,14 +460,14 @@ describe('§7a.8 discovery hardening (security review 2026-12-15)', () => {
     const random = vi.spyOn(Math, 'random').mockReturnValue(0.999);
     try {
       const transport = siteTransport(() => ({ status: 404, body: {} }));
-      await resolveEffectiveServices({ cardFields: { policy_id: 'bafypolicy' }, chain: chain(), verifier: verifierStub(), transport, now: NOW });
+      await resolveEffectiveServices({ loginSites: SITES, cardFields: { policy_id: 'bafypolicy' }, chain: chain(), verifier: verifierStub(), transport, now: NOW });
       expect(transport.request).toHaveBeenCalledTimes(3);
       const pauses = timeout.mock.calls.map((c) => c[1]).filter((ms) => typeof ms === 'number' && ms > 0);
       expect(pauses).toEqual([250, 250]);
 
       timeout.mockClear();
       const t2 = siteTransport(() => ({ status: 404, body: {} }));
-      await resolveEffectiveServices({ cardFields: { policy_id: 'bafypolicy' }, chain: chain(), verifier: verifierStub(), transport: t2, now: NOW, discoveryJitterMs: 0 });
+      await resolveEffectiveServices({ loginSites: SITES, cardFields: { policy_id: 'bafypolicy' }, chain: chain(), verifier: verifierStub(), transport: t2, now: NOW, discoveryJitterMs: 0 });
       expect(t2.request).toHaveBeenCalledTimes(3);
       expect(timeout.mock.calls.filter((c) => typeof c[1] === 'number' && c[1] > 0)).toEqual([]);
     } finally {

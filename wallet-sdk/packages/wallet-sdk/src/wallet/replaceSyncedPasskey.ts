@@ -79,7 +79,7 @@ export async function replaceSyncedPasskeyAfterRecovery(options: ReplaceSyncedPa
     const view = await requestOutcome<{ backup_id: string }>(
       options.transport,
       'GET',
-      `/accounts/${w.cardHash}/backups/${encodeURIComponent(state.newBackupId)}`,
+      `/accounts/${w.walletId}/backups/${encodeURIComponent(state.newBackupId)}`,
       undefined,
       { authorization: `Bearer ${w.sessionToken}` }
     );

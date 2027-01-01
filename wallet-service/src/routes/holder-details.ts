@@ -10,7 +10,7 @@
  *   DELETE /accounts/{wallet_id}/photos/{blob_id}
  *
  * This service only ever holds ciphertext. Nothing here logs a requester,
- * IP, session, or card_hash alongside a photo blob_id.
+ * IP, session, or wallet_id alongside a photo blob_id.
  */
 
 import { randomBytes } from 'node:crypto';
@@ -33,7 +33,7 @@ export const MIN_PHOTO_CIPHERTEXT_BYTES = 28;
  * (holder_details.md §1, last bullet), so allow 1 MiB of ciphertext.
  */
 export const MAX_DETAILS_CIPHERTEXT_BYTES = 1024 * 1024;
-/** Live photo blobs per account (quota; wallet.md §5 says card_hash is "used only for quota"). */
+/** Live photo blobs per account (quota; wallet.md §5 says wallet_id is "used only for quota"). */
 export const MAX_PHOTOS_PER_ACCOUNT = 16;
 
 const BASE64URL = /^[A-Za-z0-9_-]+$/;
@@ -83,7 +83,7 @@ export async function handleDetailsPut(params: {
   };
 }): Promise<DetailsPutOutcome> {
   const { pool, cardHash, authorizationHeader, body } = params;
-  if (!cardHash) return { ok: false, statusCode: 400, statusMessage: 'card_hash is required.' };
+  if (!cardHash) return { ok: false, statusCode: 400, statusMessage: 'wallet_id is required.' };
 
   const session = await requireSessionForCard(authorizationHeader, cardHash, pool);
   if (!session.ok) return session;
@@ -94,7 +94,7 @@ export async function handleDetailsPut(params: {
   const encrypted = blob as string;
 
   const account = await findAccountByCardHash(pool, cardHash);
-  if (!account) return { ok: false, statusCode: 404, statusMessage: 'No account found for this card_hash.' };
+  if (!account) return { ok: false, statusCode: 404, statusMessage: 'No account found for this wallet_id.' };
 
   const id = keccak256OfBase64Url(encrypted);
   const superseded = await replaceDetailsBlob(pool, cardHash, id, encrypted);
@@ -107,7 +107,7 @@ export async function handleDetailsPut(params: {
   // Best-effort, like keyring rotation: a peer being down does not fail the PUT.
   await Promise.all([put(id, cardHash, encrypted), ...superseded.map((s) => del(s))]);
 
-  auditLog('info', 'details_blob_replaced', { card_hash: cardHash });
+  auditLog('info', 'details_blob_replaced', { wallet_id: cardHash });
   return { ok: true, details_blob_id: id };
 }
 
@@ -119,9 +119,9 @@ export async function handleDetailsGet(params: {
   pool: Pool;
   cardHash: string | null | undefined;
 }): Promise<DetailsGetOutcome> {
-  if (!params.cardHash) return { ok: false, statusCode: 400, statusMessage: 'card_hash is required.' };
+  if (!params.cardHash) return { ok: false, statusCode: 400, statusMessage: 'wallet_id is required.' };
   const row = await findCurrentDetailsBlob(params.pool, params.cardHash);
-  if (!row) return { ok: false, statusCode: 404, statusMessage: 'No details blob held locally for this card_hash.' };
+  if (!row) return { ok: false, statusCode: 404, statusMessage: 'No details blob held locally for this wallet_id.' };
   return { ok: true, details_blob_id: row.details_blob_id, encrypted_blob: row.encrypted_blob };
 }
 
@@ -138,7 +138,7 @@ export async function handlePhotoPost(params: {
   body: { encrypted_blob?: string } | undefined;
 }): Promise<PhotoPostOutcome> {
   const { pool, cardHash, authorizationHeader, body } = params;
-  if (!cardHash) return { ok: false, statusCode: 400, statusMessage: 'card_hash is required.' };
+  if (!cardHash) return { ok: false, statusCode: 400, statusMessage: 'wallet_id is required.' };
 
   const session = await requireSessionForCard(authorizationHeader, cardHash, pool);
   if (!session.ok) return session;
@@ -152,13 +152,13 @@ export async function handlePhotoPost(params: {
   if (!check.ok) return check;
 
   const account = await findAccountByCardHash(pool, cardHash);
-  if (!account) return { ok: false, statusCode: 404, statusMessage: 'No account found for this card_hash.' };
+  if (!account) return { ok: false, statusCode: 404, statusMessage: 'No account found for this wallet_id.' };
 
   if ((await countPhotosForCard(pool, cardHash)) >= MAX_PHOTOS_PER_ACCOUNT) {
     return { ok: false, statusCode: 429, statusMessage: 'Photo quota reached; delete an old photo first.' };
   }
 
-  // 256 random bits from the CSPRNG. Never derived from card_hash or the content.
+  // 256 random bits from the CSPRNG. Never derived from wallet_id or the content.
   const blobId = randomBytes(32).toString('base64url');
   await insertPhotoBlob(pool, blobId, cardHash, Buffer.from(body!.encrypted_blob!, 'base64url'));
 
@@ -189,7 +189,7 @@ export async function handlePhotoDelete(params: {
   authorizationHeader: string | undefined;
 }): Promise<PhotoDeleteOutcome> {
   const { pool, cardHash, blobId, authorizationHeader } = params;
-  if (!cardHash || !blobId) return { ok: false, statusCode: 400, statusMessage: 'card_hash and blob_id are required.' };
+  if (!cardHash || !blobId) return { ok: false, statusCode: 400, statusMessage: 'wallet_id and blob_id are required.' };
 
   const session = await requireSessionForCard(authorizationHeader, cardHash, pool);
   if (!session.ok) return session;

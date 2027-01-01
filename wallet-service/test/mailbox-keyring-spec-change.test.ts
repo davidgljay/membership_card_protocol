@@ -66,11 +66,11 @@ async function readyMailbox(h: Holder) {
   const created = await handleTransferCreate({ pool, ip: ip(), body: { target_entry: { kem_pk: 'x', mac: 'y' } } });
   if (!created.ok) throw new Error(created.statusMessage);
   const transferId = created.transfer_id;
-  const tw = { card_hash: h.cardHash, opened_at: iso(), expires_at: iso(10 * MIN) };
+  const tw = { wallet_id: h.cardHash, opened_at: iso(), expires_at: iso(10 * MIN) };
   const win = await handleTransferWindowOpen({ pool, cardHash: h.cardHash, authorizationHeader: h.bearer(0), body: { ...(await h.sign('transfer-window', tw)), transfer_window: tw } });
   if (!win.ok) throw new Error(win.statusMessage);
   const authorization = {
-    card_hash: h.cardHash,
+    wallet_id: h.cardHash,
     transfer_id: transferId,
     target_kem_pk_hash: 'kemhash',
     target_webauthn_credential_id: target.credentialId,
@@ -87,7 +87,7 @@ async function readyMailbox(h: Holder) {
 
 async function register(h: Holder, transferId: string, target: FakeAuthenticator) {
   const payload = {
-    card_hash: h.cardHash,
+    wallet_id: h.cardHash,
     transfer_id: transferId,
     webauthn_credential_id: target.credentialId,
     webauthn_public_key: target.publicKeyCose,
@@ -358,9 +358,9 @@ describe('B. keyring updates name the keyring they replace (expected_keyring_id)
   it('the current keyring_id is exposed where clients need it: login, GET service-secret, and recovery release', async () => {
     const h = await makeHolder(pool, { backups: [{ channels }] });
     const k = await currentKeyringId(h);
-    const c = await handleLoginChallenge({ pool, body: { card_hash: h.cardHash, credential_id: h.devices[0]!.auth.credentialId } });
+    const c = await handleLoginChallenge({ pool, body: { wallet_id: h.cardHash, credential_id: h.devices[0]!.auth.credentialId } });
     if (!c.ok) throw new Error('challenge');
-    expect(await handleLogin({ pool, body: { card_hash: h.cardHash, challenge: c.challenge, assertion: h.devices[0]!.auth.assert(c.challenge) } })).toMatchObject({ ok: true, keyring_id: k });
+    expect(await handleLogin({ pool, body: { wallet_id: h.cardHash, challenge: c.challenge, assertion: h.devices[0]!.auth.assert(c.challenge) } })).toMatchObject({ ok: true, keyring_id: k });
     expect(await handleServiceSecretGet({ pool, cardHash: h.cardHash, authorizationHeader: h.bearer(0) })).toMatchObject({ ok: true, keyring_id: k });
     const rid = await releasedRecovery(pool, h);
     expect(await handleRecoveryRelease({ pool, recoveryId: rid })).toMatchObject({ ok: true, current_keyring_id: k });

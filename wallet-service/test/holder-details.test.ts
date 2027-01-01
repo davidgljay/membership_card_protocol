@@ -48,7 +48,7 @@ describe('holder details storage (wallet.md §5, §7.11)', () => {
     const suffix = crypto.randomUUID();
     const account = await createAccount(pool, {
       cardHash: `card-${suffix}`,
-      primaryPubkey: `pk-${suffix}`,
+      accountPubkey: `pk-${suffix}`,
       keyringId: `kr-${suffix}`,
       serviceSecretEnc: 'e',
       serviceSecretDekEnc: 'd',

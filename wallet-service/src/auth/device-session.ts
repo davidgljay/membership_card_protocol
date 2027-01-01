@@ -34,7 +34,7 @@ export async function requireDeviceSession(params: {
     return { ok: false, statusCode: 401, statusMessage: 'Session is not fresh enough; repeat the card-use check (passkey login).' };
   }
   const account = await findAccountByCardHash(pool, cardHash);
-  if (!account) return { ok: false, statusCode: 404, statusMessage: 'No account found for this card_hash.' };
+  if (!account) return { ok: false, statusCode: 404, statusMessage: 'No account found for this wallet_id.' };
   const device = await findDeviceById(pool, session.payload.device_id);
   if (!device || device.holder_id !== account.id || device.status !== 'active') {
     return { ok: false, statusCode: 401, statusMessage: 'Session device is not active.' };

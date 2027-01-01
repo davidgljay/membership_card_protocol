@@ -314,7 +314,8 @@ export function formatAccepted(rec: GovRecord, objectFormat: string): boolean {
 export const didMethodAccepted = (rec: GovRecord, method: string, alg: string): boolean => rec.did_methods.some((d) => d.method === method && d.update_key_algs.includes(alg));
 
 // ---- limited-key lists (PR 8.1; tests 119, 227) ------------------------------------------------------------------------------------------
-export interface LoginSite { origin: string; added_at: string; status_per_hour?: number }
+/** `requester_did` and `requester_pubkey` bind a login request to the site (login-requester-binding.md, option A); a site without them cannot be used for login. */
+export interface LoginSite { origin: string; added_at: string; status_per_hour?: number; requester_did?: string; requester_pubkey?: string }
 export interface LoginList { v: 1; net: string; list_version: number; gov_version: number; prev: string | null; sites: LoginSite[]; expires_at: string; signature: string }
 /** An app of the keyring (design 1.13): the card's scid, its content key (base64url, 32 bytes), its branch and parent. `key` is the content key. */
 export interface AppEntry { scid: string; key: string; parent?: string; branch?: 'wallet' | 'app' | 'login' }

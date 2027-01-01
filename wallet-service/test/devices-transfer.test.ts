@@ -51,7 +51,7 @@ afterAll(async () => {
 const twoChannels = { email: 'holder@example.com', sms: '+15551234567' };
 
 async function openWindow(h: Holder, over: { deviceIdx?: number; ageMs?: number; expiresInMs?: number } = {}) {
-  const tw = { card_hash: h.cardHash, opened_at: iso(), expires_at: iso(over.expiresInMs ?? 10 * MIN) };
+  const tw = { wallet_id: h.cardHash, opened_at: iso(), expires_at: iso(over.expiresInMs ?? 10 * MIN) };
   const signed = await h.sign('transfer-window', tw);
   return handleTransferWindowOpen({
     pool,
@@ -75,7 +75,7 @@ async function authorize(
   over: { windowId?: string; deviceIdx?: number; ageMs?: number; extra?: Record<string, unknown>; description?: string } = {}
 ) {
   const authorization: Record<string, unknown> = {
-    card_hash: h.cardHash,
+    wallet_id: h.cardHash,
     transfer_id: transferId,
     target_kem_pk_hash: 'kemhash',
     target_webauthn_credential_id: target.credentialId,
@@ -93,7 +93,7 @@ async function authorize(
 
 async function register(h: Holder, transferId: string, target: FakeAuthenticator, over: { wrapper?: string; credentialId?: string; sk?: Uint8Array } = {}) {
   const payload = {
-    card_hash: h.cardHash,
+    wallet_id: h.cardHash,
     transfer_id: transferId,
     webauthn_credential_id: over.credentialId ?? target.credentialId,
     webauthn_public_key: target.publicKeyCose,
@@ -117,10 +117,10 @@ describe('passkey login (multi-device)', () => {
   it('accepts any active device credential and binds the session to that device', async () => {
     const h = await makeHolder(pool, { extraDevices: 1 });
     for (const [i, d] of h.devices.entries()) {
-      const c = await handleLoginChallenge({ pool, body: { card_hash: h.cardHash, credential_id: d.auth.credentialId } });
+      const c = await handleLoginChallenge({ pool, body: { wallet_id: h.cardHash, credential_id: d.auth.credentialId } });
       if (!c.ok) throw new Error(c.statusMessage);
       expect(c.credential_id).toBe(d.auth.credentialId);
-      const login = await handleLogin({ pool, body: { card_hash: h.cardHash, challenge: c.challenge, assertion: d.auth.assert(c.challenge) } });
+      const login = await handleLogin({ pool, body: { wallet_id: h.cardHash, challenge: c.challenge, assertion: d.auth.assert(c.challenge) } });
       expect(login.ok, `device ${i}`).toBe(true);
       if (!login.ok) continue;
       const list = await handleDevicesList({ pool, cardHash: h.cardHash, authorizationHeader: `Bearer ${login.session_token}` });
@@ -132,9 +132,9 @@ describe('passkey login (multi-device)', () => {
     const h = await makeHolder(pool, { extraDevices: 1 });
     const [a, b] = h.devices;
     const login = async (d: typeof a, counter?: number) => {
-      const c = await handleLoginChallenge({ pool, body: { card_hash: h.cardHash, credential_id: d!.auth.credentialId } });
+      const c = await handleLoginChallenge({ pool, body: { wallet_id: h.cardHash, credential_id: d!.auth.credentialId } });
       if (!c.ok) throw new Error('no challenge');
-      return handleLogin({ pool, body: { card_hash: h.cardHash, challenge: c.challenge, assertion: d!.auth.assert(c.challenge, counter === undefined ? {} : { counter }) } });
+      return handleLogin({ pool, body: { wallet_id: h.cardHash, challenge: c.challenge, assertion: d!.auth.assert(c.challenge, counter === undefined ? {} : { counter }) } });
     };
     expect((await login(a, 5)).ok).toBe(true);
     expect(await login(a, 5)).toMatchObject({ ok: false, statusCode: 401 }); // same counter again
@@ -148,20 +148,20 @@ describe('passkey login (multi-device)', () => {
     const other = await makeHolder(pool);
     const d = h.devices[0]!;
     const fresh = async () => {
-      const c = await handleLoginChallenge({ pool, body: { card_hash: h.cardHash } });
+      const c = await handleLoginChallenge({ pool, body: { wallet_id: h.cardHash } });
       if (!c.ok) throw new Error('no challenge');
       return c.challenge;
     };
     const ch = await fresh();
-    expect((await handleLogin({ pool, body: { card_hash: h.cardHash, challenge: ch, assertion: d.auth.assert(ch) } })).ok).toBe(true);
-    expect(await handleLogin({ pool, body: { card_hash: h.cardHash, challenge: ch, assertion: d.auth.assert(ch) } })).toMatchObject({ statusCode: 401 });
+    expect((await handleLogin({ pool, body: { wallet_id: h.cardHash, challenge: ch, assertion: d.auth.assert(ch) } })).ok).toBe(true);
+    expect(await handleLogin({ pool, body: { wallet_id: h.cardHash, challenge: ch, assertion: d.auth.assert(ch) } })).toMatchObject({ statusCode: 401 });
     for (const bad of [{ origin: 'https://evil.example' }, { rpId: 'evil.example' }, { userVerified: false }]) {
       const c = await fresh();
-      expect(await handleLogin({ pool, body: { card_hash: h.cardHash, challenge: c, assertion: d.auth.assert(c, bad) } }), JSON.stringify(bad)).toMatchObject({ ok: false, statusCode: 401 });
+      expect(await handleLogin({ pool, body: { wallet_id: h.cardHash, challenge: c, assertion: d.auth.assert(c, bad) } }), JSON.stringify(bad)).toMatchObject({ ok: false, statusCode: 401 });
     }
     const c = await fresh();
     expect(
-      await handleLogin({ pool, body: { card_hash: h.cardHash, challenge: c, assertion: other.devices[0]!.auth.assert(c) } })
+      await handleLogin({ pool, body: { wallet_id: h.cardHash, challenge: c, assertion: other.devices[0]!.auth.assert(c) } })
     ).toMatchObject({ ok: false, statusCode: 404 });
   });
 
@@ -171,11 +171,11 @@ describe('passkey login (multi-device)', () => {
     await markDeviceRemoved(pool, h.devices[2]!.id);
     for (const [i, status] of [[1, 403], [2, 401]] as const) {
       const c = await issueChallenge(pool, 'passkey_login', h.cardHash);
-      const r = await handleLogin({ pool, body: { card_hash: h.cardHash, challenge: c.challenge, assertion: h.devices[i]!.auth.assert(c.challenge) } });
+      const r = await handleLogin({ pool, body: { wallet_id: h.cardHash, challenge: c.challenge, assertion: h.devices[i]!.auth.assert(c.challenge) } });
       expect(r).toMatchObject({ ok: false, statusCode: status });
     }
     // and the challenge endpoint never offers them
-    const c = await handleLoginChallenge({ pool, body: { card_hash: h.cardHash, credential_id: h.devices[1]!.auth.credentialId } });
+    const c = await handleLoginChallenge({ pool, body: { wallet_id: h.cardHash, credential_id: h.devices[1]!.auth.credentialId } });
     expect(c).toMatchObject({ ok: false, statusCode: 404 });
   });
 });
@@ -251,10 +251,10 @@ describe('transfer window (POST /accounts/{wallet_id}/transfer-window)', () => {
     expect(await openWindow(h, { expiresInMs: -MIN })).toMatchObject({ ok: false, statusCode: 400 });
     expect((await openWindow(h, { expiresInMs: 15 * MIN - 5000 })).ok).toBe(true);
     // a client that backdates opened_at to stretch the window is still bounded by the server clock
-    const tw = { card_hash: h.cardHash, opened_at: iso(-4 * MIN), expires_at: iso(10 * MIN) };
+    const tw = { wallet_id: h.cardHash, opened_at: iso(-4 * MIN), expires_at: iso(10 * MIN) };
     const signed = await h.sign('transfer-window', tw);
     expect(await handleTransferWindowOpen({ pool, cardHash: h.cardHash, authorizationHeader: h.bearer(0), body: { ...signed, transfer_window: tw } })).toMatchObject({ ok: true });
-    const stale = { card_hash: h.cardHash, opened_at: iso(-HOUR), expires_at: iso(MIN) };
+    const stale = { wallet_id: h.cardHash, opened_at: iso(-HOUR), expires_at: iso(MIN) };
     const s2 = await h.sign('transfer-window', stale);
     expect(await handleTransferWindowOpen({ pool, cardHash: h.cardHash, authorizationHeader: h.bearer(0), body: { ...s2, transfer_window: stale } })).toMatchObject({ ok: false, statusCode: 400 });
   });
@@ -270,7 +270,7 @@ describe('transfer window (POST /accounts/{wallet_id}/transfer-window)', () => {
     const o = await makeHolder(pool);
     await suspendDevice(pool, h.devices[1]!.id, 72, h.devices[0]!.id);
     expect(await openWindow(h, { deviceIdx: 1 })).toMatchObject({ ok: false, statusCode: 403 });
-    const tw = { card_hash: h.cardHash, opened_at: iso(), expires_at: iso(MIN) };
+    const tw = { wallet_id: h.cardHash, opened_at: iso(), expires_at: iso(MIN) };
     const signed = await h.sign('transfer-window', tw);
     expect(await handleTransferWindowOpen({ pool, cardHash: h.cardHash, authorizationHeader: undefined, body: { ...signed, transfer_window: tw } })).toMatchObject({ statusCode: 401 });
     const s2 = await h.sign('transfer-window', tw);
@@ -280,7 +280,7 @@ describe('transfer window (POST /accounts/{wallet_id}/transfer-window)', () => {
   it('rejects a bad signature, a replayed signed request, a signature for another action, and a struct for another card', async () => {
     const h = await makeHolder(pool);
     const other = await makeHolder(pool);
-    const tw = { card_hash: h.cardHash, opened_at: iso(), expires_at: iso(5 * MIN) };
+    const tw = { wallet_id: h.cardHash, opened_at: iso(), expires_at: iso(5 * MIN) };
     const call = (body: object) => handleTransferWindowOpen({ pool, cardHash: h.cardHash, authorizationHeader: h.bearer(0), body: body as never });
 
     const good = await h.sign('transfer-window', tw);
@@ -298,8 +298,8 @@ describe('transfer window (POST /accounts/{wallet_id}/transfer-window)', () => {
     const foreign = mlSign(other.sk, new TextEncoder().encode(c.challenge));
     expect(await call({ challenge: c.challenge, signature: foreign, transfer_window: tw })).toMatchObject({ ok: false, statusCode: 401 });
     // a struct naming another card
-    const s3 = await h.sign('transfer-window', { ...tw, card_hash: other.cardHash });
-    expect(await call({ ...s3, transfer_window: { ...tw, card_hash: other.cardHash } })).toMatchObject({ ok: false, statusCode: 400 });
+    const s3 = await h.sign('transfer-window', { ...tw, wallet_id: other.cardHash });
+    expect(await call({ ...s3, transfer_window: { ...tw, wallet_id: other.cardHash } })).toMatchObject({ ok: false, statusCode: 400 });
     // missing pieces
     expect(await call({ transfer_window: tw })).toMatchObject({ ok: false, statusCode: 400 });
   });
@@ -414,7 +414,7 @@ describe('device add authorization (POST /accounts/{wallet_id}/transfer)', () =>
     expect(rows[0].consumed_by).toBeNull();
     // a signed struct that claims a different authorized_at/releases_at cannot move the server clock either
     const t = await newTransfer();
-    const authorization = { card_hash: h.cardHash, transfer_id: t.transferId, target_kem_pk_hash: 'k', target_webauthn_credential_id: t.target.credentialId, authorized_at: iso(-72 * HOUR), releases_at: iso(-HOUR) };
+    const authorization = { wallet_id: h.cardHash, transfer_id: t.transferId, target_kem_pk_hash: 'k', target_webauthn_credential_id: t.target.credentialId, authorized_at: iso(-72 * HOUR), releases_at: iso(-HOUR) };
     const signed = await h.sign('device-add', authorization);
     expect(await handleTransferAuthorize({ pool, cardHash: h.cardHash, authorizationHeader: h.bearer(0), body: { ...signed, authorization } })).toMatchObject({ ok: false, statusCode: 400 });
   });
@@ -422,7 +422,7 @@ describe('device add authorization (POST /accounts/{wallet_id}/transfer)', () =>
   it('refuses a replayed authorization, a second authorization of the same transfer, and a credential that is already a device', async () => {
     const h = await makeHolder(pool);
     const t = await newTransfer();
-    const authorization = { card_hash: h.cardHash, transfer_id: t.transferId, target_kem_pk_hash: 'k', target_webauthn_credential_id: t.target.credentialId, authorized_at: iso() };
+    const authorization = { wallet_id: h.cardHash, transfer_id: t.transferId, target_kem_pk_hash: 'k', target_webauthn_credential_id: t.target.credentialId, authorized_at: iso() };
     const signed = await h.sign('device-add', authorization);
     const call = () => handleTransferAuthorize({ pool, cardHash: h.cardHash, authorizationHeader: h.bearer(0), body: { ...signed, authorization } });
     expect((await call()).ok).toBe(true);
@@ -433,7 +433,7 @@ describe('device add authorization (POST /accounts/{wallet_id}/transfer)', () =>
     expect(await authorize(h, t2.transferId, h.devices[0]!.auth)).toMatchObject({ ok: false, statusCode: 409 });
     // the replay of a request whose transfer is still open fails on the spent challenge
     const t3 = await newTransfer();
-    const a3 = { card_hash: h.cardHash, transfer_id: t3.transferId, target_kem_pk_hash: 'k', target_webauthn_credential_id: t3.target.credentialId, authorized_at: iso() };
+    const a3 = { wallet_id: h.cardHash, transfer_id: t3.transferId, target_kem_pk_hash: 'k', target_webauthn_credential_id: t3.target.credentialId, authorized_at: iso() };
     const s3 = await h.sign('device-add', a3);
     const bad = await handleTransferAuthorize({ pool, cardHash: h.cardHash, authorizationHeader: h.bearer(0), body: { challenge: s3.challenge, signature: s3.signature.slice(0, -4) + 'AAAA', authorization: a3 } });
     expect(bad).toMatchObject({ ok: false, statusCode: 401 });
@@ -450,7 +450,7 @@ describe('device add authorization (POST /accounts/{wallet_id}/transfer)', () =>
     await suspendDevice(pool, h.devices[1]!.id, 72, h.devices[0]!.id);
     expect(await authorize(h, t.transferId, t.target, { deviceIdx: 1 })).toMatchObject({ ok: false, statusCode: 403 });
 
-    const authorization = { card_hash: h.cardHash, transfer_id: t.transferId, target_kem_pk_hash: 'k', target_webauthn_credential_id: t.target.credentialId, authorized_at: iso() };
+    const authorization = { wallet_id: h.cardHash, transfer_id: t.transferId, target_kem_pk_hash: 'k', target_webauthn_credential_id: t.target.credentialId, authorized_at: iso() };
     const c = await issueChallenge(pool, 'keyring_rotation', h.cardHash);
     const forged = mlSign(other.sk, new TextEncoder().encode(JSON.stringify({ c })));
     expect(await handleTransferAuthorize({ pool, cardHash: h.cardHash, authorizationHeader: h.bearer(0), body: { challenge: c.challenge, signature: forged, authorization } })).toMatchObject({ statusCode: 401 });
@@ -491,9 +491,9 @@ describe('mailbox payload and device registration', () => {
     // the new device logs in and fetches its own wrapper
     const got = await handleServiceSecretGet({ pool, cardHash: h.cardHash, authorizationHeader: `Bearer ${reg.session_token}` });
     expect(got.ok && got.device_wrapper).toBeTruthy();
-    const login = await handleLoginChallenge({ pool, body: { card_hash: h.cardHash, credential_id: t.target.credentialId } });
+    const login = await handleLoginChallenge({ pool, body: { wallet_id: h.cardHash, credential_id: t.target.credentialId } });
     if (!login.ok) throw new Error('login challenge');
-    expect((await handleLogin({ pool, body: { card_hash: h.cardHash, challenge: login.challenge, assertion: t.target.assert(login.challenge) } })).ok).toBe(true);
+    expect((await handleLogin({ pool, body: { wallet_id: h.cardHash, challenge: login.challenge, assertion: t.target.assert(login.challenge) } })).ok).toBe(true);
 
     const after = (await findAccountByCardHash(pool, h.cardHash))!;
     expect(after.keyring_id).toBe(before.keyring_id);
@@ -547,7 +547,7 @@ describe('mailbox payload and device registration', () => {
 
     const imposter = new FakeAuthenticator();
     expect(await register(h, t.transferId, imposter)).toMatchObject({ ok: false, statusCode: 403 });
-    const payload = { card_hash: h.cardHash, transfer_id: t.transferId, webauthn_credential_id: t.target.credentialId, webauthn_public_key: t.target.publicKeyCose, device_wrapper: 'AAAA', description: 'x' };
+    const payload = { wallet_id: h.cardHash, transfer_id: t.transferId, webauthn_credential_id: t.target.credentialId, webauthn_public_key: t.target.publicKeyCose, device_wrapper: 'AAAA', description: 'x' };
     const c = await issueChallenge(pool, 'keyring_rotation', h.cardHash);
     expect(
       await handleDeviceRegister({ pool, cardHash: h.cardHash, body: { challenge: c.challenge, signature: mlSign(other.sk, new Uint8Array(4)), ...payload } })
@@ -559,7 +559,7 @@ describe('mailbox payload and device registration', () => {
     expect((await register(h, t.transferId, t.target)).ok).toBe(true);
     expect(await register(h, t.transferId, t.target)).toMatchObject({ ok: false, statusCode: 409 }); // replay
     // transfers of another account are invisible
-    expect(await handleDeviceRegister({ pool, cardHash: other.cardHash, body: { ...(await other.sign('device-register', { ...payload, card_hash: other.cardHash })), ...payload, card_hash: other.cardHash } as never })).toMatchObject({ ok: false, statusCode: 404 });
+    expect(await handleDeviceRegister({ pool, cardHash: other.cardHash, body: { ...(await other.sign('device-register', { ...payload, wallet_id: other.cardHash })), ...payload, wallet_id: other.cardHash } as never })).toMatchObject({ ok: false, statusCode: 404 });
   });
 
   it('refuses a payload upload by someone else, before authorization, and after cancellation', async () => {
