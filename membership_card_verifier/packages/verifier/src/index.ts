@@ -10,7 +10,7 @@ export {
   KNOWN_PROTOCOL_VERSIONS,
 } from "./constants.js";
 export { extractProtocolVersion } from "./version.js";
-export { requestHash, signingBytes, httpsOrigin, domainCovers } from "./login/encoding.js";
+export { requestHash, signingBytes, httpsOrigin, domainCovers, cardIdFromScid, SCID_RE } from "./login/encoding.js";
 export { checkDomainBindingSignature, checkDomainBinding } from "./login/domainBinding.js";
 export { readCardFields, readSubCardDocument, policyOf, policyLineage, matchMcardQuery, effectivePreferredServices, normAddress } from "./login/chain.js";
 export type { ChainContext, PolicyRef, DcqlMatch } from "./login/chain.js";

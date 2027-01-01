@@ -3,7 +3,7 @@
  * §6.4 verifyServerCard. Error codes: process_specs/card_login.md §Error Codes.
  */
 
-import { keccak256, base64UrlToBytes } from "../crypto.js";
+import { base64UrlToBytes } from "../crypto.js";
 import { verifyStage2 } from "../stages/stage2.js";
 import type {
   RpcProvider,
@@ -15,11 +15,11 @@ import type {
   SignedMessageEnvelope,
   VerifyCardOptions,
 } from "../types.js";
-import { requestHash, httpsOrigin } from "./encoding.js";
+import { requestHash, httpsOrigin, cardIdFromScid } from "./encoding.js";
 import type { HolderDetailsResult } from "../holderDetails.js";
 import { readCardFields, readSubCardDocument, matchMcardQuery, normAddress } from "./chain.js";
 import { checkDomainBinding } from "./domainBinding.js";
-import type { AuthenticationRequest, AuthenticationResponse, AuthResponseContent } from "./types.js";
+import type { AuthenticationRequest, AuthenticationResponse, AuthResponseContent, LoginSiteEntry } from "./types.js";
 
 export interface LoginDeps {
   rpc: RpcProvider;
@@ -38,13 +38,28 @@ export interface VerifyServerCardOptions {
   origin: string;
   /** Capability the server card must hold. Default "auth_request". */
   requiredCapability?: string;
+  /**
+   * The server card's DID identifier (the request's `requester_did`). The result's
+   * `server_card` is the card id of this identifier. The chain reads below still
+   * resolve the registered sub-card by its key, because the registry is keyed by
+   * keccak256(pubkey) until the press replaces it; that address never leaves this function.
+   */
+  serverDid: string;
+  /**
+   * The committee-signed login-site list. When given, `{ origin, serverDid, serverCardPubkey }`
+   * must be an entry, else LOGIN_REQUESTER_BINDING_MISMATCH (an empty list fails closed).
+   * The list's own signature is checked by whatever supplies it.
+   */
+  loginSites?: readonly LoginSiteEntry[];
   now?: string;
 }
 
 export type ServerCardVerificationResult =
   | {
       valid: true;
+      /** Card id of `server_did` (never a hash of the key). */
       server_card: string;
+      server_did: string;
       login_service_card: string;
       login_service_card_pubkey: string;
       domain: string;
@@ -67,7 +82,16 @@ export async function verifyServerCard(
   } catch {
     return fail("LOGIN_REQUESTER_NOT_SERVER_CARD", "server card public key is not base64url");
   }
-  const serverCard = keccak256(pk);
+  let serverCard: string;
+  try {
+    serverCard = cardIdFromScid(options.serverDid);
+  } catch {
+    return fail("LOGIN_REQUESTER_BINDING_MISMATCH", "server DID is not a DID identifier");
+  }
+  if (options.loginSites !== undefined) {
+    const listed = options.loginSites.find((e) => e.origin === options.origin && e.requester_did === options.serverDid && e.requester_pubkey === serverCardPubkey);
+    if (!listed) return fail("LOGIN_REQUESTER_BINDING_MISMATCH", "origin, requester_did and key are not a login-site list entry");
+  }
 
   // Step 1 — Stage 2 as a sub-card, then the server-card shape.
   const s2 = await verifyStage2(pk, deps.rpc, deps.ipfs, deps.config);
@@ -131,6 +155,7 @@ export async function verifyServerCard(
   return {
     valid: true,
     server_card: serverCard,
+    server_did: options.serverDid,
     login_service_card: serviceCard,
     login_service_card_pubkey: doc.holder_primary_card_pubkey,
     domain: binding.domain,
@@ -183,6 +208,16 @@ export async function verifyLoginResponse(deps: LoginDeps, input: VerifyLoginRes
 
   // 1. type
   if (payload["type"] !== "auth_response") return fail("LOGIN_WRONG_TYPE", `type is ${String(payload["type"])}`);
+  // 1a. requester binding: requester_card is the card id of requester_did (never a hash of a key).
+  let expectedCard: string | null = null;
+  try {
+    if (typeof request.requester_did === "string") expectedCard = cardIdFromScid(request.requester_did);
+  } catch {
+    expectedCard = null;
+  }
+  if (!expectedCard || normAddress(request.requester_card) !== expectedCard) {
+    return fail("LOGIN_REQUESTER_BINDING_MISMATCH", "requester_card is not the card id of requester_did");
+  }
   // 2. state (signed and unsigned copies)
   if (content.state !== request.state || (wrapperState !== undefined && wrapperState !== request.state)) {
     return fail("LOGIN_STATE_MISMATCH", "state does not match the issued request");

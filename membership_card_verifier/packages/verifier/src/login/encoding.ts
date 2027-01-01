@@ -3,10 +3,34 @@
  * normalization, and the domain-binding coverage rule. No network access.
  */
 
-import { keccak_256 } from "@noble/hashes/sha3.js";
+import { keccak_256, sha3_256 } from "@noble/hashes/sha3.js";
 import { canonicalize } from "../canonicalize.js";
 import { bytesToBase64Url } from "../crypto.js";
+import { bytesToHex } from "@noble/hashes/utils.js";
 import type { AuthenticationRequest } from "./types.js";
+
+const u32be = (n: number): Uint8Array => new Uint8Array([(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255]);
+const lp = (b: Uint8Array): Uint8Array => {
+  const o = new Uint8Array(4 + b.length);
+  o.set(u32be(b.length));
+  o.set(b, 4);
+  return o;
+};
+
+/** A DID identifier (the SCID text), never a full DID. */
+export const SCID_RE = /^[A-Za-z0-9]{1,128}$/;
+
+/**
+ * Card id of a DID identifier: SHA3-256(lp("mcp/card/v1/id") || lp(identifier)) as
+ * lowercase hex. Same function as press-core and app-sdk `cardIdFromScid`; never a
+ * hash of a public key. Throws `BAD_IDENTIFIER` for anything but a DID identifier.
+ */
+export function cardIdFromScid(scid: string): string {
+  if (typeof scid !== "string" || !SCID_RE.test(scid)) throw new Error("BAD_IDENTIFIER");
+  const label = new TextEncoder().encode("mcp/card/v1/id");
+  const id = new TextEncoder().encode(scid);
+  return bytesToHex(sha3_256(new Uint8Array([...u32be(label.length), ...label, ...lp(id)])));
+}
 
 /**
  * protocol-objects.md §8 — base64url(keccak256(canonical RFC 8785 JSON of the

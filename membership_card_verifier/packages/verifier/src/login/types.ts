@@ -33,6 +33,15 @@ export interface DcqlQuery {
 
 export type ResponseMode = "form_post" | "mcard_message";
 
+/** One entry of the committee-signed login-site list (login-requester-binding.md, option A). */
+export interface LoginSiteEntry {
+  origin: string;
+  /** The server card's DID identifier (never a full DID). */
+  requester_did: string;
+  /** base64url ML-DSA-44 key the request signature must verify against. */
+  requester_pubkey: string;
+}
+
 /** protocol-objects.md §8 — signed by the site's server card. */
 export interface AuthenticationRequest {
   context?: Record<string, string>;
@@ -57,6 +66,14 @@ export interface AuthenticationRequest {
 
 /** An AuthenticationRequest before `request_signature` is added. */
 export type UnsignedAuthenticationRequest = Omit<AuthenticationRequest, "request_signature">;
+
+/**
+ * A request as issued under option A: `requester_did` is present. `requester_did` stays optional on
+ * {@link AuthenticationRequest} itself so that a reader of older or foreign requests type-checks;
+ * everything that issues or validates a request uses this narrowing (no local intersection types).
+ */
+export type DidBoundAuthenticationRequest = AuthenticationRequest & { requester_did: string };
+export type UnsignedDidBoundAuthenticationRequest = UnsignedAuthenticationRequest & { requester_did: string };
 
 /** protocol-objects.md §9 — `content` of an `auth_response` envelope. */
 export interface AuthResponseContent {

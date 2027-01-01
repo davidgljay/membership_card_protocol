@@ -5,10 +5,11 @@
 import { requestHash, httpsOrigin } from '@membership-card-protocol/verifier';
 import type {
   AuthenticationRequest,
+  DidBoundAuthenticationRequest,
   CardPredicate,
   McardPolicyRef,
   ResponseMode,
-  UnsignedAuthenticationRequest,
+  UnsignedDidBoundAuthenticationRequest,
 } from '@membership-card-protocol/verifier';
 import { canonicalize } from '../crypto/canonicalize.js';
 import { cardIdFromScid } from '../press/ids.js';
@@ -91,7 +92,7 @@ export interface CreateLoginRequestOptions {
  * and serves it with serveLoginRequest.
  */
 export async function createLoginRequest(options: CreateLoginRequestOptions): Promise<{
-  request: AuthenticationRequest & { requester_did: string };
+  request: DidBoundAuthenticationRequest;
   requestId: string;
   state: string;
   requestHash: string;
@@ -105,7 +106,7 @@ export async function createLoginRequest(options: CreateLoginRequestOptions): Pr
   const now = options.now ?? new Date();
 
   const state = randomB64(16);
-  const unsigned: UnsignedAuthenticationRequest & { requester_did: string } = {
+  const unsigned: UnsignedDidBoundAuthenticationRequest = {
     ...(options.context ? { context: options.context } : {}),
     dcql_query: {
       credentials: [
@@ -130,7 +131,7 @@ export async function createLoginRequest(options: CreateLoginRequestOptions): Pr
     ...(options.walletNonce ? { wallet_nonce: options.walletNonce } : {}),
   };
   const signature = await options.keyProvider.sign(options.server.keyId, canonicalize(unsigned));
-  const request: AuthenticationRequest & { requester_did: string } = { ...unsigned, request_signature: bytesToBase64Url(signature) };
+  const request: DidBoundAuthenticationRequest = { ...unsigned, request_signature: bytesToBase64Url(signature) };
   const hash = requestHash(request);
   const requestId = randomB64(16);
   await options.store.putPending({

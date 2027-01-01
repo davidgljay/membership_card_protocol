@@ -13,6 +13,9 @@ on:
       - 'wallet-sdk/**'
       - 'app-sdk/**'
       - 'membership_card_verifier/packages/**'
+      - 'press-core/**'
+      - 'press-service/**'
+      - 'card-verifier/**'
       - 'specs/**'
       - '.github/workflows/notary-ci.yml'
   pull_request:
@@ -22,6 +25,9 @@ on:
       - 'wallet-sdk/**'
       - 'app-sdk/**'
       - 'membership_card_verifier/packages/**'
+      - 'press-core/**'
+      - 'press-service/**'
+      - 'card-verifier/**'
       - 'specs/**'
       - '.github/workflows/notary-ci.yml'
   schedule:
@@ -84,6 +90,11 @@ jobs:
           (cd notary && pnpm install --frozen-lockfile --filter "@membership-card-protocol/notary-attestation..." && pnpm --filter @membership-card-protocol/notary-attestation run build)
           (cd wallet-sdk && pnpm install --frozen-lockfile)
           (cd wallet-sdk/packages/wallet-sdk && pnpm run build)
+      - name: Install press-core and press-service (the wallet SDK login-site tests use their sources and fixtures)
+        run: |
+          set -e
+          (cd press-core && npm ci)
+          (cd press-service && npm ci)
       - name: Install the notary workspace
         working-directory: notary
         run: pnpm install --frozen-lockfile

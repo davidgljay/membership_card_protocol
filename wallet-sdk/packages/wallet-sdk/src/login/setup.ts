@@ -226,17 +226,17 @@ export async function fetchLoginServiceMetadata(
   const m = doc?.metadata;
   if (!m || m.version !== '1' || m.origin !== origin || new URL(m.start_url).origin !== origin) return null;
   if (!domainCovers(new URL(origin).hostname, origin)) return null;
+  const sites = typeof options.loginSites === 'function' ? await options.loginSites(origin) : options.loginSites;
+  // The server card is bound by the login-site list: the key is the listed key for this origin
+  // and the card id is the card id of the listed DID identifier (no key hashing).
+  const listed = sites.find((e) => e.origin === origin && e.requester_pubkey === m.server_card_pubkey);
   try {
     const pk = base64UrlToBytes(m.server_card_pubkey);
-    // The server card is bound by the login-site list: the key is the listed key for this origin
-    // and the card id is the card id of the listed DID identifier (no key hashing).
-    const sites = typeof options.loginSites === 'function' ? await options.loginSites(origin) : options.loginSites;
-    const listed = sites.find((e) => e.origin === origin && e.requester_pubkey === m.server_card_pubkey);
     if (!listed || cardIdFromScid(listed.requester_did) !== norm(m.server_card)) return null;
     if (!mlDsa44Verify(pk, signingBytes(m), base64UrlToBytes(doc.signature))) return null;
   } catch {
     return null;
   }
-  const server = await options.verifier.verifyServerCard(m.server_card_pubkey, { origin, now: (options.now ?? new Date()).toISOString() });
+  const server = await options.verifier.verifyServerCard(m.server_card_pubkey, { origin, serverDid: listed.requester_did, loginSites: sites, now: (options.now ?? new Date()).toISOString() });
   return server.valid ? doc : null;
 }

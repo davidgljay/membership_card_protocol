@@ -28,6 +28,9 @@ import {
   canonicalize,
   mlDsa44Sign,
   bytesToBase64Url,
+  base64UrlToBytes,
+  keccak256,
+  cardIdFromScid,
   type LoginStore,
 } from '@membership-card-protocol/app-sdk';
 import {
@@ -83,7 +86,7 @@ const forSite = (w: LoginWorld) => w.verifier as never;
 
 /** The wallet: validate, match, and sign with the user's device sub-card. */
 async function walletRespond(w: LoginWorld, site: ReturnType<typeof createSite>, url: string, via: LoginHandoff['via'] = 'router') {
-  const validated = await fetchAndValidateLoginRequest({ handoff: { requestUri: url, via }, verifier: w.verifier, bypass: true, fetch: site.fetch }); // tests reach the in-process site directly
+  const validated = await fetchAndValidateLoginRequest({ handoff: { requestUri: url, via }, verifier: w.verifier, loginSites: w.loginSites, bypass: true, fetch: site.fetch }); // tests reach the in-process site directly
   if (!validated.valid) throw new Error(`wallet rejected the request: ${validated.code}: ${validated.reason}`);
   const matches = await matchLoginCredentials({ request: validated.request, heldCards: [{ pubkey: w.user.pubkey }], chain: w.chain });
   if (matches.length === 0) return { validated, matches, response: undefined, envelope: undefined, messageId: undefined };
@@ -133,16 +136,34 @@ describe('card_login.md (live stack)', () => {
     });
 
     it('verifyServerCard accepts the server card for an origin under the bound domain', async () => {
-      const r = await w.verifier.verifyServerCard(w.server.pubkey, { origin: w.origin });
+      const r = await w.verifier.verifyServerCard(w.server.pubkey, { origin: w.origin, serverDid: w.server.did });
       expect(r).toMatchObject({ valid: true, login_service_card: w.service.address, domain: w.domain, warnings: [] });
     });
 
+    it('the server card id is the card id of its DID identifier, not a hash of its key (login-requester-binding.md, option A)', async () => {
+      const r = await w.verifier.verifyServerCard(w.server.pubkey, { origin: w.origin, serverDid: w.server.did, loginSites: w.loginSites });
+      expect(r).toMatchObject({ valid: true, server_card: cardIdFromScid(w.server.did), server_did: w.server.did });
+      expect(w.server.pointer).toBe(cardIdFromScid(w.server.did));
+      expect(w.server.pointer).not.toBe(keccak256(base64UrlToBytes(w.server.pubkey)));
+    });
+
+    it('a login-site list without an entry for this origin, DID and key → LOGIN_REQUESTER_BINDING_MISMATCH (fails closed)', async () => {
+      expect(await w.verifier.verifyServerCard(w.server.pubkey, { origin: w.origin, serverDid: w.server.did, loginSites: [] })).toMatchObject({ valid: false, code: 'LOGIN_REQUESTER_BINDING_MISMATCH' });
+    });
+
     it('card_login §AC: wrong-origin phishing — the same server card for another domain → LOGIN_ORIGIN_NOT_BOUND', async () => {
-      expect(await w.verifier.verifyServerCard(w.server.pubkey, { origin: 'https://login.example.net' })).toMatchObject({ valid: false, code: 'LOGIN_ORIGIN_NOT_BOUND' });
+      expect(await w.verifier.verifyServerCard(w.server.pubkey, { origin: 'https://login.example.net', serverDid: w.server.did })).toMatchObject({ valid: false, code: 'LOGIN_ORIGIN_NOT_BOUND' });
     });
   });
 
   describe('same device (form_post)', () => {
+    it('login-requester-binding.md: a request from a site that is not on the wallet\'s login-site list is rejected before any chain read', async () => {
+      const site = createSite(w);
+      const { url } = await site.issue('form_post');
+      const r = await fetchAndValidateLoginRequest({ handoff: { requestUri: url, via: 'router' }, verifier: w.verifier, loginSites: [], bypass: true, fetch: site.fetch });
+      expect(r).toMatchObject({ valid: false, code: 'LOGIN_REQUESTER_BINDING_MISMATCH' });
+    });
+
     it('card_login §AC: a valid response with the matching state cookie logs in as the presented card; request_uri then returns 410', async () => {
       const site = createSite(w);
       const { url, state, requestId } = await site.issue('form_post');
@@ -250,13 +271,13 @@ describe('card_login.md (live stack)', () => {
     it('card_login §AC: a monitored domain warns; a suspended domain blocks with DOMAIN_SUSPENDED; restoring clears both', async () => {
       const dns = dnsOptions();
       await flagDomainFraudRisk({ ...dns, domain: w.domain, fraudRisk: 1, suspensionExpiresAt: 0n });
-      expect(await w.verifier.verifyServerCard(w.server.pubkey, { origin: w.origin })).toMatchObject({ valid: true, warnings: ['LOGIN_WARN_DOMAIN_MONITORED'] });
+      expect(await w.verifier.verifyServerCard(w.server.pubkey, { origin: w.origin, serverDid: w.server.did })).toMatchObject({ valid: true, warnings: ['LOGIN_WARN_DOMAIN_MONITORED'] });
 
       await flagDomainFraudRisk({ ...dns, domain: w.domain, fraudRisk: 2, suspensionExpiresAt: BigInt(Math.floor(Date.now() / 1000) + 365 * 86400) });
-      expect(await w.verifier.verifyServerCard(w.server.pubkey, { origin: w.origin })).toMatchObject({ valid: false, code: 'DOMAIN_SUSPENDED' });
+      expect(await w.verifier.verifyServerCard(w.server.pubkey, { origin: w.origin, serverDid: w.server.did })).toMatchObject({ valid: false, code: 'DOMAIN_SUSPENDED' });
 
       await flagDomainFraudRisk({ ...dns, domain: w.domain, fraudRisk: 0, suspensionExpiresAt: 0n });
-      expect(await w.verifier.verifyServerCard(w.server.pubkey, { origin: w.origin })).toMatchObject({ valid: true, warnings: [] });
+      expect(await w.verifier.verifyServerCard(w.server.pubkey, { origin: w.origin, serverDid: w.server.did })).toMatchObject({ valid: true, warnings: [] });
     }, 300_000);
   });
 
@@ -276,7 +297,7 @@ describe('card_login.md (live stack)', () => {
         sign: (m) => mlDsa44Sign(w.service.secretKey, m),
         signerPublicKey: w.service.pubkey,
       });
-      expect(await w.verifier.verifyServerCard(w.server.pubkey, { origin: w.origin })).toMatchObject({ valid: false, code: 'LOGIN_SERVICE_REVOKED' });
+      expect(await w.verifier.verifyServerCard(w.server.pubkey, { origin: w.origin, serverDid: w.server.did })).toMatchObject({ valid: false, code: 'LOGIN_SERVICE_REVOKED' });
     }, 300_000);
   });
 });
