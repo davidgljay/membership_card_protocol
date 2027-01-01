@@ -639,3 +639,6 @@ Source: `security-review-code-8.md`, K4 and K7 only. Branch `claude/fixes-6-5`, 
 **Tests changed because the rule changed:** gap records built in `backup-suite.ts`, `offer-suite.ts`, `round6-suite.ts` and `press-core/test/governance.test.ts` now carry `restore_command`. Nothing was weakened or skipped.
 
 **Note.** `cards` (the public lost range) cannot be checked against the press, which never saw those cards; only the private freezes are.
+
+### K6 (final): accepted, not fixed
+David (2027-01-01): the link between a primary card and its sub-card may be seen by a press, so rounding notice times to the day (W121) was reverted. The journal row and the `scc/<holder>` count stay. Notices stay card-level only. The push-timing question (relay side) is separate and open.
