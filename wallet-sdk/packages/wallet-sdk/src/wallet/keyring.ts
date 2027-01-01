@@ -1,5 +1,6 @@
 import { gcm } from '@noble/ciphers/aes.js';
 import { randomBytes } from '@noble/hashes/utils.js';
+import { decodeDidCardKeys, encodeDidCardKeys, migrateLegacyEntrySecrets, checkEntryMatchesCardKeys, type DidCardKeys } from './cardKeys.js';
 import { base64UrlToBytes, bytesToBase64Url, keccak256, mlDsa44GetPublicKey } from '@membership-card-protocol/app-sdk';
 
 /**
@@ -21,15 +22,14 @@ export interface KeyringEntry {
   /** Raw ML-DSA-44 private key bytes for this entry. For a card of the private card format: the card's signing key. */
   privateKey: Uint8Array;
   /**
-   * A card of the private card format has more than one key (the card key, the DID update key, the receiving key, the recovery keys and the content
-   * key). The rest of its secrets are kept here, as JSON-safe data the card code (press-core `cardSecretsToJson`) wrote and reads back; this module
-   * does not look inside. Absent for the account key.
+   * A card of the private card format has more than one key: see {@link DidCardKeys} (signing, update, next, receiving, content; recovery keys are
+   * kept off the keyring). `privateKey` is then the card's signing key. Absent for the account key.
    */
-  secrets?: unknown;
+  card?: DidCardKeys;
 }
 
 interface SerializedKeyring {
-  entries: Array<{ cardAddress: string; privateKey: string; secrets?: unknown }>;
+  entries: Array<{ cardAddress: string; privateKey: string; card?: unknown; secrets?: unknown }>;
 }
 
 import { padToBucket } from './padBlob.js';
@@ -45,11 +45,14 @@ const GCM_NONCE_LENGTH = 12;
  */
 export function encryptKeyring(entries: KeyringEntry[], decryptionKey: Uint8Array): Uint8Array {
   const serialized: SerializedKeyring = {
-    entries: entries.map((entry) => ({
-      cardAddress: entry.cardAddress,
-      privateKey: bytesToBase64(entry.privateKey),
-      ...(entry.secrets !== undefined ? { secrets: entry.secrets } : {}),
-    })),
+    entries: entries.map((entry) => {
+      checkEntryMatchesCardKeys(entry);
+      return {
+        cardAddress: entry.cardAddress,
+        privateKey: bytesToBase64(entry.privateKey),
+        ...(entry.card ? { card: encodeDidCardKeys(entry.card) } : {}),
+      };
+    }),
   };
   const plaintext = padToBucket(new TextEncoder().encode(JSON.stringify(serialized)));
   const nonce = randomBytes(GCM_NONCE_LENGTH);
@@ -69,11 +72,13 @@ export function decryptKeyring(encryptedBlob: Uint8Array, decryptionKey: Uint8Ar
   const ciphertext = encryptedBlob.slice(GCM_NONCE_LENGTH);
   const plaintext = gcm(decryptionKey, nonce).decrypt(ciphertext);
   const parsed = JSON.parse(new TextDecoder().decode(plaintext)) as SerializedKeyring;
-  return parsed.entries.map((entry) => ({
-    cardAddress: entry.cardAddress,
-    privateKey: base64ToBytes(entry.privateKey),
-    ...(entry.secrets !== undefined ? { secrets: entry.secrets } : {}),
-  }));
+  return parsed.entries.map((entry) => {
+    // `secrets` is the opaque field an earlier version wrote for a card accepted from an open offer: migrated to the typed form, never dropped unread.
+    const card = entry.card !== undefined ? decodeDidCardKeys(entry.card) : entry.secrets !== undefined ? migrateLegacyEntrySecrets(entry.secrets) : undefined;
+    const out: KeyringEntry = { cardAddress: entry.cardAddress, privateKey: base64ToBytes(entry.privateKey), ...(card ? { card } : {}) };
+    checkEntryMatchesCardKeys(out);
+    return out;
+  });
 }
 
 /**

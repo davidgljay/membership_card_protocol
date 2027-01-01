@@ -2,7 +2,7 @@
 // Matrix row 43 (design 2.3): a link holder verifies an open offer from the package, the secret `k` of the link and the bundle alone.
 // "Alone" means no other secret: the public registry head and the issuer's DID log are read, nothing is asked of the issuer or the press that only they hold.
 import {
-  FormatError, b64u, cardIdHex as cardIdOf, policyFromContent, checkOfferCore, checkOfferTimes, decodeEnvelope, detailsHash, offerId, offerObj, offerPackageHash, openOfferPackage, unb64u, verifyOfferCore,
+  FormatError, b64u, cardIdHex as cardIdOf, hex, policyFromContent, checkOfferCore, checkOfferTimes, decodeEnvelope, detailsHash, offerId, offerObj, offerPackageHash, openOfferPackage, unb64u, verifyOfferCore,
   type OfferBundle, type OfferCore, type OfferDetails,
 } from '../../press-core/src/index.js';
 import type { CardVerifier } from './card.js';
@@ -49,7 +49,7 @@ export async function verifyOfferPackage(vf: CardVerifier, input: { k: Uint8Arra
   if (checkCertificate(head.certificate, vf.cfg, head.entry) || checkAttestation(head.attestation, head.entry, vf.cfg, vf.cfg.maxHeadAgeMs ?? 60_000)) return fail('OFFER_HEAD_INVALID', issuer);
   const e = head.entry as unknown as { state: string; blob: string };
   if (e.state !== 'open') return fail('OFFER_REVOKED', issuer);
-  const pkgHash = Buffer.from(offerPackageHash(unb64u(input.pkg.header), unb64u(input.pkg.ciphertext))).toString('hex');
+  const pkgHash = hex(offerPackageHash(unb64u(input.pkg.header), unb64u(input.pkg.ciphertext)));
   if (e.blob !== pkgHash) return fail('OFFER_PACKAGE_STALE', issuer);
   return { ok: true, core, details, bundle, issuer, obj: input.obj, id };
 }

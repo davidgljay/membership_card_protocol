@@ -1,3 +1,5 @@
+import { base64UrlToBytes } from '@membership-card-protocol/app-sdk';
+import { didCardKeysFromSecretsJson, secretsJsonFromDidCardKeys } from '../wallet/cardKeys.js';
 import { computeKeyringId, decryptKeyring, encryptKeyring, type KeyringEntry } from '../wallet/keyring.js';
 import { accountKeyringEntry, KeyringSyncError, uploadKeyring, wipeEntries } from '../wallet/keyringSync.js';
 import { withKeyringWriteLock, type KeyringWriteOptions } from './countersign.js';
@@ -5,7 +7,8 @@ import { withKeyringWriteLock, type KeyringWriteOptions } from './countersign.js
 
 /**
  * The card an open-offer acceptance made, as far as it is needed to claim it again: the offer it is for, the DID identifier and log (so a retry names the
- * same card), and the card's secrets in the card code's JSON form (press-core `cardSecretsToJson`). Secret: keep it in the keyring only.
+ * same card), and the card's secrets in the card code's JSON form (press-core `cardSecretsToJson`, version 1). Secret: keep it in the keyring only. In the keyring they become `DidCardKeys`
+ * (`wallet/cardKeys.ts`), without the recovery secret keys.
  */
 export interface StagedOfferCard {
   /** The offer's registry object id (the link's `o`). */
@@ -29,19 +32,25 @@ export interface OfferCardStore {
   persist(staged: StagedOfferCard): Promise<void>;
 }
 
-const KIND = 'open-offer-card';
-interface EntrySecrets extends StagedOfferCard { v: 1; kind: typeof KIND }
-const isEntrySecrets = (x: unknown): x is EntrySecrets =>
-  !!x && typeof x === 'object' && (x as EntrySecrets).kind === KIND && (x as EntrySecrets).v === 1 && typeof (x as EntrySecrets).offer === 'string';
+/** What the holder must keep on paper: the card's recovery secret keys, which the keyring never holds (`private_card_format.md` 3.5, 8). */
+export interface RecoverySecrets { card: string; signing: Uint8Array; receiving: Uint8Array }
+
+export interface KeyringOfferCardStoreOptions {
+  /**
+   * Called with the card's recovery secret keys before the keyring is stored, so the wallet can show them for paper. The keyring does not keep them: if this
+   * rejects, `persist` rejects and nothing is stored or signed. Without it they are not kept anywhere (acceptable for a member card, which may go without a
+   * recovery key; not for an issuer, policy or root card).
+   */
+  onRecoverySecrets?: (secrets: RecoverySecrets) => Promise<void>;
+}
 
 /**
- * The store over the wallet's keyring. `signingKeyOf` takes the card's signing secret key out of the card code's secrets (press-core
- * `openOfferHolderKit.cardSigningKey` after `cardSecretsFromJson`); the entry's `privateKey` is that key, so recovery and the keyring merge read it
- * as any card key. The whole keyring, re-encrypted under the same `decryption_key`, is PUT to the wallet service as a keyring-only update naming the
+ * The store over the wallet's keyring. The entry holds the card's keys as `DidCardKeys` (its `privateKey` is the card's signing key, so recovery and the keyring merge read it
+ * as any card key). The whole keyring, re-encrypted under the same `decryption_key`, is PUT to the wallet service as a keyring-only update naming the
  * keyring it replaces (`wallet/keyringSync.ts`, merging with the service's on a stale keyring), and only after the service confirms is it cached.
  * Writes are serialized per storage key with every other writer of the cached keyring.
  */
-export function keyringOfferCardStore(options: KeyringWriteOptions, signingKeyOf: (secrets: unknown) => Uint8Array): OfferCardStore {
+export function keyringOfferCardStore(options: KeyringWriteOptions, storeOptions: KeyringOfferCardStoreOptions = {}): OfferCardStore {
   const storageKey = options.storageKey ?? 'keyring';
   const open = async (): Promise<{ blob: Uint8Array; entries: KeyringEntry[] }> => {
     const blob = await options.storageProvider.get(storageKey);
@@ -56,10 +65,10 @@ export function keyringOfferCardStore(options: KeyringWriteOptions, signingKeyOf
     async find(offerObj) {
       const { entries } = await open();
       try {
-        const e = entries.find((x) => isEntrySecrets(x.secrets) && x.secrets.offer === offerObj);
-        if (!e) return null;
-        const { offer, scid, card, did_log, holder_key_ref, secrets } = e.secrets as EntrySecrets;
-        return { offer, scid, card, did_log, holder_key_ref, secrets };
+        const e = entries.find((x) => x.card?.origin?.offer === offerObj);
+        if (!e?.card?.origin) return null;
+        const keys = e.card, origin = e.card.origin!;
+        return { offer: origin.offer, scid: keys.scid, card: keys.card, did_log: origin.didLog, holder_key_ref: origin.holderKeyRef, secrets: secretsJsonFromDidCardKeys(keys) };
       } finally {
         wipeEntries(entries);
       }
@@ -69,7 +78,8 @@ export function keyringOfferCardStore(options: KeyringWriteOptions, signingKeyOf
         const { blob, entries } = await open();
         try {
           accountKeyringEntry(entries, options.walletId);
-          const privateKey = signingKeyOf(staged.secrets).slice();
+          const keys = didCardKeysFromSecretsJson(staged.secrets, { scid: staged.scid, card: staged.card }, { offer: staged.offer, didLog: staged.did_log, holderKeyRef: staged.holder_key_ref });
+          const privateKey = keys.signing.secretKey.slice();
           const existing = entries.find((e) => e.cardAddress === staged.card);
           if (existing) {
             if (!sameBytes(existing.privateKey, privateKey)) {
@@ -77,7 +87,11 @@ export function keyringOfferCardStore(options: KeyringWriteOptions, signingKeyOf
             }
             return; // the same card, stored by an earlier call that the service confirmed
           }
-          const entry: KeyringEntry = { cardAddress: staged.card, privateKey, secrets: { v: 1, kind: KIND, ...staged } satisfies EntrySecrets };
+          if (storeOptions.onRecoverySecrets) {
+            const j = staged.secrets as { recovery: { sk: string }; rec_kem: { sk: string } };
+            await storeOptions.onRecoverySecrets({ card: staged.card, signing: base64UrlToBytes(j.recovery.sk), receiving: base64UrlToBytes(j.rec_kem.sk) });
+          }
+          const entry: KeyringEntry = { cardAddress: staged.card, privateKey, card: keys };
           const next = encryptKeyring([...entries, entry], options.decryptionKey);
           const uploaded = await uploadKeyring({
             target: { transport: options.transport, walletId: options.walletId, sessionToken: options.sessionToken },

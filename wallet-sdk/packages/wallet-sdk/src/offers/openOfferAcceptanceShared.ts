@@ -1,7 +1,7 @@
 import type { ObliviousProtocolTransport, StorageProvider } from '@membership-card-protocol/app-sdk';
 import { ensureDeviceSubCard, type EnsureDeviceSubCardOptions, type EnsureDeviceSubCardResult } from '../wallet/deviceSubCard.js';
 import { claimOpenOffer, OpenOfferClaimFailedError, type OpenOfferKit, type OpenOfferClaimResult } from './claimOpenOffer.js';
-import { keyringOfferCardStore } from './offerCardStore.js';
+import { keyringOfferCardStore, type RecoverySecrets } from './offerCardStore.js';
 import type { ApprovedOpenOffer, OpenOfferReviewOptions } from './offerVerification.js';
 import type { FetchedOpenOffer } from './fetchOpenOffer.js';
 
@@ -17,6 +17,8 @@ export interface OpenOfferAcceptanceInputs {
   sealingPublicKey: Uint8Array | (() => Promise<Uint8Array>);
   /** The DID host of the new card's log. */
   host: string;
+  /** Receives the new card's recovery secret keys (for paper) before the keyring is stored; the keyring does not keep them. See `KeyringOfferCardStoreOptions`. */
+  onRecoverySecrets?: (secrets: RecoverySecrets) => Promise<void>;
   /** The DID path (default: random hex under `c`). */
   path?: string[];
   /** ms since the epoch, read per step (default `Date.now`). */
@@ -37,7 +39,7 @@ export async function runClaim(
 ): Promise<Extract<OpenOfferClaimResult, { ok: true }>> {
   const store = keyringOfferCardStore(
     { transport: wallet.transport, storageProvider: wallet.storageProvider, decryptionKey: wallet.decryptionKey, walletId: wallet.walletId, sessionToken: wallet.sessionToken, ...(wallet.storageKey ? { storageKey: wallet.storageKey } : {}) },
-    (json) => i.kit.cardSigningKey(i.kit.cardSecretsFromJson(json))
+    i.onRecoverySecrets ? { onRecoverySecrets: i.onRecoverySecrets } : {}
   );
   const res = await claimOpenOffer({
     kit: i.kit, approved, store, transport: wallet.transport, host: i.host, sealingPublicKey: i.sealingPublicKey,

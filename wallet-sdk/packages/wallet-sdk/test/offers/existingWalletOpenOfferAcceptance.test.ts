@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { base64UrlToBytes, keccak256, cardIdFromScid } from '@membership-card-protocol/app-sdk';
-import { cardSecretsFromJson, verifyClaim } from '../../../../../press-core/src/index.js';
+import { verifyClaim } from '../../../../../press-core/src/index.js';
 import { setupWallet } from '../../src/wallet/setupWallet.js';
 import { acceptOpenOfferForExistingWallet } from '../../src/offers/existingWalletOpenOfferAcceptance.js';
 import { OpenOfferClaimFailedError } from '../../src/offers/claimOpenOffer.js';
@@ -39,7 +39,7 @@ describe('acceptOpenOfferForExistingWallet', () => {
     const claim = w.state.claims[0]!.body as never as Parameters<typeof verifyClaim>[0];
     const entries = decryptKeyring(ex.storageProvider.store.get('keyring')!, ex.decryptionKey);
     expect(entries.map((e) => e.cardAddress)).toEqual([ex.walletId, result.card]);
-    expect(verifyClaim(claim, cardSecretsFromJson((entries[1]!.secrets as { secrets: never }).secrets).keys.card.publicKey)).toBe(true);
+    expect(verifyClaim(claim, entries[1]!.card!.signing.publicKey)).toBe(true);
     // the wallet service holds the keyring with the card
     expect(w.state.accounts.get(ex.walletId)!.keyringId).toBe(keccak256(ex.storageProvider.store.get('keyring')!));
   });

@@ -185,7 +185,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('accepted card keys are stored wit
     await withUnlockedWallet({ transport: svc.transport, passkeyProvider: phoneB, walletId, storageProvider: storageB }, async (w) => {
       expect(w.entries.map((e) => e.cardAddress)).toEqual([walletId, firstCard, secondCard]);
       for (const e of w.entries) expect(e.privateKey).toEqual(keysOnA.get(e.cardAddress));
-      expect(w.entries[1]!.secrets).toMatchObject({ kind: 'open-offer-card', card: created.card });
+      expect(w.entries[1]!.card).toMatchObject({ kind: 'did-card-keys', card: created.card });
     });
   });
 
