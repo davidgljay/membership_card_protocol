@@ -283,8 +283,9 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
     expect(done.walletId).toBe(w.walletId);
     expect(done.detailsRestore).toBe('restored');
     expect(await new DetailsProfileStore(t.storage).load()).toEqual(profiles);
-    expect(done.subCard.ok).toBe(true);
-    expect(t.registerSubCard.documents).toHaveLength(1);
+    // Changed by the wallet slot design: adding a device makes no device sub-card (it is made per card on first use).
+    expect('subCard' in done).toBe(false);
+    expect(t.registerSubCard.documents).toHaveLength(0);
     expect(await getPendingDeviceAdd(t.storage)).toBeNull();
     expect(await loadDeviceCredentialId(t.storage)).toEqual(pairing.credentialId);
 
@@ -546,20 +547,19 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
   it('retiring this device removes it at once, wipes its local wallet state, and it can no longer log in', async () => {
     const w = await newWallet();
     const { t, done } = await addTargetImmediately(w);
-    const subCardKeyId = done.status === 'completed' && done.subCard.ok ? done.subCard.subCardKeyId : 'device-sub-card';
     const result = await removeDevice({
       transport: t.transport,
       walletId: w.walletId,
       deviceId: done.deviceId,
       reason: 'retired',
       auth: { kind: 'device', passkeyProvider: t.auth, storageProvider: t.storage },
-      retire: { secureKeyProvider: t.secureKeyProvider, subCardKeyId },
+      retire: { secureKeyProvider: t.secureKeyProvider },
     });
     expect(result).toMatchObject({ ok: true, status: 'removed', localStateWiped: true });
     expect(await t.storage.get('keyring')).toBeUndefined();
     expect(await loadDeviceCredentialId(t.storage)).toBeUndefined();
     expect(await t.storage.get('holder-details-profiles')).toBeUndefined();
-    expect(t.secureKeyProvider.keys.has(subCardKeyId)).toBe(false);
+    expect(t.secureKeyProvider.keys.size).toBe(0);
     await expect(passkeyLogin({ ...targetUnlock(t, w.walletId), credentialId: done.credentialId })).rejects.toBeInstanceOf(DeviceAccessError);
     // The source is unaffected.
     expect((await secretsOf(w.unlock)).decryptionKey).toHaveLength(32);

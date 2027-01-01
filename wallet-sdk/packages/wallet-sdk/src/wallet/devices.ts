@@ -4,7 +4,7 @@ import {
   base64UrlToBytes,
   canonicalize,
   mlDsa44Sign,
-  deregisterCardUuids,
+  mlDsa44GetPublicKey,
 } from '@membership-card-protocol/app-sdk';
 import type {
   StorageProvider,
@@ -15,7 +15,8 @@ import type {
 } from '@membership-card-protocol/app-sdk';
 import { randomBytes } from '@noble/hashes/utils.js';
 import { passkeyOutputFromPrf } from './kdf.js';
-import { encryptKeyring, computeKeyringId } from './keyring.js';
+import { encryptKeyring, computeKeyringId, type KeyringEntry } from './keyring.js';
+import { listDeviceSubCards, deregisterDeviceSubCards } from './deviceSubCard.js';
 import { generateKeyringKey, wrapForDevice } from './deviceWrapper.js';
 import { registerBackup, type NotificationChannels, type CancelCredential, type BackupRegistrationResult } from './backupRegistration.js';
 import { registerCancelCredential } from './setupWallet.js';
@@ -155,8 +156,11 @@ export interface SubCardRevocationTarget {
   targetSubCard: string;
   /** base64url public key of that sub-card. */
   targetSubCardPublicKey: string;
-  /** The holder's primary card pointer (`updater_card`): the primary card key signs the revocation. */
-  primaryCardPointer: string;
+  /**
+   * The card the removed device's sub-card belongs to (its card id, the `updater_card`). That card's own key, from the
+   * keyring, signs the revocation; the account key is not a card key and never signs it.
+   */
+  cardId: string;
 }
 
 export interface RemoveDeviceOptions {
@@ -200,9 +204,6 @@ export interface RemoveDeviceOptions {
    */
   retire?: {
     secureKeyProvider: SecureKeyProvider;
-    subCardKeyId?: string;
-    /** The `subcard_hash` this device's UUID pool was registered under (same value and format as that registration used). */
-    subCardHash?: string;
     storageKey?: string;
   };
 }
@@ -306,7 +307,7 @@ export async function removeDevice(options: RemoveDeviceOptions): Promise<Remove
     if (options.subCardRevocation) {
       if (res.body.status === 'removed') {
         const code = revocationCodeFor(reason, options.lostKeyCompromise);
-        outcome.revocation = await revokeWithPrimaryKey(transport, options.subCardRevocation, code, w.accountPublicKey, w.accountSecretKey);
+        outcome.revocation = await revokeWithCardKey(transport, options.subCardRevocation, code, w.entries, w.walletId);
       } else {
         outcome.subCardRevocationDeferred = true;
         // Persisted, so the revocation is not lost when the host forgets the
@@ -326,35 +327,39 @@ export async function removeDevice(options: RemoveDeviceOptions): Promise<Remove
 
     // Only the device's own session can retire it, so 'removed' here means "this device".
     if (res.body.status === 'removed' && options.retire) {
-      const { secureKeyProvider, subCardHash, storageKey } = options.retire;
-      const keyId = options.retire.subCardKeyId ?? 'device-sub-card';
-      if (subCardHash) {
-        try {
-          const d = await deregisterCardUuids({ transport, cardHash: walletId, subCardHash, sign: (m) => secureKeyProvider.sign(keyId, m) });
-          outcome.uuidPoolDeregistered = d.deregistered;
-        } catch {
-          outcome.uuidPoolDeregistered = false;
-        }
+      const { secureKeyProvider, storageKey } = options.retire;
+      // One DELETE per (device, card) sub-card, each signed by its own key and sent with no slot session and no wallet_id
+      // (wallet.md 0.3 section 4.1 rule 2). A device that made no sub-card yet has nothing to deregister.
+      const held = await listDeviceSubCards(auth.storageProvider);
+      if (held.length > 0) {
+        const done = await deregisterDeviceSubCards({ transport, storageProvider: auth.storageProvider, secureKeyProvider });
+        outcome.uuidPoolDeregistered = done.every((d) => d.deregistered);
       }
+      for (const rec of held) await secureKeyProvider.delete(rec.keyId);
       await auth.storageProvider.delete(storageKey ?? 'keyring');
       await auth.storageProvider.delete(DEVICE_CREDENTIAL_STORAGE_KEY);
       await auth.storageProvider.delete('holder-details-profiles');
       await auth.storageProvider.delete(DEFERRED_SUBCARD_REVOCATIONS_STORAGE_KEY);
-      await secureKeyProvider.delete(keyId);
+      for (const rec of held) {
+        await auth.storageProvider.delete(`device-sub-card:${rec.cardId}`);
+      }
+      await auth.storageProvider.delete('device-sub-cards');
       outcome.localStateWiped = true;
     }
     return outcome;
   });
 }
 
-async function revokeWithPrimaryKey(
+async function revokeWithCardKey(
   transport: ObliviousProtocolTransport,
   r: SubCardRevocationTarget,
   code: SubCardRevocationCode,
-  accountPublicKey: Uint8Array,
-  accountSecretKey: Uint8Array
+  entries: KeyringEntry[],
+  walletId: string
 ): Promise<NonNullable<Extract<RemoveDeviceOutcome, { ok: true }>['revocation']>> {
   try {
+    const card = entries.find((e) => e.cardAddress === r.cardId && e.cardAddress !== walletId);
+    if (!card) throw new Error(`the keyring holds no key for card ${r.cardId}`);
     const done = await revokeSubCard({
       transport,
       pressBaseUrl: r.pressBaseUrl,
@@ -362,9 +367,9 @@ async function revokeWithPrimaryKey(
       targetSubCardPublicKey: r.targetSubCardPublicKey,
       code,
       updater: {
-        cardPointer: r.primaryCardPointer,
-        publicKey: bytesToBase64Url(accountPublicKey),
-        sign: (message) => mlDsa44Sign(accountSecretKey, message),
+        cardPointer: r.cardId,
+        publicKey: bytesToBase64Url(mlDsa44GetPublicKey(card.privateKey)),
+        sign: (message) => mlDsa44Sign(card.privateKey, message),
       },
     });
     return { code, ok: true, logEntryCid: done.logEntryCid };
@@ -402,7 +407,7 @@ export async function revokeRemovedDeviceSubCard(
       const still = listed.find((d) => d.deviceId === options.deviceId);
       if (still && still.status !== 'removed') return { ok: false, reason: 'removal_not_final', status: still.status };
       const code = revocationCodeFor(options.reason, options.lostKeyCompromise);
-      const revocation = await revokeWithPrimaryKey(transport, options.subCardRevocation, code, w.accountPublicKey, w.accountSecretKey);
+      const revocation = await revokeWithCardKey(transport, options.subCardRevocation, code, w.entries, w.walletId);
       // Settled here: the stored deferral for this device (if any) is done.
       if (revocation.ok) await dropDeferredSubCardRevocation(options.storageProvider, walletId, options.deviceId);
       return { ok: true, revocation };
@@ -496,7 +501,7 @@ export interface DeferredSubCardRevocationReport {
 export async function retryStoredSubCardRevocations(
   transport: ObliviousProtocolTransport,
   storage: StorageProvider,
-  w: Pick<UnlockedWallet, 'walletId' | 'sessionToken' | 'accountPublicKey' | 'accountSecretKey'>,
+  w: Pick<UnlockedWallet, 'walletId' | 'sessionToken' | 'entries'>,
   snapshot: Uint8Array
 ): Promise<DeferredSubCardRevocationReport> {
   const report: DeferredSubCardRevocationReport = { revoked: [], dropped: [], notFinal: [], failed: [] };
@@ -518,7 +523,7 @@ export async function retryStoredSubCardRevocations(
       continue;
     }
     const code = revocationCodeFor(rec.reason, rec.lost_key_compromise);
-    const out = await revokeWithPrimaryKey(transport, rec.sub_card_revocation, code, w.accountPublicKey, w.accountSecretKey);
+    const out = await revokeWithCardKey(transport, rec.sub_card_revocation, code, w.entries, w.walletId);
     if (out.ok) {
       await dropDeferredSubCardRevocation(storage, rec.wallet_id, rec.device_id);
       report.revoked.push({ deviceId: rec.device_id, logEntryCid: out.logEntryCid });

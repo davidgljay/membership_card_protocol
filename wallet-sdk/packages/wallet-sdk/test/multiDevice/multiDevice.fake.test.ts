@@ -16,6 +16,7 @@ import { describe, it, expect } from 'vitest';
 import { randomBytes } from 'node:crypto';
 import {
   keccak256,
+  cardIdFromScid,
   mlDsa44GenerateKeypair,
   mlDsa44Verify,
   canonicalize,
@@ -59,14 +60,20 @@ import {
   retryDeferredSubCardRevocations,
 } from '../../src/wallet/devices.js';
 
-async function seedWallet(svc: FakeWalletService) {
+async function seedWallet(svc: FakeWalletService, opts: { withCard?: boolean } = {}) {
   const auth = new FakeAuthenticator();
   const reg = await auth.register(new Uint8Array(32));
   const primary = mlDsa44GenerateKeypair();
   const walletId = newWalletId();
   const decryptionKey = generateKeyringKey();
   const serviceSecret = new Uint8Array(randomBytes(32));
-  const blob = encryptKeyring([{ cardAddress: walletId, privateKey: primary.secretKey.slice() }], decryptionKey);
+  // One card in the keyring besides the account key, so card-scoped signing (a sub-card revocation) has a card key of its own.
+  const card = mlDsa44GenerateKeypair();
+  const cardId = cardIdFromScid('QmSeedCardScid0001');
+  const blob = encryptKeyring(
+    [{ cardAddress: walletId, privateKey: primary.secretKey.slice() }, ...(opts.withCard ? [{ cardAddress: cardId, privateKey: card.secretKey.slice() }] : [])],
+    decryptionKey
+  );
   const keyringId = computeKeyringId(blob);
   const wrapper = wrapForDevice(decryptionKey, passkeyOutputFromPrf(reg.prfOutput!), serviceSecret, { walletId, credentialId: reg.credentialId });
   const device = svc.addAccount(
@@ -87,6 +94,8 @@ async function seedWallet(svc: FakeWalletService) {
     storage,
     walletId,
     primary,
+    card,
+    cardId,
     decryptionKey,
     serviceSecret,
     device,
@@ -581,6 +590,47 @@ describe('Process 4: a mailbox read refused for clock skew (review 2 L4)', () =>
   });
 });
 
+describe('Process 5: retiring this device deregisters its per-card sub-cards apart from the slot', () => {
+  it('each (device, card) sub-card is deregistered by its own key, with no wallet_id and no slot session on those requests', async () => {
+    const svc = new FakeWalletService();
+    const w = await seedWallet(svc, { withCard: true });
+    const secureKeyProvider = makeSecureKeyProvider();
+    const { ensureDeviceSubCard } = await import('../../src/wallet/deviceSubCard.js');
+    const made = await ensureDeviceSubCard({
+      cardId: w.cardId,
+      storageProvider: w.storage,
+      secureKeyProvider,
+      build: async (i) => ({ card: i.cardId }),
+      registerSubCard: async () => ({ registered: true }),
+      capabilities: ['auth_response'],
+    });
+    const perCard: Array<{ method: string; path: string; authorization: string | undefined; body: string }> = [];
+    const transport: ObliviousProtocolTransport = {
+      request: async (dest, options) => {
+        if (options.path.startsWith('/cards/')) {
+          perCard.push({ method: options.method, path: options.path, authorization: options.headers?.['authorization'], body: new TextDecoder().decode(options.body ?? new Uint8Array()) });
+          return { status: 204, headers: {}, body: new Uint8Array() };
+        }
+        return svc.transport.request(dest, options);
+      },
+    };
+    const removed = await removeDevice({
+      transport,
+      walletId: w.walletId,
+      deviceId: w.device.id,
+      reason: 'retired',
+      auth: { kind: 'device', passkeyProvider: w.auth, storageProvider: w.storage },
+      retire: { secureKeyProvider },
+    });
+    expect(removed).toMatchObject({ ok: true, status: 'removed', uuidPoolDeregistered: true, localStateWiped: true });
+    expect(perCard).toHaveLength(1);
+    expect(perCard[0]!.method).toBe('DELETE');
+    expect(perCard[0]!.path).toBe(`/cards/${w.cardId}/subcards/${made.routeId}`);
+    expect(perCard[0]!.authorization).toBeUndefined();
+    expect(perCard[0]!.body).not.toContain(w.walletId);
+  });
+});
+
 describe('Process 5: sub-card revocation codes and the card update flow', () => {
   it('codes: retired 811, not_mine 810, lost 810 (811 only when compromise is not suspected)', () => {
     expect(revocationCodeFor('retired')).toBe(811);
@@ -593,7 +643,7 @@ describe('Process 5: sub-card revocation codes and the card update flow', () => 
 
   async function removalWithRevocation(reason: 'retired' | 'lost' | 'not_mine', pressStatus = 200, lostKeyCompromise?: 'suspected' | 'not_suspected') {
     const svc = new FakeWalletService();
-    const w = await seedWallet(svc);
+    const w = await seedWallet(svc, { withCard: true });
     const t = target(svc);
     const p = await t.begin();
     await authorizeDeviceAdd({ ...w.unlock, pairing: p.qrPayload, confirmationCode: p.confirmationCode, transferWindowId: (await openTransferWindow(w.unlock)).transferWindowId });
@@ -609,7 +659,7 @@ describe('Process 5: sub-card revocation codes and the card update flow', () => 
         return svc.transport.request(dest, options);
       },
     };
-    const subCardRevocation = { pressBaseUrl: 'https://press.example', targetSubCard: 'sub-card-ptr', targetSubCardPublicKey: 'sub-pk', primaryCardPointer: w.walletId };
+    const subCardRevocation = { pressBaseUrl: 'https://press.example', targetSubCard: 'sub-card-ptr', targetSubCardPublicKey: 'sub-pk', cardId: w.cardId };
     const removed = await removeDevice({
       transport,
       walletId: w.walletId,
@@ -649,9 +699,11 @@ describe('Process 5: sub-card revocation codes and the card update flow', () => 
     expect(out).toMatchObject({ ok: true, revocation: { code, ok: true, logEntryCid: 'cid-1' } });
     expect(pressCalls).toHaveLength(1);
     const intent = pressCalls[0]!['update_intent'] as Record<string, unknown>;
-    expect(intent).toMatchObject({ target_card: 'sub-card-ptr', updater_card: w.walletId, code });
+    expect(intent).toMatchObject({ target_card: 'sub-card-ptr', updater_card: w.cardId, code });
     const sig = base64UrlToBytes((pressCalls[0]!['intent_signature'] as { signature: string }).signature);
-    expect(mlDsa44Verify(w.primary.publicKey, canonicalize(intent), sig)).toBe(true);
+    expect(mlDsa44Verify(w.card.publicKey, canonicalize(intent), sig)).toBe(true);
+    // the account key is not a card key and signs no card update
+    expect(mlDsa44Verify(w.primary.publicKey, canonicalize(intent), sig)).toBe(false);
     // the explicit revocation settled the stored deferral
     expect(await getDeferredSubCardRevocations(w.storage)).toEqual([]);
   });
@@ -675,7 +727,7 @@ describe('Process 5: sub-card revocation codes and the card update flow', () => 
 describe('Process 5 step 3: a deferred sub-card revocation is persisted and retried on later unlocks (review 2 L2)', () => {
   async function deferred() {
     const svc = new FakeWalletService();
-    const w = await seedWallet(svc);
+    const w = await seedWallet(svc, { withCard: true });
     const t = target(svc);
     const p = await t.begin();
     await authorizeDeviceAdd({ ...w.unlock, pairing: p.qrPayload, confirmationCode: p.confirmationCode, transferWindowId: (await openTransferWindow(w.unlock)).transferWindowId });
@@ -691,7 +743,7 @@ describe('Process 5 step 3: a deferred sub-card revocation is persisted and retr
         return svc.transport.request(dest, options);
       },
     };
-    const subCardRevocation = { pressBaseUrl: 'https://press.example', targetSubCard: 'sub-card-ptr', targetSubCardPublicKey: 'sub-pk', primaryCardPointer: w.walletId };
+    const subCardRevocation = { pressBaseUrl: 'https://press.example', targetSubCard: 'sub-card-ptr', targetSubCardPublicKey: 'sub-pk', cardId: w.cardId };
     const removed = await removeDevice({
       transport,
       walletId: w.walletId,
@@ -731,9 +783,10 @@ describe('Process 5 step 3: a deferred sub-card revocation is persisted and retr
     expect(await anyUnlock(d.unlock)).toBe('ok');
     expect(d.press.calls).toHaveLength(2);
     const intent = d.press.calls[1]!['update_intent'] as Record<string, unknown>;
-    expect(intent).toMatchObject({ target_card: 'sub-card-ptr', updater_card: d.w.walletId, code: 811 });
+    expect(intent).toMatchObject({ target_card: 'sub-card-ptr', updater_card: d.w.cardId, code: 811 });
     const sig = base64UrlToBytes((d.press.calls[1]!['intent_signature'] as { signature: string }).signature);
-    expect(mlDsa44Verify(d.w.primary.publicKey, canonicalize(intent), sig)).toBe(true);
+    expect(mlDsa44Verify(d.w.card.publicKey, canonicalize(intent), sig)).toBe(true);
+    expect(mlDsa44Verify(d.w.primary.publicKey, canonicalize(intent), sig)).toBe(false);
     expect(await getDeferredSubCardRevocations(d.w.storage)).toEqual([]);
 
     // idempotent: later unlocks and an explicit retry send nothing more

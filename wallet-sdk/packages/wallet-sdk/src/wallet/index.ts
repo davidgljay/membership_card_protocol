@@ -21,6 +21,14 @@ export {
 } from './keyring.js';
 export {
   registerDeviceSubCard,
+  ensureDeviceSubCard,
+  listDeviceSubCards,
+  deregisterDeviceSubCards,
+  type EnsureDeviceSubCardOptions,
+  type EnsureDeviceSubCardResult,
+  type DeviceSubCardBuilder,
+  type DeviceSubCardRecord,
+  type DeregisterDeviceSubCardsOptions,
   type RegisterDeviceSubCardOptions,
   type DeviceSubCardResult,
 } from './deviceSubCard.js';
