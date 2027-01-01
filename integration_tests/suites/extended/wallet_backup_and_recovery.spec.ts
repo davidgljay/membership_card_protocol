@@ -306,11 +306,6 @@ function setupTestWallet(passkeyProvider: FakeAuthenticator, storageProvider: St
     passkeyProvider,
     storageProvider,
     transport: bypassTransport(),
-    secureKeyProvider: new InMemorySecureKeyProvider(),
-    walletAppCard: makeStubWalletAppCard(),
-    registerSubCard: stubRegisterSubCard,
-    cardVerifier: makeAlwaysTrustingCardVerifier(),
-    capabilities: ['text', 'edit'],
     notificationChannels: { email: `${label}-${Date.now()}@example.com` },
   });
 }
@@ -914,19 +909,14 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
       const recovered = await recoverWallet({
         transport: bypassTransport(),
         storageProvider: newDeviceStorage,
-        secureKeyProvider: new InMemorySecureKeyProvider(),
         passkeyProvider: newDeviceAuth,
-        walletAppCard: makeStubWalletAppCard(),
-        registerSubCard: stubRegisterSubCard,
-        cardVerifier: makeAlwaysTrustingCardVerifier(),
-        capabilities: ['text', 'edit'],
         walletId: sharedSetup.walletId,
         method: 'synced_passkey',
         wrappedBlob: released.wrappedBlob,
         keyringId: released.keyringId,
         recoveryId: initiation.recoveryId,
         deviceDescription: 'Recovered phone (live suite)',
-        previouslyActiveSubCards: [{ subCardPublicKey: lostSubCardPubkey, press: { baseUrl: PRESS_BASE_URL } }],
+        previouslyActiveSubCards: [{ cardId: 'lost-device-card', subCardPublicKey: lostSubCardPubkey, press: { baseUrl: PRESS_BASE_URL } }],
       });
 
       expect(recovered.completion).toBe('device_added');
