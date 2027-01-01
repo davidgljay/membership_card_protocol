@@ -117,3 +117,20 @@ Remaining hit counts per file (`keccak256(...pub...)` or `card-content-v1`):
 ```
 
 Other remaining old-model terms, not changed because they are labelled or out of scope: "registry address" and "mutable pointer" wording (about 84 lines in SDK, wallet and process docs), `ancestry_pubkeys` in `protocol-objects.md` §1 and `card_protocol_spec.md` field tables (labelled legacy), IPFS and Arbitrum wording in notary, DNS and SDK docs.
+
+## Step 6.2: adapters at call sites
+
+- wallet-sdk, app-sdk and wallet-service call `RegistryReader`, `BlobReader`, `ContentKeySource` and `PressClient` (structural copies of the card-verifier interfaces) instead of the gateway, chain and `keccak256(pubkey)` paths.
+- Wallet routes named `{card_hash}` are renamed `{wallet_id}` (`/accounts/{wallet_id}`, `/details/{wallet_id}`, `/cards/{wallet_id}`). Owner delegate decision: rename now. DB columns, `card_hash` body fields and URL prefixes are unchanged.
+- Sub-card registration and deregistration payloads gain `subcard_document`; the service checks its route id and doc hash against the registry sub-card head.
+- Two ports were added that the plan did not name: `CardKeyResolver` (signing key from the DID log) and `CardOpener` (open card fields). card-verifier must supply them at 6.3.
+- No press HTTP transport exists, so production wiring answers `PRESS_NOT_CONFIGURED` (503 on routes) until wired.
+- wallet-service config no longer reads `ARBITRUM_RPC_URL`, `REGISTRY_CONTRACT_ADDRESS` or `IPFS_GATEWAY_URL`; `docker-compose.yml` and `scripts/deploy.sh` still set them.
+- Deferred call sites: wallet-sdk wallet/*, login/*, subcards/*, notary/*, matrix attestation and signed room events; app-sdk login, messaging, pressSubmission, scip; wallet-service `card-chain-verifier.ts`, `peer-wallet-signature`, `matrix/account-id`.
+
+## Step 6.3: integration
+
+- The press has an HTTP layer: `press-service/src/routes.ts` (one route table), `src/http.ts` (`handleHttp`), `adapters/node-http.ts` (`servePress`) and the Worker front door in `adapters/do.ts`. New press reads: sub-card or offer head with a signed attestation (`GET /v1/obj/{id}/head`), entries list for cards, sub-cards and offers (`GET /v1/obj/{id}/entries?from=n`), app list, and `POST /v1/reports/non-compliance`.
+- `PressClient` over HTTP (`HttpPress`) is in card-verifier, app-sdk and wallet-service. wallet-service reads `PRESS_URL`; with it set the readers exist and `PRESS_NOT_CONFIGURED` is answered only for the routes that need `CardOpener` or `CardKeyResolver` until the deployment sets them with `setPressPorts`.
+- card-verifier supplies `CardKeyResolver` and `CardOpener` (the two ports 6.2 added), `verifyOfferPackage` (row 43), `governanceView` / `configFromGovernance` (rows 142, 188, 230; per-record `q` and press list) and `usableLoginSites`. A verifier bug found by the offer flow over HTTP: the issuer key of an offer-form card was dated from the wrong registry object; fixed.
+- `integration_tests/private-card`: the end-to-end suite and the beta path proof (6.4). See its README for rows done and not done.

@@ -1,0 +1,158 @@
+{
+  "spec": "PCF 4.0 test vectors and worked example",
+  "vectors": [
+    {
+      "name": "vector 1: card id",
+      "label": "mcp/card/v1/id",
+      "parts": [
+        "516d4578616d706c655363696430303031"
+      ],
+      "output": "ad48c1667073e4602f2e0dc0091e1ef19b5d75bf1c3c5df292e462dd96e55a41"
+    },
+    {
+      "name": "vector 2: did_log",
+      "label": "mcp/registry/v1/did-log",
+      "parts": [
+        "332d516d4578616d706c6556657273696f6e4964",
+        "1111111111111111111111111111111111111111111111111111111111111111"
+      ],
+      "output": "7ca49986972ccb03fd663dd05029a13bc884338e95a51afe973116aa4701b4b6"
+    },
+    {
+      "name": "vector 3a: aad_hash input",
+      "label": "mcp/blob/v1/aad",
+      "parts": [
+        "0303030303030303030303030303030303030303030303030303030303030303"
+      ],
+      "output": "65018b314556e831852839386c0a4da9f028b4376f4fe11f6116343a85e18aa1"
+    },
+    {
+      "name": "vector 3b: key_commitment",
+      "label": "mcp/blob/v1/commit",
+      "parts": [
+        "0101010101010101010101010101010101010101010101010101010101010101",
+        "020202020202020202020202020202020202020202020202",
+        "70726f6f66",
+        "65018b314556e831852839386c0a4da9f028b4376f4fe11f6116343a85e18aa1"
+      ],
+      "output": "4995ef3cf00e0b510e57c3ca0e4648eb96907932ef2ea775061978a94b1e7dfc"
+    },
+    {
+      "name": "worked example: aad_hash",
+      "label": "mcp/blob/v1/aad",
+      "parts": [
+        "0000000c6d63702d746573742d6e657400000020ad48c1667073e4602f2e0dc0091e1ef19b5d75bf1c3c5df292e462dd96e55a410000000800000000000000030000000570726f6f66"
+      ],
+      "output": "e81a3e29e3be5c36400583963f7748314ac97b2253d2e3a99f1a010eaba9c70a"
+    },
+    {
+      "name": "worked example: key_commitment",
+      "label": "mcp/blob/v1/commit",
+      "parts": [
+        "0101010101010101010101010101010101010101010101010101010101010101",
+        "020202020202020202020202020202020202020202020202",
+        "70726f6f66",
+        "e81a3e29e3be5c36400583963f7748314ac97b2253d2e3a99f1a010eaba9c70a"
+      ],
+      "output": "44cefc84e0db4b7d2d2dec855ac7112e4d98f9872e018f9163d7efbfd791494b"
+    },
+    {
+      "name": "none recovery value",
+      "label": "mcp/card/v1/no-recovery",
+      "parts": [],
+      "output": "b24837e586f1af2a1c2693b59a030ceb16f8a2dcfd4d17bb1884b46bc13958d9"
+    },
+    {
+      "name": "none recovery kem value",
+      "label": "mcp/card/v1/no-recovery-kem",
+      "parts": [],
+      "output": "181c166b2765e012ed9fd22765ae0416f660fe9c73f4d391c673fa72444642a2"
+    },
+    {
+      "name": "sorted-id part list",
+      "label": "mcp/test/v1/ids",
+      "parts": [
+        "0101010101010101010101010101010101010101010101010101010101010101",
+        "0202020202020202020202020202020202020202020202020202020202020202"
+      ],
+      "output": "76c325d1c1c9e9f6e2dbf8b8c645363249ea2fcc9a3f0df41cbc51bbe28c296e"
+    },
+    {
+      "name": "u64be version input",
+      "label": "mcp/test/v1/version",
+      "parts": [
+        "0000000000000003"
+      ],
+      "output": "eccc7cba66c4c295dc8e44eead2878df69223193ec04b4f6db0940cd526d2fb0"
+    },
+    {
+      "name": "empty part",
+      "label": "mcp/test/v1/empty",
+      "parts": [
+        ""
+      ],
+      "output": "f994b752f3b9f956c5c52b6c9de8bbf7e7f7b241fabe89a1914ae3bf34923930"
+    },
+    {
+      "name": "log interior node (mcp/log/v1/node)",
+      "label": "mcp/log/v1/node",
+      "parts": [
+        "0101010101010101010101010101010101010101010101010101010101010101",
+        "0202020202020202020202020202020202020202020202020202020202020202"
+      ],
+      "output": "66008fb1ec584ac780d55ff8c21e29ebd5757a361abf9d83f639352cf4a99b72"
+    },
+    {
+      "name": "log empty tree (mcp/log/v1/empty)",
+      "label": "mcp/log/v1/empty",
+      "parts": [],
+      "output": "e718164a12b7657adb34b2242367140d2bb51f1dd2a714b0f4a0d0eae7e78331"
+    },
+    {
+      "name": "freeze order private hash (mcp/revocation/v1/order-hash)",
+      "label": "mcp/revocation/v1/order-hash",
+      "parts": [
+        "07070707070707070707070707070707070707070707070707070707070707070707070707070707"
+      ],
+      "output": "a3ccc270cc73408c921bc2bb3922901d044fde38958772bd6714b634c01055c5"
+    },
+    {
+      "name": "offer details hash (mcp/offer/v1/details)",
+      "label": "mcp/offer/v1/details",
+      "parts": [
+        "03030303030303030303030303030303",
+        "08080808080808080808080808080808080808080808080808080808080808080808080808080808"
+      ],
+      "output": "64abd51f52f56ff5cd97ff15d3e3d71eefc20d01816e58b6e87e715bc6f6af2b"
+    },
+    {
+      "name": "offer id (mcp/offer/v1/id)",
+      "label": "mcp/offer/v1/id",
+      "parts": [
+        "090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909090909"
+      ],
+      "output": "186652d8a3ba03b8bb495e7adb165c0753ce75d51cbef30dd9f869334a6e2416"
+    },
+    {
+      "name": "deletion object id (mcp/deletion/v1/obj)",
+      "label": "mcp/deletion/v1/obj",
+      "parts": [
+        "0404040404040404040404040404040404040404040404040404040404040404",
+        "0505050505050505050505050505050505050505050505050505050505050505"
+      ],
+      "output": "bef69e0340ed613b07fd85155729c73cf5037e29192e184c2f89e35e130395fc"
+    }
+  ],
+  "none_recovery_commitment": "QmaLb9etXq9hGW1iNd1uu6M3kvTqVdbb3iKLpkymNJUpye",
+  "none_recovery_commitment_spec_text": "zQmaLb9etXq9hGW1iNd1uu6M3kvTqVdbb3iKLpkymNJUpye",
+  "none_recovery_kem_hash": "181c166b2765e012ed9fd22765ae0416f660fe9c73f4d391c673fa72444642a2",
+  "card_id_example": {
+    "scid": "QmExampleScid0001",
+    "card_id": "ad48c1667073e4602f2e0dc0091e1ef19b5d75bf1c3c5df292e462dd96e55a41"
+  },
+  "did_log_example": {
+    "version_id": "3-QmExampleVersionId",
+    "blob": "1111111111111111111111111111111111111111111111111111111111111111",
+    "did_log": "7ca49986972ccb03fd663dd05029a13bc884338e95a51afe973116aa4701b4b6"
+  }
+}

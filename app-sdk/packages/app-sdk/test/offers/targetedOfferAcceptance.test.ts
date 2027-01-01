@@ -61,7 +61,7 @@ describe('offerer-side press finalization (Step 3.6 / forwardCountersignedTarget
       policyId: 'policy-cid',
       issuerCard: issuerAddress,
       pressCard: PRESS_CARD,
-      ancestryPubkeys: [issuer.publicKey],
+      bundle: { issuer_chain: [], policy_chain: [] },
       fieldValues: { tier: 'platinum' },
     });
 
@@ -154,7 +154,7 @@ describe('offerer-side press finalization (Step 3.6 / forwardCountersignedTarget
       policyId: 'policy-cid',
       issuerCard: issuerAddress,
       pressCard: PRESS_CARD,
-      ancestryPubkeys: [issuer.publicKey],
+      bundle: { issuer_chain: [], policy_chain: [] },
       fieldValues: {},
     });
 

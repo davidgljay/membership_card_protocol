@@ -68,6 +68,11 @@ fi
 echo "All required vars present. Installing dependencies..."
 pnpm install --frozen-lockfile
 
+# The card key resolver (src/press/wiring.ts) is card-verifier's source, which imports press-core's source; nitro bundles both, and press-core's own
+# dependencies (@noble/*, @scure/base) are resolved from press-core/node_modules, so they must be installed before the build.
+echo "Installing press-core dependencies (bundled with the card key resolver)..."
+(cd ../press-core && npm ci --omit=dev --no-audit --no-fund)
+
 echo "Running migrations against DATABASE_URL..."
 npx node-pg-migrate up --migrations-dir server/db/migrations --database-url-var DATABASE_URL
 

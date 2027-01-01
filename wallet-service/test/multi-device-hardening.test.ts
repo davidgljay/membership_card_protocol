@@ -353,7 +353,7 @@ describe('L1: every session route checks the session device', () => {
 
   it('those four routes authenticate through that helper', () => {
     for (const f of [
-      'server/routes/accounts/[card_hash]/backups/[backup_id].get.ts',
+      'server/routes/accounts/[wallet_id]/backups/[backup_id].get.ts',
       'server/routes/matrix/token.post.ts',
       'server/routes/matrix/rooms/index.post.ts',
       'server/routes/matrix/discover-rooms.post.ts',

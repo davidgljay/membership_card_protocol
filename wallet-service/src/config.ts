@@ -97,19 +97,26 @@ export interface WalletServiceConfig {
   FETCH_BLOCKED_DOMAINS: string[];
   /** Bearer token gating the operator-facing /admin/* endpoints (strategic-plan.md §Goal 5: operational transparency). Not for end users or peers. */
   ADMIN_API_KEY: string;
-  /** Arbitrum One JSON-RPC endpoint — used read-only to resolve subcard_hash -> SubCardEntry (sub_card_doc_cid) when verifying signed UUID-registration envelopes (notification_relay.md v0.8 §POST .../uuids). Same registry press/ writes to; wallet-service never submits transactions. */
-  ARBITRUM_RPC_URL: string;
-  /** Arbitrum One registry contract address (same contract press/ writes RegisterSubCard/SubCardEntry to — see specs/subcards.md §Step 5, specs/registry_contract.md). */
-  REGISTRY_CONTRACT_ADDRESS: string;
-  /** IPFS gateway base URL used to fetch SubCardDocument by sub_card_doc_cid. Defaults to the same Filebase gateway press/ uses (documents are pinned there), but any IPFS gateway serving the same CID works. */
-  IPFS_GATEWAY_URL: string;
   /** The Matrix homeserver's own domain name (matrix-implementation-plan.md §Phase 2), used in shadow-account derivation (src/matrix/account-id.ts) and join-attestation verification. Same value the `synapse` container's MATRIX_SERVER_NAME env var carries — see docker-compose.yml. */
   MATRIX_SERVER_NAME: string;
   /** Base URL wallet-service uses to reach Synapse's Client-Server API as the Application Service (Phase 4 Step 15b/15c) — the `synapse` service's internal docker-compose hostname:port (matrix/homeserver.yaml.template's client listener, port 8008), not a publicly exposed address. */
   MATRIX_SYNAPSE_URL: string;
   /** Matrix user ID of the dedicated enforcement/moderation account the Synapse policy module's revocation watcher uses as `sender` for force-part (ModuleApi.update_room_membership) — see .env.example's comment. Every card-gated room created by POST /matrix/rooms (Phase 4 Step 16) must grant this account at least kick-level power in that room's m.room.power_levels state, or future force-parts in that room fail with a permission error. */
   MATRIX_ENFORCEMENT_USER_ID: string;
+  /**
+   * Step 6.3: the base URL of the press (its HTTP routes, press-service/src/routes.ts). Unset: the press readers are not wired and the routes that
+   * need them answer PRESS_NOT_CONFIGURED. It must be a URL that reaches the press through the OHTTP gateway or Tor (src/press/readers.ts).
+   */
+  PRESS_URL: string | undefined;
+  /**
+   * The governance-pinned keys of the press (its id, network, certificate and attestation public keys), which the card key resolver checks every
+   * head and DID log against (card-verifier `CardKeyResolver`, wired by src/press/wiring.ts). All four of PRESS_NET, PRESS_ID, PRESS_CERT_KEY,
+   * PRESS_ATTEST_KEY (base64url keys), or none. Without them, or without PRESS_URL, a card_migration is refused.
+   */
+  PRESS_PINS: PressPins | undefined;
 }
+
+export interface PressPins { net: string; id: string; cert: Uint8Array; attest: Uint8Array }
 
 export interface PeerConfig {
   wallet_service_id: string;
@@ -132,6 +139,36 @@ function optionalEnv(name: string, defaultValue: string): string {
 
 /** Default for ACCOUNT_CREATION_RATE_LIMIT (Step 6.1). */
 export const DEFAULT_ACCOUNT_CREATION_RATE_LIMIT = 5;
+
+/**
+ * L7: the press must be reached through the OHTTP gateway or Tor, never by a plain address that would show the wallet service. A Tor `.onion` host passes;
+ * any other host must be listed in `PRESS_GATEWAY_HOSTS` (comma separated). Unset is allowed (the press routes then answer PRESS_NOT_CONFIGURED).
+ */
+export function parsePressUrl(raw: string | undefined, gatewayHosts: string | undefined): string | undefined {
+  if (raw === undefined || raw.trim() === '') return undefined;
+  let u: URL;
+  try { u = new URL(raw); } catch { throw new Error('PRESS_URL is not a URL'); }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new Error('PRESS_URL must be http or https');
+  const host = u.hostname.toLowerCase();
+  const listed = (gatewayHosts ?? '').split(',').map((h) => h.trim().toLowerCase()).filter(Boolean);
+  if (!host.endsWith('.onion') && !listed.includes(host)) throw new Error('PRESS_URL must be a Tor address or a host listed in PRESS_GATEWAY_HOSTS');
+  return raw;
+}
+
+/** All four pinned press settings, or none. A partial set stops startup (a half-pinned press must not look like a configured one). */
+export function parsePressPins(env: Record<string, string | undefined>): PressPins | undefined {
+  const names = ['PRESS_NET', 'PRESS_ID', 'PRESS_CERT_KEY', 'PRESS_ATTEST_KEY'] as const;
+  const set = names.filter((n) => (env[n] ?? '').trim() !== '');
+  if (set.length === 0) return undefined;
+  const missing = names.filter((n) => !set.includes(n));
+  if (missing.length) throw new Error(`${missing.join(', ')} must be set too: the pinned press settings are all four or none.`);
+  const key = (n: 'PRESS_CERT_KEY' | 'PRESS_ATTEST_KEY'): Uint8Array => {
+    const v = (env[n] ?? '').trim();
+    if (!/^[A-Za-z0-9_-]+$/.test(v)) throw new Error(`${n} must be a base64url key.`);
+    return new Uint8Array(Buffer.from(v, 'base64url'));
+  };
+  return { net: (env['PRESS_NET'] ?? '').trim(), id: (env['PRESS_ID'] ?? '').trim(), cert: key('PRESS_CERT_KEY'), attest: key('PRESS_ATTEST_KEY') };
+}
 
 /** A positive integer, or the default when unset; anything else stops startup. */
 export function parseAccountCreationRateLimit(raw: string | undefined): number {
@@ -257,12 +294,11 @@ export function loadConfig(): WalletServiceConfig {
     FETCH_DOH_URL: orExit(() => parseDohUrl(process.env['FETCH_DOH_URL'])),
     FETCH_BLOCKED_DOMAINS: orExit(() => parseBlockedDomains(process.env['FETCH_BLOCKED_DOMAINS'])),
     ADMIN_API_KEY: requireEnv('ADMIN_API_KEY'),
-    ARBITRUM_RPC_URL: requireEnv('ARBITRUM_RPC_URL'),
-    REGISTRY_CONTRACT_ADDRESS: requireEnv('REGISTRY_CONTRACT_ADDRESS'),
-    IPFS_GATEWAY_URL: optionalEnv('IPFS_GATEWAY_URL', 'https://ipfs.filebase.io'),
     MATRIX_SERVER_NAME: optionalEnv('MATRIX_SERVER_NAME', 'matrix.internal'),
     MATRIX_SYNAPSE_URL: optionalEnv('MATRIX_SYNAPSE_URL', 'http://synapse:8008'),
     MATRIX_ENFORCEMENT_USER_ID: optionalEnv('MATRIX_ENFORCEMENT_USER_ID', '@matrix-policy-bot:matrix.internal'),
+    PRESS_URL: orExit(() => parsePressUrl(process.env['PRESS_URL'] || undefined, process.env['PRESS_GATEWAY_HOSTS'])),
+    PRESS_PINS: orExit(() => parsePressPins(process.env)),
   };
 
   if (secretsBackend === 'webcrypto' && !config.WEBCRYPTO_MASTER_KEY) {

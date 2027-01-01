@@ -1,5 +1,5 @@
 /**
- * The body of GET /accounts/{card_hash}/backups/{backup_id} (wallet.md §7):
+ * The body of GET /accounts/{wallet_id}/backups/{backup_id} (wallet.md §7):
  * every field except `wrapped_blob`, which is only ever returned to the
  * holder's own client at registration and to the recovering device at key
  * release (Step 3.5), never on lookup.

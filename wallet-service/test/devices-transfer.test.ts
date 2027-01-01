@@ -234,7 +234,7 @@ describe('suspended and removed devices lose their wrapper and service_secret', 
   });
 });
 
-describe('transfer window (POST /accounts/{card_hash}/transfer-window)', () => {
+describe('transfer window (POST /accounts/{wallet_id}/transfer-window)', () => {
   it('opens a window, notifies every channel, and returns its id and expiry', async () => {
     const h = await makeHolder(pool, { backups: [{ channels: twoChannels }] });
     const r = await openWindow(h);
@@ -340,7 +340,7 @@ describe('transfer mailbox: create and read the target entry', () => {
   });
 });
 
-describe('device add authorization (POST /accounts/{card_hash}/transfer)', () => {
+describe('device add authorization (POST /accounts/{wallet_id}/transfer)', () => {
   it('delayed path: releases_at is 72 hours out, a device_add action is created, every channel is told, and the payload is 425 until then', async () => {
     const h = await makeHolder(pool, { backups: [{ channels: twoChannels }] });
     const { transferId, target } = await newTransfer();

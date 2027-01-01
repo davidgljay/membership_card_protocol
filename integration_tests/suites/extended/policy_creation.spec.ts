@@ -30,6 +30,7 @@ import {
 } from '@membership-card-protocol/app-sdk';
 import { canonicalize as verifierCanonicalize, mlDsa44Verify as verifierMlDsa44Verify } from '@membership-card-protocol/verifier';
 import { deriveKeypair, InMemorySecureKeyProvider, pinJsonToKubo, withPolicyKey, policyAddressOf, buildPermissiveTestPolicy, mintCard, ensureGovernanceBootstrap, type GovernanceKeypair } from '@membership-card-protocol/integration-fixtures';
+import { legacyOffer } from '@membership-card-protocol/integration-fixtures';
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -292,8 +293,7 @@ describe('policy_creation.md (live stack)', () => {
       policyId: governance.policyId, // The policy card itself is governed by the root policy
       issuerCard: authorizerAddress,
       pressCard: governance.pressCardCid,
-      ancestryPubkeys: [authorizerPubkey],
-      fieldValues: policyFields, // Policy document fields as card fields (excluding protocol-reserved policy_id)
+      ...legacyOffer([authorizerPubkey], policyFields), // Policy document fields as card fields (excluding protocol-reserved policy_id)
     });
 
     expect(offer).toHaveProperty('issuer_signature');
@@ -417,8 +417,7 @@ describe('policy_creation.md (live stack)', () => {
       policyId: governance.policyId,
       issuerCard: authorizerAddress,
       pressCard: governance.pressCardCid,
-      ancestryPubkeys: [authorizerPubkey],
-      fieldValues: policyFieldsE2e, // Exclude protocol-reserved policy_id
+      ...legacyOffer([authorizerPubkey], policyFieldsE2e), // Exclude protocol-reserved policy_id
     });
 
     const issueRes = await fetch(`${PRESS_BASE_URL}/api/issue`, {

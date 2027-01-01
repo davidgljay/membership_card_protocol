@@ -66,6 +66,12 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '22'
+          # npm packages of the private card format (press-core, press-service; card-verifier and
+          # integration_tests/private-card reuse press-service's node_modules via committed symlinks).
+          cache: npm
+          cache-dependency-path: |
+            press-core/package-lock.json
+            press-service/package-lock.json
 
       - uses: actions/setup-python@v7
         with:

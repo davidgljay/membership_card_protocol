@@ -1,0 +1,30 @@
+{
+  "name": "@membership-card-protocol/press-core",
+  "version": "0.0.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "description": "Runtime-neutral press core library for the private card format 0.10 (step 5.1)",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc -p .",
+    "gen-fixtures": "tsx scripts/gen-fixtures.ts"
+  },
+  "dependencies": {
+    "@noble/ciphers": "2.5.0",
+    "@noble/curves": "2.5.2",
+    "@noble/hashes": "2.5.1",
+    "@noble/post-quantum": "0.8.2",
+    "@scure/base": "2.5.1"
+  },
+  "devDependencies": {
+    "@interop/did-method-webvh": "5.24.0",
+    "@types/node": "24.19.5",
+    "tsx": "4.23.18",
+    "typescript": "5.9.3",
+    "vitest": "4.1.12"
+  }
+}

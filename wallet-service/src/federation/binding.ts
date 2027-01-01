@@ -6,7 +6,8 @@
 
 import { ml_dsa44 } from '@noble/post-quantum/ml-dsa.js';
 import { canonicalize } from '../canonicalize.js';
-import { keccak256OfBase64Url } from '../crypto.js';
+import { cardIdFromScid } from '../press/ids.js';
+import type { CardKeyResolver } from '../press/interfaces.js';
 import { verifyPeerWalletSignature } from '../auth/peer-wallet-signature.js';
 import { verifyPrimaryCardSignature } from '../auth/primary-card-signature.js';
 import type { BindingType, RoutingTableRow } from '../../server/db/routing.js';
@@ -14,6 +15,8 @@ import type { BindingType, RoutingTableRow } from '../../server/db/routing.js';
 export interface CardBindingAnnouncementPayload {
   type: BindingType;
   card_hash: string;
+  /** DID identifier of the card; required for card_migration (M1: the DID log is read against the DID, never by card id alone). Signed with the payload. */
+  scid?: string;
   wallet_service_id: string;
   endpoint: string;
   timestamp: string; // ISO 8601
@@ -62,15 +65,25 @@ export function buildRegistrationAnnouncement(
   };
 }
 
-export type VerifyEnvelopeResult = { ok: true } | { ok: false; reason: string };
+export type VerifyEnvelopeResult = { ok: true } | { ok: false; code?: string; reason: string };
 
 /**
  * Verifies all signatures on an announcement envelope per
  * message_routing.md §Binding Announcements: a 'card_registration' needs
  * only a valid 'wallet_service' signature; a 'card_migration' needs both
  * 'wallet_service' and 'cardholder' signatures.
+ *
+ * Step 6.2: the cardholder's key is not bound to `card_hash` by hashing it (a
+ * card id is the hash of a DID identifier, not of a key). The signing key is
+ * resolved from the card's DID log through `keys` (a `CardKeyResolver`
+ * supplied by the card-verifier) and must be the key that signed. Without a
+ * resolver a migration cannot be checked, so it is refused with
+ * `PRESS_NOT_CONFIGURED`, never accepted.
  */
-export function verifyAnnouncementEnvelope(envelope: AnnouncementEnvelope): VerifyEnvelopeResult {
+export async function verifyAnnouncementEnvelope(
+  envelope: AnnouncementEnvelope,
+  keys?: CardKeyResolver
+): Promise<VerifyEnvelopeResult> {
   const { payload, signatures } = envelope;
 
   const walletServiceSig = signatures.find((s) => s.role === 'wallet_service');
@@ -93,10 +106,24 @@ export function verifyAnnouncementEnvelope(envelope: AnnouncementEnvelope): Veri
     if (!cardholderSig) {
       return { ok: false, reason: 'card_migration requires a cardholder signature' };
     }
-    // cardholder signer is verified by keccak256(public_key) === card_hash
-    const claimedCardHash = payload.card_hash.toLowerCase().replace(/^0x/, '');
-    if (keccak256OfBase64Url(cardholderSig.public_key).toLowerCase() !== claimedCardHash) {
-      return { ok: false, reason: 'cardholder public key does not match card_hash' };
+    // The cardholder signer must be the key the card's DID log gives for card_hash.
+    if (!keys) {
+      return { ok: false, code: 'PRESS_NOT_CONFIGURED', reason: 'no card key resolver is wired; a migration cannot be checked' };
+    }
+    const cardId = payload.card_hash.toLowerCase().replace(/^0x/, '');
+    let scidOk = false;
+    try { scidOk = typeof payload.scid === 'string' && cardIdFromScid(payload.scid) === cardId; } catch { /* malformed scid */ }
+    if (!scidOk) {
+      return { ok: false, code: 'CARDHOLDER_KEY_MISMATCH', reason: 'card_migration requires the scid that hashes to card_hash' };
+    }
+    let resolvedKey: Uint8Array | null;
+    try {
+      resolvedKey = await keys.signingKey(cardId, undefined, { scid: payload.scid! });
+    } catch {
+      return { ok: false, code: 'REGISTRY_UNAVAILABLE', reason: 'card key lookup failed' };
+    }
+    if (!resolvedKey || Buffer.from(resolvedKey).toString('base64url') !== cardholderSig.public_key) {
+      return { ok: false, code: 'CARDHOLDER_KEY_MISMATCH', reason: 'cardholder public key is not the signing key of card_hash' };
     }
     const cardholderValid = verifyPrimaryCardSignature(message, cardholderSig.signature, cardholderSig.public_key);
     if (!cardholderValid) {
@@ -125,4 +152,22 @@ export function shouldAcceptAnnouncement(
   }
   // same type on both sides — prefer the later timestamp
   return new Date(incoming.timestamp).getTime() > existing.announced_at.getTime();
+}
+
+/** The routing-table row of an accepted announcement (what `POST /bindings/announce` stores). */
+export function envelopeToRow(e: AnnouncementEnvelope): RoutingTableRow {
+  return {
+    card_hash: e.payload.card_hash, ...(e.payload.scid !== undefined ? { scid: e.payload.scid } : {}), wallet_service_id: e.payload.wallet_service_id, endpoint: e.payload.endpoint,
+    type: e.payload.type, announced_at: new Date(e.payload.timestamp), nonce: e.payload.nonce, signatures: e.signatures,
+  };
+}
+/** The signed envelope a row stands for (what `GET /bindings` serves). Every signed member must come back, or the peer's check of the signatures fails (N2). */
+export function rowToEnvelope(row: RoutingTableRow): AnnouncementEnvelope {
+  return {
+    payload: {
+      type: row.type, card_hash: row.card_hash, ...(row.scid ? { scid: row.scid } : {}), wallet_service_id: row.wallet_service_id, endpoint: row.endpoint,
+      timestamp: row.announced_at.toISOString(), nonce: row.nonce,
+    },
+    signatures: row.signatures,
+  };
 }

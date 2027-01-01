@@ -516,7 +516,7 @@ export async function handleDeviceRegister(params: {
  * device is added. `service_secret` is not rotated, no other device is
  * removed, no pending security action is cancelled and no session is voided.
  * Only a recovery whose 72 hours ran without approval can authorize that
- * rotation (`PUT /accounts/{card_hash}/keyring`, which refuses this one).
+ * rotation (`PUT /accounts/{wallet_id}/keyring`, which refuses this one).
  *
  * Body `{ recovery_id, webauthn_credential_id, webauthn_public_key,
  * description?, challenge, signature }`, a signed action of purpose
@@ -525,8 +525,8 @@ export async function handleDeviceRegister(params: {
  * and key must be the ones the recovery recorded at initiation (H1). The
  * device is added active with no wrapper yet: it has no `service_secret` to
  * make one. It answers with a session for that device, with which it fetches
- * `service_secret` (`GET /accounts/{card_hash}/service-secret`) and installs
- * its own wrapper (`PUT /accounts/{card_hash}/keyring`,
+ * `service_secret` (`GET /accounts/{wallet_id}/service-secret`) and installs
+ * its own wrapper (`PUT /accounts/{wallet_id}/keyring`,
  * `rotate_service_secret: false`, the current keyring unchanged). The
  * recovery is spent (once) in the same transaction as the insert, and every
  * channel is told, as for any device add, with the 7-day reversal.

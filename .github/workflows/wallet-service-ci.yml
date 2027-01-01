@@ -4,10 +4,14 @@ on:
   push:
     paths:
       - 'wallet-service/**'
+      - 'card-verifier/src/**'
+      - 'press-core/**'
       - '.github/workflows/wallet-service-ci.yml'
   pull_request:
     paths:
       - 'wallet-service/**'
+      - 'card-verifier/src/**'
+      - 'press-core/**'
       - '.github/workflows/wallet-service-ci.yml'
 
 jobs:
@@ -84,6 +88,12 @@ jobs:
         run: |
           pnpm install --frozen-lockfile
           pnpm run build
+
+      # wallet-service's card key resolver (src/press/wiring.ts) is card-verifier's source, which imports press-core's source: typecheck and the
+      # bundle resolve press-core's own dependencies (@noble/*, @scure/base) from press-core/node_modules.
+      - name: "Install press-core dependencies (imported through card-verifier)"
+        working-directory: press-core
+        run: npm ci --omit=dev --no-audit --no-fund
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile

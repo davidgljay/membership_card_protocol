@@ -1,6 +1,7 @@
 import { canonicalize } from '../crypto/canonicalize.js';
 import { bytesToBase64Url } from '../util/base64url.js';
 import type { SecureKeyProvider } from '../providers/SecureKeyProvider.js';
+import type { OfferBundle } from '../press/interfaces.js';
 
 /**
  * Targeted card offer assembly and signing — issuer side
@@ -14,13 +15,14 @@ import type { SecureKeyProvider } from '../providers/SecureKeyProvider.js';
  * policy-defined field values the caller supplies, signed with
  * `issuer_signature`.
  *
- * Judgment call: `ancestryPubkeys` (the ordered chain of ancestor public
- * keys this offer's `issuer_card` needs a verifier to walk to a trusted
- * root) is supplied by the caller, not resolved here. Chain resolution is
- * `CardVerifier`'s job (Step 1.4); this function's stated scope is
- * assembly and signing, not re-deriving what the caller's own wallet
- * already knows about its own card's ancestry (established when that card
- * was itself issued).
+ * Judgment call (step 6.2): the offer carries an `AncestorRef` `bundle`
+ * (`{ issuer_chain, policy_chain }`, each entry `{ scid, version, blob, key }`)
+ * in place of `ancestry_pubkeys`. A public key only verifies signatures; the
+ * bundle names each ancestor by DID identifier and carries the content key a
+ * reader needs to open it. It is supplied by the caller, not resolved here:
+ * chain resolution is the verifier's job, and the wallet already holds these
+ * references from when its own card was issued. `issuerCard` is the card id,
+ * the hash of the issuer's DID identifier (`bundle.issuer_chain[0].scid`).
  *
  * Judgment call: "the offerer's own card key" (`card_offering_and_
  * acceptance.md` step 8) is not necessarily the device sub-card
@@ -46,8 +48,8 @@ export interface AssembleTargetedOfferOptions {
   issuerCard: string;
   /** Mutable pointer of the press that will validate and register the card. */
   pressCard: string;
-  /** Ordered ML-DSA-44 public keys, immediate parent toward the trusted root. `[]` if `issuerCard` is itself a trusted root or its immediate parent is. */
-  ancestryPubkeys: Uint8Array[];
+  /** Ancestor references: the issuer chain (the issuer first, toward the trusted root) and the policy chain. Empty chains when the issuer is itself a trusted root. */
+  bundle: OfferBundle;
   /** Policy-defined field values for this offer. Must not use a protocol-reserved field name. */
   fieldValues: Record<string, unknown>;
   /** Present only when this card is the product of a primary-key rotation (`protocol-objects.md §1`'s `past_keys`), oldest-first. */
@@ -61,7 +63,7 @@ export interface SignedTargetedOffer {
   issuer_card: string;
   press_card: string;
   issued_at: string;
-  ancestry_pubkeys: string[];
+  bundle: OfferBundle;
   past_keys?: Array<{ pubkey: string; valid_from: string; rotated_at: string }>;
   issuer_signature: string;
   [fieldName: string]: unknown;
@@ -72,7 +74,7 @@ const RESERVED_FIELD_NAMES = new Set([
   'issuer_card',
   'press_card',
   'issued_at',
-  'ancestry_pubkeys',
+  'bundle',
   'past_keys',
   'issuer_signature',
   'recipient_pubkey',
@@ -102,7 +104,7 @@ export async function assembleAndSignTargetedOffer(
     issuer_card: options.issuerCard,
     press_card: options.pressCard,
     issued_at: options.issuedAt ?? new Date().toISOString(),
-    ancestry_pubkeys: options.ancestryPubkeys.map(bytesToBase64Url),
+    bundle: options.bundle,
     ...(options.pastKeys
       ? {
           past_keys: options.pastKeys.map((entry) => ({

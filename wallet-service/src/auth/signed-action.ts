@@ -6,15 +6,15 @@
  *
  *     { purpose, challenge, payload }
  *
- * where `challenge` came from `POST /accounts/{card_hash}/keyring/challenge`
+ * where `challenge` came from `POST /accounts/{wallet_id}/keyring/challenge`
  * (single use, 5 minutes), `purpose` is a fixed per-endpoint label (domain
  * separation, so a signature for one action cannot be replayed as another), and
  * `payload` is the endpoint's signed struct (TransferWindow, DeviceAddAuthorization,
  * DeviceRemoval...). Consuming the challenge is what stops replay.
  *
  * Two purposes sign the request body itself rather than a separate struct:
- * `keyring-update` (PUT /accounts/{card_hash}/keyring) and `backup-add` (POST
- * /accounts/{card_hash}/backups after first setup). Their `payload` is the
+ * `keyring-update` (PUT /accounts/{wallet_id}/keyring) and `backup-add` (POST
+ * /accounts/{wallet_id}/backups after first setup). Their `payload` is the
  * JSON request body with the `challenge` and `signature` members removed and
  * every other member kept, exactly as sent (see `signedBodyPayload`).
  */

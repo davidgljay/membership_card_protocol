@@ -1,6 +1,6 @@
 /**
  * Request-orchestration logic for POST
- * /cards/{card_hash}/subcards/{subcard_hash}/uuids
+ * /cards/{wallet_id}/subcards/{subcard_hash}/uuids
  * (notification_relay.md v0.9 §Process 1 steps 6-8; security-audit
  * finding (a), implementation-plan.md §Step 2.7).
  *
@@ -27,7 +27,7 @@ import { deliverMessage } from '../../server/utils/message-delivery.js';
 import { recordSubcardActionNonceIfNew } from '../../server/db/subcard-action-nonces.js';
 import type { WalletServiceConfig } from '../config.js';
 import { verifyUuidRegistrationEnvelope, type UuidRegistrationEnvelope } from '../auth/subcard-uuid-signature.js';
-import type { SubcardRegistryClient } from '../chain/subcard-registry.js';
+import type { SubcardRegistry, SubCardDocument } from '../auth/subcard-uuid-signature.js';
 
 export const UUID_V4_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 export const HEX32_RE = /^0x[0-9a-fA-F]{64}$/;
@@ -44,6 +44,7 @@ export interface RawUuidRegistrationBody {
   payload?: {
     card_hash?: unknown;
     subcard_hash?: unknown;
+    subcard_document?: unknown;
     uuids?: unknown;
     timestamp?: unknown;
     nonce?: unknown;
@@ -60,29 +61,30 @@ export function parseUuidRegistrationEnvelope(
   if (!payload || typeof payload !== 'object' || typeof signature !== 'string' || signature.length === 0) {
     return null;
   }
-  const { card_hash, subcard_hash, uuids, timestamp, nonce } = payload;
+  const { card_hash, subcard_hash, subcard_document, uuids, timestamp, nonce } = payload;
   if (typeof card_hash !== 'string' || card_hash.length === 0) return null;
   if (typeof subcard_hash !== 'string' || subcard_hash.length === 0) return null;
+  if (!subcard_document || typeof subcard_document !== 'object' || Array.isArray(subcard_document)) return null;
   if (typeof timestamp !== 'string' || timestamp.length === 0) return null;
   if (typeof nonce !== 'string' || nonce.length === 0) return null;
   if (!Array.isArray(uuids) || uuids.length === 0 || uuids.length > 100) return null;
   if (!uuids.every((u) => typeof u === 'string' && UUID_V4_RE.test(u))) return null;
 
   return {
-    payload: { card_hash, subcard_hash, uuids, timestamp, nonce },
+    payload: { card_hash, subcard_hash, subcard_document: subcard_document as SubCardDocument, uuids, timestamp, nonce },
     signature,
   };
 }
 
 export type UuidRegistrationOutcome =
   | { ok: true; registeredCount: number; retransmittedCount: number }
-  | { ok: false; statusCode: 400 | 401 | 403; statusMessage: string };
+  | { ok: false; statusCode: 400 | 401 | 403 | 503; statusMessage: string };
 
 /**
  * Runs every check from notification_relay.md v0.9 §Process 1 steps 6-8
  * and, if they all pass, performs the original registration +
  * retransmission behavior. Pure of any H3/Nitro dependency — takes an
- * already-resolved Pool/config/registryClient so tests can inject
+ * already-resolved Pool/config/registry so tests can inject
  * fakes/mocks the same way press/test/unit/gas.test.ts injects a fake
  * RegistryClient.
  */
@@ -92,9 +94,9 @@ export async function handleUuidRegistration(params: {
   cardHashParam: string | undefined;
   subcardHashParam: string | undefined;
   rawBody: RawUuidRegistrationBody | null | undefined;
-  registryClient?: SubcardRegistryClient;
+  registry?: SubcardRegistry;
 }): Promise<UuidRegistrationOutcome> {
-  const { pool, config, cardHashParam, subcardHashParam, rawBody, registryClient } = params;
+  const { pool, config, cardHashParam, subcardHashParam, rawBody, registry } = params;
 
   if (!cardHashParam || !subcardHashParam) {
     return { ok: false, statusCode: 400, statusMessage: 'card_hash and subcard_hash are required.' };
@@ -109,7 +111,7 @@ export async function handleUuidRegistration(params: {
       ok: false,
       statusCode: 400,
       statusMessage:
-        'Request body must be a signed envelope: { payload: { card_hash, subcard_hash, uuids, timestamp, nonce }, signature }.',
+        'Request body must be a signed envelope: { payload: { card_hash, subcard_hash, subcard_document: subcard_document as SubCardDocument, uuids, timestamp, nonce }, signature }.',
     };
   }
 
@@ -132,11 +134,13 @@ export async function handleUuidRegistration(params: {
     };
   }
 
-  // Steps 3-5: resolve on-chain pubkey, confirm keccak256(pubkey) ==
-  // subcard_hash, verify the ML-DSA-44 signature.
-  const verification = await verifyUuidRegistrationEnvelope(config, envelope, registryClient);
+  // Steps 3-5: resolve the registered pubkey from the document and the
+  // registry entry (route id of the key == subcard_hash), verify the ML-DSA-44 signature.
+  const verification = await verifyUuidRegistrationEnvelope(config, envelope, registry);
   if (!verification.ok) {
-    return { ok: false, statusCode: 401, statusMessage: `Invalid signed envelope: ${verification.reason}.` };
+    // The press could not be read (not wired, or unreachable): the request is not wrong, the service cannot answer yet.
+    const statusCode = verification.code === 'PRESS_NOT_CONFIGURED' || verification.code === 'REGISTRY_UNAVAILABLE' ? 503 : 401;
+    return { ok: false, statusCode, statusMessage: `Invalid signed envelope [${verification.code}]: ${verification.reason}.` };
   }
 
   // Replay protection: nonce, scoped per (subcard_hash, action). Checked

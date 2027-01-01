@@ -15,7 +15,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")"
 
 TIMEOUT_SECONDS="${STACK_READY_TIMEOUT_SECONDS:-300}"
 POLL_INTERVAL_SECONDS=2
-SERVICES=(ipfs redis relay synapse-postgres synapse press wallet-service-postgres wallet-service)
+SERVICES=(ipfs redis relay synapse-postgres synapse press press-service wallet-service-postgres wallet-service)
 
 elapsed=0
 while true; do

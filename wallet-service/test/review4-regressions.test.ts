@@ -7,7 +7,7 @@
  *      new window's own transaction (outbox) and dispatched after COMMIT;
  *  L3. migration 1772401900000 voids recovery windows opened under the old
  *      no-proof rule and flags WebAuthn backups that have no cancel_credential
- *      (surfaced by GET /accounts/{card_hash}/backups/{backup_id}).
+ *      (surfaced by GET /accounts/{wallet_id}/backups/{backup_id}).
  */
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
@@ -311,7 +311,7 @@ describe('migration 1772401900000: voids no-proof recovery windows, flags WebAut
       expect(await flag(ykOk!)).toBe(false);
       expect(await flag(paper!)).toBe(false);
       expect(await flag(removed!)).toBe(false);
-      // What GET /accounts/{card_hash}/backups/{backup_id} answers.
+      // What GET /accounts/{wallet_id}/backups/{backup_id} answers.
       const view = backupView((await findBackupRegistrationById(client as unknown as Pool, ykBare!))!);
       expect(view).toMatchObject({ backup_id: ykBare, type: 'yubikey', needs_reregistration: true });
       expect(view).not.toHaveProperty('wrapped_blob');

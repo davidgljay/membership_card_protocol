@@ -20,3 +20,14 @@ export {
   type EnsureGovernanceBootstrapOptions,
   type GovernanceKeypair,
 } from './governanceBootstrap.js';
+export { legacyOffer, EMPTY_BUNDLE } from './legacyOffer.js';
+export {
+  mintPrivateCard,
+  privateCardTrust,
+  registerPrivateApps,
+  DEFAULT_PRESS_SERVICE_URL,
+  type MintPrivateCardOptions,
+  type MintedPrivateCard,
+  type PrivateBundleEntry,
+  type PrivateRootIssuer,
+} from './mintPrivateCard.js';

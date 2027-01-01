@@ -7,7 +7,7 @@ import type {
   RpcProvider,
   SignedMessageEnvelope,
 } from '@membership-card-protocol/verifier';
-import { discoverRooms } from '../../src/matrix/discovery.js';
+import { discoverRooms, createPolicyPredicateReader, type PolicyPredicateReader } from '../../src/matrix/discovery.js';
 import type {
   CardChainVerifier,
   RoomIndexResponse,
@@ -89,7 +89,8 @@ function jsonResponse(body: unknown, ok = true, status = 200): Response {
 }
 
 const ROOM_INDEX_URL = 'https://wallet-service.example/matrix/room-index';
-const IPFS_GATEWAY_URL = 'https://ipfs.example/ipfs';
+/** A predicate reader over an in-memory map: stands in for the policy card read through the press client interfaces. */
+const readerOf = (docs: Record<string, RoomPredicateDocument>): PolicyPredicateReader => async (id) => docs[id] ?? null;
 
 describe('discoverRooms (orchestration logic, verifyEnvelope mocked)', () => {
   const roomIndex: RoomIndexResponse = {
@@ -120,9 +121,6 @@ describe('discoverRooms (orchestration logic, verifyEnvelope mocked)', () => {
   function makeFetch() {
     return makeRecordingFetch((url) => {
       if (url === ROOM_INDEX_URL) return jsonResponse(roomIndex);
-      for (const [cid, doc] of Object.entries(predicateDocs)) {
-        if (url === `${IPFS_GATEWAY_URL}/${cid}`) return jsonResponse(doc);
-      }
       return jsonResponse({}, false, 404);
     });
   }
@@ -135,7 +133,7 @@ describe('discoverRooms (orchestration logic, verifyEnvelope mocked)', () => {
     ];
     const cardVerifier = makeCardVerifier(chain);
 
-    const eligible = await discoverRooms(CARD_SECRET_KEY, ROOM_INDEX_URL, IPFS_GATEWAY_URL, cardVerifier, { fetchImpl });
+    const eligible = await discoverRooms(CARD_SECRET_KEY, ROOM_INDEX_URL, readerOf(predicateDocs), cardVerifier, { fetchImpl });
 
     expect(eligible.sort()).toEqual(['!room-a:matrix.internal', '!room-c:matrix.internal']);
   });
@@ -145,7 +143,7 @@ describe('discoverRooms (orchestration logic, verifyEnvelope mocked)', () => {
     const chain = [{ card_address: '0x1', public_key: 'pk1', card_content: { policy_id: POLICY_C } }];
     const cardVerifier = makeCardVerifier(chain);
 
-    const eligible = await discoverRooms(CARD_SECRET_KEY, ROOM_INDEX_URL, IPFS_GATEWAY_URL, cardVerifier, { fetchImpl });
+    const eligible = await discoverRooms(CARD_SECRET_KEY, ROOM_INDEX_URL, readerOf(predicateDocs), cardVerifier, { fetchImpl });
 
     expect(eligible.sort()).toEqual(['!room-b:matrix.internal', '!room-c:matrix.internal']);
     expect(eligible).not.toContain('!room-a:matrix.internal');
@@ -158,7 +156,7 @@ describe('discoverRooms (orchestration logic, verifyEnvelope mocked)', () => {
     ];
     const cardVerifier = makeCardVerifier(chain);
 
-    await discoverRooms(CARD_SECRET_KEY, ROOM_INDEX_URL, IPFS_GATEWAY_URL, cardVerifier, { fetchImpl });
+    await discoverRooms(CARD_SECRET_KEY, ROOM_INDEX_URL, readerOf(predicateDocs), cardVerifier, { fetchImpl });
 
     expect(calls.length).toBeGreaterThan(0);
     for (const call of calls) {
@@ -170,24 +168,24 @@ describe('discoverRooms (orchestration logic, verifyEnvelope mocked)', () => {
       expect((init as { credentials?: string }).credentials).toBeUndefined();
     }
 
-    // Confirm we actually exercised both network surfaces (room index + IPFS gateway),
-    // not just an empty call list that trivially passes the assertions above.
+    // The only direct network call left is the anonymous room index; policy documents come through the reader, never a gateway.
+    expect(calls.every((c) => c.url === ROOM_INDEX_URL)).toBe(true);
     expect(calls.some((c) => c.url === ROOM_INDEX_URL)).toBe(true);
-    expect(calls.some((c) => c.url.startsWith(IPFS_GATEWAY_URL))).toBe(true);
   });
 
   it('skips (rather than fails) a room whose predicate document cannot be fetched', async () => {
     const { fetchImpl } = makeRecordingFetch((url) => {
       if (url === ROOM_INDEX_URL) return jsonResponse(roomIndex);
-      if (url === `${IPFS_GATEWAY_URL}/cid-room-a`) return jsonResponse(predicateDocs['cid-room-a']);
-      return jsonResponse({}, false, 404); // room-b and room-c's predicate docs are "unreachable"
+      return jsonResponse({}, false, 404);
     });
+    // room-b and room-c's predicate docs are "unreachable" (the reader returns null).
+    const reader = readerOf({ 'cid-room-a': predicateDocs['cid-room-a']! });
     const chain: ChainLink[] = [
       { card_address: '0x1', public_key: 'pk1', card_content: { policy_id: POLICY_A, status: 'active' } },
     ];
     const cardVerifier = makeCardVerifier(chain);
 
-    const eligible = await discoverRooms(CARD_SECRET_KEY, ROOM_INDEX_URL, IPFS_GATEWAY_URL, cardVerifier, { fetchImpl });
+    const eligible = await discoverRooms(CARD_SECRET_KEY, ROOM_INDEX_URL, reader, cardVerifier, { fetchImpl });
 
     expect(eligible).toEqual(['!room-a:matrix.internal']);
   });
@@ -197,7 +195,7 @@ describe('discoverRooms (orchestration logic, verifyEnvelope mocked)', () => {
     const cardVerifier = makeCardVerifier([]);
 
     await expect(
-      discoverRooms(CARD_SECRET_KEY, ROOM_INDEX_URL, IPFS_GATEWAY_URL, cardVerifier, { fetchImpl })
+      discoverRooms(CARD_SECRET_KEY, ROOM_INDEX_URL, readerOf({}), cardVerifier, { fetchImpl })
     ).rejects.toThrow();
   });
 });
@@ -369,11 +367,10 @@ describe('discoverRooms against a real CardVerifier (no mocked verifier methods)
     };
     const { fetchImpl } = makeRecordingFetch((url) => {
       if (url === ROOM_INDEX_URL) return jsonResponse(roomIndex);
-      if (url === `${IPFS_GATEWAY_URL}/cid-real-room`) return jsonResponse(predicateDoc);
       return jsonResponse({}, false, 404);
     });
 
-    const eligible = await discoverRooms(subSecretKey, ROOM_INDEX_URL, IPFS_GATEWAY_URL, cardVerifier, { fetchImpl });
+    const eligible = await discoverRooms(subSecretKey, ROOM_INDEX_URL, readerOf({ 'cid-real-room': predicateDoc }), cardVerifier, { fetchImpl });
 
     expect(eligible).toEqual(['!real-room:matrix.internal']);
   });
@@ -394,12 +391,37 @@ describe('discoverRooms against a real CardVerifier (no mocked verifier methods)
     };
     const { fetchImpl } = makeRecordingFetch((url) => {
       if (url === ROOM_INDEX_URL) return jsonResponse(roomIndex);
-      if (url === `${IPFS_GATEWAY_URL}/cid-real-room`) return jsonResponse(predicateDoc);
       return jsonResponse({}, false, 404);
     });
 
-    const eligible = await discoverRooms(subSecretKey, ROOM_INDEX_URL, IPFS_GATEWAY_URL, cardVerifier, { fetchImpl });
+    const eligible = await discoverRooms(subSecretKey, ROOM_INDEX_URL, readerOf({ 'cid-real-room': predicateDoc }), cardVerifier, { fetchImpl });
 
     expect(eligible).toEqual([]);
+  });
+});
+
+describe('createPolicyPredicateReader (step 6.2, rows 271 and 273)', () => {
+  const never = async (): Promise<never> => { throw new Error('not used'); };
+  const registry = { status: never, entry: never, entries: never, subHead: never, appList: never };
+  const blobs = { getBlob: never, getDidLog: never };
+  const doc: RoomPredicateDocument = { policies: [{ ref_type: 'cid', ref: POLICY_A }] };
+
+  it('reads a policy card through the interfaces: card id from the identifier, key from the key source, opened by the opener', async () => {
+    const asked: string[] = [];
+    const keys = { keyFor: async (card: string) => { asked.push(card); return new Uint8Array(32).fill(5); } };
+    const opener = { open: async (a: { card: string; key: Uint8Array }) => { asked.push('open:' + a.card); return { fields: doc as unknown as Record<string, unknown>, policy: null, issuer: null }; } };
+    const read = createPolicyPredicateReader({ registry, blobs, keys, opener });
+    expect(await read('QmPolicyScid')).toEqual(doc);
+    expect(asked[0]).toMatch(/^[0-9a-f]{64}$/);
+    expect(asked[1]).toBe('open:' + asked[0]);
+  });
+
+  it('reads null (skip, never a throw) when no key is held, the card will not open, or it is not a predicate document', async () => {
+    const opener = { open: async () => ({ code: 'CANNOT_OPEN' }) };
+    expect(await createPolicyPredicateReader({ registry, blobs, keys: { keyFor: async () => null }, opener })('QmPolicyScid')).toBeNull();
+    expect(await createPolicyPredicateReader({ registry, blobs, keys: { keyFor: async () => new Uint8Array(32) }, opener })('QmPolicyScid')).toBeNull();
+    const notDoc = { open: async () => ({ fields: { other: 1 }, policy: null, issuer: null }) };
+    expect(await createPolicyPredicateReader({ registry, blobs, keys: { keyFor: async () => new Uint8Array(32) }, opener: notDoc })('QmPolicyScid')).toBeNull();
+    expect(await createPolicyPredicateReader({ registry, blobs, keys: { keyFor: async () => new Uint8Array(32) }, opener })('not a scid!')).toBeNull();
   });
 });

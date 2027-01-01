@@ -51,6 +51,7 @@ import {
 } from '@membership-card-protocol/app-sdk';
 import { mintLiveCard, ensureLiveGovernance, PRESS_BASE_URL, type LiveIdentity } from '../support/liveCard.js';
 import { InMemorySecureKeyProvider } from '@membership-card-protocol/integration-fixtures';
+import { legacyOffer } from '@membership-card-protocol/integration-fixtures';
 import { keccak256 } from '@membership-card-protocol/app-sdk';
 
 const RELAY_BASE_URL = (process.env.SUITE_RELAY_URL ?? 'http://localhost:3000').replace(/\/$/, '');
@@ -148,8 +149,7 @@ describe('oblivious_transport.md (live stack)', () => {
         policyId: governance.policyId,
         issuerCard: issuerAddress,
         pressCard: governance.pressCardCid,
-        ancestryPubkeys: [issuerPubkey],
-        fieldValues: { display_name: 'Oblivious Transport Suite Card' },
+        ...legacyOffer([issuerPubkey], { display_name: 'Oblivious Transport Suite Card' }),
       });
 
       const requestBody = new TextEncoder().encode(
@@ -189,8 +189,7 @@ describe('oblivious_transport.md (live stack)', () => {
         policyId: governance.policyId,
         issuerCard: issuerAddress,
         pressCard: governance.pressCardCid,
-        ancestryPubkeys: [issuerPubkey],
-        fieldValues: { display_name: 'Oblivious Transport Suite Bypass Card' },
+        ...legacyOffer([issuerPubkey], { display_name: 'Oblivious Transport Suite Bypass Card' }),
       });
 
       const requestBody = new TextEncoder().encode(

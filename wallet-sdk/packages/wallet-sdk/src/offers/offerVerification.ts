@@ -1,9 +1,9 @@
-import { canonicalize, keccak256, mlDsa44Verify } from '@membership-card-protocol/app-sdk';
-import { base64UrlToBytes } from '@membership-card-protocol/app-sdk';
+import { canonicalize, cardIdFromScid, mlDsa44Verify } from '@membership-card-protocol/app-sdk';
+import { base64UrlToBytes, bytesToBase64Url } from '@membership-card-protocol/app-sdk';
 import type {
-  CardVerifier,
-  CardVerificationResult,
-  RpcProvider,
+  CardCheck,
+  CardKeyResolver,
+  CardVerifierPort,
   SignedTargetedOffer,
   SignedOpenCardOffer,
 } from '@membership-card-protocol/app-sdk';
@@ -22,31 +22,20 @@ import type {
  * capability table ("Offer review + countersign + acceptance (recipient
  * side)" → Wallet SDK) and `wallet_sdk.md §7.1`.
  *
- * Judgment calls (this step's scope is verification, not chain-resolution
- * machinery — `CardVerifier`'s public surface is the only chain-walking/
- * revocation-checking primitive this SDK is allowed to use, and it doesn't
- * expose a "resolve this address's current public key" primitive beyond
- * what {@link CardVerifier.verifyCard} already returns):
+ * Step 6.2 (private card format): the issuer is named by its card id, the
+ * hash of its DID identifier. A public key is never the identity and nothing
+ * here hashes one. The issuer's signing key is resolved from its DID log
+ * through a `CardKeyResolver` (supplied by the card-verifier, reading through
+ * `BlobReader`), and the issuer's chain is checked by a `CardVerifierPort`.
+ * For a targeted offer the signed `bundle` (`AncestorRef` chains) replaces
+ * `ancestry_pubkeys`: the first issuer-chain entry must be the issuer card
+ * itself (`cardIdFromScid(bundle.issuer_chain[0].scid) === issuer_card`).
+ * Who may press a card comes from the governance record's press list, passed
+ * by the caller (`governancePresses`); there is no per-policy on-chain press
+ * authorization and no advisory `approved_presses` list any more.
  *
- * - The on-chain **addresses** used to check press authorization
- *   (`policyAddress`, `pressAddress`) are supplied by the caller rather than
- *   re-derived from the offer's `policy_id`/`press_card` (CIDs, not
- *   addresses — a press's on-chain `PressAuthorizations` key is its
- *   gas-account address, entirely unrelated to its content CID) — resolving
- *   a CID to its on-chain address is a policy/press-resolution concern this
- *   step doesn't own.
- * - The policy's `approved_presses` (advisory-only, per this step's own
- *   "Done when" framing) is likewise caller-supplied — fetching and
- *   decrypting the policy card is out of scope here; omitting it simply
- *   skips the advisory cross-check, never the authoritative one.
- * - For a targeted offer, the issuer's public key is taken from
- *   `ancestry_pubkeys[0]` (`protocol-objects.md §1` documents this slot as
- *   "the issuer card's public key") — still treated as an untrusted hint,
- *   confirmed via the same `keccak256(entry_pubkey) == on-chain address`
- *   binding check the spec requires for every `ancestry_pubkeys` entry.
- *   An empty `ancestry_pubkeys` (issuer is itself a trusted root) has no
- *   such hint to check, so that case is a hard rejection rather than an
- *   unverified pass-through.
+ * Results are codes and structured values only; this module adds no wording
+ * for a screen. The `reason` strings are developer diagnostics.
  */
 
 export type OfferRejectionCode =
@@ -64,36 +53,28 @@ export interface OfferRejection {
 }
 
 export interface OfferChainVerificationOptions {
-  cardVerifier: CardVerifier;
-  /** For the authoritative `getPressAuthorization` on-chain check. */
-  rpc: RpcProvider;
-  /** On-chain address of the policy governing this offer (see this module's doc for why this isn't re-derived from `policy_id`). */
-  policyAddress: string;
+  /** Checks the issuer card's chain, revocation and policy (the card-verifier's `verifyCard`). */
+  cardVerifier: CardVerifierPort;
+  /** Resolves the issuer's signing key from its DID log. */
+  keys: CardKeyResolver;
   /**
-   * On-chain `PressAuthorizations` lookup key for the offer's named press
-   * (`offer.press_card`) — the press's gas-account address, bytes32-padded
-   * (see press's own `chain/registry.ts` for the exact derivation). Caller-
-   * supplied for the same reason `policyAddress` is: `offer.press_card` is a
-   * content CID with no derivation path to this on-chain address, so
-   * resolving it is a concern this step doesn't own.
+   * Card ids of the presses in the governance record. When given, the offer's
+   * `press_card` must be one of them; omit to skip (alpha: one press, read
+   * from the record by the caller).
    */
-  pressAddress: string;
-  /** Advisory-only cross-check against the policy's `approved_presses`; omit to skip. */
-  policyApprovedPresses?: string[];
+  governancePresses?: string[];
 }
 
 export interface ApprovedTargetedOffer {
   approved: true;
   offer: SignedTargetedOffer;
-  issuerVerification: CardVerificationResult;
-  pressAdvisoryWarning?: string;
+  issuerVerification: CardCheck;
 }
 
 export interface ApprovedOpenOffer {
   approved: true;
   offer: SignedOpenCardOffer;
-  issuerVerification: CardVerificationResult;
-  pressAdvisoryWarning?: string;
+  issuerVerification: CardCheck;
 }
 
 export type TargetedOfferReviewResult = ApprovedTargetedOffer | OfferRejection;
@@ -104,13 +85,13 @@ function rejection(code: OfferRejectionCode, reason: string): OfferRejection {
 }
 
 async function verifyIssuerChainAndPress(
-  issuerAddress: string,
+  issuerCard: string,
   pressCard: string,
   options: OfferChainVerificationOptions
-): Promise<{ issuerVerification: CardVerificationResult; pressAdvisoryWarning?: string } | OfferRejection> {
-  let issuerVerification: CardVerificationResult;
+): Promise<{ issuerVerification: CardCheck } | OfferRejection> {
+  let issuerVerification: CardCheck;
   try {
-    issuerVerification = await options.cardVerifier.verifyCard(issuerAddress);
+    issuerVerification = await options.cardVerifier.verifyCard(issuerCard);
   } catch (err) {
     return rejection(
       'verification_error',
@@ -118,124 +99,97 @@ async function verifyIssuerChainAndPress(
     );
   }
 
-  if (issuerVerification.chain_reaches_trusted_root !== true) {
-    return rejection('issuer_chain_not_trusted', 'issuer card chain does not reach a trusted root.');
+  // The verifier's result is the decision: only `valid` passes. `revoked` and `invalid` are the issuer card's own state;
+  // every other result (unreadable, unavailable, not_latest, chain_unconfirmed, ...) means the issuer's chain cannot be relied on now.
+  if (issuerVerification.result === 'revoked') {
+    return rejection('issuer_card_not_currently_valid', `issuer card result: ${issuerVerification.result}`);
   }
-  // `verifyCard` is always called here with no pubkey (this step never has
-  // the issuer's decrypted card content to work from — see the file doc's
-  // "Judgment calls"), so `CardVerifier` always returns `is_currently_valid:
-  // "skipped"` for this path (`card_verifier.md §7.4`'s documented
-  // "verifyCard limitation" — Stage 4 cannot determine revocation status
-  // without decryptable content). Treating "skipped" as a rejection would
-  // make this check reject every offer unconditionally; only an explicit
-  // `false` (a decryptable, confirmed-revoked card) is a real rejection.
-  if (issuerVerification.is_currently_valid === false) {
-    return rejection('issuer_card_not_currently_valid', 'issuer card is revoked or not currently valid.');
+  if (issuerVerification.result !== 'valid') {
+    return rejection('issuer_chain_not_trusted', `issuer card result: ${issuerVerification.result}${issuerVerification.reason ? ` (${issuerVerification.reason})` : ''}`);
   }
 
-  let pressAuth;
+  if (options.governancePresses && !options.governancePresses.includes(pressCard)) {
+    return rejection('press_not_authorized', 'named press is not in the governance record press list.');
+  }
+
+  return { issuerVerification };
+}
+
+async function verifyIssuerSignature(
+  offer: { issuer_signature: string } & Record<string, unknown>,
+  issuerCard: string,
+  keys: CardKeyResolver,
+  embeddedPubkey?: string,
+  issuerScid?: string
+): Promise<OfferRejection | null> {
+  let issuerKey: Uint8Array | null;
   try {
-    pressAuth = await options.rpc.getPressAuthorization(options.policyAddress, options.pressAddress);
+    // M1: a DID log is read with the DID itself, never by card id alone (the app-sdk resolver takes it as a third argument)
+    issuerKey = await (keys.signingKey as (c: string, r?: string, a?: { scid: string }) => Promise<Uint8Array | null>).call(keys, issuerCard, undefined, issuerScid ? { scid: issuerScid } : undefined);
   } catch (err) {
-    return rejection(
-      'verification_error',
-      `press authorization check failed: ${err instanceof Error ? err.message : String(err)}`
-    );
+    return rejection('verification_error', `issuer key lookup failed: ${err instanceof Error ? err.message : String(err)}`);
   }
-  if (!pressAuth || !pressAuth.active) {
-    return rejection(
-      'press_not_authorized',
-      'named press is not active in on-chain PressAuthorizations for this policy.'
-    );
+  if (!issuerKey) return rejection('issuer_binding_mismatch', 'the issuer card has no resolvable signing key.');
+  if (embeddedPubkey !== undefined && bytesToBase64Url(issuerKey) !== embeddedPubkey) {
+    return rejection('issuer_binding_mismatch', "the offer's embedded issuer_pubkey is not the key in the issuer's DID log.");
   }
-
-  const pressAdvisoryWarning =
-    options.policyApprovedPresses && !options.policyApprovedPresses.includes(pressCard)
-      ? "named press is on-chain authorized but does not appear in the policy's advisory approved_presses list."
-      : undefined;
-
-  return { issuerVerification, ...(pressAdvisoryWarning ? { pressAdvisoryWarning } : {}) };
+  const { issuer_signature, ...withoutSignature } = offer;
+  if (!mlDsa44Verify(issuerKey, canonicalize(withoutSignature), base64UrlToBytes(issuer_signature))) {
+    return rejection('issuer_signature_invalid', "issuer_signature does not verify against the issuer's signing key.");
+  }
+  return null;
 }
 
 /**
- * `card_offering_and_acceptance.md` step 12: keccak256 binding check on
- * `ancestry_pubkeys[0]`/`issuer_card`, `issuer_signature` verification, and
- * chain/press checks via {@link verifyIssuerChainAndPress}.
+ * `card_offering_and_acceptance.md` step 12: the bundle's first issuer-chain
+ * entry must name the issuer card, `issuer_signature` must verify under the
+ * issuer's DID-log key, and the issuer chain and press are checked via
+ * {@link verifyIssuerChainAndPress}.
  */
 export async function reviewTargetedOffer(
   offer: SignedTargetedOffer,
   options: OfferChainVerificationOptions
 ): Promise<TargetedOfferReviewResult> {
-  const issuerPubkeyBase64 = offer.ancestry_pubkeys[0];
-  if (!issuerPubkeyBase64) {
-    return rejection(
-      'issuer_binding_mismatch',
-      'ancestry_pubkeys is empty; cannot resolve the issuer public key from this offer.'
-    );
+  const first = offer.bundle?.issuer_chain?.[0];
+  if (!first) {
+    return rejection('issuer_binding_mismatch', 'the bundle has no issuer chain; the issuer cannot be named from this offer.');
   }
-  const issuerPubkey = base64UrlToBytes(issuerPubkeyBase64);
-  const derivedIssuerAddress = keccak256(issuerPubkey);
-  if (derivedIssuerAddress !== offer.issuer_card) {
-    return rejection(
-      'issuer_binding_mismatch',
-      'keccak256(ancestry_pubkeys[0]) does not match issuer_card.'
-    );
+  let named: string;
+  try {
+    named = cardIdFromScid(first.scid);
+  } catch {
+    return rejection('issuer_binding_mismatch', 'the bundle names the issuer with an invalid DID identifier.');
+  }
+  if (named !== offer.issuer_card.toLowerCase().replace(/^0x/, '')) {
+    return rejection('issuer_binding_mismatch', 'the card id of bundle.issuer_chain[0] does not match issuer_card.');
   }
 
-  const { issuer_signature, ...withoutSignature } = offer;
-  const signatureValid = mlDsa44Verify(
-    issuerPubkey,
-    canonicalize(withoutSignature),
-    base64UrlToBytes(issuer_signature)
-  );
-  if (!signatureValid) {
-    return rejection('issuer_signature_invalid', "issuer_signature does not verify against the issuer's public key.");
-  }
+  const sig = await verifyIssuerSignature(offer, named, options.keys, undefined, first.scid);
+  if (sig) return sig;
 
-  const chainResult = await verifyIssuerChainAndPress(derivedIssuerAddress, offer.press_card, options);
+  const chainResult = await verifyIssuerChainAndPress(named, offer.press_card, options);
   if ('approved' in chainResult) return chainResult;
 
-  return {
-    approved: true,
-    offer,
-    issuerVerification: chainResult.issuerVerification,
-    ...(chainResult.pressAdvisoryWarning ? { pressAdvisoryWarning: chainResult.pressAdvisoryWarning } : {}),
-  };
+  return { approved: true, offer, issuerVerification: chainResult.issuerVerification };
 }
 
 /**
  * `open_offer_acceptance_new_wallet.md`/`open_offer_acceptance_existing_
- * wallet.md §Phase 1` step 2: keccak256 binding check on `issuer_pubkey`/
- * `issuer_card` (`protocol-objects.md §6`'s own "Binding check"),
- * `issuer_signature` verification, and chain/press checks.
+ * wallet.md §Phase 1` step 2: `issuer_signature` must verify under the
+ * issuer's DID-log key, and the issuer chain and press are checked. The
+ * offer's embedded `issuer_pubkey` is only a hint: it must equal the key the
+ * DID log gives, never be trusted on its own.
  */
 export async function reviewOpenOffer(
   offer: SignedOpenCardOffer,
   options: OfferChainVerificationOptions
 ): Promise<OpenOfferReviewResult> {
-  const issuerPubkey = base64UrlToBytes(offer.issuer_pubkey);
-  const derivedIssuerAddress = keccak256(issuerPubkey);
-  if (derivedIssuerAddress !== offer.issuer_card) {
-    return rejection('issuer_binding_mismatch', 'keccak256(issuer_pubkey) does not match issuer_card.');
-  }
+  const issuerCard = offer.issuer_card.toLowerCase().replace(/^0x/, '');
+  const sig = await verifyIssuerSignature(offer as unknown as { issuer_signature: string } & Record<string, unknown>, issuerCard, options.keys, offer.issuer_pubkey);
+  if (sig) return sig;
 
-  const { issuer_signature, ...withoutSignature } = offer;
-  const signatureValid = mlDsa44Verify(
-    issuerPubkey,
-    canonicalize(withoutSignature),
-    base64UrlToBytes(issuer_signature)
-  );
-  if (!signatureValid) {
-    return rejection('issuer_signature_invalid', "issuer_signature does not verify against the issuer's public key.");
-  }
-
-  const chainResult = await verifyIssuerChainAndPress(derivedIssuerAddress, offer.press_card, options);
+  const chainResult = await verifyIssuerChainAndPress(issuerCard, offer.press_card, options);
   if ('approved' in chainResult) return chainResult;
 
-  return {
-    approved: true,
-    offer,
-    issuerVerification: chainResult.issuerVerification,
-    ...(chainResult.pressAdvisoryWarning ? { pressAdvisoryWarning: chainResult.pressAdvisoryWarning } : {}),
-  };
+  return { approved: true, offer, issuerVerification: chainResult.issuerVerification };
 }

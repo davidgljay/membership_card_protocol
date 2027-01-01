@@ -23,6 +23,8 @@ const PROXY_TARGETS = {
   press: process.env.HARNESS_PRESS_URL ?? 'http://localhost:3001',
   'wallet-service': process.env.HARNESS_WALLET_SERVICE_URL ?? 'http://localhost:3002',
   relay: process.env.HARNESS_RELAY_URL ?? 'http://localhost:3000',
+  // the press of the private card format (press-service, integration_tests/env/press-service): no CORS headers either
+  'press-service': process.env.HARNESS_PRESS_SERVICE_URL ?? 'http://localhost:3003',
   // nitro-devnode's RPC has no CORS headers either (unlike public Sepolia
   // RPCs, which set permissive CORS for dapp/browser compatibility) — same
   // gap, same fix.

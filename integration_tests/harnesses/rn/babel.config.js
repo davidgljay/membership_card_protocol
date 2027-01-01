@@ -7,6 +7,12 @@ const flowStripTypes = require.resolve('@babel/plugin-transform-flow-strip-types
   paths: [require.resolve('@react-native/babel-preset')],
 });
 
+// press-core/card-verifier sources use `export * as ns from './x.js'`; the preset targets Hermes and leaves it
+// untouched, and the commonjs transform then refuses it. Same resolution as above.
+const exportNamespaceFrom = require.resolve('@babel/plugin-transform-export-namespace-from', {
+  paths: [require.resolve('@react-native/babel-preset')],
+});
+
 export default {
   presets: [
     [
@@ -21,5 +27,5 @@ export default {
   // DeviceTransferError uses them so absent fields stay absent) unless told
   // to allow them. Plugins run before presets, so this instance strips them
   // first.
-  plugins: [[flowStripTypes, { allowDeclareFields: true }]],
+  plugins: [exportNamespaceFrom, [flowStripTypes, { allowDeclareFields: true }]],
 };

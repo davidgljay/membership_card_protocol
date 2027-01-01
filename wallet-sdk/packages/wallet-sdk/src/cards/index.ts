@@ -1,1 +1,1 @@
-export { readCard, type CardFace } from './readCard.js';
+export { readCard, type CardFace, type ReadCardResult, type ReadCardDeps } from './readCard.js';

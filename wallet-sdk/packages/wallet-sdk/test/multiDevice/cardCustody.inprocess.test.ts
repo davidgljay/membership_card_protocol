@@ -29,6 +29,7 @@ import type {
 import { startInProcessService, type InProcessService } from '../helpers/inProcessService.js';
 import { FakeAuthenticator } from '../helpers/webauthn.js';
 import { makeStorage, makeSecureKeyProvider, makeWalletAppCard, makeRegisterSubCard, makeTrustingCardVerifier } from '../helpers/walletFixtures.js';
+import { ISSUER_CARD, WRONG_ISSUER_CARD, bundleFor, reviewOptions } from '../helpers/offerReview.js';
 import { acceptOpenOfferForNewWallet } from '../../src/offers/newWalletOpenOfferAcceptance.js';
 import { acceptOpenOfferForExistingWallet } from '../../src/offers/existingWalletOpenOfferAcceptance.js';
 import { withUnlockedWallet } from '../../src/wallet/deviceSession.js';
@@ -50,25 +51,11 @@ const fakeIpfs: IpfsProvider = {
   },
 };
 
-function happyPathRpc(issuerAddress: string): RpcProvider {
-  return {
-    getCardEntry: async (address) =>
-      address === issuerAddress ? { log_head_cid: 'cid', policy_address: POLICY_ADDRESS, last_press_address: PRESS_CARD, forward_to: null, exists: true } : null,
-    isPolicyAuthorizer: async (address) => address === issuerAddress,
-    getPressAuthorization: async (policyAddress, pressAddress) =>
-      policyAddress === POLICY_ADDRESS && pressAddress === PRESS_CARD
-        ? { press_public_key: 'x', mldsa44_key_hash: 'y', active: true, authorized_at: '2026-01-01T00:00:00.000Z', revoked_at: null }
-        : null,
-    getSubCardEntry: async () => null,
-    getCardEventLog: async () => [],
-    getEasAnnotations: async () => [],
-  };
-}
 
 /** A signed open offer and what reviewing it needs. */
 async function openOffer() {
   const issuer = mlDsa44GenerateKeypair();
-  const issuerAddress = keccak256(issuer.publicKey);
+  const issuerAddress = ISSUER_CARD;
   const signer: SecureKeyProvider = {
     generateKey: async () => issuer.publicKey,
     sign: async (_id: string, m: Uint8Array) => mlDsa44Sign(issuer.secretKey, m),
@@ -85,9 +72,7 @@ async function openOffer() {
     maxAcceptances: 10,
     proposedFields: {},
   });
-  const rpc = happyPathRpc(issuerAddress);
-  const cardVerifier = createCardVerifier({ rpc, ipfs: fakeIpfs, appCertificationRoot: issuerAddress, loginServiceCertificationRoot: '5e'.repeat(32), trustedRoots: [issuerAddress] });
-  return { offer, chainVerification: { cardVerifier, rpc, policyAddress: POLICY_ADDRESS, pressAddress: PRESS_CARD } };
+  return { offer, chainVerification: reviewOptions(issuer.publicKey) };
 }
 
 /** The real wallet service, plus a stub press; records the order of keyring PUTs and claims. */

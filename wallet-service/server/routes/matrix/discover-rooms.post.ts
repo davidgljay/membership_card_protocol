@@ -77,8 +77,9 @@ import { kvKeys } from '../../../src/kv.js';
 import { loadConfig } from '../../../src/config.js';
 import { getPool } from '../../db/client.js';
 import { listRoomIndex } from '../../db/matrix-rooms.js';
-import { discoverEligibleRooms, InvalidDiscoveryEnvelopeError } from '../../../src/matrix/room-discovery.js';
+import { createPolicyPredicateReader, discoverEligibleRooms, InvalidDiscoveryEnvelopeError } from '../../../src/matrix/room-discovery.js';
 import { createCardChainVerifier } from '../../../src/matrix/card-chain-verifier.js';
+import { getPressReaders, PRESS_NOT_CONFIGURED } from '../../../src/press/readers.js';
 
 // room_discovery.md §3 doesn't specify a rate-limit number; this picks a
 // generous-for-legitimate-use, cheap-to-abuse-detect window, the same
@@ -118,6 +119,12 @@ export default defineEventHandler(async (event) => {
   const pool = getPool();
   const roomIndex = await listRoomIndex(pool);
   const cardVerifier = createCardChainVerifier(config);
+  // Policy cards are read through the press client interfaces. Not wired: the service cannot answer yet (a code, never an empty allow).
+  const readers = getPressReaders(config);
+  if (!readers?.opener) {
+    throw createError({ statusCode: 503, statusMessage: PRESS_NOT_CONFIGURED });
+  }
+  const readPolicyPredicate = createPolicyPredicateReader({ registry: readers.registry, blobs: readers.blobs, keys: readers.keys, opener: readers.opener });
 
   let roomIds: string[];
   try {
@@ -125,7 +132,7 @@ export default defineEventHandler(async (event) => {
       body.envelope,
       session.card_hash,
       roomIndex.map((entry) => ({ room_id: entry.room_id, policy_id: entry.policy_id })),
-      config.IPFS_GATEWAY_URL,
+      readPolicyPredicate,
       cardVerifier
     );
   } catch (err) {

@@ -51,6 +51,6 @@ export default {
   // including nested pnpm virtual-store copies pulled in transitively
   // through app-sdk/wallet-sdk/sdk-providers-rn.
   transformIgnorePatterns: [
-    'node_modules/(?!(jest-)?react-native|@react-native|@noble|\\.pnpm/@noble|\\.pnpm/@react-native)',
+    'node_modules/(?!(jest-)?react-native|@react-native|@noble|@scure|\\.pnpm/@noble|\\.pnpm/@scure|\\.pnpm/@react-native)',
   ],
 };

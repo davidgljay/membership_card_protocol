@@ -1,4 +1,4 @@
-# Test matrix: private card format (tests 1 to 257, plus rows 258 to 274 added in Phase 4)
+# Test matrix: private card format (tests 1 to 257, plus rows 258 to 274 added in Phase 4 and rows 275 to 287 added with the press state redesign)
 
 **Task 4.2.** Source: `specs/private_card_format.md` 0.8 §12 (tests 1-18, 85-257), `plans/private-card-format/design-subcards-open-offers.md` rev 7 §3.3 (tests 19-84), `specs/press_registry.md` 0.8 (§11, §13), `plans/private-card-format/implementation-plan.md` (Phases 5, 6) and `plans/milestones/private-card-3-summary.md`. The test text in the specs is the authority; this table only assigns a home, a kind and a phase. Row descriptions are short and are not a substitute for the spec text.
 
@@ -9,7 +9,7 @@
 - *Deps:* BV = byte-vector fixtures (section 1); SM = one-card state model (section 2); CLK = injectable clock; JR = journal replay and restore harness; GOV = governance record fixtures; HLD = independent-holder stub; DIDL = pinned `did:webvh` library plus our own verifier; OFF = offer fixtures; KR = keyring stub; MP = multi-press harness; `BV subcard` = sub-card vectors.
 - Tests numbered 115 and 166 have a part that only exists with more than one press; that part runs in 6.4 (beta path), the single-press part in Phase 5. Tests 61 and 186 are placeholders (no behaviour yet).
 
-Rows 258 to 274 (after the table below) were added in Phase 4 and are not in spec 0.8; the totals count only rows 1 to 257. Totals: 257 rows. By package: DO 102, core 86, e2e 7, ver 40, wsdk 8, wsvc 14. By kind: unit 134, integration 109, load 8, rehearsal 4, property 2. By phase: 5: 188, 6: 69.
+Rows 258 to 274 (after the table below) were added in Phase 4 and rows 275 to 287 with the press state redesign (spec 0.15, W95 to W100); none of them is in spec 0.8; the totals count only rows 1 to 257. Totals: 257 rows. By package: DO 102, core 86, e2e 7, ver 40, wsdk 8, wsvc 14. By kind: unit 134, integration 109, load 8, rehearsal 4, property 2. By phase: 5: 188, 6: 69.
 
 | # | Test | Spec | Package | Kind | Phase | Deps |
 |---|---|---|---|---|---|---|
@@ -294,6 +294,25 @@ These rows close gaps G1 to G4 and G7 of section 6. They are **added in Phase 4,
 | 272 | Step 6.2: no SDK or wallet-service source computes a card id as `keccak256(pubkey)`; static scan of the changed files fails on `keccak256` of a public key, `card-content-v1` or `ancestry_pubkeys` outside labelled legacy code; card ids come from the DID identifier | plan 6.2, §4.0 (G4) | wsdk | unit | 6 | none |
 | 273 | Step 6.2: no call site fetches from an IPFS gateway or an Arbitrum RPC; a network stub that fails on any such host leaves every adapter test passing | plan 6.2 (G4) | wsvc | integration | 6 | network stub |
 | 274 | Step 6.2: adapters return structured results and codes only; no UX text or decision is added in an SDK (the 2026-12-16 rule) | plan 6.2 (G4) | wsdk | unit | 6 | none |
+| 275 | Press state table: every operation in `OP_CLASS` in every state (`CLOSED` refuses all, `DEGRADED` refuses only ordinary writes, `OPEN` refuses none); the table lists every `exec` and every entry is used | PR §10.0, W95 | DO | property | 5 | CLK |
+| 276 | An update is classified by what it carries: a new card, an edit and an edit with a routine key change wait for `OPEN`; a revocation and a recovery do not; deregistration and recovery hold pass while `DEGRADED` | PR §10.0, W95 | DO | integration | 5 | CLK |
+| 277 | An empty store is `CLOSED` and stays empty under every call; `init` only with the operator's signature, for this press and net, of the right kind and recent; once | PR §10.0, W97 | DO | integration | 5 | CLK |
+| 278 | Health test: OPEN needs sources agreeing with the press clock and a shipment within 5 minutes; either missing is `DEGRADED`; the state is stored; median of three outvotes one false source | PR §10.0, W95, W99 | DO | integration | 5 | CLK |
+| 279 | One time rule: while not `OPEN` a revocation dated now (within 30 s) is accepted from the issuer, a moderator and the holder; any other date, and any correction, is refused; the press time comes back; certificate time stays at the last certified time | PR §10, W96 | DO | integration | 5 | CLK |
+| 280 | Property: for every kind of outside source (honest, silent, one false, two disagreeing, all false, year 2100, 1970) and every signer, a revocation dated now and a freeze are never blocked and no date beyond 30 seconds is accepted unless the press is `OPEN` | PR §10, W96 | DO | property | 5 | CLK |
+| 281 | State persists across a restart at every storage step of `init`, the health test, a restore and a protective write; no startup check changes an `OPEN` press | PR §10.0, W95 | node | property | 5 | JR |
+| 282 | An empty store never writes to the off-site copy or sends the holder anything; after the store is lost the copy is byte for byte what it was | PR §10.1, W97 | DO | integration | 5 | JR, HLD |
+| 283 | Restore ceremony: operator command, holder's signed head and checkpoint all required and checked before anything is written; a non-empty store is refused except the same command's own unfinished attempt; the state is written last | PR §10.1, W97 | node | property | 5 | JR, HLD |
+| 284 | Append-only backup: no name is replaced, manifests are numbered, the restore reads the newest, a manifest of an unrecorded attempt takes the next number, one shipment at a time | PR §10.1, W98 | DO | integration | 5 | JR |
+| 285 | Time sources: three unrelated HTTPS providers required, the `Date` header of a HEAD request, a hard overall deadline, a stalled or silent source adds nothing | PR §10, W99 | node | unit | 5 | none |
+| 286 | A press with a missing setting does not start (`MISSING_SETTINGS`), on Node and in the Durable Object | PR §10.0, W95 | DO | unit | 5 | none |
+| 287 | Verifier: a holder's revocation does not erase the card's earlier `valid_until` | §7.1, W100 | ver | unit | 6 | BV |
+| 288 | G4, G6: while `DEGRADED` a deregistration is dated by the press clock; a press clock 20 days ahead does not move the stored time (deregistration, recertification); a restarted production press takes no ordinary write before its first health test | PR §10, W101, W102 | both | unit | 6 | none |
+| 289 | G5: a press clock ahead of the wallet returns the press time on `UPDATE_EXPIRED` and `ORDER_EXPIRED`; one retry works | PR §10, W103 | both | unit | 6 | none |
+| 290 | No-backdating rule with a 6 hour old card (fails against the mutated rule); a shipment counts only with the holder's acknowledgement (fails against the mutated rule) | PR §10, W96, W99 | both | unit | 6 | none |
+| 291 | G7: a revocation with a new key needs the earlier `valid_until` (press); an unreadable earlier version is never read as valid (verifier) | §7.1, W104 | both, ver | unit | 6 | BV |
+| 292 | G2, G3, G8, G9: late manifests do not use up numbers, a hung put is cut off, the manifest stays bounded over 600 and 4,000 shipments, a compacted backup restores, a stray manifest is skipped, a head the rows do not reach is refused, `init` is refused over a copy | PR §10.1, W105 | both | unit | 6 | none |
+| 293 | G1: a gap record from any other committee, without the operator's `gap` command, with an empty range or without `lost_private` is refused; the right one reopens, the lost freeze reaches the issuer's security queue | PR §10.1, W106 | both | unit | 6 | none |
 
 ### Load test pass/fail targets (G7)
 
@@ -425,3 +444,7 @@ All 58 map to at least one test.
 - **G8. Test 15 passed in Phase 1 as a spike script;** it needs porting into CI against the pinned library (125).
 - **G9. Risk 10, 16, 20 and 33 (partly) are accepted with no executable test** (finality and key loss are by design).
 - **G10. Owner dependency:** rehearsals 245, 224, 230 need the second committee member and the independent holder, not yet named (Q8).
+| 294 | W107: after create, deregister (holder, sub-card key, app), backup and restore the press store holds no `sc/<obj>/priv` row and no sub-card key, holder or app card, purpose or key reference under `sc/`; `scc/` holds only numbers | PCF W107, W108 | both | unit | 7 | none |
+| 295 | W107: a wrong document (another valid one, or a changed one), a wrong `doc` hash, another sub-card's document aimed at this object, an unknown object and a missing document are refused and nothing changes | PCF W107 | both | unit | 7 | none |
+| 296 | W107: wrong party (another card's key as holder, a foreign key as sub-card, a wrong key as app, an unknown `key_ref`) is refused; a replayed order returns the same certificate; a different later order is `SUBCARD_TERMINAL`; a stale `ordered_at` is refused | PCF W107 | both | unit | 7 | none |
+| 297 | W109: a device sub-card is deregistered by the holder or its own key, never by the app; the active count falls on deregistration; `subcard_epoch` still invalidates older documents for registration while an old document can still be deregistered | PCF W109, W107 | both | unit | 7 | none |

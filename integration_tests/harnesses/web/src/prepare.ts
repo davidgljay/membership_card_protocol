@@ -1,23 +1,16 @@
 /**
- * Node-side setup, run before the browser page loads: mints a fresh
- * on-chain "root" card (reusing `integration_tests/fixtures`' `mintCard`
- * pattern — a real `registerCard` transaction under the same policy 2.1's
- * fixtures already registered and authorized the press for, so no new
- * governance calls are needed) and uses it to build and submit a real
- * targeted offer through the live press's `POST /issue`.
+ * Node-side setup, run before the browser page loads. Two worlds:
  *
- * The root card serves two roles for this scenario:
- * - `walletAppCard` identity for `setupWallet`'s device sub-card
- *   registration (`handleSubCardRequest` needs the app card's chain to
- *   reach a `CardVerifier`-configured trusted root).
- * - Offer issuer for the "accept a targeted offer" step
- *   (`reviewTargetedOffer` needs `issuer_card`'s chain to reach a trusted
- *   root the same way).
- *
- * Both checks are satisfied by adding the root's own address to the
- * browser-side `CardVerifier`'s `trustedRoots` — see `scenario.ts`. No
- * on-chain governance action registers "trusted roots"; it's purely local
- * verifier config, by design (`card_verifier.md §5`).
+ * - The legacy stack (old press, chain, IPFS), for `setupWallet` only: a fresh
+ *   on-chain "root" card (`mintCard`, a real `registerCard` transaction) that
+ *   is the `walletAppCard` identity of `setupWallet`'s own device sub-card
+ *   registration, with the gas and trusted-root registrations that needs.
+ * - The private card format, for the card itself: `mintPrivateCard` on the
+ *   stack's press-service returns the trusted root issuer the policy names
+ *   with its keys and the bundle entries (`root`, `policyCard`), and the
+ *   issuer's app signs a targeted offer from them (`buildOffer`): a real
+ *   `bundle.issuer_chain[0]`, the policy chain, the key recipients to seal
+ *   to. The page issues the card from this offer (`privateIssue.ts`).
  */
 
 import { readFileSync } from 'node:fs';
@@ -25,15 +18,18 @@ import { fileURLToPath } from 'node:url';
 import { join, dirname } from 'node:path';
 import {
   deriveKeypair,
-  InMemorySecureKeyProvider,
   buildPermissiveTestPolicy,
   pinJsonToKubo,
   policyAddressOf,
   mintCard,
   ensureGovernanceBootstrap,
+  mintPrivateCard,
+  privateCardTrust,
+  registerPrivateApps,
   type GovernanceKeypair,
 } from '@membership-card-protocol/integration-fixtures';
-import { assembleAndSignTargetedOffer, keccak256, bytesToBase64Url, base64UrlToBytes } from '@membership-card-protocol/app-sdk';
+import { keccak256, bytesToBase64Url, base64UrlToBytes } from '@membership-card-protocol/app-sdk';
+import { buildOffer, type PrivateCardConfig } from './privateIssue.js';
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '../../../..');
 
@@ -62,25 +58,12 @@ export interface HarnessConfig {
   policyId: string;
   policyAddress: string;
   pressAddress: string;
+  /** the legacy root card (setupWallet's `walletAppCard` and the legacy verifier's trusted root) */
   rootCardAddress: string;
   rootCardPublicKeyB64: string;
   rootCardSecretKeyB64: string;
-  /**
-   * A real, on-chain registered membership card distinct from
-   * `rootCardAddress` (which plays the *offer issuer* role in this
-   * scenario) — this one exists specifically so device sub-card
-   * registration has a genuine "holder's primary card" to tie into,
-   * rather than the wallet's own never-registered internal account
-   * identity (`setupWallet`'s `cardHash`). See scenario.ts's manual
-   * `registerDeviceSubCard` call, which uses this identity instead of
-   * relying on `setupWallet`'s own internal (and, for a first-time
-   * device, expected-to-fail) sub-card registration attempt.
-   */
-  holderMembershipCardAddress: string;
-  holderMembershipCardPublicKeyB64: string;
-  holderMembershipCardSecretKeyB64: string;
-  offer: Record<string, unknown>;
-  offerCid: string;
+  /** the card issued on the press-service: its offer, the trusted root issuer and the keys the verifier pins */
+  privateCard: PrivateCardConfig;
 }
 
 export interface PrepareOptions {
@@ -90,6 +73,10 @@ export interface PrepareOptions {
   arbitrumRpcUrl: string;
   storageContractAddress: string;
   kuboApiUrl: string;
+  /** the stack's press-service (private card format), as Node reaches it */
+  pressServiceUrl: string;
+  /** the same press-service as the code that runs the scenario reaches it (the browser goes through serve.mjs's proxy); default: `pressServiceUrl` */
+  pressServiceUrlForScenario?: string;
 }
 
 export async function prepare(options: PrepareOptions): Promise<HarnessConfig> {
@@ -193,58 +180,20 @@ export async function prepare(options: PrepareOptions): Promise<HarnessConfig> {
     );
   }
 
-  // Build and submit a targeted offer issued by that same root card:
-  // ancestry_pubkeys=[rootPubkey] (root acts as its own immediate parent
-  // for the *new* card being offered) is also what makes the offer's
-  // issuer resolvable to the trusted root for reviewTargetedOffer's
-  // binding check on the browser side. The signing key id must derive the
-  // *same* keypair mintCard just registered on-chain as rootAddress
-  // (`holder:${label}`, matching fixtures/mintCard.ts's own convention) —
-  // not an independent one.
-  const issuerKeyId = `holder:${label}`;
-  const secureKeyProvider = new InMemorySecureKeyProvider();
-  await secureKeyProvider.generateKey(issuerKeyId);
-
-  const offer = await assembleAndSignTargetedOffer({
-    secureKeyProvider,
-    issuerSigningKeyId: issuerKeyId,
-    policyId,
-    issuerCard: rootAddress,
-    // `handleIssueFinalize` (press/src/handlers/issue.ts:112-116)
-    // unconditionally overwrites `press_card` with `PRESS_CARD_CID` before
-    // re-verifying `holder_signature` — the offer must be signed with that
-    // same CID or the signature check fails (confirmed empirically; the
-    // on-chain registry `address` looked plausible but breaks this).
-    pressCard: pressInfo.press_card_cid,
-    ancestryPubkeys: [rootKeypair.publicKey],
-    fieldValues: { display_name: 'Web Harness Membership' },
-  });
-
-  const issueRes = await fetch(`${pressBaseUrl}/api/issue`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ policy_cid: policyId, requester_card_address: rootAddress, offer }),
-  });
-  if (!issueRes.ok) {
-    throw new Error(`prepare: POST /issue failed: HTTP ${issueRes.status}: ${await issueRes.text()}`);
-  }
-  const { offer_cid: offerCid } = (await issueRes.json()) as { offer_cid: string };
-
-  // A second, independently-registered membership card for the holder's
-  // own primary-card identity (see HarnessConfig's doc on
-  // holderMembershipCardAddress) — deliberately not rootAddress itself,
-  // which already plays the offer-issuer role above; keeping them
-  // distinct matches the protocol's normal shape (the entity issuing an
-  // offer is not generally the same entity as the accepting holder).
-  const holderMembershipLabel = `web-harness-holder-membership-${Date.now()}`;
-  await mintCard({
-    pressBaseUrl,
-    policyId,
-    label: holderMembershipLabel,
-    fieldValues: { display_name: 'Web Harness Holder Membership' },
-  });
-  const holderMembershipKeypair = deriveKeypair(`holder:${holderMembershipLabel}`);
-  const holderMembershipCardAddress = keccak256(holderMembershipKeypair.publicKey);
+  // The private card format: a member card minted on the press-service gives the trusted root issuer the policy names (its keys and bundle entry), the
+  // policy card entry and the key recipients; the issuer's app signs the targeted offer from them. The wallet app of the device sub-card is that root,
+  // on the `wallet` branch of the press's app list.
+  const minted = await mintPrivateCard({ pressServiceUrl: options.pressServiceUrl });
+  const trust = await privateCardTrust({ pressServiceUrl: options.pressServiceUrl });
+  await registerPrivateApps([{ scid: minted.root.scid, key: minted.root.key, branch: 'wallet' }], { pressServiceUrl: options.pressServiceUrl });
+  const offer = await buildOffer(minted, { name: 'Web Harness Membership' });
+  const r = minted.root;
+  const privateCard: PrivateCardConfig = {
+    pressServiceBaseUrl: (options.pressServiceUrlForScenario ?? options.pressServiceUrl).replace(/\/$/, ''),
+    trust: { net: trust.net, id: trust.id, cert: bytesToBase64Url(trust.cert), attest: bytesToBase64Url(trust.attest) },
+    root: { scid: r.scid, card: r.card, keyRef: r.keyRef, publicKey: bytesToBase64Url(r.publicKey), secretKey: bytesToBase64Url(r.secretKey), version: r.version, blob: r.blob, key: r.key },
+    offer,
+  };
 
   return {
     pressBaseUrl,
@@ -258,10 +207,6 @@ export async function prepare(options: PrepareOptions): Promise<HarnessConfig> {
     rootCardAddress: rootAddress,
     rootCardPublicKeyB64: bytesToBase64Url(rootKeypair.publicKey),
     rootCardSecretKeyB64: bytesToBase64Url(rootKeypair.secretKey),
-    holderMembershipCardAddress,
-    holderMembershipCardPublicKeyB64: bytesToBase64Url(holderMembershipKeypair.publicKey),
-    holderMembershipCardSecretKeyB64: bytesToBase64Url(holderMembershipKeypair.secretKey),
-    offer: offer as unknown as Record<string, unknown>,
-    offerCid,
+    privateCard,
   };
 }

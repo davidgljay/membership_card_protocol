@@ -1,8 +1,8 @@
 /**
  * subcard_action_nonces repository — replay protection for both signed
  * sub-card envelope endpoints:
- *   - POST   /cards/{card_hash}/subcards/{subcard_hash}/uuids   (action: 'register')
- *   - DELETE /cards/{card_hash}/subcards/{subcard_hash}         (action: 'deregister')
+ *   - POST   /cards/{wallet_id}/subcards/{subcard_hash}/uuids   (action: 'register')
+ *   - DELETE /cards/{wallet_id}/subcards/{subcard_hash}         (action: 'deregister')
  * (notification_relay.md v0.9 §Process 1 steps 6-8, §Multi-Device Support
  * "Deregistration"; migration 1772400700000_generalize-subcard-action-nonces.cjs
  * explains why this is one generalized table rather than two nearly-identical

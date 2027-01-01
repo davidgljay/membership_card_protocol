@@ -427,3 +427,218 @@ Added as risks 15 to 22 in PCF §14, and risk 14 extended for L9.
 - **Pending owner:** only the names of the second committee member and the independent holder (`P3.5-8`).
 - **Not resolved:** `card_validation.md` Stage 2 (old format, Phase 4); `card_protocol_spec.md`, `card_verifier.md` and `card_updates.md` still state the old chain-date rule (Phase 4); the beta carrying of the issuing flag; hardware-key confirmation; issuer-signed fields before beta.
 - **Next:** the specs are ready to be frozen for Phase 4 and 5 once one person has checked each edit against the review's list (review 5 section 6).
+
+## Phase 5.1 findings
+
+| Finding | Fix | Where | Test |
+|---|---|---|---|
+| Phase 5.1 finding Q-proof-length: the proof part of a revoked version is about 40 bytes longer, so a press can tell a revocation from an update (test 13) | **Applied (owner delegate decision).** Optional-by-value `padding` member in the proof part, same encoding and rule as the content part; the canonical proof part is padded to a multiple of 1024 bytes (minimum 1024); presses accept a proof ciphertext only if (length - 16) is a multiple of 1024. Format and press registry go to 0.9 | PCF §4.2, §4.8, §13 item 7, W59, risk 37; `press_registry.md` 0.9 | 13 (revoked and ordinary blob sizes are equal) |
+
+## Phase 5 findings (round 0.10)
+
+Source: `plans/milestones/private-card-5-summary.md` section A, items 1 to 7 (blocking for Phase 6), with `press-core/SPEC-QUESTIONS.md` and `press-service/SPEC-QUESTIONS.md`. Specs go from 0.9 to 0.10. Wire changes W60 to W66. Decisions are the owner delegate's; nothing marked [OWNER] in the summary (storage-key custody, clock clamp, freeze renewal, private sub-card record) was changed.
+
+| Finding | Fix | Where | Code and tests |
+|---|---|---|---|
+| A1 Q-policy-source, Q-policy-members: no policy content schema; production provider failed closed (`POLICY_UNKNOWN`) | **Applied.** One policy document, versioned (`v: 1`), strict, `parties` inside, all members the code reads (`auditors`, `deletion_permissions`, `subcard_capabilities`, `subcard_max_validity_days`, `max_active_subcards`, `accept_t1`, `dns_admin`, `allow_open_offers`, `open_offer_limits`; older predicate members carried, not evaluated), kept in `fields["mcp.policy"]` of the policy card. Ancestor-key reader rule: exactly one ancestor entry for the reference, card id = H(scid), entry blob = certified blob, open proof and content with the listed key, parse strictly, otherwise unknown. `subcard_capabilities` absent or empty allows none (code reading; replaces "absent means no limit" of `protocol-objects.md`, flagged) | PCF §4.8, §10.1, W60, §13 item 41; PR 0.10 | `press-core/src/policy.ts` (`policyDocumentSchema`, `parsePolicyDocument`, `findPolicyAncestor`), `press-service/src/policy.ts` (reader), `Press.policyOf` reads ancestors when no policy is injected; offers read the policy from the bundle (publish), the claimed card (claim) and `policy_chain` (policy-holder revoke); tests `policy.test.ts`, `policy-suite.ts`, `offer-suite.ts` (round 0.10) |
+| A2 Q-none-prefix: spec `zQm...`, library `Qm...` | **Applied.** Wire form (DID log, proof part, comparisons) is `QmaLb9...`; `z` + that text is display only | PCF §3.2 row of §4.0, vector table, test 235, W65 | already the code's form; fixtures and test 85 unchanged |
+| A3 Q-sealed-key, Q-prev-key: envelope form of `sealed_keys` and `prev_sealed_key` | **Applied.** `{tag, sealed, [seq]}`, X-Wing random form to the sealing key, nonce of the proof blob header of the version it opens; `sealed_key`, `prev_sealed_key`, `version_keys`, `sealed_keys`, `ancestor_keys` described | PCF §4.4, §7.2, W63 | unchanged |
+| A4 Q-offer-core | **Applied.** Offer core v2 schema, offer id, registry key, details hash copied from the design document | PCF §4.8, W61 | fixture `objects.json` `offer-core`, second implementation |
+| A5 Q-offer-fields, Q-offer-contexts, Q-contexts | **Applied.** All contexts and labels the code uses and 0.9 did not list are in the §4.0 tables (offer publish, delete, claim, update; deletion receipt, agreement; revocation order-hash; log node, empty, checkpoint-hash, misconduct; env-rand; issued nonce; backup; sub-card) | PCF §4.0, W62 | new hash vectors in `hash-vectors.json`, reproduced by `second_impl.py` |
+| A6 Q-deletion-entry | **Applied.** Entry `{kind, net, obj, order_hash, prev}`, `prev` zero, certificate version 0; `reason` `[a-z0-9_]{1,64}` (no list fixed); `expires_at` at most 365 days (the code's cap) | PCF §6.1, W64 | unchanged |
+| A7 Q-attest-proof, Q-dns-admin | **Applied.** Alpha ships T1 only (`accept_t1`), T2 refused, `dns_admin` is a policy flag | PCF §4.8, W66 | unchanged |
+
+Not changed (owner decisions kept as they are): Q-storage-key-takeover, Q-clock-clamp, Q-freeze-renewal and Q-cooldown, Q-subcard-private.
+
+## Code review findings (round 0.11)
+
+Source: `plans/private-card-format/security-review-code.md`. Branch `claude/fixes-6-5`, one commit per finding, each with its failing test first. Specs go from 0.10 to 0.11, wire changes W67 to W78. Nothing marked [OWNER] in `private-card-5-summary.md` (storage-key custody, clock clamp, freeze renewal and cooldown, private sub-card record) was changed. Fixtures and `second_impl.py` needed no change: no byte format, hash input or fixture object changed (the result names are not in the fixtures).
+
+**Owner-delegate decisions, provisional (David's recommendations, not yet confirmed):** (1) reading a card's DID from the public log needs proof, so a scan cannot map entries to DIDs and PCF §8 stands (W67, M1); (2) a card past `valid_until` is not `valid`; it gets the distinct result `expired` (W68, M2).
+
+| Finding | Status | Change | Spec | Tests |
+|---|---|---|---|---|
+| C1 forged DID entries after the certified one | Fixed | `checkDidLog` keeps the entries up to the certified one | W70 | `card-verifier/test/ports.test.ts` |
+| C2 recovery key taken from an uncertified log | Fixed | a recovery key counts only if it matches the certified log | W70 | `recovery-forgery.test.ts` |
+| C3 revoked cards and date correction | Fixed | `UPDATER_REVOKED`, `ISSUER_REVOKED`, date lower bound, correction by the date-setting chain only | W69 | `press-service/test/review-suite.ts` |
+| C6 backtracking patterns | Fixed | linear-time rule at press and verifier, 4096 value cap | W71 | `policy-regex.test.ts`, review-suite |
+| C9 restore loses a freeze | Fixed | journal-head note, checkpoint required, behind-holder closes | W74 | review-suite, `takeover-suite.ts` |
+| C4 notices readable by anyone | Fixed | route removed | W72 | `http-suite.ts` |
+| C5 addresses and nonces in the journal | Fixed | volatile keys outside the journal, daily keyed address hash | W73 | review-suite |
+| C7, C8 production config | Fixed | fail closed `PRESS_NOT_CONFIGURED`, no repeated-byte seeds, timer and backup required, `wrangler.jsonc` without keys | W75 | `unit/production.test.ts`, `do.test.ts` |
+| M1 DID readable by card id | Fixed, provisional decision 1 | POST with the DID or a proof. **Follow-up:** wallet-service `federation/binding.ts` card migration calls `signingKey(card_hash)` without a DID and now fails closed | W67 | all suites (scid arguments) |
+| M2 expired card read as valid | Fixed, provisional decision 2 | result `expired`; only the main card's `valid_until` is checked | W68 | `card.test.ts`, `revocation.test.ts` |
+| M3 issuing card cannot be revoked by its recovery key | Fixed | `self_recovery` signer, no backdating | W69 | review-suite |
+| M4 governance witness and active time | Fixed | later witness added; active record by time | W77 | review-suite, integration e2e |
+| M5, M6 claim rows and token | Fixed | rows deleted after the window, token used when a signed claim is refused later | W78 | `offer-suite.ts` |
+| M7 app list trusted without a verifier | Fixed | fail closed without `appListVerifier` | none | `subcard.test.ts` |
+| M8 gateway allowance | Fixed | `gateway_multiplier` | W78 | review-suite |
+| M9 seed-derived sealing key 1 | Fixed | random key 1, no `sealing` in `publicKeys` | W76 | `sealing-suite.ts`, restore tests |
+| M10 registry entries unchecked | Fixed | certificate, version and object checked; head must name the card | none | `review.test.ts` |
+| M11 checkpoint root of a longer log | Fixed | root of the first `tree_size` leaves | W74 | review-suite |
+| L1 offer update `{}` gave 500 | Fixed | clean refusal | none | `http-suite.ts` |
+| L2 freeze-ended-by-another-party rule never applied | Fixed | condition applies to the date-setting party | W69 | `limits-suite.ts` |
+| L3 header limit per address not enforced | Fixed (with M8) | `RATE_LIMITED` | W78 | review-suite |
+| L4 `KeyIndex` had no caller | Fixed | store-backed `KEY_SHARED` check at DID entries | W78 | review-suite |
+| L5 empty verifier id, purpose not compared | Fixed | id required, purpose compared when asked | W78 | `presentation.test.ts` |
+| L6 sub-card holder not tied to the wallet id | Not fixed | older than this branch and outside the press; the card id format of the path is not fixed by any spec and the tests use free-text ids; needs a decision | none | none |
+| L7 `PRESS_URL` not checked | Fixed | `.onion` or a host in `PRESS_GATEWAY_HOSTS` | none | `wallet-service/test/press-url.test.ts` |
+
+**Surviving mutations (7):** `HEAD_BLOB_MISMATCH` and the resolver certificate check (`review.test.ts`), the checkpoint root after a restore (M11 test), the token bucket for claims (`offer-suite.ts`, more than 200 claims gives `OFFER_RATE_LIMIT`), who may revoke and the freeze-ended rule (`limits-suite.ts`), `DID_KEYS_FIXED` (asserted exactly in `recovery-suite.ts`). Each new test failed against the old code.
+
+## Second code review (round 0.12)
+
+Source: `security-review-code-2.md`. Branch `claude/fixes-6-5`, one commit per finding, test first. Specs go from 0.11 to 0.12, wire changes W79 to W84.
+
+**Owner-delegate decisions, provisional (defaults from the coordinator, not yet confirmed by the owner):**
+
+- **Q1 (peer wallet services do not learn DIDs at migration): not achievable, logged, fail-closed kept.** A DID log is read only against the DID (W67, M1), and a fetch proof needs the card's key, which a peer never has. So a peer can verify a migration only if the announcement carries the `scid`. The announcement therefore still carries it (signed, checked against `card_hash`, required for `card_migration`); one without it is refused. The owner must choose between this and dropping peer verification of migrations.
+- **Q2 (a holder may not extend her own `valid_until`): implemented** as `VALID_UNTIL_EXTENDED` (W82). Removing the date counts as extending.
+- **Q3 (cards stay valid after the issuer's `valid_until` passes, if certified before it): kept** (the verifier checks only the card shown), and the press refuses new cards under an expired issuer (`ISSUER_EXPIRED`, W82).
+
+| Finding | Status | Change | Spec | Tests |
+|---|---|---|---|---|
+| N1 named revoker or updater gave `DID_LOG_MISSING` | Fixed | `learnPartyScids` reads `{card, scid}` of the policy party lists before the updater's log is fetched. **Not done:** the rule `revokers: "all_under_policy"` names nobody, so its updater needs the DID in `updater_ref` (format change, left for a decision) | W83 | `card-verifier/test/named-party.test.ts` |
+| C6 slow patterns (`^.*.*.*!$`) | Fixed | `press-core/src/safe-regex.ts`, an NFA matcher with a step budget; verifier field checks and sub-card limitations use it; `isLinearTimeRegex` also needs the pattern to compile in it; field checks only on a positively trusted chain | W79 | `press-core/test/safe-regex.test.ts`, `policy-regex.test.ts` |
+| C9 restore without the holder head | Fixed | `HOLDER_HEAD_REQUIRED`; `Shipper` hands the holder the head with every shipment and alarms on failure; `HolderLink` checks the holder's signed acknowledgement | W80 | `review-suite.ts` (lost freeze while the off-site store is down) |
+| C3 revoked issuer's deletions | Fixed | `REQUESTER_REVOKED` for deletion, envelope deletion, agreement signed by a revoked issuer, offer confirm and rotate | W81 | `review-suite.ts`, `offer-suite.ts` |
+| C8 production wiring | Fixed | `src/production.ts` `wireProduction` builds the outside clock, HTTP backup and holder link from `OUTSIDE_TIME_URLS`, `BACKUP_*`, `HOLDER_*`; both adapters; an outside clock with no answer counts as not configured | W84 | `unit/production.test.ts`, `do.test.ts` |
+| N2 `GET /bindings` dropped `scid` | Fixed | column `scid`, `envelopeToRow`, `rowToEnvelope` | W84 | `wallet-service/test/binding.test.ts` |
+
+**Open:** the deployment of the holder (an endpoint answering with the signed acknowledgement) and of the HTTP backup store is not in this repository; the DO test for the wiring only checks that the press stays closed when the clock has not answered.
+
+## Third code review (round 0.13)
+
+Source: `security-review-code-3.md`. Branch `claude/fixes-6-5`, one commit per group, test first. Specs go from 0.12 to 0.13, rule changes W85 to W88. Condition 3 below was a coordinator-chosen stopgap while the owner was away.
+
+> **[OWNER] PROVISIONAL, LOUD: `all_under_policy` is switched off in the alpha.** The owner decided that any range of cards may be revokers, including all cards under the policy (PCF §4.3, test 242). Until the updater's DID can be read by a verifier, the press refuses the rule (`POLICY_ALL_UNDER_POLICY_UNSUPPORTED_ALPHA`) at publication and in evaluation, and the verifier marks such a card invalid. **This temporarily narrows the owner's decision.** It should be **restored together with the `updater_ref` format change** (the updater's DID in `updater_ref`). The schema support (`revokers: "all_under_policy"`, `permissionsOf`'s old branch in git history) is kept, not deleted: `usesAllUnderPolicy` and the one constant are the switch. Communities name issuers and revokers explicitly in the meantime.
+
+| Condition | Status | Change | Spec | Tests |
+|---|---|---|---|---|
+| 1 R1 compiling a pattern hangs the press | Fixed | cost worked out before building (an empty group counts), nesting 12, 200 atoms, 20,000 build steps; `((((){9999}){9999}){9999}){9999}` is refused in under 100 ms | W86 | `safe-regex.test.ts`, `review-suite.ts` (R1) |
+| 2 C6 total matching work for a card | Fixed | classes as sorted ranges, one budget of 2,000,000 steps per card, `FIELD_BUDGET_EXCEEDED`; the 40 field case takes about 30 ms (was 30.9 s) | W86 | `policy-regex.test.ts` |
+| 3 N1 `all_under_policy` | **Provisional [OWNER]**, refused | see the box above | W85 | `policy.test.ts`, `review-suite.ts`, `policy-regex.test.ts` |
+| 4 R2 time limits, silent clock | Fixed | `withTimeout` on every outside call (5 s), shipper runs both halves at once, a source keeps its answer 5 minutes, alarm cadence cannot be stopped, `CLOCK_UNVERIFIED` for ordinary writes, trust-reducing writes clamp | W87 | `unit/production.test.ts`, `review-suite.ts` (R2) |
+| 5 C9 refused restore, C8 startup | Fixed | every refusal and error writes `meta/closed`; head 0 refused; `startup_check` until one shipment and one acknowledgement worked; holder key length checked | W88 | `review-suite.ts` (C9), `unit/production.test.ts`, `do.test.ts` |
+| R4 `[]a]`, `[^]a]` | Fixed (with condition 1) | refused as an empty class | W86 | `safe-regex.test.ts` |
+
+**Not done (outside the five conditions):** R3 (a holder's self-revocation without `valid_until`), the signed acknowledgement in place of a typed head for restores, and the holder service, HTTP backup store and production restore command, which are not in this repository.
+
+## Fourth code review (round 0.14)
+
+Source: `security-review-code-4.md`. Branch `claude/fixes-6-5`, one commit per finding, test first. Specs go from 0.13 to 0.14, rule changes W89 to W94.
+
+> **[OWNER] PROVISIONAL, UNCONFIRMED (conservative option taken, review section 5):** (1) with the outside clock silent a revocation uses the press's own clock for its date check, with the alarm kept (W89); (2) after a restart with the backup down, freezes and revocations work only if the press passed the startup check before on this store, and ordinary writes are held (W92). Question 3 of section 5 was answered conservatively: nothing is trusted before one passed check. The owner has not confirmed any of this. The `all_under_policy` stopgap stays as in round 3.
+
+| Finding | Status | Change | Spec | Tests |
+|---|---|---|---|---|
+| S1 silent clock blocks revocations, allows backdating | Fixed, provisional | `Ctx.dateRef` set by the silent branch of `timeFor`; `checkRevocationDate` uses it. The `CLOCK_SKEW` branch is unchanged (press clock known wrong; undecided) | W89 | `review-suite.ts` (S1) |
+| S2 body stall | Fixed | `withTimeout` keeps its timer until the body is read; `OutsideClock.refresh` has an overall 6 s limit | W90 | `unit/production.test.ts` (S2) |
+| S3 sub-card patterns without a shared budget | Fixed | one `MatchBudget` of 2,000,000 steps per statement; `LIMITATION_BUDGET_EXCEEDED`; values over 4096 characters refused | W91 | `card-verifier/test/subcard.test.ts` (S3) |
+| S4 restart with the backup down | Fixed, provisional | `meta/startup_ok` stored on the first passed check; `exec` serves reads and trust-reducing writes when only `startup_check` is open and the flag exists, refuses ordinary writes with `PRESS_NOT_CONFIGURED` | W92 | `review-suite.ts` (S4) |
+| S5 crash during a restore | Fixed | `meta/closed` written in the loading transaction, deleted last | W93 | `unit/restore-crash.test.ts` |
+| R3 holder revocation without `valid_until` | Fixed | check skipped for a revoked version | W94 | `review-suite.ts` (R3) |
+
+**Not done:** the holder's head is still a typed number (signed acknowledgement required later); the holder service, HTTP backup store and production restore command are not in this repository. The `CLOCK_SKEW` branch needs its own decision.
+
+## Press state redesign (round 0.15)
+
+Source: `security-review-code-5.md`, section 5 (the simpler design) with the owner's answers of 2026-12-31 (section 6, and option B for time sources). Branch `claude/fixes-6-5`, test first. Specs go from 0.14 to 0.15, rule changes W95 to W100. This **replaces** the clock, backup and restore special cases of rounds 3 and 4 instead of patching them; B1 and R3 (earlier commits of this branch) and S2, S3, S5 are kept.
+
+**Owner answers applied (David, 2026-12-31):** (1) nobody backdates while the clock is in doubt, not even the issuer (replaces provisional W89); (2) ordinary writes pause while the press is `DEGRADED`, i.e. when the backup or an outside source has been bad for more than a few minutes (replaces provisional W92); (3) an empty store opens only by a signed operator command; (B) time sources: the press clock plus the `Date` headers of three unrelated HTTPS providers, median, 5 minutes, a hard deadline per call; a Worker has no UDP, so no NTP or Roughtime in the alpha, and the beta may add a signed-time relay. **No provisional rule remains from rounds 3 and 4 in the clock, restart and restore code.** The `all_under_policy` stopgap is unchanged and still narrows the owner's decision that any range of cards may revoke.
+
+| Finding | Status | Change | Spec | Tests |
+|---|---|---|---|---|
+| S1 one false source blocks revocations, allows backdating | Fixed, by the rule | one time rule against the press clock; outside sources only decide `OPEN` or `DEGRADED`; not `OPEN` means a revocation dated now within 30 s, nobody backdates, the press time comes back on a refusal | W96 | `state-suite.ts` (time rule, properties) |
+| S4 "trust-reducing" guessed from keys | Fixed, by the table | `OP_CLASS` in `src/state.ts`; `exec` takes the operation name; an update is classified by what it carries (`update`, `update.revocation`, `update.recovery`, `update.date_correction`). Deregistration and recovery hold now pass while `DEGRADED`; an edit with a routine key change is refused as ordinary | W95 | `state-suite.ts` (generated from the table), `unit/state.test.ts` (every `exec` names a table entry and every entry is used) |
+| B2 empty store wipes the backup index and opens | Fixed | an empty store is `CLOSED`; `Backup` and `Shipper` write nothing and send nothing for it; `init` and `restore` are the only exits, both signed by the operator key (`OPERATOR_PUBLIC_KEY`); a restore refuses a non-empty store except its own unfinished attempt; the holder's head is a signed file | W97 | `state-suite.ts`, `unit/restore-crash.test.ts` |
+| B1 overlapping shipments | Kept, extended | one shipment at a time and gap check kept; the backup is now append-only (new names, numbered manifests, create-only put) | W98 | `review-suite.ts` (B1), `state-suite.ts` |
+| S5 crash during a restore | Fixed again | marker first, state last, so a crash at any of the write steps leaves `CLOSED`; the same command repeats; another command is refused | W97 | `unit/restore-crash.test.ts` (every write step) |
+| R3 side effect | Kept (earlier commit) | verifier takes the earlier `valid_until` | W100 | `card-verifier/test/card.test.ts` |
+| Time sources | Done | `OutsideClock` reads the `Date` header of a HEAD request; three unrelated providers required; a hard overall deadline | W99 | `unit/production.test.ts` |
+
+**Removed:** `startupOk`, `meta/startup_ok`, `markStartupOk`, `held`, `configGaps`, `requireControls`, `outsideRequired` as a write rule (kept only as the health test's "sources are required"), `Ctx.dateRef`, the silent and skewed branches of `timeFor`, `PRESS_NOT_CONFIGURED`, `CLOCK_UNVERIFIED`, `CLOCK_SKEW` for an ordinary write, the overwritable `manifest` file and the typed holder head.
+
+**Tests deleted or replaced because the new rule replaces what they pinned:** `review-suite.ts` R2 (`CLOCK_UNVERIFIED`), S1 (silent clock, `clock_unverified_clamped`) and S4 (`setStartupHold`): replaced by the table-generated tests and the property tests in `state-suite.ts`. `suite.ts` test 196 (`CLOCK_SKEW` for an ordinary write, `clock_skew_clamped`) and `subcard-suite.ts` 200 (the alarm name): rewritten for `PRESS_DEGRADED` and `press_degraded`. `unit/production.test.ts` C8 (`PRESS_NOT_CONFIGURED`, `configGaps`, `confirmStartup`): rewritten as "the program does not start" and the stored state. `do.test.ts` C8 (DO): same. `unit/restore-crash.test.ts` (S5): redone for every write step. `review-suite.ts` M11 now needs a validly signed checkpoint of another history to reach `ROOT_DIFFERS_FROM_CHECKPOINT`, and the changed one is refused as `CHECKPOINT_SIGNATURE`. The test hooks `setStartupHold` is gone; `testInit`, `setShipOk` and the signed operator command and holder head (`test/operator.ts`) are new. The restore tests take the restored press's own sealing keys (the sealing keys are random and not journaled).
+
+**Not done, still needed before launch (unchanged from the review):** the holder service, the HTTP backup store (it must honour `If-None-Match: *` and `DELETE` of a segment), and the production restore command that reads the three files are not in this repository; the DO exposes `restore(files)` over RPC for the ceremony. The wallet-side retry with the press time on a date refusal is not in the wallet SDK yet. The issuer's recovery key can still correct a revocation date to one year ahead (round 5, "noticed"), and the comments naming W91 and W92 for what the spec calls W92 and W93 are not fixed. The `SPEC-QUESTIONS` of the packages are not updated.
+
+## Round 6 findings (round 0.16)
+
+Source: `security-review-code-6.md`, findings G1 to G9 and the two test gaps of section 4. Branch `claude/fixes-6-5`, test first (G5 to G7 also tested against the mutated rule). Specs go from 0.15 to 0.16, rule changes W101 to W106. G10 (low) is not in this round.
+
+**Provisional, unconfirmed owner defaults (the two owner questions of section 6; also in `press-service/SPEC-QUESTIONS.md`).** (1) `DEGRADED` does not backdate: a certificate is dated by the press clock in every state; only an `OPEN` press moves the stored time (Q-degraded-dating). (2) A lost freeze never reopens the press silently: the operator's signed `gap` command plus the committee of the press's own chain plus a `lost_private` part naming the lost rows, and notices to the issuers (Q-gap-lost-freeze). The owner has not answered either.
+
+| Finding | Status | Change | Spec | Tests |
+|---|---|---|---|---|
+| G1 gap record from any committee reopens a closed press, hides a lost freeze | Fixed (provisional) | `applyGap(record, lostLeaves, command)`: committee from the press's own chain, operator `gap` command, empty range refused, `lost_private` required after `JOURNAL_BEHIND_HOLDER` (rows must be exactly the restored head + 1 to the holder's head), `freeze_lost` and `journal_rows_lost` notices, root check of the complete log | W106 | `round6-suite.ts` (G1), `backup-suite.ts` 149, `offer-suite.ts` 70 |
+| G2 slow manifest writes stop the backup for good | Fixed | every off-site call has a limit; the manifest number is above every manifest the store lists (a stray name far above is ignored) | W105 | `round6-suite.ts` (G2 twice) |
+| G3 manifest grows until the store refuses it | Fixed | partial last segment filled; old segments merged (at most 64 segments, 10,000 rows each); no manifest when nothing is new (a probe `list` instead) | W105 | `round6-suite.ts` (G3 three tests, 600 and 4,000 shipments, compacted restore) |
+| G4 deregistration dated hours back while `DEGRADED` | Fixed (provisional) | `timeFor` is the press clock when not `OPEN` (never below the stored time) | W101 | `subcard-suite.ts` (G4 twice), `state-suite.ts` |
+| G5 clock refusals without the press time | Fixed | `Ctx.failTime`: `UPDATE_EXPIRED`, `ORDER_EXPIRED`, `SUBCARD_STALE_REQUEST` carry `press_time` | W103 | `state-suite.ts` (G5, press clock moved) |
+| G6 wrong press clock pushes certificates forward | Fixed | `certify` stores the last certified time only when `OPEN` (so `recertify` and `DEGRADED` writes do not move it); a production Node press acts as `DEGRADED` until its first health test has run (the Durable Object already waits in `blockConcurrencyWhile`) | W101, W102 | `subcard-suite.ts` (G6), `takeover-suite.ts` 222, `unit/production.test.ts` |
+| G7 revoking with a new content key erases the expiry | Fixed (press and verifier) | `VALID_UNTIL_REQUIRED` with the date, only when the content key changes; the verifier answers `was_valid_at = false` when the earlier version cannot be read and the revoked one names no date | W104 | `round6-suite.ts` (G7), `card-verifier/test/card.test.ts` |
+| G8 backup can still lose its value | Fixed in the press; the store part is open | `init` refused over a copy that holds a manifest (`BACKUP_NOT_EMPTY`, a guard that cannot answer refuses); the restore uses the newest valid manifest and skips a stray one; segment deletion by the store's token is a store requirement (Q-backup-store-deletion) | W105 | `round6-suite.ts` (G8), `unit/production.test.ts` |
+| G9 restore trusts the manifest's head | Fixed | rows must start at 1, run without a gap, and end at the manifest's head (`MANIFEST_HEAD_MISMATCH`); a manifest that fails is skipped for an older valid one | W105 | `round6-suite.ts` (G9) |
+| Vacuous test: no-backdating rule | Fixed | test with a card 6 hours old; fails with the rule removed (checked) | W96 | `state-suite.ts` ("vacuous test") |
+| Vacuous test: holder's acknowledgement | Fixed | `Shipper` test; fails with the rule changed to "backup alone" (checked) | W99 | `unit/production.test.ts` |
+
+**Tests changed because the rule changed:** `state-suite.ts` "certificate time stays at the last certified time" (two tests, now press time and the stored time unmoved), the generated CLOSED test (`apply_gap` now answers `OPERATOR_COMMAND_INVALID` first), "the off-site copy is only added to" (a partial segment of the first shipment is replaced under a new name and removed), `backup-suite.ts` forged-manifest case (the shipper no longer writes a manifest when nothing is new), `backup-suite.ts` 149 and `offer-suite.ts` 70 (new `applyGap` signature, genesis set on the restored press, `lost_private` for the restore that is behind the holder).
+
+**Not done:** G10 (class table gaps, `CLOSED` reads, press clock set back with silent sources, orphan segments of failed shipments, public test operator and holder keys in a production press, alarm clean-up). An orphan segment is still left by each failed shipment (G10), now also by a failed manifest write. The holder service, the HTTP backup store (with deletion of a needed segment delayed) and the production restore command are not in the repository. The wallet-side retry with the press time is still missing. Reading the holder's head at `init` is not possible until the holder service exists. The `all_under_policy` stopgap is unchanged.
+
+## Owner request: no private sub-card record (round 0.17)
+
+Source: the owner's answer to Q-subcard-private (2026-12-31: "Why would this be necessary? Ideally I'd like to avoid it."). Branch `claude/fixes-6-5`, tests first (10 failing before the change). Specs 0.16 to 0.17, rule changes W107 to W109.
+
+| Item | Status | Change | Spec | Tests |
+|---|---|---|---|---|
+| The press kept `sc/<obj>/priv` (sub-card key, holder card, app card, purpose) | Removed | `DeregistrationOrder.document` (signed); D0: `H(document) == order.doc == entry.doc` and `obj` follows from the document; parties are read from the document; the count and notices use the holder card from the document | W107 | `subcard-suite.ts` R7-1 to R7-8, R7-11; `press-core/test/subcard.test.ts` |
+| The head row named the holder card (`updater`) | Removed (`updater: 'register'`) | | W108 | R7-1, R7-2 |
+| App role for a device sub-card was refused only because registration could not happen | Enforced at deregistration from `document.purpose` | | W109 | R7-9 |
+| Epoch rules | Unchanged, re-tested together with deregistering an old-epoch document | | | R7-10 |
+
+**Call sites:** the order is built only in tests (`press-service`, `press-core`, `card-verifier/test/subcard.test.ts`, `integration_tests/private-card`); the wallet SDK, app SDK and verifier have no builder yet (the wallet SDK's `subCardDeregistration.ts` is the older wallet-service flow, not a press order). A future builder must put the document into the order before signing.
+
+**Security cost, stated.** (1) A deregistering party must keep the document; a holder who recovered to a new DID has none of the old ones (already unable to deregister them, design 1.8). (2) An order is about 10 KB larger; the entry's `dereg` hash now commits to the document too. (3) The press still sees holder and app card ids in the order, as it did in the registration, but stores them nowhere. (4) Not removed: the holder's notices name the object, and `scc/<card>` is a bare count per primary (needed for `max_active_subcards`). (5) The document's three signatures are not re-verified at deregistration; the hash binding to the registered document is sufficient because only a verified document was ever registered.
+
+## Round 7 findings (round 0.18)
+
+Source: `security-review-code-7.md`, findings J1 to J8 and the coordinator's question about recovery after a lost device. Branch `claude/fixes-6-5`, test first (J1, J3, J5, J8 and E1 shown failing before the change). Specs 0.17 to 0.18, rule changes W110 to W116.
+
+**Provisional, unconfirmed owner defaults (also in `press-service/SPEC-QUESTIONS.md`).** J4 (`none_lost`), J5 (notices name nothing; the journal link is stated, not removed) and the `NO_EXPIRY` sentinel of J6 are conservative defaults. The owner has not answered the three questions of section 6 of the review.
+
+| Finding | Status | Change | Spec | Tests |
+|---|---|---|---|---|
+| J1 backup stops after about 12,800 rows | Fixed | segments cut by bytes (about 4 MB) as well as rows; merge limited by rows and bytes (a segment of unknown size is never merged); rows read 50 at a time; a failed merge falls back to shipping only the new rows; segments carry `bytes` | W116 | `test/unit/backup-size.test.ts` (20,500 rows of 3 KB past the old limit; 65 KB rows; failed merge; slow removals) |
+| J2 revocation under a fast press clock leaves the card valid | Fixed | the verifier answers `revoked` at once whatever the date (note `REVOCATION_DATE_FUTURE`); the date-setting party's daily key moves a future date back to now | W110 | `round7-suite.ts` J2, `card-verifier/test/card.test.ts` J2 |
+| J3 replayed registration returns "active" after deregistration | Fixed | the repeat branch checks the head: `SUBCARD_TERMINAL` once deregistered | W114 | `subcard-suite.ts` J3 |
+| J4 `freezes: []` reopens silently | Fixed (provisional) | `none_lost: true` signed by the committee is required; alarm `freeze_lost_unknown`; every issuer's notice says `none_lost` | W112 | `round6-suite.ts` (G1 group, J4) |
+| J5 notices link holder to sub-card and purpose | Fixed for notices (provisional); journal link stated | `subcard_registered` and `subcard_deregistered` carry no `obj` and no `purpose` | W113 | `subcard-suite.ts` J5 |
+| J6 a holder disowns earlier statements | Fixed (sentinel provisional) | `VALID_UNTIL_IN_PAST` unless repeating the stored date; a revocation with a new key carries the earlier date or `NO_EXPIRY` | W111 | `round7-suite.ts` J6, `card.test.ts` G7 and J6 |
+| J7 expiry erased in two steps | Fixed | a revocation never moves the stored date later (any key); a revoked card's stored date is the earlier of the two | W111 | `round7-suite.ts` J7 |
+| J8 registration refusal without press time; slow deletions; journal numbers after a gap; gap command not naming the record | First two fixed; last two open | `SUBCARD_STALE_REQUEST` at registration carries `press_time`; removals run together within one limit | W114, W116 | `subcard-suite.ts` J8, `backup-size.test.ts` |
+| E1 (coordinator): recovery without old documents | Works by rule; one gap fixed | the epoch bump (recovery +1 by rule, or routine by the holder) cuts off older sub-cards at the verifier and at registration; stale sub-cards kept using up `max_active_subcards`: a raised epoch now resets the count and older-epoch deregistrations no longer lower it | W115 | `subcard-suite.ts` E1, E2; `card-verifier/test/subcard.test.ts` 28 (existing) |
+
+**Tests changed because the rule changed:** `card.test.ts` G7 (the press now refuses a revocation with a new key and no date, so the verifier is never given one; the test uses the earlier date, and a new test covers `NO_EXPIRY`), `card.test.ts` 7 (revocation with a new key carries `NO_EXPIRY`), `round6-suite.ts` G7 (same), `offer-suite.ts` 70 (`none_lost`).
+
+**Answer to the coordinator's question.** Yes. A holder who recovers with her recovery key can cut off the lost device's sub-cards without any old document: the recovery entry must raise `subcard_epoch` by exactly one (`RECOVERY_EPOCH_REQUIRED`), only the holder or her own recovery key changes it (`EPOCH_HOLDER_ONLY`), it never goes down or jumps, and the verifier refuses every document of an older epoch with its past signatures (V7), the press refuses to register one (R5). Gap found and fixed: the count of active sub-cards (`max_active_subcards`) could not fall without the old documents. **Not covered, [OWNER]:** a holder with no recovery key who starts over with a new DID cannot cut off the old card; only the issuer revoking it does. A thief with the daily key and the content key can raise the epoch and lock the holder's sub-cards out until she recovers.
+
+**Not done:** the other low findings of J8 (journal numbers after a gap; the gap command naming the record), delivery of notices (no HTTP route), telling parties who may freeze but do not issue, marking every card unconfirmed after `none_lost`, a list of segment lists for a manifest past about 600 segments, the holder service, the HTTP backup store and the production restore command (not in this repository).
+
+## Round 8 findings (round 0.20)
+
+Source: `security-review-code-8.md`, K4 and K7 only. Branch `claude/fixes-6-5`, test first (each new test shown failing before the change). Specs 0.19 to 0.20, rule changes W118 to W120. K6 is not changed (waiting on the owner); K1 to K3, K5 and K8 onward are not in this round.
+
+| Finding | Status | Change | Spec | Tests |
+|---|---|---|---|---|
+| K4 an edit after a revocation can leave out the expiry | Fixed (owner: yes) | the verifier loop over earlier versions takes `valid_until` from revoked versions too (earliest date) and stops at the first unrevoked one | W118 | `card-verifier/test/card.test.ts` K4 (date kept; `NO_EXPIRY` kept, statement before revocation stays good) |
+| K7.1 replay of an old gap record with a new operator command | Fixed (provisional) | `restore_command` (hash of the restore command) is in the signed record, stored in `meta/closed`, and returned by the restore; `GAP_RESTORE_MISMATCH` | W119 | `round6-suite.ts` K7 (old record refused after a second restore, new one opens; missing or made-up value refused) |
+| K7.2 any card satisfies the rule | Fixed (provisional) | `lost_private.freezes` cards must be held by the press or named in `cards` (`GAP_UNKNOWN_CARD`); `freeze_lost_unknown` raised for every lost range | W120 | `round6-suite.ts` K7 (unknown card refused; alarm with a named freeze) |
+
+**Tests changed because the rule changed:** gap records built in `backup-suite.ts`, `offer-suite.ts`, `round6-suite.ts` and `press-core/test/governance.test.ts` now carry `restore_command`. Nothing was weakened or skipped.
+
+**Note.** `cards` (the public lost range) cannot be checked against the press, which never saw those cards; only the private freezes are.
+
+### K6 (final): accepted, not fixed
+David (2027-01-01): the link between a primary card and its sub-card may be seen by a press, so rounding notice times to the day (W121) was reverted. The journal row and the `scc/<holder>` count stay. Notices stay card-level only. The push-timing question (relay side) is separate and open.

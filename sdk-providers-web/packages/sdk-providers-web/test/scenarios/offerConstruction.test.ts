@@ -46,7 +46,7 @@ describe('Offer construction end-to-end (Step 3.1b, web provider set)', () => {
       policyId: 'policy:example.com/policy-1',
       issuerCard: 'issuer:example.com/issuer-card',
       pressCard: 'press:example.com/press',
-      ancestryPubkeys: [], // Direct child of root
+      bundle: { issuer_chain: [], policy_chain: [] }, // Direct child of root
       fieldValues: {
         name: 'Test Card',
         level: 1,
@@ -136,7 +136,7 @@ describe('Offer construction end-to-end (Step 3.1b, web provider set)', () => {
       policyId: 'policy:example.com/policy-1',
       issuerCard: 'issuer:example.com/issuer-card',
       pressCard: 'press:example.com/press',
-      ancestryPubkeys: [],
+      bundle: { issuer_chain: [], policy_chain: [] },
       fieldValues: { name: 'Targeted' },
     });
 

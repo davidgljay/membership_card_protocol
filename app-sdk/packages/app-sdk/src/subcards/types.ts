@@ -59,3 +59,9 @@ export interface RegisterSubCardResult {
  * as an injected dependency rather than talking to the press directly.
  */
 export type RegisterSubCardFn = (doc: SignedSubCardDocument) => Promise<RegisterSubCardResult>;
+
+/**
+ * Registration of a sub-card on the press of the private card format: the signed `subcard-register` request in, a structured result out
+ * (`registered`, the press's `code` on a refusal, the certificate on success). {@link RegisterSubCardFn} above is the legacy-document callback.
+ */
+export type RegisterSubCardRequestFn = (request: unknown) => Promise<{ registered: boolean; code?: string; certificate?: unknown }>;

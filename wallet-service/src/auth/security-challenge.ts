@@ -2,7 +2,7 @@
  * Stateless security challenges (wallet.md §7.12, H3 of review 2, approved by
  * David 2026-12-13).
  *
- * `POST /accounts/{card_hash}/security-challenge` used to store every
+ * `POST /accounts/{wallet_id}/security-challenge` used to store every
  * challenge and was rate-limited per client IP. Under oblivious transport the
  * IP the service sees is the relay's, so ten calls an hour from anyone through
  * the relay blocked every holder's backup-factor reverse, restore and cancel.

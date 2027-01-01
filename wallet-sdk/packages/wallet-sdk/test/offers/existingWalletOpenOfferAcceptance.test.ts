@@ -9,6 +9,7 @@ import {
   keccak256,
 } from '@membership-card-protocol/app-sdk';
 import { bytesToBase64Url, base64UrlToBytes } from '@membership-card-protocol/app-sdk';
+import { ISSUER_CARD, WRONG_ISSUER_CARD, bundleFor, reviewOptions } from '../helpers/offerReview.js';
 import { setupWallet } from '../../src/wallet/setupWallet.js';
 import { acceptOpenOfferForExistingWallet } from '../../src/offers/existingWalletOpenOfferAcceptance.js';
 import { decryptKeyring } from '../../src/wallet/keyring.js';
@@ -121,22 +122,6 @@ const fakeIpfs: IpfsProvider = {
   },
 };
 
-function makeHappyPathRpc(issuerAddress: string): RpcProvider {
-  return {
-    getCardEntry: async (address) =>
-      address === issuerAddress
-        ? { log_head_cid: 'cid', policy_address: POLICY_ADDRESS, last_press_address: PRESS_CARD, forward_to: null, exists: true }
-        : null,
-    isPolicyAuthorizer: async (address) => address === issuerAddress,
-    getPressAuthorization: async (policyAddress, pressAddress) =>
-      policyAddress === POLICY_ADDRESS && pressAddress === PRESS_CARD
-        ? { press_public_key: 'x', mldsa44_key_hash: 'y', active: true, authorized_at: '2026-01-01T00:00:00.000Z', revoked_at: null }
-        : null,
-    getSubCardEntry: async () => null,
-    getCardEventLog: async () => [],
-    getEasAnnotations: async () => [],
-  };
-}
 
 function makeAlwaysTrustingCardVerifier(): CardVerifier {
   const rpc: RpcProvider = {
@@ -290,7 +275,7 @@ describe('acceptOpenOfferForExistingWallet', () => {
 
     // --- Now accept an open offer into that SAME existing wallet. ---
     const issuer = mlDsa44GenerateKeypair();
-    const issuerAddress = keccak256(issuer.publicKey);
+    const issuerAddress = ISSUER_CARD;
     const { offer } = await assembleAndSignOpenOffer({
       secureKeyProvider: makeIssuerSigner(issuer),
       issuerSigningKeyId: 'issuer-key',
@@ -302,14 +287,11 @@ describe('acceptOpenOfferForExistingWallet', () => {
       proposedFields: { tier: 'bronze' },
     });
 
-    const rpc = makeHappyPathRpc(issuerAddress);
-    const cardVerifierForReview = createCardVerifier({ rpc, ipfs: fakeIpfs, appCertificationRoot: issuerAddress, loginServiceCertificationRoot: '5e'.repeat(32), trustedRoots: [issuerAddress] });
-
     const registerSpyBeforeClaim = (passkeyProvider.register as ReturnType<typeof vi.fn>).mock.calls.length;
 
     const result = await acceptOpenOfferForExistingWallet({
       offer,
-      chainVerification: { cardVerifier: cardVerifierForReview, rpc, policyAddress: POLICY_ADDRESS, pressAddress: PRESS_CARD },
+      chainVerification: reviewOptions(issuer.publicKey),
       pressBaseUrl: PRESS_BASE_URL,
       transport,
       storageProvider,
@@ -381,7 +363,7 @@ describe('acceptOpenOfferForExistingWallet', () => {
     const cachedBefore = storageProvider.store.get('keyring')!;
 
     const issuer = mlDsa44GenerateKeypair();
-    const issuerAddress = keccak256(issuer.publicKey);
+    const issuerAddress = ISSUER_CARD;
     const { offer } = await assembleAndSignOpenOffer({
       secureKeyProvider: makeIssuerSigner(issuer),
       issuerSigningKeyId: 'issuer-key',
@@ -392,8 +374,6 @@ describe('acceptOpenOfferForExistingWallet', () => {
       maxAcceptances: 50,
       proposedFields: {},
     });
-    const rpc = makeHappyPathRpc(issuerAddress);
-    const cardVerifierForReview = createCardVerifier({ rpc, ipfs: fakeIpfs, appCertificationRoot: issuerAddress, loginServiceCertificationRoot: '5e'.repeat(32), trustedRoots: [issuerAddress] });
 
     // The wallet service is down for keyring updates from here on.
     const inner = transport.request;
@@ -404,7 +384,7 @@ describe('acceptOpenOfferForExistingWallet', () => {
     await expect(
       acceptOpenOfferForExistingWallet({
         offer,
-        chainVerification: { cardVerifier: cardVerifierForReview, rpc, policyAddress: POLICY_ADDRESS, pressAddress: PRESS_CARD },
+        chainVerification: reviewOptions(issuer.publicKey),
         pressBaseUrl: PRESS_BASE_URL,
         transport: failing,
         storageProvider,
@@ -432,19 +412,17 @@ describe('acceptOpenOfferForExistingWallet', () => {
       issuerSigningKeyId: 'issuer-key',
       policyId: 'policy-cid',
       pressCard: PRESS_CARD,
-      issuerCard: keccak256(wrongIssuer.publicKey),
+      issuerCard: WRONG_ISSUER_CARD,
       issuerPubkey: issuer.publicKey,
       maxAcceptances: 10,
       proposedFields: {},
     });
 
-    const issuerAddress = keccak256(issuer.publicKey);
-    const rpc = makeHappyPathRpc(issuerAddress);
-    const cardVerifier = createCardVerifier({ rpc, ipfs: fakeIpfs, appCertificationRoot: issuerAddress, loginServiceCertificationRoot: '5e'.repeat(32), trustedRoots: [issuerAddress] });
+    const issuerAddress = ISSUER_CARD;
 
     const result = await acceptOpenOfferForExistingWallet({
       offer,
-      chainVerification: { cardVerifier, rpc, policyAddress: POLICY_ADDRESS, pressAddress: PRESS_CARD },
+      chainVerification: reviewOptions(issuer.publicKey),
       pressBaseUrl: PRESS_BASE_URL,
       transport,
       storageProvider,

@@ -13,6 +13,7 @@ export {
   createPressSubCardRegistrar,
   type SubmitSubCardRegistrationOptions,
   type SubCardRegistrationResult,
+  type SubCardRegisterRequestWire,
 } from './pressSubmission.js';
 export {
   type SubCardDocumentFields,
@@ -20,4 +21,5 @@ export {
   type WalletAppCardIdentity,
   type RegisterSubCardResult,
   type RegisterSubCardFn,
+  type RegisterSubCardRequestFn,
 } from './types.js';

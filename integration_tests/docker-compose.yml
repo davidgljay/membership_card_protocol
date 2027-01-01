@@ -310,6 +310,23 @@ services:
       retries: 60
       start_period: 30s
 
+  # ── Private card format press ────────────────────────────────────────────────
+  # press-service's Node adapter (test seeds, in-memory store) behind the real HTTP layer, plus the stack-only /test/trust and /test/mint routes
+  # (env/press-service/server.ts). wallet-service reads cards from it over PRESS_URL (card migration needs a card key resolver), and the
+  # `mintPrivateCard` fixture registers cards on it. The legacy `press` above is unchanged and still serves the legacy suites.
+  press-service:
+    build:
+      context: ..
+      dockerfile: integration_tests/env/press-service/Dockerfile
+    ports:
+      - "3003:3000"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:3000/health | grep -q '\"status\":\"ok\"'"]
+      interval: 3s
+      timeout: 3s
+      retries: 60
+      start_period: 20s
+
   # ── Phase 1.7: wallet-service under workerd ─────────────────────────────────
   # Same rationale/pattern as press (env/wallet-service/Dockerfile mirrors
   # env/press/Dockerfile). Unlike press, wallet-service already had a
@@ -363,9 +380,14 @@ services:
       # /accounts/challenge). entrypoint.sh hands this to wrangler as --var.
       # The service's own unit tests keep the default.
       ACCOUNT_CREATION_RATE_LIMIT: ${ACCOUNT_CREATION_RATE_LIMIT:-1000}
+      # entrypoint.sh reads the press keys from here and passes PRESS_URL (and the keys) to wrangler as --var; the host is listed as the stack's
+      # stand-in for the OHTTP gateway/Tor address a deployment gives the press (src/config.ts parsePressUrl).
+      PRESS_SERVICE_URL: http://press-service:3000
     ports:
       - "3002:3000"
     depends_on:
+      press-service:
+        condition: service_healthy
       wallet-service-postgres:
         condition: service_healthy
       wallet-service-migrate:

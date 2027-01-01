@@ -1,0 +1,20 @@
+{
+  "name": "@membership-card-protocol/card-verifier",
+  "version": "0.0.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "description": "Runtime-neutral verifier for the private card format 0.10 (step 6.1): checks V0 to V10 and the chain walk, structured results and codes only",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc -p ."
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^9.6.0",
+    "@types/node": "^22",
+    "better-sqlite3": "^13.2.0",
+    "typescript": "^5",
+    "vitest": "^4.1.0"
+  }
+}
