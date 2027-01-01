@@ -97,7 +97,7 @@ describe('targeted offer acceptance and press finalization', () => {
       storageProvider,
       decryptionKey: RECIPIENT_DECRYPTION_KEY,
       transport: recipient.svc.transport,
-      cardHash: recipient.cardHash,
+      walletId: recipient.walletId,
       sessionToken: recipient.sessionToken,
     });
     expect(acceptResult.approved).toBe(true);
@@ -108,7 +108,7 @@ describe('targeted offer acceptance and press finalization', () => {
     const recipientEntries = decryptKeyring(storageProvider.store.get('keyring')!, RECIPIENT_DECRYPTION_KEY);
     expect(recipientEntries).toHaveLength(2);
     expect(recipientEntries[1]!.cardAddress).toBe(keccak256(acceptResult.newCardPublicKey));
-    const serviceKeyring = recipient.svc.keyrings.get(recipient.svc.accounts.get(recipient.cardHash)!.keyringId)!;
+    const serviceKeyring = recipient.svc.keyrings.get(recipient.svc.accounts.get(recipient.walletId)!.keyringId)!;
     expect(decryptKeyring(serviceKeyring, RECIPIENT_DECRYPTION_KEY).map((e) => e.cardAddress)).toEqual(recipientEntries.map((e) => e.cardAddress));
 
     // --- Offerer validates and forwards to the press (App SDK). ---
@@ -237,7 +237,7 @@ describe('targeted offer acceptance and press finalization', () => {
       storageProvider,
       decryptionKey: RECIPIENT_DECRYPTION_KEY,
       transport: recipient.svc.transport,
-      cardHash: recipient.cardHash,
+      walletId: recipient.walletId,
       sessionToken: recipient.sessionToken,
     });
 

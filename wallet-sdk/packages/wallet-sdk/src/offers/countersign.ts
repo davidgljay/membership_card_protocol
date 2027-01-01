@@ -298,7 +298,7 @@ async function persistCardKey(options: KeyringWriteOptions, storageKey: string, 
   let newEntry: KeyringEntry | null = null;
   let stagedEntries: KeyringEntry[] = [];
   try {
-    primaryKeyringEntry(existingEntries, options.cardHash);
+    primaryKeyringEntry(existingEntries, options.walletId);
     const localId = computeKeyringId(currentBlob);
 
     // This offer already got a key the service confirmed (an earlier call, or
@@ -350,7 +350,7 @@ async function persistCardKey(options: KeyringWriteOptions, storageKey: string, 
     const cardAddress = newEntry.cardAddress;
     // The upload this whole module exists to enforce happens-before signing.
     const uploaded = await uploadKeyring({
-      target: { transport: options.transport, cardHash: options.cardHash, sessionToken: options.sessionToken },
+      target: { transport: options.transport, walletId: options.walletId, sessionToken: options.sessionToken },
       decryptionKey,
       blob,
       expectedKeyringId,

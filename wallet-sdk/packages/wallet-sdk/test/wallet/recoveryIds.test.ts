@@ -15,10 +15,10 @@ import {
 } from '../../src/wallet/recoveryIds.js';
 import { registerCancelCredential } from '../../src/wallet/setupWallet.js';
 
-const ids = { cardHash: '11'.repeat(32), backupId: '00000000-0000-4000-8000-000000000001' };
+const ids = { walletId: '11'.repeat(32), backupId: '00000000-0000-4000-8000-000000000001' };
 
 describe('recovery ids in the synced passkey user handle (review 4 part 4, §Byte Formats)', () => {
-  it('matches the pinned layout: 0x02 || card_hash || backup_id, 49 bytes, within WebAuthn\'s 64', () => {
+  it('matches the pinned layout: 0x02 || wallet_id || backup_id, 49 bytes, within WebAuthn\'s 64', () => {
     const uh = recoveryUserHandle(ids);
     expect(uh.length).toBe(RECOVERY_USER_HANDLE_BYTES);
     expect(uh.length).toBeLessThanOrEqual(WEBAUTHN_USER_HANDLE_MAX_BYTES);
@@ -41,8 +41,8 @@ describe('recovery ids in the synced passkey user handle (review 4 part 4, §Byt
   });
 
   it('refuses non-canonical ids rather than writing a handle that reads back differently', () => {
-    expect(() => recoveryUserHandle({ ...ids, cardHash: '0x' + ids.cardHash })).toThrow(/no 0x/);
-    expect(() => recoveryUserHandle({ ...ids, cardHash: 'AB'.repeat(32) })).toThrow(/lowercase hex/);
+    expect(() => recoveryUserHandle({ ...ids, walletId: '0x' + ids.walletId })).toThrow(/no 0x/);
+    expect(() => recoveryUserHandle({ ...ids, walletId: 'AB'.repeat(32) })).toThrow(/lowercase hex/);
     expect(() => recoveryUserHandle({ ...ids, backupId: '0000000A-0000-4000-8000-000000000001' })).toThrow(/lowercase UUID/);
     expect(() => recoveryUserHandle({ ...ids, backupId: 'backup-1' })).toThrow(/lowercase UUID/);
   });
@@ -54,8 +54,8 @@ describe('recovery ids in the synced passkey user handle (review 4 part 4, §Byt
   });
 });
 
-describe('account words (card_hash and backup_id as BIP-39 words)', () => {
-  it('24 words for card_hash and 12 for backup_id, each group checked', () => {
+describe('account words (wallet_id and backup_id as BIP-39 words)', () => {
+  it('24 words for wallet_id and 12 for backup_id, each group checked', () => {
     const words = recoveryIdsToAccountWords(ids);
     expect(words).toHaveLength(36);
     expect(accountWordsToRecoveryIds(words)).toEqual({ ok: true, ids });
@@ -130,7 +130,7 @@ describe('the YubiKey carries the recovery ids too (review 5 part 2)', () => {
 
   it('refuses ids not in canonical form before touching the authenticator', async () => {
     const key = new FakeAuthenticator();
-    await expect(registerCancelCredential(key, { recoveryIds: { cardHash: '0x' + '11'.repeat(32), backupId: ids.backupId } })).rejects.toThrow(/card_hash/);
+    await expect(registerCancelCredential(key, { recoveryIds: { walletId: '0x' + '11'.repeat(32), backupId: ids.backupId } })).rejects.toThrow(/wallet_id/);
     expect(key.calls).toHaveLength(0);
   });
 
@@ -162,9 +162,9 @@ describe('the YubiKey carries the recovery ids too (review 5 part 2)', () => {
 
   // Review 6 (L3): the credential-less assertion may reach the synced passkey.
   describe('findRecoveryIdsWithYubiKey: the ids must name a YubiKey backup once its type is known (review 6, L3)', () => {
-    const yubiIds = { cardHash: ids.cardHash, backupId: '00000000-0000-4000-8000-0000000000aa' };
-    const syncedIds = { cardHash: ids.cardHash, backupId: '00000000-0000-4000-8000-0000000000bb' };
-    const paperIds = { cardHash: ids.cardHash, backupId: '00000000-0000-4000-8000-0000000000cc' };
+    const yubiIds = { walletId: ids.walletId, backupId: '00000000-0000-4000-8000-0000000000aa' };
+    const syncedIds = { walletId: ids.walletId, backupId: '00000000-0000-4000-8000-0000000000bb' };
+    const paperIds = { walletId: ids.walletId, backupId: '00000000-0000-4000-8000-0000000000cc' };
     const types: Record<string, 'yubikey' | 'synced_passkey' | 'paper'> = {
       [yubiIds.backupId]: 'yubikey',
       [syncedIds.backupId]: 'synced_passkey',
@@ -200,7 +200,7 @@ describe('the YubiKey carries the recovery ids too (review 5 part 2)', () => {
 
     it('a backup the host does not know: ok, type not checked (backupType null)', async () => {
       const key = new FakeAuthenticator();
-      const unknown = { cardHash: ids.cardHash, backupId: '00000000-0000-4000-8000-0000000000dd' };
+      const unknown = { walletId: ids.walletId, backupId: '00000000-0000-4000-8000-0000000000dd' };
       const reg = await registerCancelCredential(key, { recoveryIds: unknown });
       expect(await findRecoveryIdsWithYubiKey(key, { backupTypeOf })).toEqual({ ok: true, ids: unknown, credentialId: reg.credentialId, backupType: null });
     });

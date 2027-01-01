@@ -57,7 +57,7 @@ export {
   type RecoveredCardKey,
 } from './recovery.js';
 // Paper recovery code (wallet_backup_and_recovery.md §Recovery Code, §Byte Formats "Recovery proof"; review 3;
-// review 4: Ed25519 verifier, and the sheet carries card_hash and backup_id)
+// review 4: Ed25519 verifier, and the sheet carries wallet_id and backup_id)
 export {
   generatePaperSecret,
   paperSecretToWords,

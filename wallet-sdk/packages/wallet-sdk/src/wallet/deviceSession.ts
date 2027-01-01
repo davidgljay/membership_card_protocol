@@ -94,7 +94,7 @@ export async function loadDeviceCredentialId(storage: StorageProvider): Promise<
 export interface PasskeyLoginOptions {
   transport: ObliviousProtocolTransport;
   passkeyProvider: PasskeyProvider;
-  cardHash: string;
+  walletId: string;
   /** This device's passkey credential. Defaults to the one stored by setup / recovery / device add. */
   credentialId?: Uint8Array;
   storageProvider?: StorageProvider;
@@ -124,7 +124,7 @@ async function resolveCredentialId(options: PasskeyLoginOptions): Promise<Uint8A
  * caller wipes `prfOutput`.
  */
 export async function passkeyLoginInternal(options: PasskeyLoginOptions): Promise<LoginInternal> {
-  const { transport, passkeyProvider, cardHash } = options;
+  const { transport, passkeyProvider, walletId } = options;
   const credentialId = await resolveCredentialId(options);
   const credentialB64 = bytesToBase64Url(credentialId);
 
@@ -132,7 +132,7 @@ export async function passkeyLoginInternal(options: PasskeyLoginOptions): Promis
     transport,
     'POST',
     '/auth/passkey/challenge',
-    { card_hash: cardHash, credential_id: credentialB64 }
+    { wallet_id: walletId, credential_id: credentialB64 }
   );
   if (challenge.status === 404) {
     throw new DeviceAccessError('not_found', 'The wallet service has no active device with this passkey for this card.');
@@ -147,7 +147,7 @@ export async function passkeyLoginInternal(options: PasskeyLoginOptions): Promis
   }
 
   const login = await requestOutcome<{ session_token: string; expires_at: string }>(transport, 'POST', '/auth/passkey/login', {
-    card_hash: cardHash,
+    wallet_id: walletId,
     challenge: challenge.body.challenge,
     assertion: assertionToJson(assertion),
   });
@@ -188,7 +188,7 @@ export interface UnlockOptions extends PasskeyLoginOptions {
 
 /** Everything the callback may use. Every byte array here is wiped when the callback settles. */
 export interface UnlockedWallet {
-  cardHash: string;
+  walletId: string;
   sessionToken: string;
   sessionExpiresAt: string;
   credentialId: Uint8Array;
@@ -217,7 +217,7 @@ export interface UnlockedWallet {
 
 /** The v0.4 state handed to the migration only (`device_wrapper` is null). */
 export interface LegacyUnlocked {
-  cardHash: string;
+  walletId: string;
   sessionToken: string;
   credentialId: Uint8Array;
   devicePasskeyOutput: Uint8Array;
@@ -234,12 +234,12 @@ function wipe(...arrays: Array<Uint8Array | undefined>): void {
   for (const a of arrays) a?.fill(0);
 }
 
-function primaryOf(entries: KeyringEntry[], cardHash: string): { secretKey: Uint8Array; publicKey: Uint8Array } {
-  const entry = entries.find((e) => e.cardAddress === cardHash);
-  if (!entry) throw new DeviceAccessError('keyring_mismatch', `The keyring has no entry for card ${cardHash}.`);
+function primaryOf(entries: KeyringEntry[], walletId: string): { secretKey: Uint8Array; publicKey: Uint8Array } {
+  const entry = entries.find((e) => e.cardAddress === walletId);
+  if (!entry) throw new DeviceAccessError('keyring_mismatch', `The keyring has no entry for card ${walletId}.`);
   const publicKey = mlDsa44GetPublicKey(entry.privateKey);
-  if (keccak256(publicKey) !== cardHash) {
-    throw new DeviceAccessError('keyring_mismatch', 'The keyring primary key does not match card_hash.');
+  if (keccak256(publicKey) !== walletId) {
+    throw new DeviceAccessError('keyring_mismatch', 'The keyring primary key does not match wallet_id.');
   }
   return { secretKey: entry.privateKey, publicKey };
 }
@@ -264,7 +264,7 @@ async function open(options: UnlockOptions): Promise<Opened> {
     const secret = await requestOutcome<{ service_secret: string; device_wrapper: string | null; keyring_id?: string }>(
       options.transport,
       'GET',
-      `/accounts/${options.cardHash}/service-secret`,
+      `/accounts/${options.walletId}/service-secret`,
       undefined,
       { authorization: `Bearer ${login.sessionToken}` },
       true
@@ -313,7 +313,7 @@ export async function withUnlockedWallet<T>(options: UnlockOptions, fn: (wallet:
     if (!opened.deviceWrapper) throw new WalletMigrationRequiredError();
     try {
       decryptionKey = unwrapDeviceWrapper(opened.devicePasskeyOutput, opened.serviceSecret, opened.deviceWrapper, {
-        cardHash: options.cardHash,
+        walletId: options.walletId,
         credentialId: opened.login.credentialId,
       });
     } catch {
@@ -324,10 +324,10 @@ export async function withUnlockedWallet<T>(options: UnlockOptions, fn: (wallet:
     } catch {
       throw new DeviceAccessError('keyring_mismatch', 'The cached keyring does not decrypt under this wallet key.');
     }
-    const primary = primaryOf(entries, options.cardHash);
+    const primary = primaryOf(entries, options.walletId);
     const keyringId = computeKeyringId(opened.keyringBlob);
     const wallet: UnlockedWallet = {
-      cardHash: options.cardHash,
+      walletId: options.walletId,
       sessionToken: opened.login.sessionToken,
       sessionExpiresAt: opened.login.expiresAt,
       credentialId: opened.login.credentialId,
@@ -374,9 +374,9 @@ export async function withLegacyUnlockedWallet<T>(options: UnlockOptions, fn: (w
     } catch {
       throw new DeviceAccessError('keyring_mismatch', 'The cached keyring does not decrypt under the v0.4 key.');
     }
-    const primary = primaryOf(entries, options.cardHash);
+    const primary = primaryOf(entries, options.walletId);
     return await fn({
-      cardHash: options.cardHash,
+      walletId: options.walletId,
       sessionToken: opened.login.sessionToken,
       credentialId: opened.login.credentialId,
       devicePasskeyOutput: opened.devicePasskeyOutput,
@@ -409,41 +409,41 @@ export type SignedActionPurpose =
 
 /**
  * One ML-DSA-44 signature over `canonicalize({ purpose, challenge, payload })`,
- * with a fresh single-use challenge from `POST /accounts/{card_hash}/keyring/
+ * with a fresh single-use challenge from `POST /accounts/{wallet_id}/keyring/
  * challenge` (wallet-service `src/auth/signed-action.ts`). `payload` must be
  * plain JSON with no `undefined` members: the service re-canonicalizes what it
  * parsed, so the signed bytes must survive a JSON round trip unchanged.
  */
 export async function signAction(
   transport: ObliviousProtocolTransport,
-  cardHash: string,
+  walletId: string,
   primarySecretKey: Uint8Array,
   purpose: SignedActionPurpose,
   payload: unknown
 ): Promise<{ challenge: string; signature: string }> {
-  const { challenge } = await requestJson<{ challenge: string }>(transport, 'POST', `/accounts/${cardHash}/keyring/challenge`);
+  const { challenge } = await requestJson<{ challenge: string }>(transport, 'POST', `/accounts/${walletId}/keyring/challenge`);
   const message = canonicalize({ purpose, challenge, payload: JSON.parse(JSON.stringify(payload)) as unknown });
   return { challenge, signature: bytesToBase64Url(mlDsa44Sign(primarySecretKey, message)) };
 }
 
 /**
  * A request body signed WHOLE as a signed action (wallet.md §7.3, §7.4; step
- * 1.10): `keyring-update` for `PUT /accounts/{card_hash}/keyring`, `backup-add`
- * for `POST /accounts/{card_hash}/backups` after first setup. The payload is
+ * 1.10): `keyring-update` for `PUT /accounts/{wallet_id}/keyring`, `backup-add`
+ * for `POST /accounts/{wallet_id}/backups` after first setup. The payload is
  * the body itself; the service re-derives it as "the body minus `challenge`
  * and `signature`", so every other field is covered and none can be changed,
  * added or dropped in transit. Returns the body to send.
  */
 export async function signedRequestBody(
   transport: ObliviousProtocolTransport,
-  cardHash: string,
+  walletId: string,
   primarySecretKey: Uint8Array,
   purpose: 'keyring-update' | 'backup-add',
   body: Record<string, unknown>
 ): Promise<Record<string, unknown>> {
   const payload = JSON.parse(JSON.stringify(body)) as Record<string, unknown>;
   if ('challenge' in payload || 'signature' in payload) throw new Error('signedRequestBody: the body must not carry challenge or signature.');
-  return { ...payload, ...(await signAction(transport, cardHash, primarySecretKey, purpose, payload)) };
+  return { ...payload, ...(await signAction(transport, walletId, primarySecretKey, purpose, payload)) };
 }
 
 /**
@@ -457,10 +457,10 @@ export async function signedRequestBody(
  */
 export async function keyringChallengeSignature(
   transport: ObliviousProtocolTransport,
-  cardHash: string,
+  walletId: string,
   primarySecretKey: Uint8Array
 ): Promise<{ challenge: string; signature: string }> {
-  const { challenge } = await requestJson<{ challenge: string }>(transport, 'POST', `/accounts/${cardHash}/keyring/challenge`);
+  const { challenge } = await requestJson<{ challenge: string }>(transport, 'POST', `/accounts/${walletId}/keyring/challenge`);
   const bytes = serviceChallengeBytes(challenge, 'keyringChallengeSignature');
   return { challenge, signature: bytesToBase64Url(mlDsa44Sign(primarySecretKey, bytes)) };
 }

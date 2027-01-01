@@ -72,7 +72,7 @@ const setupOptions = (transport: ObliviousProtocolTransport, auth: FakeAuthentic
 });
 
 /** Unlocks with the SDK's own path and returns the primary key's card address and the decryption key. */
-async function opened(unlock: { transport: ObliviousProtocolTransport; passkeyProvider: FakeAuthenticator; cardHash: string; storageProvider: ReturnType<typeof makeStorage> }) {
+async function opened(unlock: { transport: ObliviousProtocolTransport; passkeyProvider: FakeAuthenticator; walletId: string; storageProvider: ReturnType<typeof makeStorage> }) {
   return withUnlockedWallet(unlock, async (w) => ({
     cardAddresses: w.entries.map((e) => e.cardAddress),
     decryptionKey: w.decryptionKey.slice(),
@@ -91,8 +91,8 @@ async function newWallet() {
     auth,
     storage,
     r,
-    cardHash: r.cardHash,
-    unlock: { transport: svc.transport, passkeyProvider: auth, cardHash: r.cardHash, storageProvider: storage },
+    walletId: r.walletId,
+    unlock: { transport: svc.transport, passkeyProvider: auth, walletId: r.walletId, storageProvider: storage },
   };
 }
 
@@ -125,15 +125,15 @@ describe.skipIf(!process.env['DATABASE_URL'])('H3: interrupted keyring flows res
         await expect(setupWallet(setupOptions(svc.transport, auth, storage))).rejects.toBeInstanceOf(PendingKeyringError);
 
         const resumed = await resumePendingKeyring({ transport: svc.transport, passkeyProvider: auth, storageProvider: storage });
-        expect(resumed).toMatchObject({ flow: 'setup', cardHash: pending!.cardHash, alreadyFinalized });
+        expect(resumed).toMatchObject({ flow: 'setup', walletId: pending!.walletId, alreadyFinalized });
         // A fresh wallet holds no card keys besides the primary's.
         expect(resumed.cardKeys).toEqual([]);
         expect(await getPendingKeyring(storage)).toBeNull();
         const blob = (await storage.get('keyring'))!;
         expect(computeKeyringId(blob)).toBe(resumed.keyringId);
 
-        const w = await opened({ transport: svc.transport, passkeyProvider: auth, cardHash: resumed.cardHash, storageProvider: storage });
-        expect(w.cardAddresses).toContain(resumed.cardHash);
+        const w = await opened({ transport: svc.transport, passkeyProvider: auth, walletId: resumed.walletId, storageProvider: storage });
+        expect(w.cardAddresses).toContain(resumed.walletId);
         // Resuming again has nothing to do.
         await expect(resumePendingKeyring({ transport: svc.transport, passkeyProvider: auth, storageProvider: storage })).rejects.toMatchObject({ code: 'no_pending' });
       });
@@ -178,9 +178,9 @@ describe.skipIf(!process.env['DATABASE_URL'])('H3: interrupted keyring flows res
 
   describe('recoverWallet', () => {
     /** initiateRecovery from the recovering device, then let the 72 hours pass. */
-    async function startedRecovery(cardHash: string, backupId: string, passkeyProvider: FakeAuthenticator, storageProvider: ReturnType<typeof makeStorage>) {
+    async function startedRecovery(walletId: string, backupId: string, passkeyProvider: FakeAuthenticator, storageProvider: ReturnType<typeof makeStorage>) {
       // Review 3: the new device holds the synced passkey (it synced), and its assertion proves the backup.
-      const started = await initiateRecovery(svc.transport, cardHash, backupId, { passkeyProvider, storageProvider }, { kind: 'webauthn', passkeyProvider });
+      const started = await initiateRecovery(svc.transport, walletId, backupId, { passkeyProvider, storageProvider }, { kind: 'webauthn', passkeyProvider });
       await svc.query(`UPDATE recovery_windows SET expires_at = now() - interval '1 minute' WHERE id = $1`, [started.recoveryId]);
       return { id: started.recoveryId };
     }
@@ -193,8 +193,8 @@ describe.skipIf(!process.env['DATABASE_URL'])('H3: interrupted keyring flows res
       w.auth.syncTo(auth, w.auth.credentials[1]!.id);
       const storage = makeStorage();
       const proof = { kind: 'webauthn' as const, passkeyProvider: auth };
-      const first = await initiateRecovery(svc.transport, w.cardHash, w.r.syncedPasskeyBackupId, { passkeyProvider: auth, storageProvider: storage }, proof);
-      const again = await initiateRecovery(svc.transport, w.cardHash, w.r.syncedPasskeyBackupId, { passkeyProvider: auth, storageProvider: storage }, proof);
+      const first = await initiateRecovery(svc.transport, w.walletId, w.r.syncedPasskeyBackupId, { passkeyProvider: auth, storageProvider: storage }, proof);
+      const again = await initiateRecovery(svc.transport, w.walletId, w.r.syncedPasskeyBackupId, { passkeyProvider: auth, storageProvider: storage }, proof);
       expect(again.recoveryId).toBe(first.recoveryId);
       expect(auth.credentials).toHaveLength(2); // the synced passkey and one device passkey
       const [row] = await svc.query<{ recovering_credential_id: string }>('SELECT recovering_credential_id FROM recovery_windows WHERE id = $1', [first.recoveryId]);
@@ -202,7 +202,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('H3: interrupted keyring flows res
       // Before review 3 another device got 409 here. Now, holding the synced passkey, it replaces the window.
       const other = new FakeAuthenticator();
       w.auth.syncTo(other, w.auth.credentials[1]!.id);
-      const replaced = await initiateRecovery(svc.transport, w.cardHash, w.r.syncedPasskeyBackupId, { passkeyProvider: other, storageProvider: makeStorage() }, { kind: 'webauthn', passkeyProvider: other });
+      const replaced = await initiateRecovery(svc.transport, w.walletId, w.r.syncedPasskeyBackupId, { passkeyProvider: other, storageProvider: makeStorage() }, { kind: 'webauthn', passkeyProvider: other });
       expect(replaced.recoveryId).not.toBe(first.recoveryId);
       expect(replaced.replacedRecoveryIds).toEqual([first.recoveryId]);
       const [old] = await svc.query<{ status: string }>('SELECT status FROM recovery_windows WHERE id = $1', [first.recoveryId]);
@@ -212,21 +212,21 @@ describe.skipIf(!process.env['DATABASE_URL'])('H3: interrupted keyring flows res
     it('review 3: without the synced passkey nothing starts: no credential, a forged one, or the device\'s own passkey', async () => {
       const w = await newWallet();
       const windows = async () =>
-        (await svc.query<{ n: string }>('SELECT count(*) AS n FROM recovery_windows r JOIN backup_registrations b ON b.id = r.backup_reg_id JOIN holder_accounts a ON a.id = b.holder_id WHERE a.card_hash = $1', [w.cardHash]))[0]!.n;
+        (await svc.query<{ n: string }>('SELECT count(*) AS n FROM recovery_windows r JOIN backup_registrations b ON b.id = r.backup_reg_id JOIN holder_accounts a ON a.id = b.holder_id WHERE a.wallet_id = $1', [w.walletId]))[0]!.n;
       // A device that does not hold the synced passkey: the platform has nothing to offer.
       const bare = new FakeAuthenticator();
       await expect(
-        initiateRecovery(svc.transport, w.cardHash, w.r.syncedPasskeyBackupId, { passkeyProvider: bare, storageProvider: makeStorage() }, { kind: 'webauthn', passkeyProvider: bare })
+        initiateRecovery(svc.transport, w.walletId, w.r.syncedPasskeyBackupId, { passkeyProvider: bare, storageProvider: makeStorage() }, { kind: 'webauthn', passkeyProvider: bare })
       ).rejects.toThrow(/NotAllowedError/);
       // A forged credential claiming the synced passkey's (public) id: the service checks the real key.
       const forger = new FakeAuthenticator();
       forger.impersonate(w.auth.credentials[1]!.id);
       await expect(
-        initiateRecovery(svc.transport, w.cardHash, w.r.syncedPasskeyBackupId, { passkeyProvider: forger, storageProvider: makeStorage() }, { kind: 'webauthn', passkeyProvider: forger })
+        initiateRecovery(svc.transport, w.walletId, w.r.syncedPasskeyBackupId, { passkeyProvider: forger, storageProvider: makeStorage() }, { kind: 'webauthn', passkeyProvider: forger })
       ).rejects.toMatchObject({ name: 'RecoveryInitiationError', code: 'backup_proof_rejected', status: 401 });
       // A paper proof for a passkey backup is refused before anything is sent.
       await expect(
-        initiateRecovery(svc.transport, w.cardHash, w.r.syncedPasskeyBackupId, { passkeyProvider: new FakeAuthenticator(), storageProvider: makeStorage() }, { kind: 'paper', paperSecret: new Uint8Array(16) })
+        initiateRecovery(svc.transport, w.walletId, w.r.syncedPasskeyBackupId, { passkeyProvider: new FakeAuthenticator(), storageProvider: makeStorage() }, { kind: 'paper', paperSecret: new Uint8Array(16) })
       ).rejects.toMatchObject({ code: 'wrong_factor' });
       expect(await windows()).toBe('0');
     });
@@ -242,7 +242,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('H3: interrupted keyring flows res
       const storage = makeStorage();
       // Review 2 (H1): the new device starts the recovery through the OHTTP
       // router, binding its own device passkey to the window.
-      const initiation = await startedRecovery(w.cardHash, w.r.syncedPasskeyBackupId, newAuth, storage);
+      const initiation = await startedRecovery(w.walletId, w.r.syncedPasskeyBackupId, newAuth, storage);
       const released = await releaseRecoveryKey(svc.transport, initiation.id);
       if (released.status !== 'released') throw new Error(`not released: ${released.status}`);
       const recover = (transport: ObliviousProtocolTransport) =>
@@ -255,7 +255,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('H3: interrupted keyring flows res
           registerSubCard: makeRegisterSubCard().fn,
           cardVerifier: makeTrustingCardVerifier(),
           capabilities: ['auth_response'],
-          cardHash: w.cardHash,
+          walletId: w.walletId,
           method: 'synced_passkey',
           wrappedBlob: released.wrappedBlob,
           keyringId: released.keyringId,
@@ -289,19 +289,19 @@ describe.skipIf(!process.env['DATABASE_URL'])('H3: interrupted keyring flows res
         };
         await expect(t.recover(gated)).rejects.toBeInstanceOf(SimulatedCrash);
         expect(await t.storage.get('keyring')).toBeUndefined();
-        expect(await getPendingKeyring(t.storage)).toMatchObject({ flow: 'recovery', cardHash: t.w.cardHash });
+        expect(await getPendingKeyring(t.storage)).toMatchObject({ flow: 'recovery', walletId: t.w.walletId });
 
         // The recovering-device record survives the crash (it names the credential the recovery is bound to)...
-        expect(await t.storage.get(RECOVERING_DEVICE_STORAGE_PREFIX + t.w.cardHash)).toBeDefined();
+        expect(await t.storage.get(RECOVERING_DEVICE_STORAGE_PREFIX + t.w.walletId)).toBeDefined();
         const resumed = await resumePendingKeyring({ transport: svc.transport, passkeyProvider: t.newAuth, storageProvider: t.storage });
-        expect(resumed).toMatchObject({ flow: 'recovery', cardHash: t.w.cardHash, alreadyFinalized });
+        expect(resumed).toMatchObject({ flow: 'recovery', walletId: t.w.walletId, alreadyFinalized });
         // ...and is cleared once the resumed recovery has finished.
-        expect(await t.storage.get(RECOVERING_DEVICE_STORAGE_PREFIX + t.w.cardHash)).toBeUndefined();
-        const after = await opened({ transport: svc.transport, passkeyProvider: t.newAuth, cardHash: t.w.cardHash, storageProvider: t.storage });
+        expect(await t.storage.get(RECOVERING_DEVICE_STORAGE_PREFIX + t.w.walletId)).toBeUndefined();
+        const after = await opened({ transport: svc.transport, passkeyProvider: t.newAuth, walletId: t.w.walletId, storageProvider: t.storage });
         expect(after.primarySecretKey).toEqual(t.before.primarySecretKey);
         expect(after.decryptionKey).not.toEqual(t.before.decryptionKey);
         // The card keys of the finished keyring, as public facts (none but the primary's here).
-        expect(resumed.cardKeys.map((k) => k.cardAddress)).toEqual(after.cardAddresses.filter((a) => a !== t.w.cardHash));
+        expect(resumed.cardKeys.map((k) => k.cardAddress)).toEqual(after.cardAddresses.filter((a) => a !== t.w.walletId));
         // The lost device is no longer an active device of the account.
         await expect(opened(t.w.unlock)).rejects.toBeDefined();
       });
@@ -321,7 +321,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('H3: interrupted keyring flows res
       bAuth.credentials.push(synced);
       bAuth.discoverable = synced.id;
       const bStorage = makeStorage();
-      const second = await startedRecovery(a.w.cardHash, a.w.r.syncedPasskeyBackupId, bAuth, bStorage);
+      const second = await startedRecovery(a.w.walletId, a.w.r.syncedPasskeyBackupId, bAuth, bStorage);
       const released = await releaseRecoveryKey(svc.transport, second.id);
       if (released.status !== 'released') throw new Error(`not released: ${released.status}`);
       const b = await recoverWallet({
@@ -333,24 +333,24 @@ describe.skipIf(!process.env['DATABASE_URL'])('H3: interrupted keyring flows res
         registerSubCard: makeRegisterSubCard().fn,
         cardVerifier: makeTrustingCardVerifier(),
         capabilities: ['auth_response'],
-        cardHash: a.w.cardHash,
+        walletId: a.w.walletId,
         method: 'synced_passkey',
         wrappedBlob: released.wrappedBlob,
         keyringId: released.keyringId,
         recoveryId: second.id,
       });
-      const accountBefore = (await svc.query<{ keyring_id: string; service_secret_enc: string }>('SELECT keyring_id, service_secret_enc FROM holder_accounts WHERE card_hash = $1', [a.w.cardHash]))[0]!;
+      const accountBefore = (await svc.query<{ keyring_id: string; service_secret_enc: string }>('SELECT keyring_id, service_secret_enc FROM holder_accounts WHERE wallet_id = $1', [a.w.walletId]))[0]!;
       expect(accountBefore.keyring_id).toBe(b.keyringId);
 
       // Device A resumes its older recovery: refused, nothing sent that changes anything.
       await expect(resumePendingKeyring({ transport: svc.transport, passkeyProvider: a.newAuth, storageProvider: a.storage })).rejects.toMatchObject({ code: 'stale_pending_keyring' });
       expect(await getPendingKeyring(a.storage)).toMatchObject({ flow: 'recovery' }); // the decision is the host's
-      const accountAfter = (await svc.query<{ keyring_id: string; service_secret_enc: string }>('SELECT keyring_id, service_secret_enc FROM holder_accounts WHERE card_hash = $1', [a.w.cardHash]))[0]!;
+      const accountAfter = (await svc.query<{ keyring_id: string; service_secret_enc: string }>('SELECT keyring_id, service_secret_enc FROM holder_accounts WHERE wallet_id = $1', [a.w.walletId]))[0]!;
       expect(accountAfter).toEqual(accountBefore);
       const firstRecovery = (await svc.query<{ rotation_used_at: Date | null }>('SELECT rotation_used_at FROM recovery_windows WHERE backup_reg_id = $1 AND id <> $2', [a.w.r.syncedPasskeyBackupId, second.id]))[0]!;
       expect(firstRecovery.rotation_used_at).toBeNull();
       // Device B still unlocks the newer keyring, with the same primary key.
-      const bOpened = await opened({ transport: svc.transport, passkeyProvider: bAuth, cardHash: a.w.cardHash, storageProvider: bStorage });
+      const bOpened = await opened({ transport: svc.transport, passkeyProvider: bAuth, walletId: a.w.walletId, storageProvider: bStorage });
       expect(bOpened.primarySecretKey).toEqual(a.before.primarySecretKey);
       expect(computeKeyringId((await bStorage.get('keyring'))!)).toBe(b.keyringId);
     });
@@ -373,7 +373,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('H3: interrupted keyring flows res
       bAuth.credentials.push(synced);
       bAuth.discoverable = synced.id;
       const bStorage = makeStorage();
-      const second = await startedRecovery(a.w.cardHash, a.w.r.syncedPasskeyBackupId, bAuth, bStorage);
+      const second = await startedRecovery(a.w.walletId, a.w.r.syncedPasskeyBackupId, bAuth, bStorage);
       const released = await releaseRecoveryKey(svc.transport, second.id);
       if (released.status !== 'released') throw new Error(`not released: ${released.status}`);
       const recoverOnB = (extra: { acceptLossOfCardsSinceBackup?: boolean } = {}) =>
@@ -386,7 +386,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('H3: interrupted keyring flows res
           registerSubCard: makeRegisterSubCard().fn,
           cardVerifier: makeTrustingCardVerifier(),
           capabilities: ['auth_response'],
-          cardHash: a.w.cardHash,
+          walletId: a.w.walletId,
           method: 'synced_passkey',
           wrappedBlob: released.wrappedBlob,
           keyringId: released.keyringId,
@@ -396,18 +396,18 @@ describe.skipIf(!process.env['DATABASE_URL'])('H3: interrupted keyring flows res
       // A's provisional keyring is under A's new key, which the backup does not
       // open: by default B stops before changing anything (that keyring could
       // hold cards accepted since the backup)...
-      const keyringBeforeB = (await svc.query<{ keyring_id: string }>('SELECT keyring_id FROM holder_accounts WHERE card_hash = $1', [a.w.cardHash]))[0]!.keyring_id;
+      const keyringBeforeB = (await svc.query<{ keyring_id: string }>('SELECT keyring_id FROM holder_accounts WHERE wallet_id = $1', [a.w.walletId]))[0]!.keyring_id;
       await expect(recoverOnB()).rejects.toMatchObject({ name: 'RecoveryKeyringError', code: 'current_keyring_unreadable' });
-      expect((await svc.query<{ keyring_id: string }>('SELECT keyring_id FROM holder_accounts WHERE card_hash = $1', [a.w.cardHash]))[0]!.keyring_id).toBe(keyringBeforeB);
+      expect((await svc.query<{ keyring_id: string }>('SELECT keyring_id FROM holder_accounts WHERE wallet_id = $1', [a.w.walletId]))[0]!.keyring_id).toBe(keyringBeforeB);
       // ...and goes ahead from the backup's keyring once the holder accepts that.
       const b = await recoverOnB({ acceptLossOfCardsSinceBackup: true });
       expect(b.currentKeyring).toBe('unreadable_accepted');
       expect((await svc.query<{ status: string }>('SELECT status FROM holder_devices WHERE webauthn_credential_id = $1', [aCredential]))[0]!.status).toBe('removed');
       const snapshot = async () => ({
-        account: (await svc.query<{ keyring_id: string; service_secret_enc: string }>('SELECT keyring_id, service_secret_enc FROM holder_accounts WHERE card_hash = $1', [a.w.cardHash]))[0]!,
+        account: (await svc.query<{ keyring_id: string; service_secret_enc: string }>('SELECT keyring_id, service_secret_enc FROM holder_accounts WHERE wallet_id = $1', [a.w.walletId]))[0]!,
         devices: await svc.query<{ id: string; status: string; device_wrapper: string | null }>(
-          'SELECT d.id, d.status, d.device_wrapper FROM holder_devices d JOIN holder_accounts h ON h.id = d.holder_id WHERE h.card_hash = $1 ORDER BY d.id',
-          [a.w.cardHash]
+          'SELECT d.id, d.status, d.device_wrapper FROM holder_devices d JOIN holder_accounts h ON h.id = d.holder_id WHERE h.wallet_id = $1 ORDER BY d.id',
+          [a.w.walletId]
         ),
         recoveries: await svc.query<{ id: string; rotation_used_at: Date | null }>('SELECT id, rotation_used_at FROM recovery_windows WHERE backup_reg_id = $1 ORDER BY id', [a.w.r.syncedPasskeyBackupId]),
       });
@@ -417,7 +417,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('H3: interrupted keyring flows res
       await expect(resumePendingKeyring({ transport: svc.transport, passkeyProvider: a.newAuth, storageProvider: a.storage })).rejects.toMatchObject({ code: 'stale_pending_keyring' });
       expect(await snapshot()).toEqual(before);
       expect(await getPendingKeyring(a.storage)).toMatchObject({ flow: 'recovery' }); // the decision is the host's
-      const bOpened = await opened({ transport: svc.transport, passkeyProvider: bAuth, cardHash: a.w.cardHash, storageProvider: bStorage });
+      const bOpened = await opened({ transport: svc.transport, passkeyProvider: bAuth, walletId: a.w.walletId, storageProvider: bStorage });
       expect(bOpened.primarySecretKey).toEqual(a.before.primarySecretKey);
     });
 
@@ -427,17 +427,17 @@ describe.skipIf(!process.env['DATABASE_URL'])('H3: interrupted keyring flows res
         const attempts = await Promise.all(
           [0, 1, 2].map(async () => {
             const blob = encryptKeyring(u.entries, u.decryptionKey);
-            const body = await signedRequestBody(svc.transport, u.cardHash, u.primarySecretKey, 'keyring-update', {
+            const body = await signedRequestBody(svc.transport, u.walletId, u.primarySecretKey, 'keyring-update', {
               new_encrypted_keyring_blob: bytesToBase64Url(blob),
               rotate_service_secret: false,
               expected_keyring_id: u.keyringId,
-              device: { webauthn_credential_id: bytesToBase64Url(u.credentialId), device_wrapper: bytesToBase64Url(wrapForDevice(u.decryptionKey, u.devicePasskeyOutput, u.serviceSecret, { cardHash: u.cardHash, credentialId: u.credentialId })) },
+              device: { webauthn_credential_id: bytesToBase64Url(u.credentialId), device_wrapper: bytesToBase64Url(wrapForDevice(u.decryptionKey, u.devicePasskeyOutput, u.serviceSecret, { walletId: u.walletId, credentialId: u.credentialId })) },
             });
             return { blob, body };
           })
         );
         const settled = await Promise.allSettled(
-          attempts.map((x) => putKeyring<{ keyring_id: string }>(svc.transport, u.cardHash, x.body, { authorization: `Bearer ${u.sessionToken}` }, 'test'))
+          attempts.map((x) => putKeyring<{ keyring_id: string }>(svc.transport, u.walletId, x.body, { authorization: `Bearer ${u.sessionToken}` }, 'test'))
         );
         return { attempts, settled };
       });
@@ -445,10 +445,10 @@ describe.skipIf(!process.env['DATABASE_URL'])('H3: interrupted keyring flows res
       expect(wins).toHaveLength(1);
       for (const r of outcome.settled) if (r.status === 'rejected') expect(r.reason).toMatchObject({ code: 'stale_pending_keyring' });
       const winner = outcome.attempts[wins[0]!]!.blob;
-      const current = (await svc.query<{ keyring_id: string }>('SELECT keyring_id FROM holder_accounts WHERE card_hash = $1', [w.cardHash]))[0]!;
+      const current = (await svc.query<{ keyring_id: string }>('SELECT keyring_id FROM holder_accounts WHERE wallet_id = $1', [w.walletId]))[0]!;
       expect(current.keyring_id).toBe(computeKeyringId(winner));
       await w.storage.set('keyring', winner);
-      expect((await opened(w.unlock)).cardAddresses).toContain(w.cardHash);
+      expect((await opened(w.unlock)).cardAddresses).toContain(w.walletId);
     });
   });
 
@@ -460,7 +460,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('H3: interrupted keyring flows res
       const entries: KeyringEntry[] = await withUnlockedWallet(w.unlock, async (u) => u.entries.map((e) => ({ cardAddress: e.cardAddress, privateKey: e.privateKey.slice() })));
       const legacyKey = deriveDecryptionKey(s.devicePasskeyOutput, s.serviceSecret);
       const legacyBlob = encryptKeyring(entries, legacyKey);
-      const signedBody = await signedRequestBody(svc.transport, w.cardHash, s.primarySecretKey, 'keyring-update', {
+      const signedBody = await signedRequestBody(svc.transport, w.walletId, s.primarySecretKey, 'keyring-update', {
         new_encrypted_keyring_blob: bytesToBase64Url(legacyBlob),
         rotate_service_secret: false,
         expected_keyring_id: computeKeyringId((await w.storage.get('keyring'))!),
@@ -469,7 +469,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('H3: interrupted keyring flows res
         { kind: 'wallet_service' },
         {
           method: 'PUT',
-          path: `/accounts/${w.cardHash}/keyring`,
+          path: `/accounts/${w.walletId}/keyring`,
           // Review 2 (H4): a keyring-only PUT needs a device session.
           headers: { 'content-type': 'application/json', authorization: `Bearer ${s.sessionToken}` },
           body: utf8(JSON.stringify(signedBody)),
@@ -548,7 +548,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('H3: interrupted keyring flows res
         if (done.status !== 'completed') return;
         expect(await getPendingDeviceAdd(t.storage)).toBeNull();
         const source = await opened(t.w.unlock);
-        const target = await opened({ transport: svc.transport, passkeyProvider: t.auth, cardHash: t.w.cardHash, storageProvider: t.storage });
+        const target = await opened({ transport: svc.transport, passkeyProvider: t.auth, walletId: t.w.walletId, storageProvider: t.storage });
         expect(target.primarySecretKey).toEqual(source.primarySecretKey);
         expect(target.decryptionKey).toEqual(source.decryptionKey);
       });

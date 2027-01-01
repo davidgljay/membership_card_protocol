@@ -94,7 +94,7 @@ describe('registerBackup', () => {
     const result = await registerBackup({
       transport,
       sessionToken: 'session-xyz',
-      cardHash: 'deadbeef',
+      walletId: 'deadbeef',
       type: 'synced_passkey',
       decryptionKey: DECRYPTION_KEY,
       wrappingKey: WRAPPING_KEY,
@@ -141,7 +141,7 @@ describe('registerBackup', () => {
       registerBackup({
         transport,
         sessionToken: 'session-xyz',
-        cardHash: 'deadbeef',
+        walletId: 'deadbeef',
         type: 'yubikey',
         decryptionKey: DECRYPTION_KEY,
         wrappingKey: WRAPPING_KEY,
@@ -163,7 +163,7 @@ describe('registerBackup', () => {
       registerBackup({
         transport,
         sessionToken: 's',
-        cardHash: 'deadbeef',
+        walletId: 'deadbeef',
         type: 'synced_passkey',
         decryptionKey: DECRYPTION_KEY,
         wrappingKey: WRAPPING_KEY,
@@ -179,7 +179,7 @@ describe('registerBackup', () => {
 
   it('review 3: refuses, before sending, a synced passkey or YubiKey without its credential and a paper backup without its verifier', async () => {
     const { transport, calls } = makeStubTransport();
-    const base = { transport, sessionToken: 's', cardHash: 'deadbeef', decryptionKey: DECRYPTION_KEY, wrappingKey: WRAPPING_KEY, keyringId: 'k', notificationChannels, cancellationPubkey };
+    const base = { transport, sessionToken: 's', walletId: 'deadbeef', decryptionKey: DECRYPTION_KEY, wrappingKey: WRAPPING_KEY, keyringId: 'k', notificationChannels, cancellationPubkey };
     await expect(registerBackup({ ...base, type: 'synced_passkey' })).rejects.toThrow(/needs cancelCredential/);
     await expect(registerBackup({ ...base, type: 'yubikey' })).rejects.toThrow(/needs cancelCredential/);
     await expect(registerBackup({ ...base, type: 'paper' })).rejects.toThrow(/needs paperVerifier/);
@@ -190,7 +190,7 @@ describe('registerBackup', () => {
   it('review 3: registerPaperBackup sends the paper verifier and a blob wrapped under wrap_key, never the secret or wrap_key', async () => {
     const { transport, calls } = makeStubTransport();
     const paperSecret = Uint8Array.from({ length: 16 }, (_, i) => i);
-    await registerPaperBackup({ transport, sessionToken: 's', cardHash: 'deadbeef', decryptionKey: DECRYPTION_KEY, keyringId: 'k', notificationChannels, cancellationPubkey, paperSecret });
+    await registerPaperBackup({ transport, sessionToken: 's', walletId: 'deadbeef', decryptionKey: DECRYPTION_KEY, keyringId: 'k', notificationChannels, cancellationPubkey, paperSecret });
     const body = readJsonBody(calls[0]!.options);
     expect(body.type).toBe('paper');
     expect(body.paper_verifier).toBe('hE2KLYlo4Tdkt6yW1e8laBvYN0O4T_Jnt5JqCO8yRd4'); // §Byte Formats test vector (review 4: Ed25519 public key)
@@ -239,7 +239,7 @@ describe('registerBackup: review 5 (L1), a retry after a lost response under a c
   const base = (transport: ObliviousProtocolTransport, sleep = vi.fn(async () => {})) => ({
     transport,
     sessionToken: 's',
-    cardHash: 'deadbeef',
+    walletId: 'deadbeef',
     type: 'synced_passkey' as const,
     decryptionKey: DECRYPTION_KEY,
     wrappingKey: WRAPPING_KEY,

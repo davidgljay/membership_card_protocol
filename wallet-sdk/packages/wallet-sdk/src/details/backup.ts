@@ -60,10 +60,10 @@ export function computeDetailsBlobId(blob: Uint8Array): string {
 
 export interface UploadDetailsBackupOptions {
   transport: ObliviousProtocolTransport;
-  /** Bearer session token for `cardHash` (`PUT /accounts/{card_hash}/details`). */
+  /** Bearer session token for `walletId` (`PUT /accounts/{wallet_id}/details`). */
   sessionToken: string;
   /** The account's primary card hash. */
-  cardHash: string;
+  walletId: string;
   profiles: DetailsProfileSet;
   decryptionKey: Uint8Array;
 }
@@ -81,13 +81,13 @@ export async function uploadDetailsBackup(options: UploadDetailsBackupOptions): 
 export async function uploadEncryptedDetailsBlob(options: {
   transport: ObliviousProtocolTransport;
   sessionToken: string;
-  cardHash: string;
+  walletId: string;
   blob: Uint8Array;
 }): Promise<{ detailsBlobId: string }> {
   const response = await requestJson<{ details_blob_id: string }>(
     options.transport,
     'PUT',
-    `/accounts/${options.cardHash}/details`,
+    `/accounts/${options.walletId}/details`,
     { encrypted_details_blob: bytesToBase64Url(options.blob) },
     { authorization: `Bearer ${options.sessionToken}` }
   );
@@ -98,15 +98,15 @@ export async function uploadEncryptedDetailsBlob(options: {
   return { detailsBlobId: expected };
 }
 
-/** `GET /details/{card_hash}`: the current encrypted blob, or null if the holder has none saved. */
+/** `GET /details/{wallet_id}`: the current encrypted blob, or null if the holder has none saved. */
 export async function fetchDetailsBackup(
   transport: ObliviousProtocolTransport,
-  cardHash: string
+  walletId: string
 ): Promise<{ detailsBlobId: string; blob: Uint8Array } | null> {
-  const response = await transport.request({ kind: 'wallet_service' }, { method: 'GET', path: `/details/${cardHash}` });
+  const response = await transport.request({ kind: 'wallet_service' }, { method: 'GET', path: `/details/${walletId}` });
   if (response.status === 404) return null;
   if (response.status < 200 || response.status >= 300) {
-    throw new Error(`/details/${cardHash}: GET returned status ${response.status}`);
+    throw new Error(`/details/${walletId}: GET returned status ${response.status}`);
   }
   const body = JSON.parse(new TextDecoder().decode(response.body)) as { details_blob_id: string; encrypted_blob: string };
   const blob = base64UrlToBytes(body.encrypted_blob);
@@ -128,12 +128,12 @@ export type RestoreDetailsOutcome =
  */
 export async function restoreDetailsBackup(options: {
   transport: ObliviousProtocolTransport;
-  cardHash: string;
+  walletId: string;
   decryptionKey: Uint8Array;
 }): Promise<RestoreDetailsOutcome> {
   let fetched: Awaited<ReturnType<typeof fetchDetailsBackup>>;
   try {
-    fetched = await fetchDetailsBackup(options.transport, options.cardHash);
+    fetched = await fetchDetailsBackup(options.transport, options.walletId);
   } catch (err) {
     return { status: 'unavailable', reason: err instanceof Error ? err.message : String(err) };
   }
@@ -169,11 +169,11 @@ export async function flushPendingDetailsBackup(options: {
   transport: ObliviousProtocolTransport;
   storage: StorageProvider;
   sessionToken: string;
-  cardHash: string;
+  walletId: string;
 }): Promise<boolean> {
   const blob = await options.storage.get(PENDING_KEY);
   if (!blob) return false;
-  await uploadEncryptedDetailsBlob({ transport: options.transport, sessionToken: options.sessionToken, cardHash: options.cardHash, blob });
+  await uploadEncryptedDetailsBlob({ transport: options.transport, sessionToken: options.sessionToken, walletId: options.walletId, blob });
   await options.storage.delete(PENDING_KEY);
   return true;
 }

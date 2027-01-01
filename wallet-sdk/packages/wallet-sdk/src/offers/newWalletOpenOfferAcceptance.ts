@@ -83,7 +83,7 @@ interface ClaimHookResult {
  *
  *  - `claimSubmission` absent: the wallet service did not confirm the keyring
  *    with the new card key, so nothing was signed or submitted. Unlock the
- *    wallet `cardHash` names and call `acceptOpenOfferForExistingWallet` with
+ *    wallet `walletId` names and call `acceptOpenOfferForExistingWallet` with
  *    the same offer: it reuses the card key this attempt staged on this device
  *    for that offer.
  *  - `claimSubmission` present: the keyring with the new card key is stored by
@@ -96,7 +96,7 @@ interface ClaimHookResult {
  *    device also signs with the same card key, never a new one.
  */
 export class WalletCreatedClaimFailedError extends Error {
-  readonly cardHash: string;
+  readonly walletId: string;
   readonly cause: unknown;
   /** The signed claim, when signing happened (public data). */
   readonly claimSubmission?: OpenOfferClaimSubmission;
@@ -105,16 +105,16 @@ export class WalletCreatedClaimFailedError extends Error {
   /** The press the claim goes to. */
   readonly pressBaseUrl: string;
   constructor(
-    cardHash: string,
+    walletId: string,
     cause: unknown,
     pressBaseUrl: string,
     signed?: { claimSubmission: OpenOfferClaimSubmission; newCardPublicKey: Uint8Array }
   ) {
     super(
-      `The wallet ${cardHash} was created, but accepting the card failed${signed ? ' after the claim was signed (resubmit it)' : ' before any claim was signed'}: ${cause instanceof Error ? cause.message : String(cause)}`
+      `The wallet ${walletId} was created, but accepting the card failed${signed ? ' after the claim was signed (resubmit it)' : ' before any claim was signed'}: ${cause instanceof Error ? cause.message : String(cause)}`
     );
     this.name = 'WalletCreatedClaimFailedError';
-    this.cardHash = cardHash;
+    this.walletId = walletId;
     this.cause = cause;
     this.pressBaseUrl = pressBaseUrl;
     if (signed) {
@@ -150,14 +150,14 @@ export async function acceptOpenOfferForNewWallet(
     walletSetup = await setupWallet<ClaimHookResult>({
       ...options,
       postSetupHook: async (decryptionKey, wallet) => {
-        createdCardHash = wallet.cardHash;
+        createdCardHash = wallet.walletId;
         // The keyring setupWallet just uploaded holds the primary key only: the
         // new card key is added and the whole keyring stored by the wallet
         // service (Phase 3 step 11; error table: no claim until the keyring blob
         // is stored and replicated) before the claim is signed or submitted.
         const { claimSubmission, newCardPublicKey } = await acceptOpenOfferAndCountersign(review, {
           transport: options.transport,
-          cardHash: wallet.cardHash,
+          walletId: wallet.walletId,
           sessionToken: wallet.sessionToken,
           storageProvider: options.storageProvider,
           decryptionKey,

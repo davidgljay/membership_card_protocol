@@ -18,7 +18,7 @@ export async function backUpKeyring(options: UnlockOptions): Promise<SyncKeyring
   return withUnlockedWallet(options, (wallet) =>
     syncKeyringWithService({
       transport: options.transport,
-      cardHash: wallet.cardHash,
+      walletId: wallet.walletId,
       sessionToken: wallet.sessionToken,
       storageProvider: options.storageProvider,
       decryptionKey: wallet.decryptionKey,

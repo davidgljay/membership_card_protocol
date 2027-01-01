@@ -213,8 +213,8 @@ function makeAlwaysTrustingCardVerifier(): CardVerifier {
 /**
  * A stubbed wallet service, wired to a fake `ObliviousProtocolTransport`,
  * that implements just enough of `POST /accounts/challenge`, `POST
- * /accounts`, `POST /accounts/{card_hash}/keyring/challenge`, and `PUT
- * /accounts/{card_hash}/keyring` (`plans/wallet-service/
+ * /accounts`, `POST /accounts/{wallet_id}/keyring/challenge`, and `PUT
+ * /accounts/{wallet_id}/keyring` (`plans/wallet-service/
  * implementation-plan.md §Step 2.2, §Step 2.4`) to drive `setupWallet`
  * end-to-end.
  */
@@ -222,7 +222,7 @@ function makeStubWalletService(options: { fixedServiceSecret: Uint8Array }) {
   const state = {
     accountsCreateCalls: 0,
     keyringUpdateCalls: 0,
-    storedKeyringBlobsByCardHash: new Map<string, string>(),
+    storedKeyringBlobsByWalletId: new Map<string, string>(),
     lastAccountsCreateBody: undefined as Record<string, unknown> | undefined,
     lastKeyringPutBody: undefined as Record<string, unknown> | undefined,
     backupRegistrations: [] as Array<{ authorization: string | undefined; body: Record<string, unknown> }>,
@@ -250,8 +250,8 @@ function makeStubWalletService(options: { fixedServiceSecret: Uint8Array }) {
         const body = readJsonBody(requestOptions);
         state.accountsCreateCalls += 1;
         state.lastAccountsCreateBody = body;
-        const cardHash = body.card_hash as string;
-        state.storedKeyringBlobsByCardHash.set(cardHash, body.encrypted_keyring_blob as string);
+        const walletId = body.wallet_id as string;
+        state.storedKeyringBlobsByWalletId.set(walletId, body.encrypted_keyring_blob as string);
         return jsonResponse(200, {
           service_secret: bytesToBase64Url(options.fixedServiceSecret),
           account_id: 'account-1',
@@ -271,12 +271,12 @@ function makeStubWalletService(options: { fixedServiceSecret: Uint8Array }) {
 
       const keyringUpdateMatch = requestOptions.path.match(/^\/accounts\/([^/]+)\/keyring$/);
       if (requestOptions.method === 'PUT' && keyringUpdateMatch) {
-        const cardHash = keyringUpdateMatch[1]!;
+        const walletId = keyringUpdateMatch[1]!;
         const body = readJsonBody(requestOptions);
         state.keyringUpdateCalls += 1;
         state.lastKeyringPutBody = body;
         const newBlob = body.new_encrypted_keyring_blob as string;
-        state.storedKeyringBlobsByCardHash.set(cardHash, newBlob);
+        state.storedKeyringBlobsByWalletId.set(walletId, newBlob);
         return jsonResponse(200, {
           service_secret: bytesToBase64Url(options.fixedServiceSecret),
           keyring_id: keccak256(base64UrlToBytes(newBlob)),
@@ -309,7 +309,7 @@ type PutState = { lastKeyringPutBody?: Record<string, unknown>; lastAccountsCrea
 /** The AAD binding of the wrapper in the last keyring PUT: this card and this device's credential. */
 function bindingOf(state: PutState): DeviceWrapperBinding {
   const device = state.lastKeyringPutBody!.device as { webauthn_credential_id: string };
-  return { cardHash: state.lastAccountsCreateBody!.card_hash as string, credentialId: base64UrlToBytes(device.webauthn_credential_id) };
+  return { walletId: state.lastAccountsCreateBody!.wallet_id as string, credentialId: base64UrlToBytes(device.webauthn_credential_id) };
 }
 
 function decryptionKeyOf(state: PutState, devicePrfOutput: Uint8Array, serviceSecret: Uint8Array): Uint8Array {
@@ -386,7 +386,7 @@ describe('setupWallet', () => {
     });
 
     // The flow completed and returned the expected public fields.
-    expect(result.cardHash).toMatch(/^[0-9a-f]+$/);
+    expect(result.walletId).toMatch(/^[0-9a-f]+$/);
     expect(result.accountId).toBe('account-1');
     expect(result.sessionToken).toBe('session-token-1');
     expect(result.passkeyCredentialId).toEqual(credentialId);
@@ -405,10 +405,10 @@ describe('setupWallet', () => {
     expect(stored).toBeDefined();
 
     // The stored blob must be exactly the final blob the wallet service
-    // reports as authoritative for this card_hash (i.e. it matches the
+    // reports as authoritative for this wallet_id (i.e. it matches the
     // last blob installed via PUT .../keyring, not the provisional one from
     // POST /accounts).
-    const finalBlobOnServer = state.storedKeyringBlobsByCardHash.get(result.cardHash);
+    const finalBlobOnServer = state.storedKeyringBlobsByWalletId.get(result.walletId);
     expect(finalBlobOnServer).toBeDefined();
     expect(bytesToBase64Url(stored!)).toBe(finalBlobOnServer);
 
@@ -426,7 +426,7 @@ describe('setupWallet', () => {
     const decryptionKey = decryptionKeyOf(state, attestationObject, fixedServiceSecret);
     const entries = decryptKeyring(stored!, decryptionKey);
     expect(entries).toHaveLength(1);
-    expect(entries[0]!.cardAddress).toBe(result.cardHash);
+    expect(entries[0]!.cardAddress).toBe(result.walletId);
     expect(entries[0]!.privateKey.length).toBeGreaterThan(0);
 
     // Neither factor alone opens the wrapper or decrypts the keyring, and
@@ -435,7 +435,7 @@ describe('setupWallet', () => {
     expect(() => unwrapDeviceWrapper(devicePasskeyOutput, new Uint8Array(32), wrapper, bindingOf(state))).toThrow();
     expect(() => unwrapDeviceWrapper(new Uint8Array(32), fixedServiceSecret, wrapper, bindingOf(state))).toThrow();
     // The right factors under another card or another credential do not open it either (AAD).
-    expect(() => unwrapDeviceWrapper(devicePasskeyOutput, fixedServiceSecret, wrapper, { ...bindingOf(state), cardHash: '00'.repeat(32) })).toThrow();
+    expect(() => unwrapDeviceWrapper(devicePasskeyOutput, fixedServiceSecret, wrapper, { ...bindingOf(state), walletId: '00'.repeat(32) })).toThrow();
     expect(() => unwrapDeviceWrapper(devicePasskeyOutput, fixedServiceSecret, wrapper, { ...bindingOf(state), credentialId: new Uint8Array(16) })).toThrow();
     expect(unwrapDeviceWrapper(devicePasskeyOutput, fixedServiceSecret, wrapper, bindingOf(state))).toHaveLength(32);
     expect(() => decryptKeyring(stored!, devicePasskeyOutput)).toThrow();
@@ -543,7 +543,7 @@ describe('setupWallet', () => {
     // Meanwhile the real path (the never-transmitted prfOutput + service_secret
     // opening the wrapper) does decrypt it.
     const realDecryptionKey = unwrapDeviceWrapper(devicePasskeyOutput, fixedServiceSecret, serverKnownWrapper, bindingOf(state));
-    expect(decryptKeyring(stored, realDecryptionKey)[0]!.cardAddress).toBe(result.cardHash);
+    expect(decryptKeyring(stored, realDecryptionKey)[0]!.cardAddress).toBe(result.walletId);
   });
 
   it('does not expose the primary private key on the returned result object', async () => {
@@ -623,7 +623,7 @@ describe('setupWallet', () => {
       const doc = registerSubCard.documents[0]!;
 
       // The document's fields are correctly wired.
-      expect(doc.holder_primary_card).toBe(result.cardHash);
+      expect(doc.holder_primary_card).toBe(result.walletId);
       expect(doc.holder_primary_card_pubkey).toBe(bytesToBase64Url(result.primaryPublicKey));
       expect(doc.app_card).toBe(walletAppCard.cardPointer);
       expect(doc.app_card_pubkey).toBe(bytesToBase64Url(walletAppCard.publicKey));

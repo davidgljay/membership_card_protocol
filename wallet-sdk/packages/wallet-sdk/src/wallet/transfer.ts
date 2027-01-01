@@ -73,7 +73,7 @@ import { DetailsProfileStore } from '../details/profile.js';
  *  - Confirmation code: the spec's HKDF (salt = UTF-8 of the transfer_id string),
  *    8 bytes, big-endian, mod 10^6, zero-padded.
  *  - Mailbox blob: `kem_ct (1088) || nonce (12) || AES-256-GCM(k, payload,
- *    aad = UTF-8 transfer_id)`; payload is JSON `{ card_hash, decryption_key,
+ *    aad = UTF-8 transfer_id)`; payload is JSON `{ wallet_id, decryption_key,
  *    service_secret, keyring_id }` with the keys base64url.
  *  - Mailbox read proof: the source uploads `read_key = HKDF-SHA3-256(
  *    transfer_secret, salt = UTF-8 transfer_id, info
@@ -244,7 +244,7 @@ function codesMatch(a: string, b: string): boolean {
 // ─── Hand-off encryption (Process 4 step 8) ─────────────────────────────────
 
 interface HandoffPayload {
-  card_hash: string;
+  wallet_id: string;
   decryption_key: string;
   service_secret: string;
   keyring_id: string;
@@ -640,7 +640,7 @@ export interface TransferWindow {
 /**
  * Settings → Transfer to a new device (§The Device-Add Delay and the Transfer
  * Window). Runs the card-use check itself (a fresh passkey assertion with user
- * verification, through the unlock) and signs `TransferWindow { card_hash,
+ * verification, through the unlock) and signs `TransferWindow { wallet_id,
  * opened_at, expires_at }` with the primary card key. One device add (or one
  * early recovery approval) completes immediately through it.
  */
@@ -650,15 +650,15 @@ export async function openTransferWindow(options: OpenTransferWindowOptions): Pr
   return withUnlockedWallet(options, async (w) => {
     const openedAt = new Date();
     const transferWindow = {
-      card_hash: w.cardHash,
+      wallet_id: w.walletId,
       opened_at: openedAt.toISOString(),
       expires_at: new Date(openedAt.getTime() + duration).toISOString(),
     };
-    const signed = await signAction(options.transport, w.cardHash, w.primarySecretKey, 'transfer-window', transferWindow);
+    const signed = await signAction(options.transport, w.walletId, w.primarySecretKey, 'transfer-window', transferWindow);
     const res = await requestOutcome<{ transfer_window_id: string; expires_at: string }>(
       options.transport,
       'POST',
-      `/accounts/${w.cardHash}/transfer-window`,
+      `/accounts/${w.walletId}/transfer-window`,
       { ...signed, transfer_window: transferWindow },
       { authorization: `Bearer ${w.sessionToken}` }
     );
@@ -719,7 +719,7 @@ export type AuthorizeDeviceAddOutcome =
  * the confirmed code equals the one derived from the target's KEM key (a
  * substituted key changes it). Then the fresh-user-verification unlock,
  * `DeviceAddAuthorization` signed with the primary card key, and the hand-off
- * `{ card_hash, decryption_key, service_secret, keyring_id }` encrypted to the
+ * `{ wallet_id, decryption_key, service_secret, keyring_id }` encrypted to the
  * target's ML-KEM-768 key. Every secret is wiped before this returns.
  */
 export async function authorizeDeviceAdd(options: AuthorizeDeviceAddOptions): Promise<AuthorizeDeviceAddOutcome> {
@@ -739,7 +739,7 @@ export async function authorizeDeviceAdd(options: AuthorizeDeviceAddOptions): Pr
 
     const payload = utf8(
       JSON.stringify({
-        card_hash: w.cardHash,
+        wallet_id: w.walletId,
         decryption_key: bytesToBase64Url(w.decryptionKey),
         service_secret: bytesToBase64Url(w.serviceSecret),
         keyring_id: w.keyringId,
@@ -753,18 +753,18 @@ export async function authorizeDeviceAdd(options: AuthorizeDeviceAddOptions): Pr
     }
 
     const authorization = {
-      card_hash: w.cardHash,
+      wallet_id: w.walletId,
       transfer_id: target.transferId,
       target_kem_pk_hash: keccak256(target.kemPk),
       target_webauthn_credential_id: target.targetCredentialId,
       ...(options.transferWindowId ? { transfer_window_id: options.transferWindowId } : {}),
       authorized_at: new Date().toISOString(),
     };
-    const signed = await signAction(transport, w.cardHash, w.primarySecretKey, 'device-add', authorization);
+    const signed = await signAction(transport, w.walletId, w.primarySecretKey, 'device-add', authorization);
     const auth = await requestOutcome<{ releases_at: string; security_action_id?: string }>(
       transport,
       'POST',
-      `/accounts/${w.cardHash}/transfer`,
+      `/accounts/${w.walletId}/transfer`,
       { ...signed, authorization, target_description: target.targetDescription },
       { authorization: `Bearer ${w.sessionToken}` }
     );
@@ -855,7 +855,7 @@ export type CompleteDeviceAddOutcome =
   | { status: 'gone'; message: string }
   | {
       status: 'completed';
-      cardHash: string;
+      walletId: string;
       deviceId: string;
       sessionToken: string;
       sessionExpiresAt: string;
@@ -1034,10 +1034,10 @@ export async function completeDeviceAddAsTarget(options: CompleteDeviceAddOption
     } finally {
       payloadBytes.fill(0);
     }
-    if (typeof payload.card_hash !== 'string' || typeof payload.keyring_id !== 'string' || decryptionKey.length !== KEYRING_KEY_LENGTH || serviceSecret.length === 0) {
+    if (typeof payload.wallet_id !== 'string' || typeof payload.keyring_id !== 'string' || decryptionKey.length !== KEYRING_KEY_LENGTH || serviceSecret.length === 0) {
       throw new DeviceTransferError('handoff_invalid', 'The hand-off payload is malformed.');
     }
-    const cardHash = payload.card_hash;
+    const walletId = payload.wallet_id;
     devicePasskeyOutput = passkeyOutputFromPrf(prf);
     prf.fill(0);
 
@@ -1051,21 +1051,21 @@ export async function completeDeviceAddAsTarget(options: CompleteDeviceAddOption
     } catch {
       throw new DeviceTransferError('keyring_mismatch', 'The keyring does not decrypt under the handed-off key.');
     }
-    const primary = entries.find((e) => e.cardAddress === cardHash);
-    if (!primary) throw new DeviceTransferError('keyring_mismatch', 'The keyring has no entry for card_hash.');
+    const primary = entries.find((e) => e.cardAddress === walletId);
+    if (!primary) throw new DeviceTransferError('keyring_mismatch', 'The keyring has no entry for wallet_id.');
     const primaryPublicKey = mlDsa44GetPublicKey(primary.privateKey);
-    if (keccak256(primaryPublicKey) !== cardHash) throw new DeviceTransferError('keyring_mismatch', 'The keyring primary key does not match card_hash.');
+    if (keccak256(primaryPublicKey) !== walletId) throw new DeviceTransferError('keyring_mismatch', 'The keyring primary key does not match wallet_id.');
 
-    const deviceWrapper = bytesToBase64Url(wrapForDevice(decryptionKey, devicePasskeyOutput, serviceSecret, { cardHash, credentialId }));
+    const deviceWrapper = bytesToBase64Url(wrapForDevice(decryptionKey, devicePasskeyOutput, serviceSecret, { walletId, credentialId }));
     const registration = {
-      card_hash: cardHash,
+      wallet_id: walletId,
       transfer_id: state.transfer_id,
       webauthn_credential_id: record.credential_id,
       webauthn_public_key: state.webauthn_public_key,
       device_wrapper: deviceWrapper,
       description: state.description,
     };
-    const signed = await signAction(transport, cardHash, primary.privateKey, 'device-register', registration);
+    const signed = await signAction(transport, walletId, primary.privateKey, 'device-register', registration);
     const fields = {
       transfer_id: registration.transfer_id,
       webauthn_credential_id: registration.webauthn_credential_id,
@@ -1076,7 +1076,7 @@ export async function completeDeviceAddAsTarget(options: CompleteDeviceAddOption
     const registered = await requestOutcome<{ device_id: string; session_token: string; expires_at: string }>(
       transport,
       'POST',
-      `/accounts/${cardHash}/devices`,
+      `/accounts/${walletId}/devices`,
       { ...signed, ...fields }
     );
 
@@ -1087,7 +1087,7 @@ export async function completeDeviceAddAsTarget(options: CompleteDeviceAddOption
       // A run interrupted after this very registration succeeded: the device
       // exists. Its stored wrapper is the one that run made, so it is checked
       // by unwrapping below rather than by comparing bytes.
-      const resumed = await resumeRegisteredDevice(transport, passkeyProvider, cardHash, credentialId).catch(() => null);
+      const resumed = await resumeRegisteredDevice(transport, passkeyProvider, walletId, credentialId).catch(() => null);
       if (!resumed) {
         throw new DeviceTransferError('register_failed', `POST devices returned status ${registered.status}: ${registered.body.error ?? ''}`);
       }
@@ -1101,7 +1101,7 @@ export async function completeDeviceAddAsTarget(options: CompleteDeviceAddOption
     const check = await requestOutcome<{ service_secret: string; device_wrapper: string | null }>(
       transport,
       'GET',
-      `/accounts/${cardHash}/service-secret`,
+      `/accounts/${walletId}/service-secret`,
       undefined,
       { authorization: `Bearer ${device.sessionToken}` }
     );
@@ -1109,7 +1109,7 @@ export async function completeDeviceAddAsTarget(options: CompleteDeviceAddOption
       if (!stored) return false;
       if (device.wrapper !== null) return stored === device.wrapper;
       try {
-        const k = unwrapDeviceWrapper(devicePasskeyOutput!, serviceSecret!, base64UrlToBytes(stored), { cardHash, credentialId });
+        const k = unwrapDeviceWrapper(devicePasskeyOutput!, serviceSecret!, base64UrlToBytes(stored), { walletId, credentialId });
         const same = bytesEqual(k, decryptionKey!);
         k.fill(0);
         return same;
@@ -1129,14 +1129,14 @@ export async function completeDeviceAddAsTarget(options: CompleteDeviceAddOption
     // Registered, checked and cached: only now is the hand-off forgotten.
     await abandonDeviceAdd(storageProvider);
 
-    const detailsRestore = await restoreDetailsBackup({ transport, cardHash, decryptionKey });
+    const detailsRestore = await restoreDetailsBackup({ transport, walletId, decryptionKey });
     if (detailsRestore.status === 'restored') await new DetailsProfileStore(storageProvider).save(detailsRestore.profiles);
 
     let subCard: Extract<CompleteDeviceAddOutcome, { status: 'completed' }>['subCard'];
     try {
       const r = await registerDeviceSubCard({
         secureKeyProvider: options.secureKeyProvider,
-        cardHash,
+        cardHash: walletId,
         primaryPublicKey,
         primarySecretKey: primary.privateKey,
         walletAppCard: options.walletAppCard,
@@ -1153,7 +1153,7 @@ export async function completeDeviceAddAsTarget(options: CompleteDeviceAddOption
 
     return {
       status: 'completed',
-      cardHash,
+      walletId,
       deviceId: device.deviceId,
       sessionToken: device.sessionToken,
       sessionExpiresAt: device.expiresAt,
@@ -1176,11 +1176,11 @@ export async function completeDeviceAddAsTarget(options: CompleteDeviceAddOption
 async function resumeRegisteredDevice(
   transport: ObliviousProtocolTransport,
   passkeyProvider: PasskeyProvider,
-  cardHash: string,
+  walletId: string,
   credentialId: Uint8Array
 ): Promise<{ deviceId: string; sessionToken: string; expiresAt: string }> {
-  const login = await passkeyLogin({ transport, passkeyProvider, cardHash, credentialId });
-  const list = await requestOutcome<{ devices: Array<{ id: string; is_current: boolean }> }>(transport, 'GET', `/accounts/${cardHash}/devices`, undefined, {
+  const login = await passkeyLogin({ transport, passkeyProvider, walletId, credentialId });
+  const list = await requestOutcome<{ devices: Array<{ id: string; is_current: boolean }> }>(transport, 'GET', `/accounts/${walletId}/devices`, undefined, {
     authorization: `Bearer ${login.sessionToken}`,
   });
   const me = isOk(list.status) ? list.body.devices.find((d) => d.is_current) : undefined;

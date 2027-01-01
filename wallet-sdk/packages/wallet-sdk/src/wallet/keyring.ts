@@ -98,8 +98,8 @@ export interface RecoveredCardKey {
 }
 
 /** The non-primary keys of a keyring (cards accepted with this wallet), as public facts. */
-export function cardKeysOf(entries: KeyringEntry[], cardHash: string): RecoveredCardKey[] {
+export function cardKeysOf(entries: KeyringEntry[], walletId: string): RecoveredCardKey[] {
   return entries
-    .filter((e) => e.cardAddress !== cardHash)
+    .filter((e) => e.cardAddress !== walletId)
     .map((e) => ({ cardAddress: e.cardAddress, publicKey: mlDsa44GetPublicKey(e.privateKey) }));
 }

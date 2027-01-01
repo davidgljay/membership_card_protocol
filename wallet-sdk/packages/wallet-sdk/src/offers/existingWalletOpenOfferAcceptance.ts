@@ -33,7 +33,7 @@ import type { SignedOpenCardOffer, Scip, ObliviousProtocolTransport, StorageProv
  * @property storageProvider - Storage provider for keyring persistence during countersigning.
  * @property decryptionKey - The wallet's current `decryption_key` — caller-supplied, never derived internally.
  * @property storageKey - Optional key name for storage; defaults to standard keyring storage key.
- * @property cardHash - The wallet's `card_hash`: the keyring update is signed by its primary card key.
+ * @property walletId - The wallet's `wallet_id`: the keyring update is signed by its primary card key.
  * @property sessionToken - A session of an active device of this card (from the unlock that produced `decryptionKey`).
  */
 export interface AcceptOpenOfferForExistingWalletOptions {
@@ -46,8 +46,8 @@ export interface AcceptOpenOfferForExistingWalletOptions {
   storageProvider: StorageProvider;
   decryptionKey: Uint8Array;
   storageKey?: string;
-  /** The wallet's `card_hash`; the keyring update to the wallet service is signed by its primary card key. */
-  cardHash: string;
+  /** The wallet's `wallet_id`; the keyring update to the wallet service is signed by its primary card key. */
+  walletId: string;
   /** A session of an active device of this card (`withUnlockedWallet`, `passkeyLogin`): the keyring update needs it (wallet.md §7.3). */
   sessionToken: string;
 }
@@ -86,7 +86,7 @@ export async function acceptOpenOfferForExistingWallet(
   // throws, no claim is submitted.
   const { claimSubmission, newCardPublicKey } = await acceptOpenOfferAndCountersign(review, {
     transport: options.transport,
-    cardHash: options.cardHash,
+    walletId: options.walletId,
     sessionToken: options.sessionToken,
     storageProvider: options.storageProvider,
     decryptionKey: options.decryptionKey,

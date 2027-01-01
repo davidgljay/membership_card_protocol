@@ -61,7 +61,7 @@ export interface RegisterBackupOptions {
    * during initial setup.
    */
   signBody?: (body: Record<string, unknown>) => Promise<Record<string, unknown>>;
-  cardHash: string;
+  walletId: string;
   type: BackupType;
   decryptionKey: Uint8Array;
   wrappingKey: Uint8Array;
@@ -146,7 +146,7 @@ interface BackupRegistrationResponseBody {
 }
 
 /**
- * `POST /accounts/{card_hash}/backups` (`plans/wallet-service/
+ * `POST /accounts/{wallet_id}/backups` (`plans/wallet-service/
  * implementation-plan.md §Step 3.1`; `wallet_backup_and_recovery.md
  * §Process 1` Steps 13 / 14's "sends the encrypted blob to the backup
  * service"). Session-token authenticated — same wallet service as every
@@ -196,7 +196,7 @@ export async function registerBackup(options: RegisterBackupOptions): Promise<Ba
       { kind: 'wallet_service' },
       {
         method: 'POST',
-        path: `/accounts/${options.cardHash}/backups`,
+        path: `/accounts/${options.walletId}/backups`,
         headers: {
           'content-type': 'application/json',
           authorization: `Bearer ${options.sessionToken}`,
@@ -231,7 +231,7 @@ export async function registerBackup(options: RegisterBackupOptions): Promise<Ba
       );
     }
     throw new Error(
-      `registerBackup: POST /accounts/${options.cardHash}/backups returned status ${response.status}`
+      `registerBackup: POST /accounts/${options.walletId}/backups returned status ${response.status}`
     );
   }
 
@@ -257,7 +257,7 @@ export async function registerBackup(options: RegisterBackupOptions): Promise<Ba
  * wiped before this returns. The caller owns `paperSecret`.
  *
  * Review 4 (part 4): pass `backupId` (`newBackupId`) and print
- * `paperSheet(paperSecret, { cardHash, backupId })`, so the sheet names the
+ * `paperSheet(paperSecret, { walletId, backupId })`, so the sheet names the
  * account and the backup; then wipe `paperSecret`.
  */
 export async function registerPaperBackup(
