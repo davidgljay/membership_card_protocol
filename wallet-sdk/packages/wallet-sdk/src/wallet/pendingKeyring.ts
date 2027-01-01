@@ -384,7 +384,7 @@ export async function resumePendingKeyring(options: ResumePendingKeyringOptions)
           challenge: c.challenge,
           signature: bytesToBase64Url(mlDsa44Sign(account.secretKey, bytes)),
           wallet_id: walletId,
-          primary_pubkey: bytesToBase64Url(accountPublicKey),
+          account_pubkey: bytesToBase64Url(accountPublicKey),
           webauthn_credential_id: rec.credential_id,
           webauthn_public_key: rec.webauthn_public_key,
           encrypted_keyring_blob: rec.staged_blob,

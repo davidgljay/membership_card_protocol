@@ -352,7 +352,7 @@ describe('setupWallet', () => {
       expect(body.wallet_id).toMatch(/^[0-9a-f]{64}$/);
       expect(a.result.walletId).toBe(body.wallet_id);
       expect(b.result.walletId).not.toBe(a.result.walletId);
-      const pk = base64UrlToBytes(body.primary_pubkey as string);
+      const pk = base64UrlToBytes(body.account_pubkey as string);
       for (const derived of [keccak256(pk), keccak256(new TextEncoder().encode(bytesToBase64Url(pk)))]) {
         expect(body.wallet_id).not.toBe(derived);
       }
@@ -360,10 +360,10 @@ describe('setupWallet', () => {
       expect(JSON.stringify(body)).not.toContain('card_hash');
     });
 
-    it('primary_pubkey is a separate account key that signs the challenge; the keyring holds it under the wallet_id and no card key', async () => {
+    it('account_pubkey is a separate account key that signs the challenge; the keyring holds it under the wallet_id and no card key', async () => {
       const a = await setup('c');
       const body = a.state.lastAccountsCreateBody!;
-      const accountPublicKey = base64UrlToBytes(body.primary_pubkey as string);
+      const accountPublicKey = base64UrlToBytes(body.account_pubkey as string);
       expect(a.result.accountPublicKey).toEqual(accountPublicKey);
       expect('primaryPublicKey' in a.result).toBe(false);
       const challenge = a.state.lastChallenge!;

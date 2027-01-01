@@ -1151,7 +1151,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
         securityActionId: removed.securityActionId,
         auth: { kind: 'backup_factor', passkeyProvider: thief, credentialId: w.syncedCredentialId },
       })
-    ).toMatchObject({ ok: false, status: 403, reason: 'backup_removal_needs_primary_key' });
+    ).toMatchObject({ ok: false, status: 403, reason: 'backup_removal_needs_account_key' });
 
     // After 72 hours the registration is gone and the thief's recovery with it.
     await svc.elapseAndExecute(removed.securityActionId);
@@ -1165,7 +1165,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
     expect(await removeBackup({ ...w.unlock, backupId: '00000000-0000-4000-8000-000000000000' })).toMatchObject({ ok: false, status: 404, reason: 'not_found' });
   });
 
-  it("review 7: no backup factor cancels another backup's removal (backup_removal_needs_primary_key); the holder's device does", async () => {
+  it("review 7: no backup factor cancels another backup's removal (backup_removal_needs_account_key); the holder's device does", async () => {
     const w = await newWallet();
     const yubiCredential = new FakeAuthenticator();
     const added = await addBackupsFromDevice({
@@ -1189,7 +1189,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
       securityActionId: removed.securityActionId,
       auth: { kind: 'backup_factor', passkeyProvider: yubiCredential, credentialId: base64UrlToBytes(yk!.id) },
     });
-    expect(byYubiKey).toMatchObject({ ok: false, status: 403, reason: 'backup_removal_needs_primary_key' });
+    expect(byYubiKey).toMatchObject({ ok: false, status: 403, reason: 'backup_removal_needs_account_key' });
     const [pending] = await svc.query<{ status: string }>('SELECT status FROM pending_security_actions WHERE id = $1', [removed.securityActionId]);
     expect(pending!.status).toBe('pending');
 
@@ -1197,7 +1197,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
     const byDevice = await cancelSecurityAction({ transport: w.transport, walletId: w.walletId, securityActionId: removed.securityActionId, auth: { kind: 'device', passkeyProvider: w.auth, storageProvider: w.storage } });
     expect(byDevice).toEqual({ ok: true, securityActionId: removed.securityActionId });
     const [after] = await svc.query<{ status: string; cancelled_by: string }>('SELECT status, cancelled_by FROM pending_security_actions WHERE id = $1', [removed.securityActionId]);
-    expect(after).toEqual({ status: 'cancelled', cancelled_by: 'primary_card_key' });
+    expect(after).toEqual({ status: 'cancelled', cancelled_by: 'account_key' });
   });
 
   it('removeBackup: a YubiKey backup that started a pending recovery is held back (409 → recovery_pending)', async () => {

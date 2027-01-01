@@ -93,7 +93,7 @@ function base64ToBytes(value: string): Uint8Array {
 
 /**
  * The account key of a keyring: the entry named by the slot's `wallet_id` (wallet.md 0.3 section 5,
- * `primary_pubkey`). It is a separate ML-DSA-44 key that signs account calls (keyring updates, device
+ * `account_pubkey`). It is a separate ML-DSA-44 key that signs account calls (keyring updates, device
  * and backup actions) and is not a card key: no card id is ever equal to a `wallet_id`. `wallet_id` is
  * random, so nothing here checks a hash of the public key against it.
  */

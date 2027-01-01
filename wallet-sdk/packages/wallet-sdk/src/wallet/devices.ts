@@ -559,24 +559,24 @@ export type CancelSecurityActionOutcome =
       ok: false;
       status: number;
       /**
-       * `backup_removal_needs_primary_key` (`403`, review 7): a backup factor
+       * `backup_removal_needs_account_key` (`403`, review 7): a backup factor
        * tried to cancel a backup removal. Only the account key, from an
        * active device (`DeviceAuth`), cancels one; no backup factor does, its
        * own removal or another's.
        */
-      reason: 'already_executed' | 'restore_needs_backup_factor' | 'backup_removal_needs_primary_key' | 'not_found' | 'unauthorized' | 'rejected';
+      reason: 'already_executed' | 'restore_needs_backup_factor' | 'backup_removal_needs_account_key' | 'not_found' | 'unauthorized' | 'rejected';
       message: string;
     };
 
 /** The service's `403` message prefix for a backup factor's cancel of a backup removal (review 7). */
-const BACKUP_REMOVAL_NEEDS_PRIMARY_KEY = /^backup_removal_needs_primary_key\b/;
+const BACKUP_REMOVAL_NEEDS_ACCOUNT_KEY = /^backup_removal_needs_account_key\b/;
 
 type CancelFailureReason = Extract<CancelSecurityActionOutcome, { ok: false }>['reason'];
 
 function cancelFailureReason(status: number, message: string): CancelFailureReason {
   if (status === 410) return 'already_executed';
   // Checked first: its message also mentions a backup factor.
-  if (status === 403 && BACKUP_REMOVAL_NEEDS_PRIMARY_KEY.test(message)) return 'backup_removal_needs_primary_key';
+  if (status === 403 && BACKUP_REMOVAL_NEEDS_ACCOUNT_KEY.test(message)) return 'backup_removal_needs_account_key';
   if (status === 403 && /backup factor/i.test(message)) return 'restore_needs_backup_factor';
   if (status === 404) return 'not_found';
   if (status === 401) return 'unauthorized';
@@ -595,7 +595,7 @@ function cancelFailureReason(status: number, message: string): CancelFailureReas
  * 2026-12-14): with `BackupFactorAuth` (synced passkey or YubiKey; paper has
  * no credential) the service refuses it, its own removal or any other
  * backup's, and this returns `{ ok: false, status: 403, reason:
- * 'backup_removal_needs_primary_key' }`. Otherwise a thief holding two backup
+ * 'backup_removal_needs_account_key' }`. Otherwise a thief holding two backup
  * factors could cancel each one's removal with the other.
  */
 export async function cancelSecurityAction(options: {
@@ -977,7 +977,7 @@ export type RemoveBackupOutcome =
    * only with the account key from an active device
    * (`cancelSecurityAction` with `DeviceAuth` and `securityActionId`). No
    * backup factor can cancel it, this backup's or any other's (review 7:
-   * `403`, reason `backup_removal_needs_primary_key`). The service has no immediate
+   * `403`, reason `backup_removal_needs_account_key`). The service has no immediate
    * path, so `removal` is always `'pending'`. A second request while one is
    * pending answers the same action.
    */

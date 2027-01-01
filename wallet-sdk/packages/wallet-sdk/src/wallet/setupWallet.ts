@@ -25,7 +25,7 @@ import type {
  * 32-byte `wallet_id` (never derived from a key or a card, and never remembered by
  * the holder: it rides in the synced passkey's user handle, the YubiKey credential
  * and the paper sheet, `recoveryIds.ts`) and a separate ML-DSA-44 account key (the
- * wire field `primary_pubkey`), creates the device-bound passkey, exchanges with the
+ * wire field `account_pubkey`), creates the device-bound passkey, exchanges with the
  * wallet service to obtain `service_secret`, initializes and persists the encrypted
  * keyring (which holds the account key under the `wallet_id`), and registers the
  * synced-passkey and (opt-in) YubiKey backups.
@@ -163,7 +163,7 @@ export interface PostSetupHookContext {
 export interface WalletSetupResult<T = void> {
   /** The slot's random `wallet_id` (64 lowercase hex digits, 32 bytes). Not derived from any key or card, and never a card id. */
   walletId: string;
-  /** Raw ML-DSA-44 public key of the account key (wire field `primary_pubkey`). Public; safe to expose. */
+  /** Raw ML-DSA-44 public key of the account key (wire field `account_pubkey`). Public; safe to expose. */
   accountPublicKey: Uint8Array;
   accountId: string | number;
   /** The account's keyring now: after `postSetupHook`, the keyring it stored (if it stored one). */
@@ -307,7 +307,7 @@ export async function setupWallet<T = void>(options: WalletSetupOptions<T>): Pro
         challenge: accountsChallenge.challenge,
         signature: bytesToBase64Url(accountSignature),
         wallet_id: walletId,
-        primary_pubkey: bytesToBase64Url(accountPublicKey),
+        account_pubkey: bytesToBase64Url(accountPublicKey),
         webauthn_credential_id: bytesToBase64Url(registration.credentialId),
         // Judgment call: `PasskeyProvider.register()` (Step 1.2, already
         // committed) returns the raw WebAuthn `attestationObject`, not a
