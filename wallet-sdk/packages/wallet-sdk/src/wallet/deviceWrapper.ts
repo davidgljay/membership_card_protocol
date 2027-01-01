@@ -28,11 +28,11 @@ import { randomBytes } from '@noble/hashes/utils.js';
  * with associated data binding it to its place:
  *
  * ```
- * aad = UTF-8(card_hash) || credential_id      (the credential's raw id bytes)
+ * aad = UTF-8(wallet_id) || credential_id      (the credential's raw id bytes)
  * ```
  *
  * so a wrapper cannot be moved to another account or another device record and
- * still open (L5). `card_hash` is the fixed-length `0x` + 64 hex form, so the
+ * still open (L5). `wallet_id` is the fixed-length `0x` + 64 hex form, so the
  * concatenation is unambiguous. Nothing outside development stored a wrapper
  * without AAD, so there is no migration path for one.
  *
@@ -46,15 +46,15 @@ const GCM_NONCE_LENGTH = 12;
 
 /** Where a wrapper belongs: it only opens for this account and this device credential. */
 export interface DeviceWrapperBinding {
-  cardHash: string;
+  walletId: string;
   credentialId: Uint8Array;
 }
 
 function wrapperAad(b: DeviceWrapperBinding): Uint8Array {
-  if (typeof b?.cardHash !== 'string' || b.cardHash.length === 0 || !(b.credentialId instanceof Uint8Array) || b.credentialId.length === 0) {
-    throw new Error('device wrapper: cardHash and credentialId are required (they are the AES-GCM associated data).');
+  if (typeof b?.walletId !== 'string' || b.walletId.length === 0 || !(b.credentialId instanceof Uint8Array) || b.credentialId.length === 0) {
+    throw new Error('device wrapper: walletId and credentialId are required (they are the AES-GCM associated data).');
   }
-  const card = new TextEncoder().encode(b.cardHash);
+  const card = new TextEncoder().encode(b.walletId);
   const out = new Uint8Array(card.length + b.credentialId.length);
   out.set(card, 0);
   out.set(b.credentialId, card.length);

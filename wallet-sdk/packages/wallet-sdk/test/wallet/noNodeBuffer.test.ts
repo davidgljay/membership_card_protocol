@@ -3,7 +3,7 @@ import { gcm } from '@noble/ciphers/aes.js';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { bytesToBase64Url, keccak256 } from '@membership-card-protocol/app-sdk';
+import { bytesToBase64Url, keccak256, routeIdFromPubkey } from '@membership-card-protocol/app-sdk';
 import { encryptKeyring, decryptKeyring } from '../../src/wallet/keyring.js';
 import { resolveActiveSubCardTargets } from '../../src/messaging/resolveActiveSubCardTargets.js';
 
@@ -42,7 +42,7 @@ describe('SDK paths run without a global Buffer', () => {
     const pub = new Uint8Array(1312).map((_, i) => (i * 13) & 0xff);
     const targets = resolveActiveSubCardTargets({ active_subcards: [bytesToBase64Url(pub)] } as never);
     expect(targets).toHaveLength(1);
-    expect(targets[0]!.address).toBe(keccak256(pub));
+    expect(targets[0]!.address).toBe(routeIdFromPubkey(pub));
   });
 });
 

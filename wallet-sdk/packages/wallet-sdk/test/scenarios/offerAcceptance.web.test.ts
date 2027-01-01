@@ -79,7 +79,7 @@ describe('acceptTargetedOfferAndCountersign end-to-end (real IndexedDBStoragePro
     const storageProvider = new IndexedDBStorageProvider('scenario-offer-acceptance');
 
     // Seed the keyring exactly as setupWallet would have left it: one
-    // entry (the primary key), encrypted under DECRYPTION_KEY, written to
+    // entry (the account key), encrypted under DECRYPTION_KEY, written to
     // the real IndexedDB-backed store this provider wraps.
     const wallet = await seedWalletOnFakeService(DECRYPTION_KEY);
     const initialBlob = wallet.blob;
@@ -102,7 +102,7 @@ describe('acceptTargetedOfferAndCountersign end-to-end (real IndexedDBStoragePro
       storageProvider,
       decryptionKey: DECRYPTION_KEY,
       transport: wallet.svc.transport,
-      cardHash: wallet.cardHash,
+      walletId: wallet.walletId,
       sessionToken: wallet.sessionToken,
     });
 
@@ -114,7 +114,7 @@ describe('acceptTargetedOfferAndCountersign end-to-end (real IndexedDBStoragePro
     expect(updatedBlob).toBeDefined();
     expect(Array.from(updatedBlob!)).not.toEqual(Array.from(initialBlob));
     // ...and it is the keyring the wallet service now holds, with the new key.
-    const serviceKeyring = wallet.svc.keyrings.get(wallet.svc.accounts.get(wallet.cardHash)!.keyringId)!;
+    const serviceKeyring = wallet.svc.keyrings.get(wallet.svc.accounts.get(wallet.walletId)!.keyringId)!;
     expect(Array.from(serviceKeyring)).toEqual(Array.from(updatedBlob!));
     expect(decryptKeyring(serviceKeyring, DECRYPTION_KEY).map((e) => e.cardAddress)).toContain(keccak256(result.newCardPublicKey));
 
@@ -138,7 +138,7 @@ describe('acceptTargetedOfferAndCountersign end-to-end (real IndexedDBStoragePro
         storageProvider,
         decryptionKey: DECRYPTION_KEY,
         transport: { request: async () => { throw new Error('no request may be sent'); } },
-        cardHash: 'ab'.repeat(32),
+        walletId: 'ab'.repeat(32),
         sessionToken: 'unused',
       })
     ).rejects.toThrow(/no keyring found in storage/);

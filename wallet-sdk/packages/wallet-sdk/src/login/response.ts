@@ -12,7 +12,6 @@ import {
   base64UrlToBytes,
   mlDsa44Verify,
   canonicalize,
-  keccak256,
   type MessageEnvelope as CardMessageEnvelope,
   type EnvelopeSigner,
   type RoutingEnvelope,
@@ -131,7 +130,8 @@ export function handleAuthConfirmation(options: {
   const sig = options.envelope.signatures[0];
   if (!sig || options.envelope.signatures.length !== 1) return bad('expected one signature');
   const signerPk = base64UrlToBytes(sig.public_key);
-  if (keccak256(signerPk) !== request.requester_card.toLowerCase().replace(/^0x/, '')) return bad('not signed by the request’s server card');
+  // The request's key was bound to the server card at validation (listed key, card id from the DID).
+  if (sig.public_key !== request.requester_pubkey) return bad('not signed by the request’s server card');
   if (!mlDsa44Verify(signerPk, canonicalize(p), base64UrlToBytes(sig.signature))) return bad('signature does not verify');
   if (!/^[0-9A-HJKMNP-TV-Z]{8}$/.test(p.content.code)) return bad('malformed code');
   if (Date.parse(p.content.expires_at) <= (options.now ?? new Date()).getTime()) return bad('code already expired');

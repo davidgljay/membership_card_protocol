@@ -16,6 +16,7 @@
  * verifier); the login checks the challenge in clientDataJSON and the
  * credential id.
  */
+import { newWalletId } from '../../src/wallet/walletId.js';
 import { randomBytes, randomUUID, createHmac, timingSafeEqual } from 'node:crypto';
 import {
   canonicalize,
@@ -38,8 +39,8 @@ export interface FakeDevice {
 }
 
 export interface FakeAccount {
-  cardHash: string;
-  primaryPublicKey: Uint8Array;
+  walletId: string;
+  accountPublicKey: Uint8Array;
   serviceSecret: Uint8Array;
   keyringId: string;
   devices: FakeDevice[];
@@ -49,7 +50,7 @@ interface Transfer {
   entry: unknown;
   status: 'open' | 'authorized' | 'completed' | 'cancelled';
   expiresAt: string;
-  cardHash?: string;
+  walletId?: string;
   authorization?: Record<string, unknown>;
   mailbox?: string;
   mailboxReadKey?: string;
@@ -60,7 +61,7 @@ interface Transfer {
 
 interface SecurityAction {
   id: string;
-  cardHash: string;
+  walletId: string;
   kind: 'device_add' | 'device_removal_final';
   ref: string;
   status: 'pending' | 'executed' | 'cancelled';
@@ -77,11 +78,11 @@ export class FakeWalletService {
   readonly accounts = new Map<string, FakeAccount>();
   readonly keyrings = new Map<string, Uint8Array>();
   readonly transfers = new Map<string, Transfer>();
-  readonly windows = new Map<string, { cardHash: string; expiresAt: number; consumedBy: string | null }>();
+  readonly windows = new Map<string, { walletId: string; expiresAt: number; consumedBy: string | null }>();
   readonly actions = new Map<string, SecurityAction>();
-  readonly recoveries = new Map<string, { cardHash: string; approved: boolean; cancelled: boolean }>();
-  private readonly challenges = new Map<string, string>(); // challenge -> purpose:cardHash
-  private readonly sessions = new Map<string, { cardHash: string; deviceId: string; at: number }>();
+  readonly recoveries = new Map<string, { walletId: string; approved: boolean; cancelled: boolean }>();
+  private readonly challenges = new Map<string, string>(); // challenge -> purpose:walletId
+  private readonly sessions = new Map<string, { walletId: string; deviceId: string; at: number }>();
   /** Every request seen, decoded. */
   readonly log: Array<{ method: string; path: string; body: Record<string, unknown> | undefined; authorization?: string }> = [];
   /** Hooks a test can set to play a misbehaving service. */
@@ -96,13 +97,13 @@ export class FakeWalletService {
     keyringPutAnswerAfterStore?: () => ObliviousResponse | undefined;
   } = {};
   /** Holder notifications sent (kind per keyring-only PUT: `keyring_replaced`, wallet.md §7.3). */
-  readonly notices: Array<{ cardHash: string; kind: string }> = [];
+  readonly notices: Array<{ walletId: string; kind: string }> = [];
 
-  /** A session for an active device of `cardHash` (what a passkey login would return). */
-  openSession(cardHash: string, deviceId?: string): string {
-    const a = this.accounts.get(cardHash)!;
+  /** A session for an active device of `walletId` (what a passkey login would return). */
+  openSession(walletId: string, deviceId?: string): string {
+    const a = this.accounts.get(walletId)!;
     const d = deviceId ? a.devices.find((x) => x.id === deviceId)! : a.devices.find((x) => x.status === 'active')!;
-    return this.newSession(cardHash, d.id).session_token;
+    return this.newSession(walletId, d.id).session_token;
   }
 
   addAccount(a: Omit<FakeAccount, 'devices'> & { device: Omit<FakeDevice, 'id' | 'status' | 'addedAt' | 'addedViaTransferId' | 'description'> & Partial<FakeDevice> }, keyringBlob: Uint8Array) {
@@ -114,45 +115,45 @@ export class FakeWalletService {
       description: '',
       ...a.device,
     };
-    this.accounts.set(a.cardHash, { cardHash: a.cardHash, primaryPublicKey: a.primaryPublicKey, serviceSecret: a.serviceSecret, keyringId: a.keyringId, devices: [device] });
+    this.accounts.set(a.walletId, { walletId: a.walletId, accountPublicKey: a.accountPublicKey, serviceSecret: a.serviceSecret, keyringId: a.keyringId, devices: [device] });
     this.keyrings.set(a.keyringId, keyringBlob);
     return device;
   }
 
-  private issue(kind: string, cardHash: string): string {
+  private issue(kind: string, walletId: string): string {
     const c = bytesToBase64Url(randomBytes(32));
-    this.challenges.set(c, `${kind}:${cardHash}`);
+    this.challenges.set(c, `${kind}:${walletId}`);
     return c;
   }
 
-  private consume(kind: string, cardHash: string, challenge: unknown): boolean {
-    if (typeof challenge !== 'string' || this.challenges.get(challenge) !== `${kind}:${cardHash}`) return false;
+  private consume(kind: string, walletId: string, challenge: unknown): boolean {
+    if (typeof challenge !== 'string' || this.challenges.get(challenge) !== `${kind}:${walletId}`) return false;
     this.challenges.delete(challenge);
     return true;
   }
 
   private verifySigned(account: FakeAccount, purpose: string, body: Record<string, unknown>, payload: unknown): ObliviousResponse | null {
-    if (!this.consume('keyring_rotation', account.cardHash, body['challenge'])) return fail(401, 'Invalid or expired challenge.');
+    if (!this.consume('keyring_rotation', account.walletId, body['challenge'])) return fail(401, 'Invalid or expired challenge.');
     const msg = canonicalize({ purpose, challenge: body['challenge'], payload });
-    if (!mlDsa44Verify(account.primaryPublicKey, msg, base64UrlToBytes(String(body['signature'])))) {
-      return fail(401, 'Invalid primary card key signature.');
+    if (!mlDsa44Verify(account.accountPublicKey, msg, base64UrlToBytes(String(body['signature'])))) {
+      return fail(401, 'Invalid account key signature.');
     }
     return null;
   }
 
-  private session(cardHash: string, authorization: string | undefined, maxAgeMs?: number) {
+  private session(walletId: string, authorization: string | undefined, maxAgeMs?: number) {
     const token = authorization?.replace(/^Bearer /, '');
     const s = token ? this.sessions.get(token) : undefined;
-    if (!s || s.cardHash !== cardHash) return null;
-    const device = this.accounts.get(cardHash)!.devices.find((d) => d.id === s.deviceId);
+    if (!s || s.walletId !== walletId) return null;
+    const device = this.accounts.get(walletId)!.devices.find((d) => d.id === s.deviceId);
     if (!device || device.status !== 'active') return null;
     if (maxAgeMs !== undefined && Date.now() - s.at > maxAgeMs) return null;
     return { token: token!, device };
   }
 
-  private newSession(cardHash: string, deviceId: string) {
+  private newSession(walletId: string, deviceId: string) {
     const token = bytesToBase64Url(randomBytes(24));
-    this.sessions.set(token, { cardHash, deviceId, at: Date.now() });
+    this.sessions.set(token, { walletId, deviceId, at: Date.now() });
     return { session_token: token, expires_at: new Date(Date.now() + 15 * 60_000).toISOString() };
   }
 
@@ -169,24 +170,24 @@ export class FakeWalletService {
     const seg = path.split('/').filter(Boolean);
 
     if (method === 'POST' && path === '/auth/passkey/challenge') {
-      const a = this.accounts.get(String(body?.['card_hash']));
+      const a = this.accounts.get(String(body?.['wallet_id']));
       const d = a?.devices.find((x) => x.status === 'active' && x.credentialId === body?.['credential_id']);
-      if (!a || !d) return fail(404, 'No account found for this card_hash.');
-      return res(200, { challenge: this.issue('passkey_login', a.cardHash), credential_id: d.credentialId, expires_at: new Date(Date.now() + 300_000).toISOString() });
+      if (!a || !d) return fail(404, 'No account found for this wallet_id.');
+      return res(200, { challenge: this.issue('passkey_login', a.walletId), credential_id: d.credentialId, expires_at: new Date(Date.now() + 300_000).toISOString() });
     }
     if (method === 'POST' && path === '/auth/passkey/login') {
-      const cardHash = String(body?.['card_hash']);
-      const a = this.accounts.get(cardHash);
+      const walletId = String(body?.['wallet_id']);
+      const a = this.accounts.get(walletId);
       const assertion = body?.['assertion'] as { id: string; response: { clientDataJSON: string } };
       const d = a?.devices.find((x) => x.credentialId === assertion.id);
       if (!a || !d) return fail(404, 'Unknown device.');
-      if (!this.consume('passkey_login', cardHash, body?.['challenge'])) return fail(401, 'Invalid or expired challenge.');
+      if (!this.consume('passkey_login', walletId, body?.['challenge'])) return fail(401, 'Invalid or expired challenge.');
       const cd = JSON.parse(Buffer.from(assertion.response.clientDataJSON, 'base64url').toString()) as { challenge: string };
       if (cd.challenge !== body?.['challenge']) return fail(401, 'Assertion is over another challenge.');
       if (this.overrides.loginStatus) return fail(this.overrides.loginStatus.status, this.overrides.loginStatus.error);
       if (d.status === 'suspended') return fail(403, 'This device is suspended.');
       if (d.status === 'removed') return fail(401, 'This device was removed.');
-      return res(200, { ...this.newSession(cardHash, d.id), keyring_id: a.keyringId });
+      return res(200, { ...this.newSession(walletId, d.id), keyring_id: a.keyringId });
     }
     if (method === 'GET' && seg[0] === 'keyrings' && seg[1]) {
       const blob = this.keyrings.get(seg[1]);
@@ -201,11 +202,11 @@ export class FakeWalletService {
       const r = this.recoveries.get(seg[1]);
       if (!r) return fail(404, 'No recovery window found.');
       const approval = body?.['approval'] as Record<string, unknown>;
-      const a = this.accounts.get(r.cardHash)!;
-      if (!mlDsa44Verify(a.primaryPublicKey, canonicalize({ purpose: 'recovery-approval', payload: approval }), base64UrlToBytes(String(body?.['signature'])))) return fail(401, 'Invalid signature.');
+      const a = this.accounts.get(r.walletId)!;
+      if (!mlDsa44Verify(a.accountPublicKey, canonicalize({ purpose: 'recovery-approval', payload: approval }), base64UrlToBytes(String(body?.['signature'])))) return fail(401, 'Invalid signature.');
       if (r.cancelled || r.approved) return fail(410, 'Recovery window is closed.');
       const w = this.windows.get(String(approval['transfer_window_id']));
-      if (!w || w.cardHash !== r.cardHash || w.consumedBy || w.expiresAt < Date.now()) return fail(403, 'No open transfer window.');
+      if (!w || w.walletId !== r.walletId || w.consumedBy || w.expiresAt < Date.now()) return fail(403, 'No open transfer window.');
       w.consumedBy = `recovery:${seg[1]}`;
       r.approved = true;
       return res(200, { approved: true, approved_at: new Date().toISOString() });
@@ -213,7 +214,7 @@ export class FakeWalletService {
     if (method === 'POST' && seg[0] === 'security-actions' && seg[1] && seg[2] === 'cancel') {
       const action = this.actions.get(seg[1]);
       if (!action) return fail(404, 'No such action.');
-      const a = this.accounts.get(action.cardHash)!;
+      const a = this.accounts.get(action.walletId)!;
       if (body?.['assertion']) return fail(400, 'Backup factors are not modelled by this fake.');
       const bad = this.verifySigned(a, 'security-action-cancel', body ?? {}, { security_action_id: seg[1] });
       if (bad) return bad;
@@ -229,7 +230,7 @@ export class FakeWalletService {
     }
     if (seg[0] === 'accounts' && seg[1]) {
       const a = this.accounts.get(seg[1]);
-      if (!a) return fail(404, 'No account found for this card_hash.');
+      if (!a) return fail(404, 'No account found for this wallet_id.');
       return this.handleAccount(a, method, seg, body, authorization);
     }
     return fail(404, `fake service: no route ${method} ${path}`);
@@ -238,10 +239,10 @@ export class FakeWalletService {
   private handleAccount(a: FakeAccount, method: string, seg: string[], body: Record<string, unknown> | undefined, authorization: string | undefined): ObliviousResponse {
     const sub = seg.slice(2).join('/');
     if (method === 'POST' && sub === 'keyring/challenge') {
-      return res(200, { challenge: this.issue('keyring_rotation', a.cardHash), expires_at: new Date(Date.now() + 300_000).toISOString() });
+      return res(200, { challenge: this.issue('keyring_rotation', a.walletId), expires_at: new Date(Date.now() + 300_000).toISOString() });
     }
     if (method === 'GET' && sub === 'service-secret') {
-      const s = this.session(a.cardHash, authorization);
+      const s = this.session(a.walletId, authorization);
       if (!s) return fail(401, 'Invalid session.');
       return res(200, { service_secret: bytesToBase64Url(a.serviceSecret), device_wrapper: s.device.wrapper, keyring_id: a.keyringId });
     }
@@ -254,7 +255,7 @@ export class FakeWalletService {
       }
       if (typeof b['expected_keyring_id'] !== 'string') return fail(400, 'expected_keyring_id is required: the current keyring_id this update replaces.');
       if (b['rotate_service_secret'] !== false) return fail(400, 'fake service: only rotate_service_secret: false is modelled.');
-      const s = this.session(a.cardHash, authorization);
+      const s = this.session(a.walletId, authorization);
       if (!s) return fail(401, 'Invalid session.');
       const device = b['device'] as { webauthn_credential_id?: string; device_wrapper?: string } | undefined;
       if (device && device.webauthn_credential_id !== s.device.credentialId) return fail(403, "A device's wrapper can only be installed from that device's own session.");
@@ -271,13 +272,13 @@ export class FakeWalletService {
       this.keyrings.set(id, blob);
       a.keyringId = id;
       if (device?.device_wrapper) s.device.wrapper = device.device_wrapper;
-      else this.notices.push({ cardHash: a.cardHash, kind: 'keyring_replaced' });
+      else this.notices.push({ walletId: a.walletId, kind: 'keyring_replaced' });
       const lost = this.overrides.keyringPutAnswerAfterStore?.();
       if (lost) return lost;
       return res(200, { service_secret: bytesToBase64Url(a.serviceSecret), keyring_id: id });
     }
     if (method === 'GET' && sub === 'devices') {
-      const s = this.session(a.cardHash, authorization);
+      const s = this.session(a.walletId, authorization);
       if (!s) return fail(401, 'Invalid session.');
       return res(200, {
         devices: a.devices.map((d) => ({
@@ -293,23 +294,23 @@ export class FakeWalletService {
       });
     }
     if (method === 'POST' && sub === 'transfer-window') {
-      const s = this.session(a.cardHash, authorization, 5 * 60_000);
+      const s = this.session(a.walletId, authorization, 5 * 60_000);
       if (!s) return fail(401, 'A fresh device session is required.');
       const tw = body?.['transfer_window'] as Record<string, unknown>;
       const bad = this.verifySigned(a, 'transfer-window', body ?? {}, tw);
       if (bad) return bad;
       const id = randomUUID();
       const expiresAt = Math.min(Date.parse(String(tw['expires_at'])), Date.now() + 15 * 60_000);
-      this.windows.set(id, { cardHash: a.cardHash, expiresAt, consumedBy: null });
+      this.windows.set(id, { walletId: a.walletId, expiresAt, consumedBy: null });
       return res(200, { transfer_window_id: id, expires_at: new Date(expiresAt).toISOString() });
     }
     if (method === 'POST' && sub === 'transfer') {
-      const s = this.session(a.cardHash, authorization, 5 * 60_000);
+      const s = this.session(a.walletId, authorization, 5 * 60_000);
       if (!s) return fail(401, 'A fresh device session is required.');
       const auth = body?.['authorization'] as Record<string, unknown>;
       const bad = this.verifySigned(a, 'device-add', body ?? {}, auth);
       if (bad) return bad;
-      if ([...this.recoveries.values()].some((r) => r.cardHash === a.cardHash && !r.cancelled && !r.approved)) {
+      if ([...this.recoveries.values()].some((r) => r.walletId === a.walletId && !r.cancelled && !r.approved)) {
         return fail(409, 'A recovery is pending for this account: cancel or approve it first.');
       }
       const t = this.transfers.get(String(auth['transfer_id']));
@@ -317,15 +318,15 @@ export class FakeWalletService {
       if (t.status !== 'open') return fail(409, 'This transfer was already authorized.');
       const w = auth['transfer_window_id'] ? this.windows.get(String(auth['transfer_window_id'])) : undefined;
       t.status = 'authorized';
-      t.cardHash = a.cardHash;
+      t.walletId = a.walletId;
       t.authorization = auth;
-      if (w && w.cardHash === a.cardHash && !w.consumedBy && w.expiresAt > Date.now()) {
+      if (w && w.walletId === a.walletId && !w.consumedBy && w.expiresAt > Date.now()) {
         w.consumedBy = String(auth['transfer_id']);
         t.releasesAt = Date.now();
         return res(200, { releases_at: new Date().toISOString() });
       }
       const id = randomUUID();
-      this.actions.set(id, { id, cardHash: a.cardHash, kind: 'device_add', ref: String(auth['transfer_id']), status: 'pending' });
+      this.actions.set(id, { id, walletId: a.walletId, kind: 'device_add', ref: String(auth['transfer_id']), status: 'pending' });
       t.releasesAt = Date.now() + 72 * 3_600_000;
       t.securityActionId = id;
       return res(200, { releases_at: new Date(t.releasesAt).toISOString(), security_action_id: id });
@@ -333,7 +334,7 @@ export class FakeWalletService {
     if (method === 'POST' && sub === 'devices') {
       const b = body ?? {};
       const payload = {
-        card_hash: a.cardHash,
+        wallet_id: a.walletId,
         transfer_id: b['transfer_id'],
         webauthn_credential_id: b['webauthn_credential_id'],
         webauthn_public_key: b['webauthn_public_key'],
@@ -343,7 +344,7 @@ export class FakeWalletService {
       const bad = this.verifySigned(a, 'device-register', b, payload);
       if (bad) return bad;
       const t = this.transfers.get(String(b['transfer_id']));
-      if (!t || t.cardHash !== a.cardHash || !t.mailboxRead) return fail(409, 'This transfer is not ready for registration.');
+      if (!t || t.walletId !== a.walletId || !t.mailboxRead) return fail(409, 'This transfer is not ready for registration.');
       if (t.authorization?.['target_webauthn_credential_id'] !== b['webauthn_credential_id']) return fail(403, 'Credential differs from the authorized one.');
       t.status = 'completed';
       delete t.mailbox; // registration deletes the mailbox
@@ -360,15 +361,15 @@ export class FakeWalletService {
       };
       a.devices.push(d);
       if (this.overrides.serviceSecretAfterRegister) a.serviceSecret = this.overrides.serviceSecretAfterRegister;
-      return res(200, { device_id: d.id, ...this.newSession(a.cardHash, d.id) });
+      return res(200, { device_id: d.id, ...this.newSession(a.walletId, d.id) });
     }
     if (method === 'DELETE' && seg[2] === 'devices' && seg[3]) {
-      const s = this.session(a.cardHash, authorization);
+      const s = this.session(a.walletId, authorization);
       if (!s) return fail(401, 'Invalid session.');
       const removal = body?.['removal'] as Record<string, unknown>;
       const bad = this.verifySigned(a, 'device-removal', body ?? {}, removal);
       if (bad) return bad;
-      if (removal['device_id'] !== seg[3] || removal['card_hash'] !== a.cardHash) return fail(400, 'removal does not match the path.');
+      if (removal['device_id'] !== seg[3] || removal['wallet_id'] !== a.walletId) return fail(400, 'removal does not match the path.');
       const d = a.devices.find((x) => x.id === seg[3]);
       if (!d) return fail(404, 'No such device.');
       if (d.id === s.device.id) {
@@ -377,10 +378,10 @@ export class FakeWalletService {
       }
       d.status = 'suspended';
       const id = randomUUID();
-      this.actions.set(id, { id, cardHash: a.cardHash, kind: 'device_removal_final', ref: d.id, status: 'pending' });
+      this.actions.set(id, { id, walletId: a.walletId, kind: 'device_removal_final', ref: d.id, status: 'pending' });
       return res(200, { device_id: d.id, status: 'suspended', suspended_until: new Date(Date.now() + 72 * 3_600_000).toISOString(), security_action_id: id });
     }
-    return fail(404, `fake service: no route ${method} /accounts/${a.cardHash}/${sub}`);
+    return fail(404, `fake service: no route ${method} /accounts/${a.walletId}/${sub}`);
   }
 
   private handleTransfer(method: string, seg: string[], body: Record<string, unknown> | undefined, authorization: string | undefined): ObliviousResponse {
@@ -398,8 +399,8 @@ export class FakeWalletService {
       return res(200, { target_entry: t.entry, status: t.status, expires_at: t.expiresAt });
     }
     if (method === 'PUT' && seg[2] === 'payload') {
-      if (!t.cardHash) return fail(409, 'This transfer has not been authorized.');
-      if (!this.session(t.cardHash, authorization)) return fail(401, 'Invalid session.');
+      if (!t.walletId) return fail(409, 'This transfer has not been authorized.');
+      if (!this.session(t.walletId, authorization)) return fail(401, 'Invalid session.');
       const blob = String(body?.['mailbox_blob']);
       const readKey = body?.['mailbox_read_key'];
       if (typeof readKey !== 'string' || Buffer.from(readKey, 'base64url').length !== 32) return fail(400, 'mailbox_read_key must be 32 bytes, base64url.');
@@ -455,30 +456,30 @@ export class FakeWalletService {
 
 /**
  * A wallet as `setupWallet` leaves it, on a fresh fake service: one account
- * whose keyring (primary key only, under `decryptionKey`) the service holds,
+ * whose keyring (account key only, under `decryptionKey`) the service holds,
  * one active device and a session for it. `blob` is what the device caches.
  */
 export async function seedWalletOnFakeService(decryptionKey: Uint8Array): Promise<{
   svc: FakeWalletService;
-  cardHash: string;
+  walletId: string;
   sessionToken: string;
   blob: Uint8Array;
 }> {
   const { mlDsa44GenerateKeypair } = await import('@membership-card-protocol/app-sdk');
   const { encryptKeyring, computeKeyringId } = await import('../../src/wallet/keyring.js');
-  const primary = mlDsa44GenerateKeypair();
-  const cardHash = keccak256(primary.publicKey);
-  const blob = encryptKeyring([{ cardAddress: cardHash, privateKey: primary.secretKey }], decryptionKey);
+  const account = mlDsa44GenerateKeypair();
+  const walletId = newWalletId();
+  const blob = encryptKeyring([{ cardAddress: walletId, privateKey: account.secretKey }], decryptionKey);
   const svc = new FakeWalletService();
   svc.addAccount(
     {
-      cardHash,
-      primaryPublicKey: primary.publicKey,
+      walletId,
+      accountPublicKey: account.publicKey,
       serviceSecret: new Uint8Array(32).fill(3),
       keyringId: computeKeyringId(blob),
       device: { credentialId: 'cred-seed', publicKey: 'pk-seed', wrapper: 'wrapper-seed' },
     },
     blob
   );
-  return { svc, cardHash, sessionToken: svc.openSession(cardHash), blob };
+  return { svc, walletId, sessionToken: svc.openSession(walletId), blob };
 }

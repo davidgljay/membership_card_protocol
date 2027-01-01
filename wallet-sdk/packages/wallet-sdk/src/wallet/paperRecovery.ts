@@ -20,13 +20,13 @@ import { recoveryIdsFromBytes, recoveryIdsToAccountWords, recoveryIdsToBytes, ty
  *   paper_signing_key  = HKDF-SHA3-256(paper_secret, no salt, "card-paper-recovery-sign-v1", 32)   (an Ed25519 secret key)
  *   paper_verifier     = Ed25519 public key of paper_signing_key (32 bytes)
  *   paper_proof        = Ed25519.Sign(paper_signing_key, canonicalize({ purpose: "paper-recovery",
- *                          card_hash, backup_id, webauthn_credential_id, challenge }))
+ *                          wallet_id, backup_id, webauthn_credential_id, challenge }))
  *
  * `wrap_key` and `paper_signing_key` are independent HKDF outputs. Every
  * function here wipes the keys it derives before returning; the caller owns
  * `paper_secret` and wipes it.
  *
- * Review 4, part 4: the sheet also carries `card_hash` and `backup_id` (the
+ * Review 4, part 4: the sheet also carries `wallet_id` and `backup_id` (the
  * QR payload, and 36 "account words"), so a new device finds the account
  * with no server lookup (`paperSheet`, `parsePaperQr`).
  */
@@ -90,7 +90,7 @@ export function paperVerifier(paperSecret: Uint8Array): string {
 }
 
 export interface PaperRecoveryProofInput {
-  cardHash: string;
+  walletId: string;
   backupId: string;
   /** The recovering device's WebAuthn credential id, base64url (as sent in the request). */
   credentialId: string;
@@ -102,7 +102,7 @@ export interface PaperRecoveryProofInput {
 export function paperRecoveryProofMessage(p: PaperRecoveryProofInput): Uint8Array {
   return canonicalize({
     purpose: PAPER_RECOVERY_PROOF_PURPOSE,
-    card_hash: p.cardHash,
+    wallet_id: p.walletId,
     backup_id: p.backupId,
     webauthn_credential_id: p.credentialId,
     challenge: p.challenge,
@@ -123,9 +123,9 @@ export function paperRecoveryProof(paperSecret: Uint8Array, p: PaperRecoveryProo
 export interface PaperSheet {
   /** The secret: 12 BIP-39 words of `paper_secret`. */
   words: string[];
-  /** Not secret: `card_hash` (24 words) then `backup_id` (12 words), each group with its own checksum. */
+  /** Not secret: `wallet_id` (24 words) then `backup_id` (12 words), each group with its own checksum. */
   accountWords: string[];
-  /** The QR code's text: `mcard-recovery:v2:` + base64url(paper_secret (16) || card_hash (32) || backup_id (16)). */
+  /** The QR code's text: `mcard-recovery:v2:` + base64url(paper_secret (16) || wallet_id (32) || backup_id (16)). */
   qr: string;
   /** The ids the sheet names. */
   ids: RecoveryIds;
@@ -179,7 +179,7 @@ export function parsePaperQr(text: string): PaperQrDecodeResult {
   }
 }
 
-/** The `card_hash` and `backup_id` a scanned v2 recovery QR names, with no server lookup; null for anything else. The secret is wiped here. */
+/** The `wallet_id` and `backup_id` a scanned v2 recovery QR names, with no server lookup; null for anything else. The secret is wiped here. */
 export function recoveryIdsFromPaperQr(text: string): RecoveryIds | null {
   const r = parsePaperQr(text);
   if (!r.ok) return null;

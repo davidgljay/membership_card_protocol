@@ -1,7 +1,5 @@
 import {
   mlDsa44Sign,
-  mlDsa44GetPublicKey,
-  keccak256,
 } from '@membership-card-protocol/app-sdk';
 import { bytesToBase64Url, base64UrlToBytes } from '@membership-card-protocol/app-sdk';
 import { randomBytes } from '@noble/hashes/utils.js';
@@ -10,7 +8,7 @@ import { generateKeyringKey, wrapForDevice } from './deviceWrapper.js';
 import { coseKeyFromAttestationObject, bytesEqual, assertionToJson } from './webauthn.js';
 import { derivePaperWrapKey, paperRecoveryProof } from './paperRecovery.js';
 import { saveDeviceCredentialId, signedRequestBody, signAction, passkeyLogin } from './deviceSession.js';
-import { encryptKeyring, decryptKeyring, computeKeyringId, cardKeysOf, type KeyringEntry, type RecoveredCardKey } from './keyring.js';
+import { encryptKeyring, decryptKeyring, computeKeyringId, cardKeysOf, accountKeyOf, type KeyringEntry, type RecoveredCardKey } from './keyring.js';
 import { mergeKeyringEntries, wipeEntries } from './keyringSync.js';
 import { unwrapDecryptionKey } from './backupRegistration.js';
 import { requestJson, requestOutcome, isOk } from './httpJson.js';
@@ -24,7 +22,6 @@ import {
   PendingKeyringError,
   RECOVERING_DEVICE_STORAGE_PREFIX,
 } from './pendingKeyring.js';
-import { registerDeviceSubCard } from './deviceSubCard.js';
 import {
   restoreDetailsBackup,
   encryptDetailsProfiles,
@@ -41,13 +38,8 @@ import {
 import type {
   PasskeyProvider,
   StorageProvider,
-  SecureKeyProvider,
   ObliviousProtocolTransport,
   YubiKeyProvider,
-  WalletAppCardIdentity,
-  RegisterSubCardFn,
-  SignedSubCardDocument,
-  CardVerifier,
 } from '@membership-card-protocol/app-sdk';
 
 /**
@@ -62,7 +54,7 @@ import type {
  * reason to be bundled with the rest. `fetchKeyringBlob` is a thin,
  * single-purpose fetch. `recoverWallet` is the one large orchestrating
  * function, mirroring `setupWallet.ts`'s own structure and its "keep
- * `decryption_key`/primary secret key function-scoped" invariant: it accepts
+ * `decryption_key`/account secret key function-scoped" invariant: it accepts
  * an already-released `wrappedBlob`/`keyringId` (obtained by polling
  * `releaseRecoveryKey` beforehand — polling/backoff is the caller's
  * concern, not this module's) and performs unwrap → fetch → decrypt →
@@ -71,9 +63,9 @@ import type {
  * describes Steps 6–11 with no natural break point.
  *
  * The batch deregistration (`subCardDeregistration.ts`) is folded into this
- * same function, right after the primary key is recovered and before
+ * same function, right after the account key is recovered and before
  * re-registration, rather than exposed as a separately callable step: it
- * needs `primarySecretKey` (the only valid signer,
+ * needs `accountSecretKey` (the only valid signer,
  * `subcards.md §Authorization for Deregistration`), which — like
  * `decryptionKey` — never crosses this function's return boundary.
  */
@@ -157,7 +149,7 @@ export interface RecoveringDeviceOptions {
  */
 interface RecoveringDeviceRecord {
   v: 1;
-  card_hash: string;
+  wallet_id: string;
   backup_id: string;
   credential_id: string;
   webauthn_public_key: string;
@@ -168,15 +160,15 @@ interface RecoveringDeviceRecord {
 /** Storage key prefix of the recovering-device record, one per card (defined in pendingKeyring.ts, which also clears it). */
 export { RECOVERING_DEVICE_STORAGE_PREFIX };
 
-async function loadRecoveringDevice(storage: StorageProvider, cardHash: string): Promise<RecoveringDeviceRecord | null> {
-  const raw = await storage.get(RECOVERING_DEVICE_STORAGE_PREFIX + cardHash);
+async function loadRecoveringDevice(storage: StorageProvider, walletId: string): Promise<RecoveringDeviceRecord | null> {
+  const raw = await storage.get(RECOVERING_DEVICE_STORAGE_PREFIX + walletId);
   if (!raw) return null;
   const rec = JSON.parse(new TextDecoder().decode(raw)) as RecoveringDeviceRecord;
-  return rec.v === 1 && rec.card_hash === cardHash ? rec : null;
+  return rec.v === 1 && rec.wallet_id === walletId ? rec : null;
 }
 
 async function storeRecoveringDevice(storage: StorageProvider, rec: RecoveringDeviceRecord): Promise<void> {
-  await storage.set(RECOVERING_DEVICE_STORAGE_PREFIX + rec.card_hash, new TextEncoder().encode(JSON.stringify(rec)));
+  await storage.set(RECOVERING_DEVICE_STORAGE_PREFIX + rec.wallet_id, new TextEncoder().encode(JSON.stringify(rec)));
 }
 
 interface InitiateRecoveryResponseBody {
@@ -187,7 +179,7 @@ interface InitiateRecoveryResponseBody {
 }
 
 /**
- * `POST /accounts/{card_hash}/recovery` (`wallet_backup_and_recovery.md
+ * `POST /accounts/{wallet_id}/recovery` (`wallet_backup_and_recovery.md
  * §Process 2a/2b` Steps 1–2; `plans/wallet-service/implementation-
  * plan.md §Step 3.2`). No session token — this is called by someone who
  * may not have their device.
@@ -203,7 +195,7 @@ interface InitiateRecoveryResponseBody {
  * This creates the new device-bound passkey now (not at re-registration) and
  * sends its credential id and public key with the request; the service records
  * them, and the re-registration rotation must keep exactly that credential
- * (wallet.md §7.3). So a thief who holds the primary card key and learns the
+ * (wallet.md §7.3). So a thief who holds the account key and learns the
  * `recovery_id` cannot spend the holder's recovery on his own device. The
  * credential is remembered in `storageProvider` (public data only) before the
  * request, and a retry after a lost response reuses it: the service answers a
@@ -211,7 +203,7 @@ interface InitiateRecoveryResponseBody {
  *
  * Review 3 (spec-change-1.10-review3.md, approved by David as drafted,
  * 2026-12-13): the start also proves the backup factor (`factor`). This asks
- * `POST /accounts/{card_hash}/security-challenge` for a `kind: 'recovery'`
+ * `POST /accounts/{wallet_id}/security-challenge` for a `kind: 'recovery'`
  * challenge bound to the card, `backupId` and this device's credential, then
  * answers it with an assertion by the backup's own credential, or with the
  * paper MAC. Without a valid proof the service opens nothing (401). With one,
@@ -221,7 +213,7 @@ interface InitiateRecoveryResponseBody {
  */
 export async function initiateRecovery(
   transport: ObliviousProtocolTransport,
-  cardHash: string,
+  walletId: string,
   backupId: string,
   device: RecoveringDeviceOptions,
   factor: RecoveryFactorProof
@@ -230,7 +222,7 @@ export async function initiateRecovery(
     throw new Error("initiateRecovery: a proof of the backup factor is required ({ kind: 'webauthn', passkeyProvider } or { kind: 'paper', paperSecret }).");
   }
   const { passkeyProvider, storageProvider } = device;
-  let rec = await loadRecoveringDevice(storageProvider, cardHash);
+  let rec = await loadRecoveringDevice(storageProvider, walletId);
   // Reuse this device's recorded credential for the card whenever there is one:
   // a retry after a lost response then gets the same window back, and a later
   // call never replaces the credential a pending recovery is bound to.
@@ -240,7 +232,7 @@ export async function initiateRecovery(
     const publicKey = coseKeyFromAttestationObject(registration.attestationObject, registration.credentialId);
     rec = {
       v: 1,
-      card_hash: cardHash,
+      wallet_id: walletId,
       backup_id: backupId,
       credential_id: bytesToBase64Url(registration.credentialId),
       webauthn_public_key: bytesToBase64Url(publicKey),
@@ -252,7 +244,7 @@ export async function initiateRecovery(
   const c = await requestOutcome<{ challenge: string; allowed_credentials: string[] }>(
     transport,
     'POST',
-    `/accounts/${cardHash}/security-challenge`,
+    `/accounts/${walletId}/security-challenge`,
     { kind: 'recovery', target_id: backupId, webauthn_credential_id: rec.credential_id }
   );
   if (c.status === 404) throw new RecoveryInitiationError('not_found', 'initiateRecovery: no account for this card at this service.', { status: 404 });
@@ -278,14 +270,14 @@ export async function initiateRecovery(
     }
     proof = {
       challenge,
-      paper_proof: paperRecoveryProof(factor.paperSecret, { cardHash, backupId, credentialId: rec.credential_id, challenge }),
+      paper_proof: paperRecoveryProof(factor.paperSecret, { walletId, backupId, credentialId: rec.credential_id, challenge }),
     };
   }
 
   const response = await requestOutcome<InitiateRecoveryResponseBody & { statusMessage?: string; message?: string }>(
     transport,
     'POST',
-    `/accounts/${cardHash}/recovery`,
+    `/accounts/${walletId}/recovery`,
     { backup_id: backupId, webauthn_credential_id: rec.credential_id, webauthn_public_key: rec.webauthn_public_key, ...proof }
   );
   if (response.status < 200 || response.status >= 300) {
@@ -295,7 +287,7 @@ export async function initiateRecovery(
     if (response.status === 409) {
       // This passkey can never complete a recovery of this card: forget it, so
       // the next call creates a fresh one.
-      await storageProvider.delete(RECOVERING_DEVICE_STORAGE_PREFIX + cardHash);
+      await storageProvider.delete(RECOVERING_DEVICE_STORAGE_PREFIX + walletId);
       throw new RecoveryInitiationError(
         'recovering_credential_conflict',
         `initiateRecovery: this device's passkey cannot be the recovering device (it belongs to another account, a removed device or another key); call again to use a new one. ${detail}`.trim(),
@@ -304,7 +296,7 @@ export async function initiateRecovery(
     }
     if (response.status === 429) throw new RecoveryInitiationError('rate_limited', `initiateRecovery: too many recovery attempts for this card; try again later. ${detail}`.trim(), extra);
     if (response.status === 404) throw new RecoveryInitiationError('not_found', `initiateRecovery: no such account or backup at this service. ${detail}`.trim(), extra);
-    throw new Error(`/accounts/${cardHash}/recovery: POST returned status ${response.status}`);
+    throw new Error(`/accounts/${walletId}/recovery: POST returned status ${response.status}`);
   }
   const body = response.body;
   await storeRecoveringDevice(storageProvider, { ...rec, backup_id: backupId, recovery_id: body.recovery_id });
@@ -328,33 +320,33 @@ interface CancelRecoveryResponseBody {
 /**
  * `POST /recovery/{recovery_id}/cancel` (`wallet_backup_and_recovery.md
  * §Process 2a/2b` Steps 4–5 / 3–4; `plans/wallet-service/implementation-
- * plan.md §Step 3.4`). The cancellation credential is the primary card key
+ * plan.md §Step 3.4`). The cancellation credential is the account key
  * (OQ-WS-6, resolved — see `wallet-service/server/routes/recovery/
  * [recovery_id]/cancel.post.ts`'s doc): `challenge` is `recoveryId`'s own
  * UTF-8 bytes, base64url; `signature` is an ML-DSA-44 signature over those
  * bytes, verified server-side against the `cancellation_pubkey` registered
- * with the backup (`primaryPublicKey`, per `backupRegistration.ts`'s doc).
+ * with the backup (`accountPublicKey`, per `backupRegistration.ts`'s doc).
  *
- * Judgment call: `primarySecretKey` is taken as a direct parameter, the same
+ * Judgment call: `accountSecretKey` is taken as a direct parameter, the same
  * shape `deviceSubCard.ts`'s `registerDeviceSubCard` uses — the caller
  * (the legitimate holder, whose own device/passkey/session is still
  * intact; this is precisely the "attacker initiated recovery, holder still
  * has their device" threat model `wallet_backup_and_recovery.md`'s
  * Security notes describe) is responsible for however it reconstructs its
- * own primary key to authorize this call. Building a general "unlock this
- * wallet's primary key" primitive is out of this step's scope — no prior
+ * own account key to authorize this call. Building a general "unlock this
+ * wallet's account key" primitive is out of this step's scope — no prior
  * step has needed one, since routine signing uses the device sub-card key
- * (`deviceSubCard.ts`), never the primary key.
+ * (`deviceSubCard.ts`), never the account key.
  */
 export async function cancelRecovery(
   transport: ObliviousProtocolTransport,
   recoveryId: string,
-  primarySecretKey: Uint8Array
+  accountSecretKey: Uint8Array
 ): Promise<CancelRecoveryResult> {
-  // The primary key signs the id's raw bytes: only ever a canonical UUID (never a crafted message).
+  // The account key signs the id's raw bytes: only ever a canonical UUID (never a crafted message).
   assertCanonicalRecoveryId(recoveryId, 'cancelRecovery');
   const challengeBytes = new TextEncoder().encode(recoveryId);
-  const signature = mlDsa44Sign(primarySecretKey, challengeBytes);
+  const signature = mlDsa44Sign(accountSecretKey, challengeBytes);
 
   const response = await requestJson<CancelRecoveryResponseBody>(
     transport,
@@ -526,7 +518,7 @@ async function openCurrentKeyring(
  * §Step 4.1a`). Callable against any federation member — not necessarily
  * the holder's original primary service — since the blob is replicated to
  * every instance; this function takes `transport` as a parameter precisely
- * so a caller can point it at a stub "non-primary" instance in tests.
+ * so a caller can point it at a stub "replica" instance in tests.
  */
 export async function fetchKeyringBlob(transport: ObliviousProtocolTransport, keyringId: string): Promise<Uint8Array> {
   const response = await requestJson<KeyringGetResponseBody>(transport, 'GET', `/keyrings/${keyringId}`);
@@ -543,7 +535,6 @@ interface KeyringUpdateResponseBody {
 export interface RecoverWalletOptions {
   transport: ObliviousProtocolTransport;
   storageProvider: StorageProvider;
-  secureKeyProvider: SecureKeyProvider;
   /**
    * Used to `assert()` the synced-passkey credential (if `method ===
    * 'synced_passkey'`) and to `assert()` this device's own device-bound
@@ -551,12 +542,7 @@ export interface RecoverWalletOptions {
    * recovery to (review 2, H1), for its PRF output.
    */
   passkeyProvider: PasskeyProvider;
-  walletAppCard: WalletAppCardIdentity;
-  registerSubCard: RegisterSubCardFn;
-  /** The shared `CardVerifier` instance — see `deviceSubCard.ts`'s doc for why it's needed for device sub-card re-registration. */
-  cardVerifier: CardVerifier;
-  capabilities: string[];
-  cardHash: string;
+  walletId: string;
   method: RecoveryMethod;
   /** From `releaseRecoveryKey`'s `'released'` outcome. */
   wrappedBlob: Uint8Array;
@@ -577,7 +563,6 @@ export interface RecoverWalletOptions {
    */
   paperSecret?: Uint8Array;
   storageKey?: string;
-  subCardKeyId?: string;
   /**
    * Sub-cards active before the simulated loss (`subcards.md §Deregistration
    * After Key Recovery`) — supplied by the caller (e.g. its own cached card
@@ -589,8 +574,8 @@ export interface RecoverWalletOptions {
   /** Review 4 (part 1): the description this device is listed under when an early-approved recovery adds it. */
   deviceDescription?: string;
   /**
-   * A bearer session token for `cardHash`, if the host has one. Recovery
-   * itself has none (the keyring update is authorized by the primary card key),
+   * A bearer session token for `walletId`, if the host has one. Recovery
+   * itself has none (the keyring update is authorized by the account key),
    * so without it the restored holder details are re-encrypted under the new
    * `decryption_key` and held locally until `flushPendingDetailsBackup` is
    * called with a session.
@@ -620,12 +605,12 @@ export interface RecoverWalletResult {
    *    the other devices, the backups and every pending action are unchanged.
    */
   completion: 'rotated' | 'device_added';
-  cardHash: string;
-  primaryPublicKey: Uint8Array;
+  walletId: string;
+  accountPublicKey: Uint8Array;
   /** The account's `keyring_id` now: new after a rotation (Process 3 Step 10), unchanged after a device add. */
   keyringId: string;
   /**
-   * Every card key the recovered keyring holds besides the primary card's
+   * Every card key the recovered keyring holds besides the account key's
    * (cards accepted with this wallet): its address (`keccak256(public key)`,
    * the card's `recipient_pubkey` hashed) and public key, so the host can
    * rebuild its card index. The keyring holds keys only: each card's CID,
@@ -643,10 +628,6 @@ export interface RecoverWalletResult {
   currentKeyring: 'merged' | 'same' | 'unreadable_accepted';
   /** WebAuthn credential ID for the new device-bound passkey created during re-registration. */
   passkeyCredentialId: Uint8Array;
-  subCardPublicKey: Uint8Array;
-  subCardKeyId: string;
-  subCardDocument: SignedSubCardDocument;
-  subCardRegistered: boolean;
   /**
    * Per-sub-card outcomes from batch deregistration; present only if
    * `previouslyActiveSubCards` was supplied and the recovery rotated. A device
@@ -681,10 +662,10 @@ export interface RecoverWalletResult {
   /**
    * Review 5 (spec-change-1.10-review5.md part 1, approved by David as
    * drafted, 2026-12-14): prompt the holder to migrate the card to a new
-   * primary card key (`card_migration.md`). A recovery never changes the
-   * primary card key, and a device the holder lost may have exposed it: after
+   * account key (`card_migration.md`). A recovery never changes the
+   * account key, and a device the holder lost may have exposed it: after
    * a theft the thief keeps it, and with it he can still sign as the card and
-   * start the actions the primary card key alone allows. Migration is the only
+   * start the actions the account key alone allows. Migration is the only
    * way to retire it. True after a rotation (`completion: 'rotated'`: the
    * holder had no device left, so one was lost or taken); false after a device
    * add, where the holder still had a device and approved this one.
@@ -707,7 +688,7 @@ export function shouldPromptCardMigration(result: Pick<RecoverWalletResult, 'com
  * restoring the dual-factor encryption model with a fresh `decryption_key`
  * and `keyring_id`.
  *
- * `decryptionKey` and the recovered primary secret key are local variables
+ * `decryptionKey` and the recovered account secret key are local variables
  * scoped to this function's body only, for the same reason `setupWallet`
  * scopes them — see that function's doc comment.
  */
@@ -715,13 +696,8 @@ export async function recoverWallet(options: RecoverWalletOptions): Promise<Reco
   const {
     transport,
     storageProvider,
-    secureKeyProvider,
     passkeyProvider,
-    walletAppCard,
-    registerSubCard,
-    cardVerifier,
-    capabilities,
-    cardHash,
+    walletId,
     method,
     wrappedBlob,
     keyringId,
@@ -737,7 +713,7 @@ export async function recoverWallet(options: RecoverWalletOptions): Promise<Reco
   await assertNoPendingKeyring(storageProvider, 'recoverWallet');
   // Review 2 (H1): the service completes a recovery only with the device that
   // started it. That device's passkey was created by `initiateRecovery`.
-  const recovering = await loadRecoveringDevice(storageProvider, cardHash);
+  const recovering = await loadRecoveringDevice(storageProvider, walletId);
   if (!recovering) {
     throw new Error(
       'recoverWallet: this device did not start a recovery of this card (initiateRecovery records the recovering device); the service accepts the re-registration only from the device that started the recovery.'
@@ -796,12 +772,12 @@ export async function recoverWallet(options: RecoverWalletOptions): Promise<Reco
     // whichever federation member `transport` is configured to reach. ---
     const encryptedKeyringBlob = await fetchKeyringBlob(transport, keyringId);
 
-    // --- Step 9 (both): decrypt. The full wallet — primary key and any other
+    // --- Step 9 (both): decrypt. The full wallet — account key and any other
     // keyring entries — is now accessible. ---
     backupEntries = decryptKeyring(encryptedKeyringBlob, decryptionKey);
-    const primaryEntry = backupEntries.find((entry) => entry.cardAddress === cardHash);
-    if (!primaryEntry) {
-      throw new Error(`recoverWallet: decrypted keyring has no entry for card_hash ${cardHash}.`);
+    const accountEntry = accountKeyOf(backupEntries, walletId);
+    if (!accountEntry) {
+      throw new Error(`recoverWallet: decrypted keyring has no account key for wallet_id ${walletId}.`);
     }
 
     // The account's keyring NOW (it may be newer than the backup's): the
@@ -843,16 +819,13 @@ export async function recoverWallet(options: RecoverWalletOptions): Promise<Reco
     // --- Step 9a (both): restore the holder's details profiles with the same
     // decryption_key (`holder_details.md §2`). Never blocks recovery: any failure
     // is a status, and the holder simply has no saved details on this device. ---
-    const detailsRestore = await restoreDetailsBackup({ transport, cardHash, decryptionKey });
+    const detailsRestore = await restoreDetailsBackup({ transport, walletId, decryptionKey });
     if (detailsRestore.status === 'restored') {
       await new DetailsProfileStore(storageProvider).save(detailsRestore.profiles);
     }
 
-    let primarySecretKey: Uint8Array | undefined = primaryEntry.privateKey;
-    const primaryPublicKey = mlDsa44GetPublicKey(primarySecretKey);
-    if (keccak256(primaryPublicKey) !== cardHash) {
-      throw new Error('recoverWallet: recovered primary key does not match the expected card_hash.');
-    }
+    let accountSecretKey: Uint8Array | undefined = accountEntry.secretKey;
+    const accountPublicKey = accountEntry.publicKey;
 
     let newDecryptionKey: Uint8Array | undefined;
     let devicePasskeyOutput: Uint8Array | undefined;
@@ -885,7 +858,7 @@ export async function recoverWallet(options: RecoverWalletOptions): Promise<Reco
         const added = await addDeviceFromEarlyApprovedRecovery({
           transport,
           passkeyProvider,
-          cardHash,
+          walletId,
           recoveryId,
           decryptionKey,
           devicePasskeyOutput,
@@ -893,37 +866,22 @@ export async function recoverWallet(options: RecoverWalletOptions): Promise<Reco
           credentialB64: newCredentialB64,
           publicKeyB64: bytesToBase64Url(newDevicePublicKey),
           description: options.deviceDescription ?? 'Recovered device',
-          primarySecretKey,
+          accountSecretKey,
           currentKeyringId: replacesKeyringId,
           backupKeyringId: keyringId,
           backupKeyringBlob: encryptedKeyringBlob,
         });
         await storageProvider.set(storageKey, added.keyringBlob);
         await saveDeviceCredentialId(storageProvider, newPasskeyRegistration.credentialId);
-        await storageProvider.delete(RECOVERING_DEVICE_STORAGE_PREFIX + cardHash);
-        const deviceSubCard = await registerDeviceSubCard({
-          secureKeyProvider,
-          cardHash,
-          primaryPublicKey,
-          primarySecretKey,
-          walletAppCard,
-          registerSubCard,
-          cardVerifier,
-          capabilities,
-          ...(options.subCardKeyId ? { subCardKeyId: options.subCardKeyId } : {}),
-        });
+        await storageProvider.delete(RECOVERING_DEVICE_STORAGE_PREFIX + walletId);
         return {
           completion: 'device_added',
-          cardHash,
-          primaryPublicKey,
+          walletId,
+          accountPublicKey,
           keyringId: replacesKeyringId,
-          cardKeys: cardKeysOf(entries, cardHash),
+          cardKeys: cardKeysOf(entries, walletId),
           currentKeyring,
           passkeyCredentialId: newPasskeyRegistration.credentialId,
-          subCardPublicKey: deviceSubCard.subCardPublicKey,
-          subCardKeyId: deviceSubCard.subCardKeyId,
-          subCardDocument: deviceSubCard.document,
-          subCardRegistered: deviceSubCard.registered,
           detailsRestore: detailsRestore.status,
           detailsBackup: 'unchanged',
           backupsNeedReRegistration: false,
@@ -936,7 +894,7 @@ export async function recoverWallet(options: RecoverWalletOptions): Promise<Reco
       const provisionalBlob = encryptKeyring(entries, newDecryptionKey);
       await savePendingKeyring(storageProvider, {
         flow: 'recovery',
-        cardHash,
+        walletId,
         credentialId: newPasskeyRegistration.credentialId,
         webauthnPublicKey: newDevicePublicKey,
         devicePasskeyOutput,
@@ -956,17 +914,19 @@ export async function recoverWallet(options: RecoverWalletOptions): Promise<Reco
         detailsBackup = 'pending';
       }
 
-      // --- Batch-deregister sub-cards active before the loss, signed by the
-      // freshly recovered primary key — before re-registration, matching
+      // --- Batch-deregister sub-cards active before the loss, each signed by its own card's
+      // recovered key — before re-registration, matching
       // `subcards.md`'s own ordering ("the holder should deregister all
       // existing sub-cards" as the first post-recovery action, ahead of "each
       // app should be prompted to re-request"). Skipped entirely if the
       // caller didn't supply a list. ---
       let subCardDeregistrations: SubCardDeregistrationOutcome[] | undefined;
       if (previouslyActiveSubCards && previouslyActiveSubCards.length > 0) {
+        // Each deregistration is signed by the key of the card the sub-card belongs to (from the
+        // recovered keyring), never by the account key, which is not a card key.
         subCardDeregistrations = await deregisterSubCardsAfterRecovery(
           transport,
-          primarySecretKey,
+          (cardId) => entries.find((e) => e.cardAddress === cardId && e.cardAddress !== walletId)?.privateKey,
           previouslyActiveSubCards
         );
       }
@@ -977,7 +937,7 @@ export async function recoverWallet(options: RecoverWalletOptions): Promise<Reco
       // encrypting the blob it must submit to obtain it). Unlike `setupWallet`,
       // there is no `POST /accounts/challenge` + `POST /accounts` pair here — the
       // account already exists; `keyring/challenge` + `PUT keyring`,
-      // authenticated by the recovered primary key, is the entire
+      // authenticated by the recovered account key, is the entire
       // re-registration mechanism: the provisional call mints a genuinely new
       // `service_secret` (`rotate_service_secret` defaults to `true`,
       // appropriate here since recovery should invalidate whatever secret the
@@ -991,7 +951,7 @@ export async function recoverWallet(options: RecoverWalletOptions): Promise<Reco
       // leaves the backup usable. ---
       // Step 1.10 (wallet.md §7.3): the rotation names this released recovery
       // (single use), and the whole body is a `keyring-update` signed action.
-      const provisionalBody = await signedRequestBody(transport, cardHash, primarySecretKey, 'keyring-update', {
+      const provisionalBody = await signedRequestBody(transport, walletId, accountSecretKey, 'keyring-update', {
         new_encrypted_keyring_blob: bytesToBase64Url(provisionalBlob),
         rotate_service_secret: true,
         recovery_id: recoveryId,
@@ -1002,7 +962,7 @@ export async function recoverWallet(options: RecoverWalletOptions): Promise<Reco
           device_wrapper: bytesToBase64Url(randomBytes(60)),
         },
       });
-      const provisionalUpdate = await putKeyring<KeyringUpdateResponseBody>(transport, cardHash, provisionalBody, undefined, 'recoverWallet');
+      const provisionalUpdate = await putKeyring<KeyringUpdateResponseBody>(transport, walletId, provisionalBody, undefined, 'recoverWallet');
       const provisionalKeyringId = computeKeyringId(provisionalBlob);
       if (provisionalUpdate.keyring_id !== provisionalKeyringId) {
         throw new Error('recoverWallet: server-reported keyring_id does not match keccak256 of the rotation blob.');
@@ -1015,7 +975,7 @@ export async function recoverWallet(options: RecoverWalletOptions): Promise<Reco
       let deviceWrapper: Uint8Array;
       try {
         deviceWrapper = wrapForDevice(newDecryptionKey, devicePasskeyOutput, newServiceSecret, {
-          cardHash,
+          walletId,
           credentialId: newPasskeyRegistration.credentialId,
         });
       } finally {
@@ -1028,7 +988,7 @@ export async function recoverWallet(options: RecoverWalletOptions): Promise<Reco
       // `service_secret` without the server minting another, mismatched one
       // (`rotate_service_secret: false`), from this device's own session (the
       // one the rotation just returned): a device installs only its own wrapper.
-      const finalBody = await signedRequestBody(transport, cardHash, primarySecretKey, 'keyring-update', {
+      const finalBody = await signedRequestBody(transport, walletId, accountSecretKey, 'keyring-update', {
         new_encrypted_keyring_blob: bytesToBase64Url(finalBlob),
         rotate_service_secret: false,
         expected_keyring_id: provisionalKeyringId,
@@ -1036,7 +996,7 @@ export async function recoverWallet(options: RecoverWalletOptions): Promise<Reco
       });
       const finalUpdate = await putKeyring<KeyringUpdateResponseBody>(
         transport,
-        cardHash,
+        walletId,
         finalBody,
         { authorization: `Bearer ${provisionalUpdate.session_token}` },
         'recoverWallet'
@@ -1052,13 +1012,13 @@ export async function recoverWallet(options: RecoverWalletOptions): Promise<Reco
       await storageProvider.set(storageKey, finalBlob);
       await saveDeviceCredentialId(storageProvider, newPasskeyRegistration.credentialId);
       await clearPendingKeyring(storageProvider);
-      await storageProvider.delete(RECOVERING_DEVICE_STORAGE_PREFIX + cardHash);
+      await storageProvider.delete(RECOVERING_DEVICE_STORAGE_PREFIX + walletId);
 
       // No session exists yet unless the caller has one: without it the details
       // ciphertext waits locally for `flushPendingDetailsBackup`.
       if (detailsBackup === 'pending' && options.sessionToken) {
         try {
-          if (await flushPendingDetailsBackup({ transport, storage: storageProvider, sessionToken: options.sessionToken, cardHash })) {
+          if (await flushPendingDetailsBackup({ transport, storage: storageProvider, sessionToken: options.sessionToken, walletId })) {
             detailsBackup = 'uploaded';
           }
         } catch {
@@ -1066,31 +1026,17 @@ export async function recoverWallet(options: RecoverWalletOptions): Promise<Reco
         }
       }
 
-      // --- Process 3, Step 11: new device sub-card. ---
-      const deviceSubCard = await registerDeviceSubCard({
-        secureKeyProvider,
-        cardHash,
-        primaryPublicKey,
-        primarySecretKey,
-        walletAppCard,
-        registerSubCard,
-        cardVerifier,
-        capabilities,
-        ...(options.subCardKeyId ? { subCardKeyId: options.subCardKeyId } : {}),
-      });
+      // Process 3, Step 11 (a new device sub-card) is gone: a device sub-card is made per (device, card) on
+      // the card's first use (`ensureDeviceSubCard`), never at recovery (wallet.md 0.3 section 4.1).
 
       return {
         completion: 'rotated',
-        cardHash,
-        primaryPublicKey,
+        walletId,
+        accountPublicKey,
         keyringId: finalUpdate.keyring_id,
-        cardKeys: cardKeysOf(entries, cardHash),
+        cardKeys: cardKeysOf(entries, walletId),
         currentKeyring,
         passkeyCredentialId: newPasskeyRegistration.credentialId,
-        subCardPublicKey: deviceSubCard.subCardPublicKey,
-        subCardKeyId: deviceSubCard.subCardKeyId,
-        subCardDocument: deviceSubCard.document,
-        subCardRegistered: deviceSubCard.registered,
         ...(subCardDeregistrations ? { subCardDeregistrations } : {}),
         detailsRestore: detailsRestore.status,
         detailsBackup,
@@ -1098,10 +1044,10 @@ export async function recoverWallet(options: RecoverWalletOptions): Promise<Reco
         cardMigrationRecommended: true,
       };
     } finally {
-      if (primarySecretKey) {
-        primarySecretKey.fill(0);
+      if (accountSecretKey) {
+        accountSecretKey.fill(0);
       }
-      primarySecretKey = undefined;
+      accountSecretKey = undefined;
       for (const entry of entries) entry.privateKey.fill(0);
       decryptionKey.fill(0);
       newDecryptionKey?.fill(0);
@@ -1124,23 +1070,23 @@ export async function recoverWallet(options: RecoverWalletOptions): Promise<Reco
  *     (no rotation replaces it here, so the new device's wrapper must wrap the
  *     key every other device uses). A backup older than the last change of
  *     `decryption_key` fails here, before anything is sent.
- *  2. `POST /accounts/{card_hash}/devices` with `recovery_id`, signed by the
- *     primary card key (purpose `recovery-device-register`): the service adds
+ *  2. `POST /accounts/{wallet_id}/devices` with `recovery_id`, signed by the
+ *     account key (purpose `recovery-device-register`): the service adds
  *     this device (bound to the recovery at initiation) and returns its
  *     session. A retry after that call succeeded gets 409 and logs in with the
  *     device's passkey instead.
- *  3. `GET /accounts/{card_hash}/service-secret` with that session.
- *  4. The wrapper, then `PUT /accounts/{card_hash}/keyring` with
+ *  3. `GET /accounts/{wallet_id}/service-secret` with that session.
+ *  4. The wrapper, then `PUT /accounts/{wallet_id}/keyring` with
  *     `rotate_service_secret: false`, this device's wrapper and the current
  *     keyring blob unchanged (`expected_keyring_id` = the current keyring).
  *
  * `service_secret` is wiped as soon as the wrapper is made; the caller wipes
- * `decryptionKey`, `devicePasskeyOutput` and `primarySecretKey`.
+ * `decryptionKey`, `devicePasskeyOutput` and `accountSecretKey`.
  */
 async function addDeviceFromEarlyApprovedRecovery(p: {
   transport: ObliviousProtocolTransport;
   passkeyProvider: PasskeyProvider;
-  cardHash: string;
+  walletId: string;
   recoveryId: string;
   decryptionKey: Uint8Array;
   devicePasskeyOutput: Uint8Array;
@@ -1148,12 +1094,12 @@ async function addDeviceFromEarlyApprovedRecovery(p: {
   credentialB64: string;
   publicKeyB64: string;
   description: string;
-  primarySecretKey: Uint8Array;
+  accountSecretKey: Uint8Array;
   currentKeyringId: string;
   backupKeyringId: string;
   backupKeyringBlob: Uint8Array;
 }): Promise<{ keyringBlob: Uint8Array }> {
-  const { transport, cardHash } = p;
+  const { transport, walletId } = p;
 
   // 1. The current keyring, and proof that the backup's key opens it.
   const keyringBlob = p.currentKeyringId === p.backupKeyringId ? p.backupKeyringBlob : await fetchKeyringBlob(transport, p.currentKeyringId);
@@ -1168,9 +1114,9 @@ async function addDeviceFromEarlyApprovedRecovery(p: {
       "recoverWallet: this backup's key does not open the account's current keyring (the wallet's key changed since the backup was made); an early-approved recovery cannot add this device with it."
     );
   }
-  const hasPrimary = current.some((e) => e.cardAddress === cardHash);
+  const hasAccountEntry = current.some((e) => e.cardAddress === walletId);
   for (const entry of current) entry.privateKey.fill(0);
-  if (!hasPrimary) throw new Error(`recoverWallet: the account's current keyring has no entry for card_hash ${cardHash}.`);
+  if (!hasAccountEntry) throw new Error(`recoverWallet: the account's current keyring has no entry for wallet_id ${walletId}.`);
 
   // 2. Register this device by spending the early-approved recovery.
   const fields = {
@@ -1180,8 +1126,8 @@ async function addDeviceFromEarlyApprovedRecovery(p: {
     description: p.description,
   };
   // The signed payload also names the account; the body carries it in the path.
-  const signed = await signAction(transport, cardHash, p.primarySecretKey, 'recovery-device-register', { card_hash: cardHash, ...fields });
-  const registered = await requestOutcome<{ device_id: string; session_token: string }>(transport, 'POST', `/accounts/${cardHash}/devices`, {
+  const signed = await signAction(transport, walletId, p.accountSecretKey, 'recovery-device-register', { wallet_id: walletId, ...fields });
+  const registered = await requestOutcome<{ device_id: string; session_token: string }>(transport, 'POST', `/accounts/${walletId}/devices`, {
     ...signed,
     ...fields,
   });
@@ -1190,16 +1136,16 @@ async function addDeviceFromEarlyApprovedRecovery(p: {
     sessionToken = registered.body.session_token;
   } else if (registered.status === 409) {
     // An earlier run already spent the recovery on this device: log in with it.
-    sessionToken = (await passkeyLogin({ transport, passkeyProvider: p.passkeyProvider, cardHash, credentialId: p.credentialId }).catch(() => {
+    sessionToken = (await passkeyLogin({ transport, passkeyProvider: p.passkeyProvider, walletId, credentialId: p.credentialId }).catch(() => {
       throw new Error(`recoverWallet: POST devices returned 409 and this device cannot log in: ${registered.body.error ?? ''}`);
     })).sessionToken;
   } else {
-    throw new Error(`recoverWallet: POST /accounts/${cardHash}/devices returned status ${registered.status}${registered.body.error ? ` (${registered.body.error})` : ''}`);
+    throw new Error(`recoverWallet: POST /accounts/${walletId}/devices returned status ${registered.status}${registered.body.error ? ` (${registered.body.error})` : ''}`);
   }
   const authorization = { authorization: `Bearer ${sessionToken}` };
 
   // 3. service_secret, with this device's own session.
-  const secret = await requestOutcome<{ service_secret: string; keyring_id: string }>(transport, 'GET', `/accounts/${cardHash}/service-secret`, undefined, authorization);
+  const secret = await requestOutcome<{ service_secret: string; keyring_id: string }>(transport, 'GET', `/accounts/${walletId}/service-secret`, undefined, authorization);
   if (!isOk(secret.status)) throw new Error(`recoverWallet: GET service-secret returned status ${secret.status}`);
   if (secret.body.keyring_id !== p.currentKeyringId) {
     throw new PendingKeyringError('stale_pending_keyring', 'recoverWallet: the wallet\'s keyring changed while this device was being added; start the recovery again.');
@@ -1209,17 +1155,17 @@ async function addDeviceFromEarlyApprovedRecovery(p: {
   const serviceSecret = base64UrlToBytes(secret.body.service_secret);
   let wrapper: Uint8Array;
   try {
-    wrapper = wrapForDevice(p.decryptionKey, p.devicePasskeyOutput, serviceSecret, { cardHash, credentialId: p.credentialId });
+    wrapper = wrapForDevice(p.decryptionKey, p.devicePasskeyOutput, serviceSecret, { walletId, credentialId: p.credentialId });
   } finally {
     serviceSecret.fill(0);
   }
-  const body = await signedRequestBody(transport, cardHash, p.primarySecretKey, 'keyring-update', {
+  const body = await signedRequestBody(transport, walletId, p.accountSecretKey, 'keyring-update', {
     new_encrypted_keyring_blob: bytesToBase64Url(keyringBlob),
     rotate_service_secret: false,
     expected_keyring_id: p.currentKeyringId,
     device: { webauthn_credential_id: p.credentialB64, device_wrapper: bytesToBase64Url(wrapper) },
   });
-  const put = await putKeyring<{ keyring_id: string }>(transport, cardHash, body, authorization, 'recoverWallet');
+  const put = await putKeyring<{ keyring_id: string }>(transport, walletId, body, authorization, 'recoverWallet');
   if (put.keyring_id !== p.currentKeyringId) throw new Error('recoverWallet: installing the wrapper changed the keyring_id.');
   return { keyringBlob };
 }

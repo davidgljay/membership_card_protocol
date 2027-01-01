@@ -34,7 +34,7 @@ import type { SignedTargetedOffer, CountersignedTargetedOffer, ObliviousProtocol
  * @property decryptionKey - The recipient's current `decryption_key` — caller-supplied, never derived internally.
  * @property storageKey - Optional key name for storage; defaults to standard keyring storage key.
  * @property transport - Transport to the holder's wallet service: the keyring with the new key is stored there before countersigning.
- * @property cardHash - The wallet's `card_hash`: the keyring update is signed by its primary card key.
+ * @property walletId - The wallet's `wallet_id`: the keyring update is signed by its account key.
  * @property sessionToken - A session of an active device of this card.
  */
 export interface AcceptTargetedOfferOptions {
@@ -47,8 +47,8 @@ export interface AcceptTargetedOfferOptions {
   storageKey?: string;
   /** Transport to the holder's wallet service (the keyring update, `wallet.md §7.3`). */
   transport: ObliviousProtocolTransport;
-  /** The wallet's `card_hash`; the keyring update is signed by its primary card key. */
-  cardHash: string;
+  /** The wallet's `wallet_id`; the keyring update is signed by its account key. */
+  walletId: string;
   /** A session of an active device of this card: the keyring update needs it. */
   sessionToken: string;
 }
@@ -81,7 +81,7 @@ export async function acceptTargetedOffer(options: AcceptTargetedOfferOptions): 
 
   const { countersignedOffer, newCardPublicKey } = await acceptTargetedOfferAndCountersign(review, {
     transport: options.transport,
-    cardHash: options.cardHash,
+    walletId: options.walletId,
     sessionToken: options.sessionToken,
     storageProvider: options.storageProvider,
     decryptionKey: options.decryptionKey,

@@ -184,11 +184,11 @@ function makeCombinedTransport() {
       }
       if (method === 'POST' && path === '/accounts') {
         const body = readJsonBody(requestOptions);
-        const cardHash = body.card_hash as string;
+        const walletId = body.wallet_id as string;
         const serviceSecret = crypto.getRandomValues(new Uint8Array(32));
         const keyringId = keccak256(base64UrlToBytes(body.encrypted_keyring_blob as string));
         state.keyringBlobsById.set(keyringId, body.encrypted_keyring_blob as string);
-        state.accounts.set(cardHash, { keyringId, serviceSecret });
+        state.accounts.set(walletId, { keyringId, serviceSecret });
         return jsonResponse(200, {
           service_secret: bytesToBase64Url(serviceSecret),
           account_id: 'account-1',
@@ -203,19 +203,19 @@ function makeCombinedTransport() {
       }
       const keyringUpdateMatch = path.match(/^\/accounts\/([^/]+)\/keyring$/);
       if (method === 'PUT' && keyringUpdateMatch) {
-        const cardHash = keyringUpdateMatch[1]!;
+        const walletId = keyringUpdateMatch[1]!;
         const body = readJsonBody(requestOptions);
         const newBlob = body.new_encrypted_keyring_blob as string;
         const newKeyringId = keccak256(base64UrlToBytes(newBlob));
         const rotate = body.rotate_service_secret !== false;
-        const existing = state.accounts.get(cardHash);
+        const existing = state.accounts.get(walletId);
         const serviceSecret = rotate ? crypto.getRandomValues(new Uint8Array(32)) : existing!.serviceSecret;
         state.keyringBlobsById.set(newKeyringId, newBlob);
         // v0.5: `device` installs this device's wrapper; a PUT without one keeps it (no rotation).
         const device = body.device as { device_wrapper: string; webauthn_credential_id: string } | undefined;
         const deviceWrapper = device ? device.device_wrapper : rotate ? undefined : existing?.deviceWrapper;
         const deviceCredentialId = device ? device.webauthn_credential_id : rotate ? undefined : existing?.deviceCredentialId;
-        state.accounts.set(cardHash, { keyringId: newKeyringId, serviceSecret, ...(deviceWrapper ? { deviceWrapper } : {}), ...(deviceCredentialId ? { deviceCredentialId } : {}) });
+        state.accounts.set(walletId, { keyringId: newKeyringId, serviceSecret, ...(deviceWrapper ? { deviceWrapper } : {}), ...(deviceCredentialId ? { deviceCredentialId } : {}) });
         return jsonResponse(200, { service_secret: bytesToBase64Url(serviceSecret), keyring_id: newKeyringId });
       }
       const backupsMatch = path.match(/^\/accounts\/([^/]+)\/backups$/);
@@ -270,8 +270,8 @@ describe('acceptOpenOfferForExistingWallet', () => {
     // Reconstruct decryption_key exactly as the holder's own client would
     // (via its own existing-credential unlock flow) — this SDK function
     // never derives it itself.
-    const account = state.accounts.get(walletSetup.cardHash)!;
-    const decryptionKey = unwrapDeviceWrapper(passkeyOutputFromPrf(attestationObject), account.serviceSecret, base64UrlToBytes(account.deviceWrapper!), { cardHash: walletSetup.cardHash, credentialId: base64UrlToBytes(account.deviceCredentialId!) });
+    const account = state.accounts.get(walletSetup.walletId)!;
+    const decryptionKey = unwrapDeviceWrapper(passkeyOutputFromPrf(attestationObject), account.serviceSecret, base64UrlToBytes(account.deviceWrapper!), { walletId: walletSetup.walletId, credentialId: base64UrlToBytes(account.deviceCredentialId!) });
 
     // --- Now accept an open offer into that SAME existing wallet. ---
     const issuer = mlDsa44GenerateKeypair();
@@ -296,7 +296,7 @@ describe('acceptOpenOfferForExistingWallet', () => {
       transport,
       storageProvider,
       decryptionKey,
-      cardHash: walletSetup.cardHash,
+      walletId: walletSetup.walletId,
       sessionToken: walletSetup.sessionToken,
     });
 
@@ -315,25 +315,25 @@ describe('acceptOpenOfferForExistingWallet', () => {
     const recipientSig = base64UrlToBytes(claimBody.recipient_signature as string);
     expect(mlDsa44Verify(result.newCardPublicKey, canonicalize(claimBody.claim_payload), recipientSig)).toBe(true);
 
-    // The keyring now holds both the original primary key and the new card's key.
-    const finalAccount = state.accounts.get(walletSetup.cardHash)!;
-    const finalDecryptionKey = unwrapDeviceWrapper(passkeyOutputFromPrf(attestationObject), finalAccount.serviceSecret, base64UrlToBytes(finalAccount.deviceWrapper!), { cardHash: walletSetup.cardHash, credentialId: base64UrlToBytes(finalAccount.deviceCredentialId!) });
+    // The keyring now holds both the original account key and the new card's key.
+    const finalAccount = state.accounts.get(walletSetup.walletId)!;
+    const finalDecryptionKey = unwrapDeviceWrapper(passkeyOutputFromPrf(attestationObject), finalAccount.serviceSecret, base64UrlToBytes(finalAccount.deviceWrapper!), { walletId: walletSetup.walletId, credentialId: base64UrlToBytes(finalAccount.deviceCredentialId!) });
     // Adding a card never touches the device wrapper or decryption_key (§Keyring Key and Device Wrappers).
     expect(finalAccount.deviceWrapper).toBe(account.deviceWrapper);
     expect(finalDecryptionKey).toEqual(decryptionKey);
     const finalBlob = storageProvider.store.get('keyring')!;
     const entries = decryptKeyring(finalBlob, finalDecryptionKey);
     expect(entries).toHaveLength(2);
-    expect(entries[0]!.cardAddress).toBe(walletSetup.cardHash);
+    expect(entries[0]!.cardAddress).toBe(walletSetup.walletId);
     expect(entries[1]!.cardAddress).toBe(keccak256(result.newCardPublicKey));
 
     // Step 6: the wallet service stores that same keyring (the one recovery
     // will fetch), and it did so before the claim was submitted.
     expect(finalAccount.keyringId).toBe(keccak256(finalBlob));
     const serviceEntries = decryptKeyring(base64UrlToBytes(state.keyringBlobsById.get(finalAccount.keyringId)!), finalDecryptionKey);
-    expect(serviceEntries.map((e) => e.cardAddress)).toEqual([walletSetup.cardHash, keccak256(result.newCardPublicKey)]);
+    expect(serviceEntries.map((e) => e.cardAddress)).toEqual([walletSetup.walletId, keccak256(result.newCardPublicKey)]);
     const calls = (transport.request as ReturnType<typeof vi.fn>).mock.calls as Array<[ObliviousDestination, RequestOptions]>;
-    const keyringPutAt = calls.map(([, o], i) => (o.method === 'PUT' && o.path === `/accounts/${walletSetup.cardHash}/keyring` ? i : -1)).filter((i) => i >= 0).pop()!;
+    const keyringPutAt = calls.map(([, o], i) => (o.method === 'PUT' && o.path === `/accounts/${walletSetup.walletId}/keyring` ? i : -1)).filter((i) => i >= 0).pop()!;
     const claimAt = calls.findIndex(([d]) => d.kind === 'press');
     expect(keyringPutAt).toBeLessThan(claimAt);
     const putBody = readJsonBody(calls[keyringPutAt]![1]);
@@ -358,8 +358,8 @@ describe('acceptOpenOfferForExistingWallet', () => {
       capabilities: CAPABILITIES,
       notificationChannels: NOTIFICATION_CHANNELS,
     });
-    const account = state.accounts.get(walletSetup.cardHash)!;
-    const decryptionKey = unwrapDeviceWrapper(passkeyOutputFromPrf(attestationObject), account.serviceSecret, base64UrlToBytes(account.deviceWrapper!), { cardHash: walletSetup.cardHash, credentialId: base64UrlToBytes(account.deviceCredentialId!) });
+    const account = state.accounts.get(walletSetup.walletId)!;
+    const decryptionKey = unwrapDeviceWrapper(passkeyOutputFromPrf(attestationObject), account.serviceSecret, base64UrlToBytes(account.deviceWrapper!), { walletId: walletSetup.walletId, credentialId: base64UrlToBytes(account.deviceCredentialId!) });
     const cachedBefore = storageProvider.store.get('keyring')!;
 
     const issuer = mlDsa44GenerateKeypair();
@@ -389,13 +389,13 @@ describe('acceptOpenOfferForExistingWallet', () => {
         transport: failing,
         storageProvider,
         decryptionKey,
-        cardHash: walletSetup.cardHash,
+        walletId: walletSetup.walletId,
         sessionToken: walletSetup.sessionToken,
       })
     ).rejects.toThrow(/returned status 503/);
     expect(state.openOfferClaims).toHaveLength(0);
     expect(storageProvider.store.get('keyring')).toEqual(cachedBefore);
-    expect(state.accounts.get(walletSetup.cardHash)!.keyringId).toBe(walletSetup.keyringId);
+    expect(state.accounts.get(walletSetup.walletId)!.keyringId).toBe(walletSetup.keyringId);
   });
 
   it('rejects the offer before touching the keyring or submitting any claim when verification fails', async () => {
@@ -427,7 +427,7 @@ describe('acceptOpenOfferForExistingWallet', () => {
       transport,
       storageProvider,
       decryptionKey,
-      cardHash: 'ab'.repeat(32),
+      walletId: 'ab'.repeat(32),
       sessionToken: 'unused',
     });
 

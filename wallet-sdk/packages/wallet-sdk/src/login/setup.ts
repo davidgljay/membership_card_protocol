@@ -11,6 +11,7 @@ import {
   bytesToBase64Url,
   base64UrlToBytes,
   keccak256,
+  cardIdFromScid,
   type ObliviousProtocolTransport,
   type RegisterSubCardFn,
   type SecureKeyProvider,
@@ -30,6 +31,7 @@ import {
   type WalletRegistrationTokenBody,
 } from '@membership-card-protocol/verifier';
 import { matchMcardQuery } from '@membership-card-protocol/verifier';
+import type { LoginSiteList } from './request.js';
 import { postCardUpdate, type PostCardUpdateResult } from '../updates/postCardUpdate.js';
 
 const norm = (a: string) => a.toLowerCase().replace(/^0x/, '');
@@ -164,6 +166,8 @@ export async function resolveEffectiveServices(options: {
   cardAddress?: string;
   chain: ChainContext;
   verifier: CardVerifier;
+  /** The committee-signed login-site list (login-requester-binding.md, option A). */
+  loginSites: LoginSiteList;
   now?: Date;
 } & LoginSiteFetchOptions): Promise<EffectiveService[]> {
   const out: EffectiveService[] = [];
@@ -193,7 +197,7 @@ export async function resolveEffectiveServices(options: {
  * unavailable").
  */
 export async function fetchLoginServiceMetadata(
-  options: { origin: string; verifier: CardVerifier; now?: Date } & LoginSiteFetchOptions
+  options: { origin: string; verifier: CardVerifier; loginSites: LoginSiteList; now?: Date } & LoginSiteFetchOptions
 ): Promise<LoginServiceMetadata | null> {
   const origin = options.origin;
   // Discovery asks the gateway for exactly https://<origin>/.well-known/membership-login
@@ -224,7 +228,11 @@ export async function fetchLoginServiceMetadata(
   if (!domainCovers(new URL(origin).hostname, origin)) return null;
   try {
     const pk = base64UrlToBytes(m.server_card_pubkey);
-    if (keccak256(pk) !== norm(m.server_card)) return null;
+    // The server card is bound by the login-site list: the key is the listed key for this origin
+    // and the card id is the card id of the listed DID identifier (no key hashing).
+    const sites = typeof options.loginSites === 'function' ? await options.loginSites(origin) : options.loginSites;
+    const listed = sites.find((e) => e.origin === origin && e.requester_pubkey === m.server_card_pubkey);
+    if (!listed || cardIdFromScid(listed.requester_did) !== norm(m.server_card)) return null;
     if (!mlDsa44Verify(pk, signingBytes(m), base64UrlToBytes(doc.signature))) return null;
   } catch {
     return null;

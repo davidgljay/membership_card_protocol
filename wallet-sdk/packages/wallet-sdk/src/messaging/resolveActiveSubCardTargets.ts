@@ -1,4 +1,4 @@
-import { base64UrlToBytes, keccak256 } from '@membership-card-protocol/app-sdk';
+import { base64UrlToBytes, routeIdFromPubkey } from '@membership-card-protocol/app-sdk';
 import type { CardDocument } from '@membership-card-protocol/app-sdk';
 
 /**
@@ -8,7 +8,7 @@ import type { CardDocument } from '@membership-card-protocol/app-sdk';
 export interface SubCardMessageTarget {
   /** The ML-DSA-44 public key (base64url) from active_subcards entry. */
   pubkey: string;
-  /** Derived address: keccak256(pubkey), lowercase hex without 0x prefix. */
+  /** The sub-card's route id (`routeIdFromPubkey`, design A2; it replaces `keccak256(pubkey)`), lowercase hex without 0x prefix. */
   address: string;
 }
 
@@ -52,7 +52,7 @@ export function resolveActiveSubCardTargets(primaryCard: CardDocument): SubCardM
         // If base64url decode fails, skip this entry
         return null;
       }
-      const address = keccak256(pubkeyBytes);
+      const address = routeIdFromPubkey(pubkeyBytes);
       return {
         pubkey: pubkeyB64,
         address,
