@@ -90,7 +90,8 @@ export async function verifySubcard(vf: CardVerifier, inp: SubcardInput): Promis
   if (head.entry.state !== 'active') {
     deregisteredAt = head.certificate.time;
     // a backdated statement is accepted only on the relying party's own record that it arrived before the event
-    if (inp.receivedAt !== undefined && inp.receivedAt < Date.parse(deregisteredAt)) notes.push('ACCEPTED_ON_OWN_RECEIPT');
+    // round 9 (K2, W122): a deregistration dated in the future (a press clock that was ahead) cannot be corrected and gives no receipt a way in: refused at once
+    if (inp.receivedAt !== undefined && Date.parse(deregisteredAt) <= now && inp.receivedAt < Date.parse(deregisteredAt)) notes.push('ACCEPTED_ON_OWN_RECEIPT');
     else return fail('V5', 'SUBCARD_DEREGISTERED', 'invalid', { deregistered_at: deregisteredAt });
   }
   pass('V5');
@@ -103,7 +104,8 @@ export async function verifySubcard(vf: CardVerifier, inp: SubcardInput): Promis
   if (cr.result === 'unreadable') return fail('V6', 'CARD_UNREADABLE', 'unreadable', withPrimary);
   if (cr.result === 'revoked') {
     const revAt = cr.revoked ? Date.parse(cr.revoked.at) : now;
-    if (inp.receivedAt !== undefined && inp.receivedAt < revAt) notes.push('ACCEPTED_ON_OWN_RECEIPT');
+    // round 9 (K2, W122): a revocation dated in the future is not accepted on the own receipt (the date may come from a press clock that was ahead)
+    if (inp.receivedAt !== undefined && revAt <= now && inp.receivedAt < revAt) notes.push('ACCEPTED_ON_OWN_RECEIPT');
     else return fail('V6', 'CARD_REVOKED', 'revoked', withPrimary);
   }
   if (!sink.main) return fail('V6', 'CARD_UNREADABLE', cr.result, withPrimary);

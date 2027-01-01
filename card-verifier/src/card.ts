@@ -251,7 +251,8 @@ export class CardVerifier {
         }
       }
       if (validUntil !== null && validUntil <= now) add('expired', 'CARD_EXPIRED');
-      if (opts.statementTime !== undefined) out.was_valid_at = !expiryUnknown && (revokedAt === null || revokedAt > opts.statementTime) && (validUntil === null || validUntil > opts.statementTime);
+      if (opts.statementTime !== undefined) out.was_valid_at = !expiryUnknown && (revokedAt === null || (revokedAt > opts.statementTime && revokedAt <= now)) &&   // round 9 (K2, W122): a revocation dated in the future answers false, whatever the statement time
+         (validUntil === null || validUntil > opts.statementTime);
       if (st.pending.pending) { add('revocation_pending', 'REVOCATION_PENDING'); }
 
       // ---- the chain: the ancestor list names every card needed to reach the root (PCF 10.1)

@@ -642,3 +642,16 @@ Source: `security-review-code-8.md`, K4 and K7 only. Branch `claude/fixes-6-5`, 
 
 ### K6 (final): accepted, not fixed
 David (2027-01-01): the link between a primary card and its sub-card may be seen by a press, so rounding notice times to the day (W121) was reverted. The journal row and the `scc/<holder>` count stay. Notices stay card-level only. The push-timing question (relay side) is separate and open.
+
+## Round 9 findings (round 0.21)
+
+Source: `security-review-code-8.md`, K2 and K3 only. Branch `claude/k2-k3-fixes`, test first (each new test shown failing before the change). PCF 0.20 to 0.21, press registry 0.19 to 0.20, rule changes W122 and W123. Both are provisional (owner has not confirmed).
+
+| Finding | Status | Change | Spec | Tests |
+|---|---|---|---|---|
+| K2 future revocation or deregistration date accepted on the own receipt | Fixed (provisional) | V5 and V6 in `subcard.ts` accept `receivedAt` only when the date is not after the verifier's time; `was_valid_at` in `card.ts` is false while the revocation date is in the future | W122 | `card-verifier/test/subcard.test.ts` K2 (primary and sub-card, 20 days ahead, receipt 5 days later); `card.test.ts` K2 (4 days after the real revocation; the date moved to now places statements again) |
+| K3 a recent card cannot be revoked with the press clock behind | Fixed (provisional) | while not `OPEN`, the date window and the press time in the refusal use the later of the press time and the last certified time; the DID-log check of an update uses it too; answer field, notice and alarm `revocation_clock_in_doubt` | W123 | `press-service/test/round9-suite.ts` (10 minutes behind with a 5-minute card; 20 days behind with a 5-day card; holder cannot go earlier; right clock still refuses before version 0; clock ahead unchanged) on node and workerd |
+
+**Decisions.** (1) `was_valid_at` is false, not "unknown": the result type is a boolean and false is the careful answer. (2) The existing J2 test asserted `was_valid_at` true for a statement before the real revocation while the date was in the future; that expectation is now false (rule change, W122); the same test still checks `revoked` and `REVOCATION_DATE_FUTURE`, and a new test shows the true answer returns after the date is moved to now. (3) Not only the date window: the 20-day case also failed with `DID_LOG_INVALID` (the older log looked like it came from the future), so the update's DID-log check uses the later time. (4) The later time is the date for the holder too, so a holder's revocation under a clock in doubt is dated no earlier than the last certified time, never 20 days back.
+
+**Limit.** The revocation is dated at the last certified time, which can be earlier than the real moment (up to the time since the last `OPEN` write); statements in that span become invalid. The issuer can correct it with her recovery key, and the notice tells her.

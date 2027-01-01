@@ -92,8 +92,28 @@ describe('J2 (code review 7): a revocation dated by a press clock that was ahead
     expect((await s.w.submit(m, { updater: s.w.issuer.p, revoke: { at: Date.parse(first.press_time!) }, ...wired })).ok).toBe(true);
     await s.w.press.setClock(truth); await s.w.press.setOutside([truth]); s.keys.set(m, m.K);
     const r = await s.verifier.verifyCard(m.p.card, { statementTime: before });
-    expect([r.result, r.reason, r.was_valid_at]).toEqual(['revoked', 'REVOKED', true]);
+    // round 9 (K2, W122): while the date lies in the future, no statement is answered as good (it could be a thief's, dated after the real revocation)
+    expect([r.result, r.reason, r.was_valid_at]).toEqual(['revoked', 'REVOKED', false]);
     expect(r.notes).toContain('REVOCATION_DATE_FUTURE');
+  });
+});
+
+describe('K2 (code review 8, W122): a future revocation date never makes a later statement good', () => {
+  it('a statement signed 4 days after the real revocation is not valid while the date is 20 days ahead; once the issuer moves the date to now, a statement before it is good again and one after it is not', async () => {
+    const s = await scene(); const m = await s.member('Alice', 61, { name: 'Alice' }); s.keys.set(m, m.K);
+    await s.w.advance(1000); const truth = s.w.now; const day = 86_400_000;
+    await s.w.press.setClock(truth + 20 * day); await s.w.press.setOutside([truth]);
+    const wired = { time: truth + 20 * day };
+    const first = (await s.w.submit(m, { updater: s.w.issuer.p, revoke: { at: truth }, ...wired })) as { press_time?: string };
+    expect((await s.w.submit(m, { updater: s.w.issuer.p, revoke: { at: Date.parse(first.press_time!) }, ...wired })).ok).toBe(true);
+    await s.w.press.setClock(truth); await s.w.press.setOutside([truth]); s.keys.set(m, m.K);
+    await s.w.advance(4 * day); await s.w.press.setOutside([s.w.now]); const theft = s.w.now;
+    expect((await s.verifier.verifyCard(m.p.card, { statementTime: theft })).was_valid_at).toBe(false);
+    expect((await s.verifier.verifyCard(m.p.card, { statementTime: truth - 500 })).was_valid_at).toBe(false);   // unknown is answered as no
+    // the date-setting party's daily key moves the date back to now (W110); then the date places statements again
+    const fix = await s.w.submit(m, { updater: s.w.issuer.p, keepRevoked: true, revokedAt: s.w.now }); expect(fix.ok).toBe(true); s.keys.set(m, m.K);
+    expect((await s.verifier.verifyCard(m.p.card, { statementTime: truth - 500 })).was_valid_at).toBe(true);
+    expect((await s.verifier.verifyCard(m.p.card, { statementTime: theft })).was_valid_at).toBe(false);
   });
 });
 
