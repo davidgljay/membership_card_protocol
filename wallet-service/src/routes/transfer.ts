@@ -69,18 +69,18 @@ export async function handleTransferWindowOpen(params: {
     | {
         challenge?: string;
         signature?: string;
-        transfer_window?: { card_hash?: unknown; opened_at?: unknown; expires_at?: unknown };
+        transfer_window?: { wallet_id?: unknown; opened_at?: unknown; expires_at?: unknown };
       }
     | undefined;
 }): Promise<TransferWindowOutcome> {
   const { pool, cardHash, authorizationHeader, body } = params;
-  if (!isSafeString(cardHash)) return fail(400, 'card_hash is required.');
+  if (!isSafeString(cardHash)) return fail(400, 'wallet_id is required.');
   // The card-use check is a fresh passkey login on an active device.
   const session = await requireDeviceSession({ pool, authorizationHeader, cardHash, maxAgeMs: FRESH_SESSION_MS });
   if (!session.ok) return session;
 
   const tw = body?.transfer_window;
-  if (!tw || tw.card_hash !== cardHash) return fail(400, 'transfer_window.card_hash must match the path.');
+  if (!tw || tw.wallet_id !== cardHash) return fail(400, 'transfer_window.wallet_id must match the path.');
   const openedAt = parseTimestamp(tw.opened_at);
   const expiresAt = parseTimestamp(tw.expires_at);
   const now = Date.now();
@@ -95,7 +95,7 @@ export async function handleTransferWindowOpen(params: {
   const verified = await verifySignedAction({
     pool,
     cardHash,
-    primaryPubkey: session.account.primary_pubkey,
+    accountPubkey: session.account.account_pubkey,
     purpose: 'transfer-window',
     challenge: body?.challenge,
     signature: body?.signature,
@@ -105,7 +105,7 @@ export async function handleTransferWindowOpen(params: {
 
   const row = await createTransferWindow(pool, session.account.id, new Date(expiresAt));
   await notifyHolderChannels(pool, session.account.id, 'transfer_window_opened', { until: row.expires_at.toISOString() });
-  auditLog('info', 'transfer_window_opened', { card_hash: cardHash });
+  auditLog('info', 'transfer_window_opened', { wallet_id: cardHash });
   return { ok: true, transfer_window_id: row.id, expires_at: row.expires_at.toISOString() };
 }
 
@@ -187,7 +187,7 @@ export async function handleTransferAuthorize(params: {
     | undefined;
 }): Promise<TransferAuthorizeOutcome> {
   const { pool, cardHash, authorizationHeader, body } = params;
-  if (!isSafeString(cardHash)) return fail(400, 'card_hash is required.');
+  if (!isSafeString(cardHash)) return fail(400, 'wallet_id is required.');
   const session = await requireDeviceSession({ pool, authorizationHeader, cardHash, maxAgeMs: FRESH_SESSION_MS });
   if (!session.ok) return session;
 
@@ -199,7 +199,7 @@ export async function handleTransferAuthorize(params: {
   const targetCredentialId = auth['target_webauthn_credential_id'];
   const windowId = auth['transfer_window_id'];
   if (
-    auth['card_hash'] !== cardHash ||
+    auth['wallet_id'] !== cardHash ||
     !isTransferId(transferId) ||
     !isStr(auth['target_kem_pk_hash']) ||
     !isStr(targetCredentialId) ||
@@ -229,7 +229,7 @@ export async function handleTransferAuthorize(params: {
   const verified = await verifySignedAction({
     pool,
     cardHash,
-    primaryPubkey: session.account.primary_pubkey,
+    accountPubkey: session.account.account_pubkey,
     purpose: 'device-add',
     challenge: body?.challenge,
     signature: body?.signature,
@@ -277,7 +277,7 @@ export async function handleTransferAuthorize(params: {
     releases_at: authorized.releases_at!.toISOString(),
     ...(actionId ? { security_action_id: actionId } : {}),
   });
-  auditLog('info', 'device_add_authorized', { card_hash: cardHash, immediate: actionId === null });
+  auditLog('info', 'device_add_authorized', { wallet_id: cardHash, immediate: actionId === null });
   return {
     ok: true,
     releases_at: authorized.releases_at!.toISOString(),
@@ -423,7 +423,7 @@ export async function handleDeviceRegister(params: {
   body: DeviceRegisterBody | undefined;
 }): Promise<DeviceRegisterOutcome> {
   const { pool, cardHash, body } = params;
-  if (!isSafeString(cardHash)) return fail(400, 'card_hash is required.');
+  if (!isSafeString(cardHash)) return fail(400, 'wallet_id is required.');
   if (body?.recovery_id !== undefined) {
     if (body.transfer_id !== undefined) return fail(400, 'Give transfer_id or recovery_id, not both.');
     return handleRecoveryDeviceRegister({ pool, cardHash, body });
@@ -439,7 +439,7 @@ export async function handleDeviceRegister(params: {
   if (description === null) return fail(400, 'description must be a string of at most 80 characters.');
 
   const account = await findAccountByCardHash(pool, cardHash);
-  if (!account) return fail(404, 'No account found for this card_hash.');
+  if (!account) return fail(404, 'No account found for this wallet_id.');
 
   const transfer = await findTransferSession(pool, transferId);
   if (!transfer || transfer.card_hash !== cardHash) return fail(404, 'No such transfer for this account.');
@@ -454,12 +454,12 @@ export async function handleDeviceRegister(params: {
   const verified = await verifySignedAction({
     pool,
     cardHash,
-    primaryPubkey: account.primary_pubkey,
+    accountPubkey: account.account_pubkey,
     purpose: 'device-register',
     challenge: body?.challenge,
     signature: body?.signature,
     payload: {
-      card_hash: cardHash,
+      wallet_id: cardHash,
       transfer_id: transferId,
       webauthn_credential_id: credentialId,
       webauthn_public_key: publicKey,
@@ -502,7 +502,7 @@ export async function handleDeviceRegister(params: {
     ...(description || transfer.target_description ? { device_description: description || transfer.target_description! } : {}),
     until: new Date(Date.now() + REVERSAL_WINDOW_DAYS * 24 * 3600 * 1000).toISOString(),
   });
-  auditLog('info', 'device_added', { card_hash: cardHash });
+  auditLog('info', 'device_added', { wallet_id: cardHash });
   return { ok: true, device_id: deviceId, session_token: token, expires_at: new Date(payload.expires_at).toISOString() };
 }
 
@@ -511,7 +511,7 @@ export async function handleDeviceRegister(params: {
  * Review 4, part 1 (spec-change-1.10-review4.md, approved by David as
  * drafted, 2026-12-14): spending a recovery approved early (Process 2d).
  *
- * Approval needs the primary card key and an open transfer window, the same
+ * Approval needs the account key and an open transfer window, the same
  * as an immediate device add, so it grants exactly that: the recovering
  * device is added. `service_secret` is not rotated, no other device is
  * removed, no pending security action is cancelled and no session is voided.
@@ -520,7 +520,7 @@ export async function handleDeviceRegister(params: {
  *
  * Body `{ recovery_id, webauthn_credential_id, webauthn_public_key,
  * description?, challenge, signature }`, a signed action of purpose
- * `recovery-device-register` over `{ card_hash, recovery_id,
+ * `recovery-device-register` over `{ wallet_id, recovery_id,
  * webauthn_credential_id, webauthn_public_key, description }`. The credential
  * and key must be the ones the recovery recorded at initiation (H1). The
  * device is added active with no wrapper yet: it has no `service_secret` to
@@ -550,7 +550,7 @@ async function handleRecoveryDeviceRegister(params: {
   if (description === null) return fail(400, 'description must be a string of at most 80 characters.');
 
   const account = await findAccountByCardHash(pool, cardHash);
-  if (!account) return fail(404, 'No account found for this card_hash.');
+  if (!account) return fail(404, 'No account found for this wallet_id.');
   const recovery = await findRecoveryWindowById(pool, recoveryId);
   const backup = recovery ? await findBackupRegistrationById(pool, recovery.backup_reg_id) : null;
   if (!recovery || !backup || backup.holder_id !== account.id) return fail(404, 'No recovery window found.');
@@ -566,12 +566,12 @@ async function handleRecoveryDeviceRegister(params: {
   const verified = await verifySignedAction({
     pool,
     cardHash,
-    primaryPubkey: account.primary_pubkey,
+    accountPubkey: account.account_pubkey,
     purpose: 'recovery-device-register',
     challenge: body.challenge,
     signature: body.signature,
     payload: {
-      card_hash: cardHash,
+      wallet_id: cardHash,
       recovery_id: recoveryId,
       webauthn_credential_id: credentialId,
       webauthn_public_key: publicKey,
@@ -614,6 +614,6 @@ async function handleRecoveryDeviceRegister(params: {
     device_description: description || 'Recovered device',
     until: new Date(Date.now() + REVERSAL_WINDOW_DAYS * 24 * 3600 * 1000).toISOString(),
   });
-  auditLog('info', 'device_added_by_recovery', { card_hash: cardHash, recovery_id: recoveryId });
+  auditLog('info', 'device_added_by_recovery', { wallet_id: cardHash, recovery_id: recoveryId });
   return { ok: true, device_id: deviceId, session_token: token, expires_at: new Date(payload.expires_at).toISOString() };
 }

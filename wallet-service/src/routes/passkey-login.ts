@@ -30,11 +30,11 @@ export type LoginChallengeOutcome =
 /** `credential_id` in the body picks the device's own credential; without it the oldest active device's is named. */
 export async function handleLoginChallenge(params: {
   pool: Pool;
-  body: { card_hash?: string; credential_id?: string } | undefined;
+  body: { wallet_id?: string; credential_id?: string } | undefined;
 }): Promise<LoginChallengeOutcome> {
   const { pool, body } = params;
-  const cardHash = body?.card_hash;
-  if (!isSafeString(cardHash)) return fail(400, 'card_hash is required.');
+  const cardHash = body?.wallet_id;
+  if (!isSafeString(cardHash)) return fail(400, 'wallet_id is required.');
   if (body?.credential_id !== undefined && !isSafeString(body.credential_id, 1024)) return fail(400, 'credential_id is malformed.');
 
   const rate = await checkSlidingWindow(
@@ -48,7 +48,7 @@ export async function handleLoginChallenge(params: {
   const account = await findAccountByCardHash(pool, cardHash);
   const devices = account ? await listActiveDevicesForHolder(pool, account.id) : [];
   const chosen = body?.credential_id ? devices.find((d) => d.webauthn_credential_id === body.credential_id) : devices[0];
-  if (!account || !chosen) return fail(404, 'No account found for this card_hash.');
+  if (!account || !chosen) return fail(404, 'No account found for this wallet_id.');
 
   const { challenge, expiresAt } = await issueChallenge(pool, 'passkey_login', cardHash);
   return { ok: true, challenge, credential_id: chosen.webauthn_credential_id, expires_at: expiresAt.toISOString() };
@@ -60,18 +60,18 @@ export type LoginOutcome =
 
 export async function handleLogin(params: {
   pool: Pool;
-  body: { card_hash?: string; challenge?: string; assertion?: AuthenticationResponseJSON } | undefined;
+  body: { wallet_id?: string; challenge?: string; assertion?: AuthenticationResponseJSON } | undefined;
 }): Promise<LoginOutcome> {
   const { pool, body } = params;
-  const { card_hash: cardHash, challenge, assertion } = body ?? {};
+  const { wallet_id: cardHash, challenge, assertion } = body ?? {};
   if (!isSafeString(cardHash) || !isSafeString(challenge) || !assertion || typeof assertion !== 'object' || !isSafeString(assertion.id, 1024)) {
-    return fail(400, 'card_hash, challenge, and assertion are required.');
+    return fail(400, 'wallet_id, challenge, and assertion are required.');
   }
 
   const account = await findAccountByCardHash(pool, cardHash);
   const device = account ? await findDeviceByCredentialId(pool, assertion.id) : null;
   if (!account || !device || device.holder_id !== account.id) {
-    return fail(404, 'No account found for this card_hash.');
+    return fail(404, 'No account found for this wallet_id.');
   }
   await executeDueActions(pool, account.id);
   if (device.status === 'suspended') return fail(403, 'This device is suspended.');

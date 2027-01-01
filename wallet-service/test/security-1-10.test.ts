@@ -201,7 +201,7 @@ describe('POST backups: immediate only during initial setup, otherwise a 72-hour
     expect(await handleCreateBackup({ pool, cardHash: h.cardHash, authorizationHeader: h.setupBearer(0), body: regBody(null) })).toMatchObject({ ok: false, statusCode: 400 });
   });
 
-  it('after setup: needs the primary key over the whole body, waits 72 hours, tells only the existing channels, and the factor does nothing until then', async () => {
+  it('after setup: needs the account key over the whole body, waits 72 hours, tells only the existing channels, and the factor does nothing until then', async () => {
     const h = await makeHolder(pool, { extraDevices: 1, backups: [{ channels }] });
     const a = new FakeAuthenticator();
     const body = regBody(a);
@@ -238,7 +238,7 @@ describe('POST backups: immediate only during initial setup, otherwise a 72-hour
     expect(executed.some((j) => j.to === 'new-factor@example.com')).toBe(true);
   });
 
-  it('a pending backup add is cancellable like a device add: by the primary key from any device, or by an existing backup factor', async () => {
+  it('a pending backup add is cancellable like a device add: by the account key from any device, or by an existing backup factor', async () => {
     const h = await makeHolder(pool, { extraDevices: 1, backups: [{ channels }] });
     const add = async () => {
       const body = regBody(new FakeAuthenticator());
@@ -268,7 +268,7 @@ describe('backup-factor reversal and restore name their action', () => {
     await pool.query(`UPDATE holder_devices SET added_via_transfer_id = $2, added_at = now() - interval '1 day' WHERE id = $1`, [h.devices[idx]!.id, t.transfer_id]);
   }
   async function removeOther(h: Holder, actor: number, target: number) {
-    const removal = { card_hash: h.cardHash, device_id: h.devices[target]!.id, reason: 'not_mine', signed_at: iso() };
+    const removal = { wallet_id: h.cardHash, device_id: h.devices[target]!.id, reason: 'not_mine', signed_at: iso() };
     return handleDeviceDelete({ pool, cardHash: h.cardHash, deviceId: h.devices[target]!.id, authorizationHeader: h.bearer(actor), body: { ...(await h.sign('device-removal', removal)), removal } });
   }
 

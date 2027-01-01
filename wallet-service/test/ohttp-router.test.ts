@@ -67,7 +67,7 @@ describe('OHTTP gateway dispatch (client-sdk implementation plan Step 1.4c)', ()
     expect(response.status).toBe(400);
   });
 
-  it('POST /accounts with an invalid primary card signature is rejected with 401 identically through both entry points', async () => {
+  it('POST /accounts with an invalid account key signature is rejected with 401 identically through both entry points', async () => {
     // Both the direct call and the gateway dispatch hit the exact same
     // handleAccountsCreate function, so auth-check parity is true by
     // construction — this test pins that down concretely for the
@@ -76,8 +76,8 @@ describe('OHTTP gateway dispatch (client-sdk implementation plan Step 1.4c)', ()
     const rawBody = {
       challenge: Buffer.from('not-a-real-challenge').toString('base64url'),
       signature: Buffer.from('not-a-real-signature').toString('base64url'),
-      card_hash: '0xtest-invalid-signature-card',
-      primary_pubkey: Buffer.from('not-a-real-pubkey').toString('base64url'),
+      wallet_id: '0xtest-invalid-signature-card',
+      account_pubkey: Buffer.from('not-a-real-pubkey').toString('base64url'),
       webauthn_credential_id: 'cred-1',
       webauthn_public_key: 'pubkey-1',
       encrypted_keyring_blob: 'blob-1',
@@ -109,14 +109,14 @@ describe('OHTTP gateway dispatch (client-sdk implementation plan Step 1.4c)', ()
   // so existing-wallet login and the unlock read must be dispatchable here.
   it('POST /auth/passkey/challenge and /auth/passkey/login are reachable through the gateway, with the plaintext routes\' outcomes', async () => {
     const { handleLoginChallenge, handleLogin } = await import('../src/routes/passkey-login.js');
-    const unknown = { card_hash: `0x${'cd'.repeat(32)}` };
+    const unknown = { wallet_id: `0x${'cd'.repeat(32)}` };
     const direct = await handleLoginChallenge({ pool, body: unknown });
     expect(direct).toMatchObject({ ok: false, statusCode: 404 });
     const viaGateway = await dispatch({ path: '/auth/passkey/challenge', method: 'POST', body: encodeBody(unknown) }, { pool, ip: '203.0.113.9' });
     expect(viaGateway.status).toBe(404);
     expect((await dispatch({ path: '/auth/passkey/challenge', method: 'POST' }, { pool, ip: '203.0.113.9' })).status).toBe(400);
 
-    const badLogin = { card_hash: unknown.card_hash };
+    const badLogin = { wallet_id: unknown.wallet_id };
     expect(await handleLogin({ pool, body: badLogin })).toMatchObject({ ok: false, statusCode: 400 });
     expect((await dispatch({ path: '/auth/passkey/login', method: 'POST', body: encodeBody(badLogin) }, { pool, ip: '203.0.113.9' })).status).toBe(400);
   });

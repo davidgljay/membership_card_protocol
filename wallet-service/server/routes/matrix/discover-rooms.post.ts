@@ -13,14 +13,14 @@
  * that client-side path.
  *
  * Authenticated via the existing session-token auth (`requireSessionToken`,
- * same as `token.post.ts`). `session.card_hash` is the identity this
+ * same as `token.post.ts`). `session.wallet_id` is the identity this
  * endpoint answers "what can this card see" for — never a request-body
  * override, so a caller can't ask on behalf of a card_hash they don't
  * actually hold a session for.
  *
  * **Corrected 2026-07-12 — the request body now carries a signed envelope,
  * not just an implicit identity.** The original version of this endpoint
- * assumed `discoverEligibleRooms` could chain-walk from `session.card_hash`
+ * assumed `discoverEligibleRooms` could chain-walk from `session.wallet_id`
  * alone; it can't — a real chain-walk needs the card's pubkey (to decrypt
  * `CardDocument` content), which `wallet-service` never holds (private
  * keys, and the pubkey derivation that depends on holding them for signing,
@@ -33,7 +33,7 @@
  * legitimate fallback for a client that can't chain-walk locally but can
  * still sign locally. `discoverEligibleRooms` (`src/matrix/room-discovery.ts`)
  * verifies the envelope's signature is genuinely valid and that its
- * recovered `signer_card` matches `session.card_hash` before doing anything
+ * recovered `signer_card` matches `session.wallet_id` before doing anything
  * with it — see that module's header for the full reasoning.
  *
  * Runs `discoverEligibleRooms` — the identical evaluator + any_of logic as
@@ -105,7 +105,7 @@ export default defineEventHandler(async (event) => {
 
   await enforceRateLimit(
     event,
-    kvKeys.discoverRoomsRate(session.card_hash),
+    kvKeys.discoverRoomsRate(session.wallet_id),
     DISCOVER_ROOMS_LIMIT,
     DISCOVER_ROOMS_WINDOW_SECONDS
   );
@@ -130,7 +130,7 @@ export default defineEventHandler(async (event) => {
   try {
     roomIds = await discoverEligibleRooms(
       body.envelope,
-      session.card_hash,
+      session.wallet_id,
       roomIndex.map((entry) => ({ room_id: entry.room_id, policy_id: entry.policy_id })),
       readPolicyPredicate,
       cardVerifier

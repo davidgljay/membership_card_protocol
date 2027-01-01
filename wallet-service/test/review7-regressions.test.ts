@@ -2,7 +2,7 @@
  * Regression tests for the seventh 1.10 review's spec change (approved by
  * David, 2026-12-14):
  *
- *  X1. Only the primary card key together with the session of an active
+ *  X1. Only the account key together with the session of an active
  *      device cancels a pending `backup_removal`. No backup factor (synced
  *      passkey, YubiKey or paper) cancels any backup's removal. The reviewer's
  *      scratch exploit, two synced passkeys a thief holds each cancelling the
@@ -50,7 +50,7 @@ async function requestBackupRemoval(h: Holder, backupIdx: number, actor: number)
     cardHash: h.cardHash,
     backupId,
     authorizationHeader: h.bearer(actor),
-    body: await h.sign('backup-removal', { card_hash: h.cardHash, backup_id: backupId }),
+    body: await h.sign('backup-removal', { wallet_id: h.cardHash, backup_id: backupId }),
   });
   if (!r.ok) throw new Error(r.statusMessage);
   return r.security_action_id;
@@ -68,7 +68,7 @@ async function removeDevice(id: string): Promise<void> {
 
 // ===========================================================================
 
-describe('X1: only the primary card key with an active device session cancels a backup removal', () => {
+describe('X1: only the account key with an active device session cancels a backup removal', () => {
   it("the reviewer's exploit: two synced passkeys cannot cancel each other's removal; both removals execute", async () => {
     const h = await makeHolder(pool, {
       extraDevices: 1,
@@ -119,10 +119,10 @@ describe('X1: only the primary card key with an active device session cancels a 
     const id = await requestBackupRemoval(h, 0, 0);
     expect(await keyCancel(h, id, h.bearer(0))).toMatchObject({ ok: true, status: 'cancelled' });
     expect(await backupCancel(h, 1, id)).toMatchObject({ ok: false, statusCode: 403 });
-    expect((await findSecurityAction(pool, id))!.cancelled_by).toBe('primary_card_key');
+    expect((await findSecurityAction(pool, id))!.cancelled_by).toBe('account_key');
   });
 
-  it('the holder (primary card key plus an active device session) cancels a removal; without the session, or from a removed device, it is 401', async () => {
+  it('the holder (account key plus an active device session) cancels a removal; without the session, or from a removed device, it is 401', async () => {
     const h = await makeHolder(pool, { extraDevices: 1, backups: [{ type: 'synced_passkey', channels }, { type: 'yubikey', channels }] });
     const id = await requestBackupRemoval(h, 1, 0);
     expect(await keyCancel(h, id, undefined)).toMatchObject({ ok: false, statusCode: 401 });
@@ -132,7 +132,7 @@ describe('X1: only the primary card key with an active device session cancels a 
 
     expect(await keyCancel(h, id, h.bearer(0))).toEqual({ ok: true, security_action_id: id, status: 'cancelled' });
     const row = (await findSecurityAction(pool, id))!;
-    expect(row).toMatchObject({ status: 'cancelled', cancelled_by: 'primary_card_key' });
+    expect(row).toMatchObject({ status: 'cancelled', cancelled_by: 'account_key' });
     // The backup stays.
     await elapseAction(pool, id);
     await executeDueActions(pool, h.holderId);
@@ -162,7 +162,7 @@ describe('X1: only the primary card key with an active device session cancels a 
       cardHash: h.cardHash,
       backupId,
       authorizationHeader: h.bearer(1),
-      body: { notification_channels, ...(await h.sign('notification-channels-change', { card_hash: h.cardHash, backup_id: backupId, notification_channels })) },
+      body: { notification_channels, ...(await h.sign('notification-channels-change', { wallet_id: h.cardHash, backup_id: backupId, notification_channels })) },
     });
     if (!ch.ok) throw new Error(ch.statusMessage);
     expect(await backupCancel(h, 0, ch.security_action_id)).toMatchObject({ ok: true, status: 'cancelled' });

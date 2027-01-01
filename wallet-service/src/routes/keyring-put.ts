@@ -7,14 +7,14 @@
  *
  * Authorization (step 1.10 security change, approved 2026-12-13):
  *  - The WHOLE request body is a signed action, purpose `keyring-update`
- *    (`signed-action.ts`): the primary card key signs
+ *    (`signed-action.ts`): the account key signs
  *    canonicalize({ purpose, challenge, payload }) with payload = the body
  *    minus `challenge` and `signature`. No field can be added, dropped or
  *    swapped after signing.
  *  - `rotate_service_secret: true` (the default) needs `recovery_id`: a
  *    recovery of THIS account that was released after its full 72 hours.
  *    Each recovery authorizes one rotation. A rotation therefore never
- *    happens on the primary card key alone, so a thief holding one unlocked
+ *    happens on the account key alone, so a thief holding one unlocked
  *    device cannot use it to drop every other device.
  *  - Review 4 (part 1, approved by David as drafted, 2026-12-14): a recovery
  *    approved early (Process 2d) never authorizes a rotation (`403`, prefix
@@ -192,7 +192,7 @@ export async function handleKeyringUpdate(params: {
 }): Promise<KeyringUpdateOutcome> {
   const { pool, cardHash, authorizationHeader, body } = params;
   if (!isSafeString(cardHash)) {
-    return { ok: false, statusCode: 400, statusMessage: 'card_hash is required.' };
+    return { ok: false, statusCode: 400, statusMessage: 'wallet_id is required.' };
   }
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
     return { ok: false, statusCode: 400, statusMessage: 'A JSON body is required.' };
@@ -251,7 +251,7 @@ export async function handleKeyringUpdate(params: {
 
   const account = await findAccountByCardHash(pool, cardHash);
   if (!account) {
-    return { ok: false, statusCode: 404, statusMessage: 'No account found for this card_hash.' };
+    return { ok: false, statusCode: 404, statusMessage: 'No account found for this wallet_id.' };
   }
 
   // Without a rotation, a session is always required: a device installs its
@@ -275,7 +275,7 @@ export async function handleKeyringUpdate(params: {
   const verified = await verifySignedAction({
     pool,
     cardHash,
-    primaryPubkey: account.primary_pubkey,
+    accountPubkey: account.account_pubkey,
     purpose: 'keyring-update',
     challenge,
     signature,
@@ -374,7 +374,7 @@ export async function handleKeyringUpdate(params: {
         // A view, not a copy: the one buffer is zeroed in the finally below.
         ({ ciphertext, dekEnc } = await secretsService.encryptSecret(bufferView(serviceSecretPlain)));
       } catch (err) {
-        auditLog('error', 'secrets_backend_failure', { operation: 'encryptSecret', card_hash: cardHash, error: String(err) });
+        auditLog('error', 'secrets_backend_failure', { operation: 'encryptSecret', wallet_id: cardHash, error: String(err) });
         throw err;
       }
 
@@ -450,7 +450,7 @@ export async function handleKeyringUpdate(params: {
       } finally {
         client.release();
       }
-      auditLog('info', 'service_secret_created', { card_hash: cardHash });
+      auditLog('info', 'service_secret_created', { wallet_id: cardHash });
     } else {
       const client = await pool.connect();
       try {
@@ -479,7 +479,7 @@ export async function handleKeyringUpdate(params: {
       try {
         plaintext = await secretsService.decryptSecret(account.service_secret_enc, account.service_secret_dek_enc);
       } catch (err) {
-        auditLog('error', 'secrets_backend_failure', { operation: 'decryptSecret', card_hash: cardHash, error: String(err) });
+        auditLog('error', 'secrets_backend_failure', { operation: 'decryptSecret', wallet_id: cardHash, error: String(err) });
         throw err;
       }
       responseServiceSecretPlain = new Uint8Array(plaintext);
@@ -527,10 +527,10 @@ export async function handleKeyringUpdate(params: {
         const issued = issueSessionToken(cardHash, loadConfig().SESSION_TOKEN_SECRET, keptDeviceId);
         session = { session_token: issued.token, expires_at: new Date(issued.payload.expires_at).toISOString() };
       }
-      auditLog('info', 'security_actions_cancelled_by_rotation', { card_hash: cardHash, count: cancelledActions });
+      auditLog('info', 'security_actions_cancelled_by_rotation', { wallet_id: cardHash, count: cancelledActions });
     }
 
-    auditLog('info', 'keyring_rotated', { card_hash: cardHash });
+    auditLog('info', 'keyring_rotated', { wallet_id: cardHash });
 
     return {
       ok: true,

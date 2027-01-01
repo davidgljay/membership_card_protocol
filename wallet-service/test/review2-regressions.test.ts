@@ -3,7 +3,7 @@
  * spec-change-1.10-review2.md, approved by David as drafted, 2026-12-13).
  *
  * The reviewer's scratch exploits A, B and C (a thief holding one unlocked
- * device: the primary card key and that device's session) are reproduced here
+ * device: the account key and that device's session) are reproduced here
  * and must now be blocked, together with the other approved changes: H2
  * (a rotation cancels every pending security action), H3 (stateless security
  * challenges; only failed assertions are limited; X-Forwarded-For only from a
@@ -71,7 +71,7 @@ async function rotate(h: Holder, body: Record<string, unknown>) {
 
 /** Removes device `target` from device `by`'s session: suspended now, a device_removal_final at +72h. */
 async function removeOther(h: Holder, by: number, target: number) {
-  const removal = { card_hash: h.cardHash, device_id: h.devices[target]!.id, reason: 'lost', signed_at: iso() };
+  const removal = { wallet_id: h.cardHash, device_id: h.devices[target]!.id, reason: 'lost', signed_at: iso() };
   return handleDeviceDelete({
     pool,
     cardHash: h.cardHash,
@@ -97,7 +97,7 @@ describe('H1: a recovery is bound to the device that started it', () => {
     const rid = await releasedRecovery(pool, h, 0, holderNew);
     const before = (await findAccountByCardHash(pool, h.cardHash))!;
 
-    // The thief has the primary key and learned the recovery_id (the cancellation code every notice carries).
+    // The thief has the account key and learned the recovery_id (the cancellation code every notice carries).
     const thief = new FakeAuthenticator();
     expect(await rotate(h, { recovery_id: rid, device: deviceBody(thief, 'thief') })).toMatchObject({ ok: false, statusCode: 403 });
     // ...nor with the holder's credential id and his own key
@@ -203,14 +203,14 @@ describe('H2: a rotation cancels every pending security action and keeps only it
       cardHash: h.cardHash,
       backupId: b0,
       authorizationHeader: h.bearer(0),
-      body: { notification_channels: newChannels, ...(await h.sign('notification-channels-change', { card_hash: h.cardHash, backup_id: b0, notification_channels: newChannels })) },
+      body: { notification_channels: newChannels, ...(await h.sign('notification-channels-change', { wallet_id: h.cardHash, backup_id: b0, notification_channels: newChannels })) },
     });
     const rm = await handleBackupRemove({
       pool,
       cardHash: h.cardHash,
       backupId: h.backups[1]!.id,
       authorizationHeader: h.bearer(0),
-      body: await h.sign('backup-removal', { card_hash: h.cardHash, backup_id: h.backups[1]!.id }),
+      body: await h.sign('backup-removal', { wallet_id: h.cardHash, backup_id: h.backups[1]!.id }),
     });
     const susp = await removeOther(h, 0, 2);
     const addBody = { type: 'synced_passkey' as const, wrapped_blob: 'w', keyring_id: 'kr', notification_channels: { email: 'x@example.com' }, cancellation_pubkey: h.pk, cancel_credential: cancelCred() };
@@ -244,7 +244,7 @@ describe('H2: a rotation cancels every pending security action and keeps only it
 // ===========================================================================
 
 describe('H4: replacing only the keyring', () => {
-  it('A (exploit): the primary key alone, with no session, cannot replace the keyring', async () => {
+  it('A (exploit): the account key alone, with no session, cannot replace the keyring', async () => {
     const h = await makeHolder(pool, { extraDevices: 1, backups: [{ channels }] });
     const before = (await findAccountByCardHash(pool, h.cardHash))!;
     const r = await handleKeyringUpdate({ pool, cardHash: h.cardHash, body: (await signedKeyringBody(h, { new_encrypted_keyring_blob: blob(), rotate_service_secret: false })) as never });
@@ -384,7 +384,7 @@ describe('L3: an expired, unreleased recovery counts as ended', () => {
         cardHash: h.cardHash,
         backupId: h.backups[i]!.id,
         authorizationHeader: h.bearer(0),
-        body: await h.sign('backup-removal', { card_hash: h.cardHash, backup_id: h.backups[i]!.id }),
+        body: await h.sign('backup-removal', { wallet_id: h.cardHash, backup_id: h.backups[i]!.id }),
       });
     const running = await createRecoveryWindow(pool, h.backups[0]!.id);
     expect(await remove(0)).toMatchObject({ ok: false, statusCode: 409 });

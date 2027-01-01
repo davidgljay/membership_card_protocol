@@ -44,7 +44,7 @@ async function removeBackupNow(h: Holder, backupIdx: number, actor: number): Pro
     cardHash: h.cardHash,
     backupId,
     authorizationHeader: h.bearer(actor),
-    body: await h.sign('backup-removal', { card_hash: h.cardHash, backup_id: backupId }),
+    body: await h.sign('backup-removal', { wallet_id: h.cardHash, backup_id: backupId }),
   });
   if (!rm.ok) throw new Error(rm.statusMessage);
   await elapseAction(pool, rm.security_action_id);
@@ -63,9 +63,9 @@ async function approvedReleasedRecovery(h: Holder, backupIdx: number, auth: Fake
 }
 
 async function registerRecoveredDevice(h: Holder, recoveryId: string, auth: FakeAuthenticator) {
-  const payload = { card_hash: h.cardHash, recovery_id: recoveryId, webauthn_credential_id: auth.credentialId, webauthn_public_key: auth.publicKeyCose, description: 'Thief phone' };
+  const payload = { wallet_id: h.cardHash, recovery_id: recoveryId, webauthn_credential_id: auth.credentialId, webauthn_public_key: auth.publicKeyCose, description: 'Thief phone' };
   const signed = await h.sign('recovery-device-register', payload);
-  const { card_hash: _c, ...body } = payload;
+  const { wallet_id: _c, ...body } = payload;
   return handleDeviceRegister({ pool, cardHash: h.cardHash, body: { ...signed, ...body } });
 }
 

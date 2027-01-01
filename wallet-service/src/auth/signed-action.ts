@@ -22,7 +22,7 @@
 import type { Pool } from 'pg';
 import { consumeChallenge } from '../../server/db/challenges.js';
 import { canonicalize } from '../canonicalize.js';
-import { verifyPrimaryCardSignature } from './primary-card-signature.js';
+import { verifyAccountKeySignature } from './account-key-signature.js';
 import { isSafeString } from '../routes/outcome.js';
 
 export type SignedActionPurpose =
@@ -45,13 +45,13 @@ export function signedActionMessage(purpose: SignedActionPurpose, challenge: str
 export async function verifySignedAction(params: {
   pool: Pool;
   cardHash: string;
-  primaryPubkey: string;
+  accountPubkey: string;
   purpose: SignedActionPurpose;
   challenge: string | undefined;
   signature: string | undefined;
   payload: unknown;
 }): Promise<{ ok: true } | { ok: false; statusCode: 400 | 401; statusMessage: string }> {
-  const { pool, cardHash, primaryPubkey, purpose, challenge, signature, payload } = params;
+  const { pool, cardHash, accountPubkey, purpose, challenge, signature, payload } = params;
   if (!isSafeString(challenge, 512) || !isSafeString(signature, 8192) || payload === undefined || payload === null) {
     return { ok: false, statusCode: 400, statusMessage: 'challenge, signature and the signed payload are required.' };
   }
@@ -64,8 +64,8 @@ export async function verifySignedAction(params: {
   } catch {
     return { ok: false, statusCode: 400, statusMessage: 'The signed payload is not canonicalizable.' };
   }
-  if (!verifyPrimaryCardSignature(message, signature, primaryPubkey)) {
-    return { ok: false, statusCode: 401, statusMessage: 'Invalid primary card key signature.' };
+  if (!verifyAccountKeySignature(message, signature, accountPubkey)) {
+    return { ok: false, statusCode: 401, statusMessage: 'Invalid account key signature.' };
   }
   return { ok: true };
 }
@@ -74,7 +74,7 @@ export async function verifySignedAction(params: {
  * The payload a `keyring-update` or `backup-add` signature covers: the request
  * body minus `challenge` and `signature`. Every other member is signed, so no
  * field can be added, dropped or changed after signing. The challenge binds
- * the signature to the card (it is issued for and consumed against card_hash).
+ * the signature to the card (it is issued for and consumed against wallet_id).
  */
 export function signedBodyPayload(body: unknown): Record<string, unknown> | null {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return null;

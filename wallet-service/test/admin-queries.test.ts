@@ -13,7 +13,7 @@ async function makeBackup(pool: Pool) {
   const suffix = crypto.randomUUID();
   const account = await createAccount(pool, {
     cardHash: `0xtest-${suffix}`,
-    primaryPubkey: `pubkey-${suffix}`,
+    accountPubkey: `pubkey-${suffix}`,
     keyringId: `0xtest-keyring-${suffix}`,
     serviceSecretEnc: `enc-${suffix}`,
     serviceSecretDekEnc: `dek-${suffix}`,
