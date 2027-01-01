@@ -186,7 +186,7 @@ export async function makeHolder(
     backups.push({ id: row.id, auth, channels, ...(paperKey ? { paperKey } : {}) });
   }
 
-  const cardHash = account.card_hash;
+  const cardHash = account.wallet_id;
   const secretKey = loadConfig().SESSION_TOKEN_SECRET;
   const holder: Holder = {
     pool,

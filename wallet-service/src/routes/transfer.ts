@@ -299,8 +299,8 @@ export async function handleTransferPayloadPut(params: {
   if (!isTransferId(transferId)) return fail(400, 'transfer_id is malformed.');
   const transfer = await findTransferSession(pool, transferId);
   if (!transfer) return fail(404, 'No such transfer.');
-  if (!transfer.card_hash) return fail(409, 'This transfer has not been authorized.');
-  const session = await requireDeviceSession({ pool, authorizationHeader, cardHash: transfer.card_hash });
+  if (!transfer.wallet_id) return fail(409, 'This transfer has not been authorized.');
+  const session = await requireDeviceSession({ pool, authorizationHeader, cardHash: transfer.wallet_id });
   if (!session.ok) return session;
 
   const gone = terminalFor(transfer);
@@ -442,7 +442,7 @@ export async function handleDeviceRegister(params: {
   if (!account) return fail(404, 'No account found for this wallet_id.');
 
   const transfer = await findTransferSession(pool, transferId);
-  if (!transfer || transfer.card_hash !== cardHash) return fail(404, 'No such transfer for this account.');
+  if (!transfer || transfer.wallet_id !== cardHash) return fail(404, 'No such transfer for this account.');
   const gone = terminalFor(transfer);
   if (gone) return gone;
   if (transfer.status === 'completed') return fail(409, 'This transfer already registered a device.');

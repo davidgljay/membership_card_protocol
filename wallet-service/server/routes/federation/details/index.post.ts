@@ -11,10 +11,10 @@ import { verifySignedDetailsMessage, isConfiguredPeer, type SignedDetailsMessage
 
 export default defineEventHandler(async (event) => {
   const message = await readBody<SignedDetailsMessage>(event);
-  if (!message?.payload?.details_blob_id || !message.payload.card_hash || !message.payload.encrypted_blob) {
+  if (!message?.payload?.details_blob_id || !message.payload.wallet_id || !message.payload.encrypted_blob) {
     throw createError({
       statusCode: 400,
-      statusMessage: 'payload.details_blob_id, card_hash, and encrypted_blob are required.',
+      statusMessage: 'payload.details_blob_id, wallet_id, and encrypted_blob are required.',
     });
   }
   if (!verifySignedDetailsMessage(message)) {
@@ -26,7 +26,7 @@ export default defineEventHandler(async (event) => {
   await insertDetailsBlob(
     getPool(),
     message.payload.details_blob_id,
-    message.payload.card_hash,
+    message.payload.wallet_id,
     message.payload.encrypted_blob
   );
   return { stored: true };

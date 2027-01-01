@@ -11,8 +11,8 @@ import { verifySignedKeyringMessage, type SignedKeyringMessage } from '../../../
 
 export default defineEventHandler(async (event) => {
   const message = await readBody<SignedKeyringMessage>(event);
-  if (!message?.payload?.keyring_id || !message.payload.card_hash || !message.payload.encrypted_blob) {
-    throw createError({ statusCode: 400, statusMessage: 'payload.keyring_id, card_hash, and encrypted_blob are required.' });
+  if (!message?.payload?.keyring_id || !message.payload.wallet_id || !message.payload.encrypted_blob) {
+    throw createError({ statusCode: 400, statusMessage: 'payload.keyring_id, wallet_id, and encrypted_blob are required.' });
   }
 
   if (!verifySignedKeyringMessage(message)) {
@@ -20,7 +20,7 @@ export default defineEventHandler(async (event) => {
   }
 
   const pool = getPool();
-  await insertKeyringBlob(pool, message.payload.keyring_id, message.payload.card_hash, message.payload.encrypted_blob);
+  await insertKeyringBlob(pool, message.payload.keyring_id, message.payload.wallet_id, message.payload.encrypted_blob);
 
   console.info(`[wallet-service] federation keyring replica stored keyring_id=${message.payload.keyring_id}`);
 

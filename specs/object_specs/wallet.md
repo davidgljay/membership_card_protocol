@@ -183,7 +183,7 @@ PostgreSQL, schema managed via `node-pg-migrate` (`server/db/migrations/`, 10 mi
 | Column | Type | Notes |
 |---|---|---|
 | `id` | uuid PK | |
-| `wallet_id` | text, unique, not null | 32 random bytes chosen by the wallet at account creation (hex or base64url). Never derived from a key or a card; never a card id. The holder never types or remembers it: it rides in the recovery passkey's user handle, the YubiKey credential and the paper QR code (`wallet_backup_and_recovery.md` §Recovery Ids). *The request, response, signed-payload and session-token field names are `wallet_id` in the code. The database column is still named `card_hash` until a later migration renames it; the service treats the value as opaque. With `REQUIRE_RANDOM_WALLET_ID` set, `POST /accounts` refuses an id that is not 32 random bytes or that equals `keccak256(account_pubkey)`.* |
+| `wallet_id` | text, unique, not null | 32 random bytes chosen by the wallet at account creation (hex or base64url). Never derived from a key or a card; never a card id. The holder never types or remembers it: it rides in the recovery passkey's user handle, the YubiKey credential and the paper QR code (`wallet_backup_and_recovery.md` §Recovery Ids). *The request, response, signed-payload and session-token field names are `wallet_id` in the code. The account-scoped tables name the column `wallet_id` (migration `1772402700000`); the per-card tables keep `card_hash`. The service treats the value as opaque. Unless `REQUIRE_RANDOM_WALLET_ID=0`, `POST /accounts` refuses an id that is not 32 random bytes or that equals `keccak256(account_pubkey)`.* |
 | `account_pubkey` | text, not null | The account key: ML-DSA-44 pubkey, base64url. Replaceable; never a card key (design §1.8). |
 | `keyring_id` | text, not null | Lookup key into `keyring_blobs` (no hard FK) |
 | `service_secret_enc` | text, not null | AES-256-GCM ciphertext |
@@ -432,7 +432,7 @@ No proof, a bad proof, or a challenge that is spent, expired, or issued for anot
 
 **`GET /bindings`** — No auth (federation peers need this for startup sync by design). Returns the full routing table as a list of signed `CardBindingAnnouncement` envelopes.
 
-**`POST /federation/keyrings`** — Peer wallet-service signature. Receives `{ payload: { keyring_id, card_hash, encrypted_blob }, ... }`, stores the replica. Idempotent (`ON CONFLICT DO NOTHING`).
+**`POST /federation/keyrings`** — Peer wallet-service signature. Receives `{ payload: { keyring_id, wallet_id, encrypted_blob }, ... }`, stores the replica. Idempotent (`ON CONFLICT DO NOTHING`).
 
 **`POST /federation/keyrings/delete`** — Peer wallet-service signature. Receives `{ payload: { keyring_id }, ... }`, deletes the local replica. Idempotent (deleting an absent row succeeds).
 

@@ -10,7 +10,7 @@ import type { Pool } from 'pg';
 
 export interface DetailsBlobRow {
   details_blob_id: string;
-  card_hash: string;
+  wallet_id: string;
   encrypted_blob: string;
   received_at: Date;
 }
@@ -23,7 +23,7 @@ export async function insertDetailsBlob(
   encryptedBlob: string
 ): Promise<void> {
   await pool.query(
-    `INSERT INTO details_blobs (details_blob_id, card_hash, encrypted_blob)
+    `INSERT INTO details_blobs (details_blob_id, wallet_id, encrypted_blob)
      VALUES ($1, $2, $3)
      ON CONFLICT (details_blob_id) DO NOTHING`,
     [detailsBlobId, cardHash, encryptedBlob]
@@ -33,7 +33,7 @@ export async function insertDetailsBlob(
 /** The newest blob held locally for this account, or null. */
 export async function findCurrentDetailsBlob(pool: Pool, cardHash: string): Promise<DetailsBlobRow | null> {
   const { rows } = await pool.query<DetailsBlobRow>(
-    'SELECT * FROM details_blobs WHERE card_hash = $1 ORDER BY received_at DESC, details_blob_id DESC LIMIT 1',
+    'SELECT * FROM details_blobs WHERE wallet_id = $1 ORDER BY received_at DESC, details_blob_id DESC LIMIT 1',
     [cardHash]
   );
   return rows[0] ?? null;
@@ -48,8 +48,8 @@ export async function deleteDetailsBlob(pool: Pool, detailsBlobId: string): Prom
  * Atomically makes `newId` the only blob for the account and returns the ids it
  * superseded (for federation delete instructions), or null if `newId` already
  * belongs to a different account (identical ciphertext; the id is content-
- * addressed, so it must never be re-pointed at another card_hash). Keeps "at most one current
- * blob per card_hash" without a window where a reader sees none.
+ * addressed, so it must never be re-pointed at another wallet_id). Keeps "at most one current
+ * blob per wallet_id" without a window where a reader sees none.
  */
 export async function replaceDetailsBlob(
   pool: Pool,
@@ -61,23 +61,23 @@ export async function replaceDetailsBlob(
   try {
     await client.query('BEGIN');
     await client.query(
-      `INSERT INTO details_blobs (details_blob_id, card_hash, encrypted_blob)
+      `INSERT INTO details_blobs (details_blob_id, wallet_id, encrypted_blob)
        VALUES ($1, $2, $3)
        ON CONFLICT (details_blob_id) DO NOTHING`,
       [newId, cardHash, encryptedBlob]
     );
-    const owner = await client.query<{ card_hash: string }>(
-      'SELECT card_hash FROM details_blobs WHERE details_blob_id = $1',
+    const owner = await client.query<{ wallet_id: string }>(
+      'SELECT wallet_id FROM details_blobs WHERE details_blob_id = $1',
       [newId]
     );
-    if (owner.rows[0]?.card_hash !== cardHash) {
+    if (owner.rows[0]?.wallet_id !== cardHash) {
       await client.query('ROLLBACK');
       return null;
     }
     // Re-PUTting the same blob: bump it so it stays the newest.
     await client.query('UPDATE details_blobs SET received_at = now() WHERE details_blob_id = $1', [newId]);
     const { rows } = await client.query<{ details_blob_id: string }>(
-      'DELETE FROM details_blobs WHERE card_hash = $1 AND details_blob_id <> $2 RETURNING details_blob_id',
+      'DELETE FROM details_blobs WHERE wallet_id = $1 AND details_blob_id <> $2 RETURNING details_blob_id',
       [cardHash, newId]
     );
     await client.query('COMMIT');

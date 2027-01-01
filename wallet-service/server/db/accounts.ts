@@ -9,7 +9,7 @@ import type { Pool } from 'pg';
 
 export interface HolderAccountRow {
   id: string;
-  card_hash: string;
+  wallet_id: string;
   account_pubkey: string;
   keyring_id: string;
   service_secret_enc: string;
@@ -33,7 +33,7 @@ export async function findAccountByCardHash(
   cardHash: string
 ): Promise<HolderAccountRow | null> {
   const { rows } = await pool.query<HolderAccountRow>(
-    'SELECT * FROM holder_accounts WHERE card_hash = $1',
+    'SELECT * FROM holder_accounts WHERE wallet_id = $1',
     [cardHash]
   );
   return rows[0] ?? null;
@@ -52,7 +52,7 @@ export async function createAccount(
     await client.query('BEGIN');
     const { rows } = await client.query<HolderAccountRow>(
       `INSERT INTO holder_accounts (
-         card_hash, account_pubkey, keyring_id,
+         wallet_id, account_pubkey, keyring_id,
          service_secret_enc, service_secret_dek_enc
        )
        VALUES ($1, $2, $3, $4, $5)
@@ -88,7 +88,7 @@ export async function updateServiceSecretAndKeyring(
   await pool.query(
     `UPDATE holder_accounts
      SET keyring_id = $1, service_secret_enc = $2, service_secret_dek_enc = $3
-     WHERE card_hash = $4`,
+     WHERE wallet_id = $4`,
     [fields.keyringId, fields.serviceSecretEnc, fields.serviceSecretDekEnc, cardHash]
   );
 }
@@ -102,7 +102,7 @@ export async function updateServiceSecretAndKeyring(
  * server would later hand back.
  */
 export async function updateKeyringOnly(pool: Pick<Pool, 'query'>, cardHash: string, keyringId: string): Promise<void> {
-  await pool.query('UPDATE holder_accounts SET keyring_id = $1 WHERE card_hash = $2', [keyringId, cardHash]);
+  await pool.query('UPDATE holder_accounts SET keyring_id = $1 WHERE wallet_id = $2', [keyringId, cardHash]);
 }
 
 export async function findAccountByHolderId(pool: Pool, holderId: string): Promise<HolderAccountRow | null> {

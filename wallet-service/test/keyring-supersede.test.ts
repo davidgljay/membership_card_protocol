@@ -77,7 +77,7 @@ describe('PUT keyring: superseded keyrings are deleted from peers only when a ro
     const final = await put(h, { rotate_service_secret: false, device: { webauthn_credential_id: dev.credentialId, device_wrapper: wrapper() } });
     expect(new Set(deletes)).toEqual(new Set([original, provisional]));
     expect(deletes).not.toContain(final);
-    const { rows } = await pool.query('SELECT superseded_keyring_id FROM holder_accounts WHERE card_hash = $1', [h.cardHash]);
+    const { rows } = await pool.query('SELECT superseded_keyring_id FROM holder_accounts WHERE wallet_id = $1', [h.cardHash]);
     expect(rows[0].superseded_keyring_id).toBeNull();
   });
 

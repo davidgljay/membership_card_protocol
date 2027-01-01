@@ -38,7 +38,7 @@ describe('holder_accounts repository', () => {
   it('creates an account and finds it by card_hash', async () => {
     const input = randomAccountInput();
     const created = await createAccount(pool, input);
-    expect(created.card_hash).toBe(input.cardHash);
+    expect(created.wallet_id).toBe(input.cardHash);
     // v0.5: the first WebAuthn credential is a holder_devices row, registered in the same transaction.
     const device = await findDeviceByCredentialId(pool, input.webauthnCredentialId);
     expect(device?.id).toBe(created.device_id);

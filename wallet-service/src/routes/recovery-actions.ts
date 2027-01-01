@@ -169,7 +169,7 @@ export async function handleRecoveryApprove(params: {
   const backup = await findBackupRegistrationById(pool, recovery.backup_reg_id);
   if (!backup) return fail(404, 'No backup registration found.');
   const account = await findAccountByHolderId(pool, backup.holder_id);
-  if (!account || account.card_hash !== approval.wallet_id) return fail(404, 'No recovery window found.');
+  if (!account || account.wallet_id !== approval.wallet_id) return fail(404, 'No recovery window found.');
 
   let message: Uint8Array;
   try {
@@ -219,7 +219,7 @@ export async function handleRecoveryApprove(params: {
 
   await executeDueActions(pool, account.id);
   await notifyHolderChannels(pool, account.id, 'recovery_approved', { recovery_id: recoveryId }, { recoveryId });
-  auditLog('info', 'recovery_approved_early', { wallet_id: account.card_hash, recovery_id: recoveryId });
+  auditLog('info', 'recovery_approved_early', { wallet_id: account.wallet_id, recovery_id: recoveryId });
   return { ok: true, approved: true, approved_at: approved.approved_at!.toISOString() };
 }
 

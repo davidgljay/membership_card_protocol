@@ -134,7 +134,7 @@ export async function cancelAllPendingSecurityActions(db: Queryable, holderId: s
   );
   await db.query(
     `UPDATE transfer_sessions SET status = 'cancelled', mailbox_blob = NULL, mailbox_read_key = NULL, terminal_at = now()
-     WHERE card_hash = $1 AND status IN ('open', 'authorized', 'released')`,
+     WHERE wallet_id = $1 AND status IN ('open', 'authorized', 'released')`,
     [cardHash]
   );
   return rows;

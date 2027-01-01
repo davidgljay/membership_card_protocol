@@ -81,8 +81,8 @@ export interface WalletServiceConfig {
   NOTICE_DELAY_MAX_SECONDS: number;
   /**
    * POST /accounts accepts only a random `wallet_id` (32 bytes, hex with an optional 0x, or base64url) and refuses one equal to
-   * keccak256 of the account key, which would make the account a card address (wallet.md §4.1). Default false until the
-   * wallet SDK creates random ids; it is switched on by default before the alpha.
+   * keccak256 of the account key, which would make the account a card address (wallet.md §4.1). On by default;
+   * REQUIRE_RANDOM_WALLET_ID=0 turns it off (only for tests that mint ids from keys).
    */
   REQUIRE_RANDOM_WALLET_ID: boolean;
   /**
@@ -300,7 +300,7 @@ export function loadConfig(): WalletServiceConfig {
     FETCH_RATE_LIMIT_FAILURES: orExit(() => parsePositiveIntEnv('FETCH_RATE_LIMIT_FAILURES', process.env['FETCH_RATE_LIMIT_FAILURES'], 600)),
     NOTICE_DELAY_MIN_SECONDS: orExit(() => parsePositiveIntEnv('NOTICE_DELAY_MIN_SECONDS', process.env['NOTICE_DELAY_MIN_SECONDS'], 300)),
     NOTICE_DELAY_MAX_SECONDS: orExit(() => parsePositiveIntEnv('NOTICE_DELAY_MAX_SECONDS', process.env['NOTICE_DELAY_MAX_SECONDS'], 21600)),
-    REQUIRE_RANDOM_WALLET_ID: process.env['REQUIRE_RANDOM_WALLET_ID'] === '1' || process.env['REQUIRE_RANDOM_WALLET_ID'] === 'true',
+    REQUIRE_RANDOM_WALLET_ID: !['0', 'false'].includes(process.env['REQUIRE_RANDOM_WALLET_ID'] ?? ''),
     FETCH_MAX_CONCURRENT: orExit(() => parsePositiveIntEnv('FETCH_MAX_CONCURRENT', process.env['FETCH_MAX_CONCURRENT'], 32)),
     FETCH_ALLOW_PRIVATE_FOR_TESTS: orExit(() => parseFetchAllowPrivate(process.env)),
     FETCH_DOH_URL: orExit(() => parseDohUrl(process.env['FETCH_DOH_URL'])),
