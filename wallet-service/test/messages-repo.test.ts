@@ -80,3 +80,27 @@ describe('message_queue repository', () => {
     expect(await clearMessageByDeliveryUuid(pool, secondUuid)).toBe(true);
   });
 });
+
+describe('held notices (deliver_after)', () => {
+  let pool: Pool;
+  beforeAll(() => {
+    pool = new Pool({ connectionString: DATABASE_URL });
+  });
+  afterAll(async () => {
+    await pool.end();
+  });
+
+  it('a held message is not redelivered on registration, and is claimed once due', async () => {
+    const { claimDueHeldMessages } = await import('../server/db/messages.js');
+    const cardHash = `0xtest-${crypto.randomUUID()}`;
+    const subcardHash = `0xsubcard-${crypto.randomUUID()}`;
+    const future = await enqueueMessage(pool, cardHash, subcardHash, 'later', new Date(Date.now() + 3600_000));
+    const past = await enqueueMessage(pool, cardHash, subcardHash, 'due', new Date(Date.now() - 1000));
+    const visible = await findUnclearedMessagesForSubcard(pool, cardHash, subcardHash);
+    expect(visible.map((m) => m.id)).not.toContain(future.id);
+    const claimed = await claimDueHeldMessages(pool);
+    expect(claimed.map((m) => m.id)).toContain(past.id);
+    expect(claimed.map((m) => m.id)).not.toContain(future.id);
+    expect(claimed.find((m) => m.id === past.id)!.deliver_after).toBeNull();
+  });
+});

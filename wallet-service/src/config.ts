@@ -76,6 +76,9 @@ export interface WalletServiceConfig {
   FETCH_RATE_LIMIT_FAILURES: number;
   /** Oblivious fetch: fetches in flight at once, per instance; more are refused at once (FETCH_BUSY). Default 32. */
   FETCH_MAX_CONCURRENT: number;
+  /** A `delay_class: "notice"` message is held a random time in [min, max] seconds before it goes to the relay (wallet.md §7.6). Defaults 5 minutes to 6 hours. */
+  NOTICE_DELAY_MIN_SECONDS: number;
+  NOTICE_DELAY_MAX_SECONDS: number;
   /**
    * Test-only: let the oblivious fetcher reach loopback and private addresses,
    * so a local test site can be fetched. Startup refuses it unless
@@ -289,6 +292,8 @@ export function loadConfig(): WalletServiceConfig {
     FETCH_RATE_LIMIT_PER_HOST: orExit(() => parsePositiveIntEnv('FETCH_RATE_LIMIT_PER_HOST', process.env['FETCH_RATE_LIMIT_PER_HOST'], 60)),
     FETCH_RATE_LIMIT_GLOBAL: orExit(() => parsePositiveIntEnv('FETCH_RATE_LIMIT_GLOBAL', process.env['FETCH_RATE_LIMIT_GLOBAL'], 600)),
     FETCH_RATE_LIMIT_FAILURES: orExit(() => parsePositiveIntEnv('FETCH_RATE_LIMIT_FAILURES', process.env['FETCH_RATE_LIMIT_FAILURES'], 600)),
+    NOTICE_DELAY_MIN_SECONDS: orExit(() => parsePositiveIntEnv('NOTICE_DELAY_MIN_SECONDS', process.env['NOTICE_DELAY_MIN_SECONDS'], 300)),
+    NOTICE_DELAY_MAX_SECONDS: orExit(() => parsePositiveIntEnv('NOTICE_DELAY_MAX_SECONDS', process.env['NOTICE_DELAY_MAX_SECONDS'], 21600)),
     FETCH_MAX_CONCURRENT: orExit(() => parsePositiveIntEnv('FETCH_MAX_CONCURRENT', process.env['FETCH_MAX_CONCURRENT'], 32)),
     FETCH_ALLOW_PRIVATE_FOR_TESTS: orExit(() => parseFetchAllowPrivate(process.env)),
     FETCH_DOH_URL: orExit(() => parseDohUrl(process.env['FETCH_DOH_URL'])),

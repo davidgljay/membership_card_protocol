@@ -225,6 +225,7 @@ PostgreSQL, schema managed via `node-pg-migrate` (`server/db/migrations/`, 10 mi
 | `cleared` | boolean, default false | |
 | `cleared_at` | timestamptz, nullable | |
 | `delivery_uuid` | uuid, nullable | Most recent relay UUID this row was handed to; `DELETE /messages/{uuid}` looks up by this column |
+| `deliver_after` | timestamptz, nullable | A held notice (`delay_class: "notice"`, §7.6): not sent to the relay, and not redelivered when the sub-card registers UUIDs, until this time has passed. The sweep `deliver-held-notices` (every 5 minutes) clears it and delivers. Migration `1772402500000_message-deliver-after` |
 
 Indexes: `(card_hash, cleared)`, `(card_hash, subcard_hash, cleared)`, `delivery_uuid`.
 
@@ -440,6 +441,9 @@ No proof, a bad proof, or a challenge that is spent, expired, or issued for anot
 ### 7.6 Message Routing
 
 **`POST /messages`** — No auth (peer-to-peer wallet-service traffic; the routing envelope's authenticity is not independently checked at this layer — see §9 for the resulting open question). Request: `{ to, subcard_hash, payload }`, where `payload` is already encrypted to the target sub-card's key by the sender (`message_routing.md v0.4 §Sender-Side Fan-out`) and is opaque to this service. If `to` is unknown, `404`. If `to` has migrated to a peer, returns `410` with `{ error: "card_migrated", wallet_service_id, endpoint }` instead of accepting. Otherwise enqueues the message and attempts delivery to the relay synchronously within the request (§7.7), returning `202`.
+
+*Held notices (David, 2027-01-01).* The request may carry `delay_class: "notice"` (any other value is `400`). The service then holds the message for a uniformly random time between `NOTICE_DELAY_MIN_SECONDS` (default 300) and `NOTICE_DELAY_MAX_SECONDS` (default 21600), and only then hands it to the relay like any other message, so the content-free push (`{ uuid }`, no card id) cannot be matched by time to the event that caused it, for example a sub-card registration notice from a press. The receiving device also polls the card's mailbox at its next wakeup. The service sees only ciphertext, a `to`, a route id and that the message is a notice; the delay is quantised to the 5-minute sweep. The relay still groups all UUIDs of one install by push token (`relay.md`), so a relay and wallet service run by one party can tie the cards of a device together; that is a stated alpha risk (§4.1 item 7).
+
 
 **`DELETE /messages/{uuid}`** — No auth (called by the relay after confirmed device pickup, 0–6 hours staggered). Looks up the message queue row by `delivery_uuid` and marks it cleared. `200` on success, `404` if the UUID is unknown or the message was already cleared. The wallet service never clears a message based solely on a successful relay delivery response — only this explicit call does.
 
