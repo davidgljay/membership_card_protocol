@@ -8,8 +8,8 @@
  * security-challenge / recovery-cancel assertions.
  *
  * Custody invariants checked here (wallet_backup_and_recovery.md v0.5):
- *  - no request the service receives carries the decryption_key, the primary
- *    card key, a device passkey output / PRF output, the target's ML-KEM
+ *  - no request the service receives carries the decryption_key, the account
+ *    key, a device passkey output / PRF output, the target's ML-KEM
  *    private key or the transfer secret;
  *  - a wrong confirmation code, or a target entry the service swapped, stops
  *    the source before it unlocks anything;
@@ -83,11 +83,11 @@ interface Wallet {
   transport: Recorded;
   auth: FakeAuthenticator;
   storage: ReturnType<typeof makeStorage>;
-  cardHash: string;
+  walletId: string;
   deviceCredentialId: Uint8Array;
   syncedCredentialId: Uint8Array;
   syncedBackupId: string;
-  unlock: { transport: Recorded; passkeyProvider: FakeAuthenticator; cardHash: string; storageProvider: ReturnType<typeof makeStorage> };
+  unlock: { transport: Recorded; passkeyProvider: FakeAuthenticator; walletId: string; storageProvider: ReturnType<typeof makeStorage> };
 }
 
 async function newWallet(): Promise<Wallet> {
@@ -109,11 +109,11 @@ async function newWallet(): Promise<Wallet> {
     transport,
     auth,
     storage,
-    cardHash: r.cardHash,
+    walletId: r.walletId,
     deviceCredentialId: r.passkeyCredentialId,
     syncedCredentialId: auth.credentials[1]!.id,
     syncedBackupId: r.syncedPasskeyBackupId,
-    unlock: { transport, passkeyProvider: auth, cardHash: r.cardHash, storageProvider: storage },
+    unlock: { transport, passkeyProvider: auth, walletId: r.walletId, storageProvider: storage },
   };
 }
 
@@ -157,13 +157,13 @@ const complete = (t: Target) =>
     capabilities: ['auth_response'],
   });
 
-const targetUnlock = (t: Target, cardHash: string) => ({ transport: t.transport, passkeyProvider: t.auth, cardHash, storageProvider: t.storage });
+const targetUnlock = (t: Target, walletId: string) => ({ transport: t.transport, passkeyProvider: t.auth, walletId, storageProvider: t.storage });
 
 /** Copies of the wallet's secrets, through the SDK's own unlock (for the custody checks). */
 async function secretsOf(unlock: Wallet['unlock']) {
   return withUnlockedWallet(unlock, async (w) => ({
     decryptionKey: w.decryptionKey.slice(),
-    primarySecretKey: w.primarySecretKey.slice(),
+    accountSecretKey: w.accountSecretKey.slice(),
     serviceSecret: w.serviceSecret.slice(),
     devicePasskeyOutput: w.devicePasskeyOutput.slice(),
     keyringId: w.keyringId,
@@ -237,7 +237,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
     );
     expect(backup!.cancel_credential.webauthn_credential_id).toBe(bytesToBase64Url(w.syncedCredentialId));
     expect(base64UrlToBytes(backup!.cancel_credential.webauthn_public_key)).toEqual(w.auth.coseFor(w.syncedCredentialId));
-    expectNoSecretsSent([w.transport], { decryptionKey: s.decryptionKey, primarySecretKey: s.primarySecretKey, devicePasskeyOutput: s.devicePasskeyOutput });
+    expectNoSecretsSent([w.transport], { decryptionKey: s.decryptionKey, accountSecretKey: s.accountSecretKey, devicePasskeyOutput: s.devicePasskeyOutput });
   });
 
   it('Process 4, transfer window: QR pairing, matching codes, immediate add; the new device unlocks on its own and the service never sees a secret', async () => {
@@ -250,7 +250,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
       profiles: { home: { card: 'home', fields: { display_name: { value: 'Ada', share_default: 'ask' } }, updated_at: new Date().toISOString() } },
     };
     const session = await passkeyLogin(w.unlock);
-    await uploadEncryptedDetailsBlob({ transport: w.transport, sessionToken: session.sessionToken, cardHash: w.cardHash, blob: encryptDetailsProfiles(profiles, before.decryptionKey) });
+    await uploadEncryptedDetailsBlob({ transport: w.transport, sessionToken: session.sessionToken, walletId: w.walletId, blob: encryptDetailsProfiles(profiles, before.decryptionKey) });
 
     const t = newTarget();
     const pairing = await begin(t);
@@ -280,11 +280,12 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
     const done = await complete(t);
     expect(done.status).toBe('completed');
     if (done.status !== 'completed') return;
-    expect(done.cardHash).toBe(w.cardHash);
+    expect(done.walletId).toBe(w.walletId);
     expect(done.detailsRestore).toBe('restored');
     expect(await new DetailsProfileStore(t.storage).load()).toEqual(profiles);
-    expect(done.subCard.ok).toBe(true);
-    expect(t.registerSubCard.documents).toHaveLength(1);
+    // Changed by the wallet slot design: adding a device makes no device sub-card (it is made per card on first use).
+    expect('subCard' in done).toBe(false);
+    expect(t.registerSubCard.documents).toHaveLength(0);
     expect(await getPendingDeviceAdd(t.storage)).toBeNull();
     expect(await loadDeviceCredentialId(t.storage)).toEqual(pairing.credentialId);
 
@@ -295,9 +296,9 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
     expect(tr!.mailbox_blob).toBeNull();
 
     // The new device unlocks by itself: same key and keyring, its own wrapper.
-    const after = await secretsOf(targetUnlock(t, w.cardHash));
+    const after = await secretsOf(targetUnlock(t, w.walletId));
     expect(after.decryptionKey).toEqual(before.decryptionKey);
-    expect(after.primarySecretKey).toEqual(before.primarySecretKey);
+    expect(after.accountSecretKey).toEqual(before.accountSecretKey);
     expect(after.keyringId).toBe(before.keyringId);
     expect(after.devicePasskeyOutput).not.toEqual(before.devicePasskeyOutput);
     const wrappers = await svc.query<{ device_wrapper: string }>('SELECT device_wrapper FROM holder_devices WHERE webauthn_credential_id = ANY($1)', [
@@ -305,14 +306,14 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
     ]);
     expect(new Set(wrappers.map((r) => r.device_wrapper)).size).toBe(2);
 
-    const list = await listDevices({ transport: t.transport, cardHash: w.cardHash, sessionToken: done.sessionToken });
+    const list = await listDevices({ transport: t.transport, walletId: w.walletId, sessionToken: done.sessionToken });
     expect(list).toHaveLength(2);
     expect(list.find((d) => d.isCurrent)).toMatchObject({ deviceId: done.deviceId, addedViaTransfer: true, status: 'active', description: 'Laptop (Chrome on Windows)' });
     expect(list.find((d) => !d.isCurrent)).toMatchObject({ addedViaTransfer: false, status: 'active' });
 
     expectNoSecretsSent([w.transport, t.transport], {
       decryptionKey: before.decryptionKey,
-      primarySecretKey: before.primarySecretKey,
+      accountSecretKey: before.accountSecretKey,
       sourcePasskeyOutput: before.devicePasskeyOutput,
       sourcePrf: w.auth.prfFor(w.deviceCredentialId),
       targetPasskeyOutput: after.devicePasskeyOutput,
@@ -347,7 +348,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
     await svc.query(`UPDATE transfer_sessions SET releases_at = now() - interval '1 second' WHERE transfer_id = $1`, [pairing.transferId]);
     const done = await complete(t);
     expect(done.status).toBe('completed');
-    const s = await secretsOf(targetUnlock(t, w.cardHash));
+    const s = await secretsOf(targetUnlock(t, w.walletId));
     expect(s.decryptionKey).toEqual((await secretsOf(w.unlock)).decryptionKey);
   });
 
@@ -361,7 +362,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
 
     const cancelled = await cancelSecurityAction({
       transport: w.transport,
-      cardHash: w.cardHash,
+      walletId: w.walletId,
       securityActionId: authorized.securityActionId!,
       auth: { kind: 'device', passkeyProvider: w.auth, storageProvider: w.storage },
     });
@@ -372,7 +373,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
     // Executing the (cancelled) action changes nothing.
     await svc.elapseAndExecute(authorized.securityActionId!);
     const session = await passkeyLogin(w.unlock);
-    expect(await listDevices({ transport: w.transport, cardHash: w.cardHash, sessionToken: session.sessionToken })).toHaveLength(1);
+    expect(await listDevices({ transport: w.transport, walletId: w.walletId, sessionToken: session.sessionToken })).toHaveLength(1);
   });
 
   it('a transfer window already consumed, or expired, falls back to the 72-hour path', async () => {
@@ -478,7 +479,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
 
     const removed = await removeDevice({
       transport: w.transport,
-      cardHash: w.cardHash,
+      walletId: w.walletId,
       deviceId: done.deviceId,
       reason: 'lost',
       auth: { kind: 'device', passkeyProvider: w.auth, storageProvider: w.storage },
@@ -492,14 +493,14 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
     // challenge only serves ACTIVE devices, so a suspended one is refused there
     // with 404 and surfaces as 'not_found' (the 403 'suspended' answer is only
     // reachable if the suspension lands between challenge and login).
-    await expect(secretsOf(targetUnlock(t, w.cardHash))).rejects.toMatchObject({ code: 'not_found' });
-    await expect(passkeyLogin(targetUnlock(t, w.cardHash))).rejects.toBeInstanceOf(DeviceAccessError);
+    await expect(secretsOf(targetUnlock(t, w.walletId))).rejects.toMatchObject({ code: 'not_found' });
+    await expect(passkeyLogin(targetUnlock(t, w.walletId))).rejects.toBeInstanceOf(DeviceAccessError);
 
     // A device cannot cancel a removal: only a backup factor restores.
     expect(
       await cancelSecurityAction({
         transport: w.transport,
-        cardHash: w.cardHash,
+        walletId: w.walletId,
         securityActionId: removed.securityActionId!,
         auth: { kind: 'device', passkeyProvider: w.auth, storageProvider: w.storage },
       })
@@ -507,7 +508,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
 
     const restored = await removeDevice({
       transport: w.transport,
-      cardHash: w.cardHash,
+      walletId: w.walletId,
       deviceId: done.deviceId,
       backupFactorAction: 'restore',
       auth: { kind: 'backup_factor', passkeyProvider: w.auth, credentialId: w.syncedCredentialId },
@@ -516,7 +517,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
 
     // OQ-DEVICE-4: the device that removed it is now suspended; the restored one unlocks again.
     await expect(secretsOf(w.unlock)).rejects.toMatchObject({ code: 'not_found' });
-    const s = await secretsOf(targetUnlock(t, w.cardHash));
+    const s = await secretsOf(targetUnlock(t, w.walletId));
     expect(s.decryptionKey).toHaveLength(32);
   });
 
@@ -525,8 +526,8 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
     const { t, done } = await addTargetImmediately(w);
     const removed = await removeDevice({
       transport: t.transport,
-      cardHash: w.cardHash,
-      deviceId: (await listDevices({ transport: t.transport, cardHash: w.cardHash, sessionToken: done.sessionToken })).find((d) => !d.isCurrent)!.deviceId,
+      walletId: w.walletId,
+      deviceId: (await listDevices({ transport: t.transport, walletId: w.walletId, sessionToken: done.sessionToken })).find((d) => !d.isCurrent)!.deviceId,
       reason: 'not_mine',
       auth: { kind: 'device', passkeyProvider: t.auth, storageProvider: t.storage },
     });
@@ -535,7 +536,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
     await expect(secretsOf(w.unlock)).rejects.toMatchObject({ code: 'not_found' });
     const cancel = await cancelSecurityAction({
       transport: w.transport,
-      cardHash: w.cardHash,
+      walletId: w.walletId,
       securityActionId: removed.securityActionId!,
       auth: { kind: 'backup_factor', passkeyProvider: w.auth, credentialId: w.syncedCredentialId },
     });
@@ -546,21 +547,20 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
   it('retiring this device removes it at once, wipes its local wallet state, and it can no longer log in', async () => {
     const w = await newWallet();
     const { t, done } = await addTargetImmediately(w);
-    const subCardKeyId = done.status === 'completed' && done.subCard.ok ? done.subCard.subCardKeyId : 'device-sub-card';
     const result = await removeDevice({
       transport: t.transport,
-      cardHash: w.cardHash,
+      walletId: w.walletId,
       deviceId: done.deviceId,
       reason: 'retired',
       auth: { kind: 'device', passkeyProvider: t.auth, storageProvider: t.storage },
-      retire: { secureKeyProvider: t.secureKeyProvider, subCardKeyId },
+      retire: { secureKeyProvider: t.secureKeyProvider },
     });
     expect(result).toMatchObject({ ok: true, status: 'removed', localStateWiped: true });
     expect(await t.storage.get('keyring')).toBeUndefined();
     expect(await loadDeviceCredentialId(t.storage)).toBeUndefined();
     expect(await t.storage.get('holder-details-profiles')).toBeUndefined();
-    expect(t.secureKeyProvider.keys.has(subCardKeyId)).toBe(false);
-    await expect(passkeyLogin({ ...targetUnlock(t, w.cardHash), credentialId: done.credentialId })).rejects.toBeInstanceOf(DeviceAccessError);
+    expect(t.secureKeyProvider.keys.size).toBe(0);
+    await expect(passkeyLogin({ ...targetUnlock(t, w.walletId), credentialId: done.credentialId })).rejects.toBeInstanceOf(DeviceAccessError);
     // The source is unaffected.
     expect((await secretsOf(w.unlock)).decryptionKey).toHaveLength(32);
   });
@@ -570,20 +570,20 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
     const { t, done } = await addTargetImmediately(w);
     const reversed = await removeDevice({
       transport: w.transport,
-      cardHash: w.cardHash,
+      walletId: w.walletId,
       deviceId: done.deviceId,
       backupFactorAction: 'reverse',
       auth: { kind: 'backup_factor', passkeyProvider: w.auth, credentialId: w.syncedCredentialId },
     });
     expect(reversed).toMatchObject({ ok: true, status: 'removed', subCardStillActive: true });
-    await expect(secretsOf(targetUnlock(t, w.cardHash))).rejects.toBeInstanceOf(DeviceAccessError);
+    await expect(secretsOf(targetUnlock(t, w.walletId))).rejects.toBeInstanceOf(DeviceAccessError);
     // The original device was not added by transfer: a backup factor cannot remove it.
     const session = await passkeyLogin(w.unlock);
-    const self = (await listDevices({ transport: w.transport, cardHash: w.cardHash, sessionToken: session.sessionToken })).find((d) => d.isCurrent)!;
+    const self = (await listDevices({ transport: w.transport, walletId: w.walletId, sessionToken: session.sessionToken })).find((d) => d.isCurrent)!;
     expect(
       await removeDevice({
         transport: w.transport,
-        cardHash: w.cardHash,
+        walletId: w.walletId,
         deviceId: self.deviceId,
         backupFactorAction: 'reverse',
         auth: { kind: 'backup_factor', passkeyProvider: w.auth, credentialId: w.syncedCredentialId },
@@ -617,11 +617,11 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
   it('review 4 part 1: an early-approved recovery finishes as a device add — the new device gets its own wrapper; nothing is rotated, removed or cancelled', async () => {
     const w = await newWallet();
     const before = await secretsOf(w.unlock);
-    const devicesBefore = await svc.query<{ id: string }>("SELECT d.id FROM holder_devices d JOIN holder_accounts a ON a.id = d.holder_id WHERE a.card_hash = $1 AND d.status = 'active'", [w.cardHash]);
+    const devicesBefore = await svc.query<{ id: string }>("SELECT d.id FROM holder_devices d JOIN holder_accounts a ON a.id = d.holder_id WHERE a.wallet_id = $1 AND d.status = 'active'", [w.walletId]);
     // The new phone: the synced passkey reached it (same FakeAuthenticator), its storage is empty.
     const newStorage = makeStorage();
     const t = recording(svc.transport);
-    const started = await initiateRecovery(t, w.cardHash, w.syncedBackupId, { passkeyProvider: w.auth, storageProvider: newStorage }, { kind: 'webauthn', passkeyProvider: w.auth });
+    const started = await initiateRecovery(t, w.walletId, w.syncedBackupId, { passkeyProvider: w.auth, storageProvider: newStorage }, { kind: 'webauthn', passkeyProvider: w.auth });
     const win = await openTransferWindow(w.unlock);
     expect(await approveRecovery({ ...w.unlock, recoveryId: started.recoveryId, transferWindowId: win.transferWindowId })).toMatchObject({ ok: true });
 
@@ -639,7 +639,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
       registerSubCard: makeRegisterSubCard().fn,
       cardVerifier: makeTrustingCardVerifier(),
       capabilities: ['auth_response'],
-      cardHash: w.cardHash,
+      walletId: w.walletId,
       method: 'synced_passkey',
       wrappedBlob: released.wrappedBlob,
       keyringId: released.keyringId,
@@ -657,14 +657,14 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
     expect(after.decryptionKey).toEqual(before.decryptionKey);
     expect(after.keyringId).toBe(before.keyringId);
     // The new device unlocks on its own, through its own wrapper, to the same decryption_key.
-    const mine = await secretsOf({ transport: t, passkeyProvider: w.auth, cardHash: w.cardHash, storageProvider: newStorage });
+    const mine = await secretsOf({ transport: t, passkeyProvider: w.auth, walletId: w.walletId, storageProvider: newStorage });
     expect(mine.decryptionKey).toEqual(before.decryptionKey);
     const [added] = await svc.query<{ status: string; has_wrapper: boolean; description: string }>(
       'SELECT status, device_wrapper IS NOT NULL AS has_wrapper, description FROM holder_devices WHERE added_via_recovery_id = $1',
       [started.recoveryId]
     );
     expect(added).toEqual({ status: 'active', has_wrapper: true, description: 'Recovered phone' });
-    const devicesAfter = await svc.query<{ id: string }>("SELECT d.id FROM holder_devices d JOIN holder_accounts a ON a.id = d.holder_id WHERE a.card_hash = $1 AND d.status = 'active'", [w.cardHash]);
+    const devicesAfter = await svc.query<{ id: string }>("SELECT d.id FROM holder_devices d JOIN holder_accounts a ON a.id = d.holder_id WHERE a.wallet_id = $1 AND d.status = 'active'", [w.walletId]);
     expect(devicesAfter.length).toBe(devicesBefore.length + 1);
     // The recovery is spent and its backups stay registered.
     const [rw] = await svc.query<{ rotation_used_at: string | null }>('SELECT rotation_used_at FROM recovery_windows WHERE id = $1', [started.recoveryId]);
@@ -672,16 +672,16 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
     const [bk] = await svc.query<{ n: string }>("SELECT count(*)::text AS n FROM backup_registrations WHERE id = $1 AND removed_at IS NULL", [w.syncedBackupId]);
     expect(bk!.n).toBe('1');
     // Custody: no request carried a key.
-    expectNoSecretsSent([t], { decryptionKey: before.decryptionKey, primarySecretKey: before.primarySecretKey, devicePasskeyOutput: mine.devicePasskeyOutput });
+    expectNoSecretsSent([t], { decryptionKey: before.decryptionKey, accountSecretKey: before.accountSecretKey, devicePasskeyOutput: mine.devicePasskeyOutput });
   });
 
-  it('review 4 part 4: the synced passkey carries card_hash and backup_id in its user handle; a new device finds the account from it alone and starts a recovery', async () => {
+  it('review 4 part 4: the synced passkey carries wallet_id and backup_id in its user handle; a new device finds the account from it alone and starts a recovery', async () => {
     const w = await newWallet();
     // On the authenticator itself: the synced passkey was created with the
     // recovery ids as its user handle, the device-bound one with a random handle.
     const syncedHandle = w.auth.userHandleFor(w.syncedCredentialId);
     expect(syncedHandle).toHaveLength(49);
-    expect(recoveryIdsFromUserHandle(syncedHandle)).toEqual({ cardHash: w.cardHash, backupId: w.syncedBackupId });
+    expect(recoveryIdsFromUserHandle(syncedHandle)).toEqual({ walletId: w.walletId, backupId: w.syncedBackupId });
     expect(recoveryIdsFromUserHandle(w.auth.userHandleFor(w.deviceCredentialId))).toBeNull();
     expect(w.auth.calls.filter((c) => c.op === 'register' && c.userHandle !== undefined)).toHaveLength(1);
 
@@ -690,7 +690,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
     const newPhone = new FakeAuthenticator();
     w.auth.syncTo(newPhone, w.syncedCredentialId);
     const found = await findRecoveryIdsWithPasskey(newPhone);
-    expect(found.ids).toEqual({ cardHash: w.cardHash, backupId: w.syncedBackupId });
+    expect(found.ids).toEqual({ walletId: w.walletId, backupId: w.syncedBackupId });
     expect(found.credentialId).toEqual(w.syncedCredentialId);
     expect(newPhone.calls).toHaveLength(1);
     expect(newPhone.calls[0]).toMatchObject({ op: 'assert' });
@@ -698,7 +698,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
 
     // Those ids are enough to start the recovery at the service.
     const t = recording(svc.transport);
-    const started = await initiateRecovery(t, found.ids!.cardHash, found.ids!.backupId, { passkeyProvider: newPhone, storageProvider: makeStorage() }, { kind: 'webauthn', passkeyProvider: newPhone });
+    const started = await initiateRecovery(t, found.ids!.walletId, found.ids!.backupId, { passkeyProvider: newPhone, storageProvider: makeStorage() }, { kind: 'webauthn', passkeyProvider: newPhone });
     const [rw] = await svc.query<{ backup_reg_id: string }>('SELECT backup_reg_id FROM recovery_windows WHERE id = $1', [started.recoveryId]);
     expect(rw!.backup_reg_id).toBe(w.syncedBackupId);
     const [row] = await svc.query<{ type: string }>('SELECT type FROM backup_registrations WHERE id = $1', [w.syncedBackupId]);
@@ -713,7 +713,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
     expect(found.credentialId).toEqual(old.credentials[0]!.id);
   });
 
-  it('recovery cancellation: from a device with the primary key; with a backup factor only if it is not the one that started it', async () => {
+  it('recovery cancellation: from a device with the account key; with a backup factor only if it is not the one that started it', async () => {
     const w = await newWallet();
     const r1 = await svc.createRecoveryWindow(w.syncedBackupId);
     expect(await cancelRecoveryFromDevice({ ...w.unlock, recoveryId: r1.id })).toEqual({ ok: true });
@@ -759,9 +759,9 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
 
       const device = () => ({ passkeyProvider: new FakeAuthenticator(), storageProvider: makeStorage() });
       await expect(
-        initiateRecovery(w.transport, w.cardHash, added.paperBackupId!, device(), { kind: 'paper', paperSecret: generatePaperSecret() })
+        initiateRecovery(w.transport, w.walletId, added.paperBackupId!, device(), { kind: 'paper', paperSecret: generatePaperSecret() })
       ).rejects.toMatchObject({ code: 'backup_proof_rejected', status: 401 });
-      const started = await initiateRecovery(w.transport, w.cardHash, added.paperBackupId!, device(), { kind: 'paper', paperSecret });
+      const started = await initiateRecovery(w.transport, w.walletId, added.paperBackupId!, device(), { kind: 'paper', paperSecret });
       const [win] = await svc.query<{ status: string }>('SELECT status FROM recovery_windows WHERE id = $1', [started.recoveryId]);
       expect(win!.status).toBe('pending');
       // The service never received the paper secret or the wrap key.
@@ -798,8 +798,8 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
     expect(yk!.cancel_credential.webauthn_credential_id).toBe(bytesToBase64Url(securityKey.credentials[0]!.id));
     expect(base64UrlToBytes(yk!.cancel_credential.webauthn_public_key)).toEqual(securityKey.coseFor(securityKey.credentials[0]!.id));
 
-    const unlock = { transport, passkeyProvider: auth, cardHash: r.cardHash, storageProvider: storage };
-    // A recovery started with the YubiKey: neither the primary card key, nor the YubiKey's own
+    const unlock = { transport, passkeyProvider: auth, walletId: r.walletId, storageProvider: storage };
+    // A recovery started with the YubiKey: neither the account key, nor the YubiKey's own
     // cancel credential, nor (review 4 part 2) the synced passkey may cancel it.
     const byYubiKey = await svc.createRecoveryWindow(r.yubiKeyBackupId!);
     expect(await cancelRecoveryFromDevice({ ...unlock, recoveryId: byYubiKey.id })).toMatchObject({ ok: false, status: 403, reason: 'not_allowed' });
@@ -819,7 +819,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
     const entries: KeyringEntry[] = await withUnlockedWallet(w.unlock, async (u) => u.entries.map((e) => ({ cardAddress: e.cardAddress, privateKey: e.privateKey.slice() })));
     const legacyKey = deriveDecryptionKey(s.devicePasskeyOutput, s.serviceSecret);
     const legacyBlob = encryptKeyring(entries, legacyKey);
-    const signedBody = await signedRequestBody(w.transport, w.cardHash, s.primarySecretKey, 'keyring-update', {
+    const signedBody = await signedRequestBody(w.transport, w.walletId, s.accountSecretKey, 'keyring-update', {
       new_encrypted_keyring_blob: bytesToBase64Url(legacyBlob),
       rotate_service_secret: false,
       expected_keyring_id: computeKeyringId((await w.storage.get('keyring'))!),
@@ -828,7 +828,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
       { kind: 'wallet_service' },
       {
         method: 'PUT',
-        path: `/accounts/${w.cardHash}/keyring`,
+        path: `/accounts/${w.walletId}/keyring`,
         // Review 2 (H4): a keyring-only PUT needs a device session.
         headers: { 'content-type': 'application/json', authorization: `Bearer ${s.sessionToken}` },
         body: utf8(JSON.stringify(signedBody)),
@@ -839,7 +839,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
     await w.storage.set('keyring', legacyBlob);
     const profiles: DetailsProfileSet = { version: 1, profiles: {} };
     const session = await passkeyLogin(w.unlock);
-    await uploadEncryptedDetailsBlob({ transport: w.transport, sessionToken: session.sessionToken, cardHash: w.cardHash, blob: encryptDetailsProfiles(profiles, legacyKey) });
+    await uploadEncryptedDetailsBlob({ transport: w.transport, sessionToken: session.sessionToken, walletId: w.walletId, blob: encryptDetailsProfiles(profiles, legacyKey) });
 
     await expect(openTransferWindow(w.unlock)).rejects.toBeInstanceOf(WalletMigrationRequiredError);
 
@@ -862,17 +862,17 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
     expect(() => decryptKeyring(blob, legacyKey)).toThrow();
     const after = await secretsOf(w.unlock);
     expect(after.decryptionKey).not.toEqual(legacyKey);
-    expect(after.primarySecretKey).toEqual(s.primarySecretKey);
+    expect(after.accountSecretKey).toEqual(s.accountSecretKey);
     expect(after.serviceSecret).toEqual(s.serviceSecret); // no rotation
-    expect(await restoreDetailsBackup({ transport: w.transport, cardHash: w.cardHash, decryptionKey: after.decryptionKey })).toMatchObject({ status: 'restored' });
+    expect(await restoreDetailsBackup({ transport: w.transport, walletId: w.walletId, decryptionKey: after.decryptionKey })).toMatchObject({ status: 'restored' });
 
     // Backups were registered before the keyring was replaced.
     const paths = w.transport.requests.map((r) => `${r.method} ${r.path}`);
-    const lastBackup = paths.lastIndexOf(`POST /accounts/${w.cardHash}/backups`);
-    const lastPut = paths.lastIndexOf(`PUT /accounts/${w.cardHash}/keyring`);
+    const lastBackup = paths.lastIndexOf(`POST /accounts/${w.walletId}/backups`);
+    const lastPut = paths.lastIndexOf(`PUT /accounts/${w.walletId}/keyring`);
     expect(lastBackup).toBeGreaterThan(-1);
     expect(lastBackup).toBeLessThan(lastPut);
-    expectNoSecretsSent([w.transport], { newDecryptionKey: after.decryptionKey, legacyKey, primarySecretKey: s.primarySecretKey });
+    expectNoSecretsSent([w.transport], { newDecryptionKey: after.decryptionKey, legacyKey, accountSecretKey: s.accountSecretKey });
 
     // Running it again is refused: the device already has a wrapper.
     await expect(migrateToDeviceWrappers({ ...w.unlock, notificationChannels: NOTIFY, syncedPasskey: false })).rejects.toThrow(/already has a v0.5 device wrapper/);
@@ -901,13 +901,13 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
       yubiKeyPin: '123456',
       yubiKeyCancelCredentialProvider: securityKey,
     });
-    const phoneUnlock = { transport: setupTransport, passkeyProvider: phone, cardHash: r.cardHash, storageProvider: phoneStorage };
+    const phoneUnlock = { transport: setupTransport, passkeyProvider: phone, walletId: r.walletId, storageProvider: phoneStorage };
     const before = await secretsOf(phoneUnlock);
     // On the security key: one discoverable credential, its handle the recovery ids of the YubiKey backup.
     expect(securityKey.credentials).toHaveLength(1);
     const handle = securityKey.userHandleFor(securityKey.credentials[0]!.id);
     expect(handle).toHaveLength(49);
-    expect(recoveryIdsFromUserHandle(handle)).toEqual({ cardHash: r.cardHash, backupId: r.yubiKeyBackupId });
+    expect(recoveryIdsFromUserHandle(handle)).toEqual({ walletId: r.walletId, backupId: r.yubiKeyBackupId });
     const [row] = await svc.query<{ id: string; type: string }>('SELECT id, type FROM backup_registrations WHERE id = $1', [r.yubiKeyBackupId]);
     expect(row).toEqual({ id: r.yubiKeyBackupId, type: 'yubikey' });
 
@@ -917,14 +917,14 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
     const newStorage = makeStorage();
     const t = recording(svc.transport);
     const found = await findRecoveryIdsWithYubiKey(securityKey);
-    expect(found.ids).toEqual({ cardHash: r.cardHash, backupId: r.yubiKeyBackupId });
+    expect(found.ids).toEqual({ walletId: r.walletId, backupId: r.yubiKeyBackupId });
     expect(securityKey.calls.at(-1)).toMatchObject({ op: 'assert' });
     expect(securityKey.calls.at(-1)!.credentialId).toBeUndefined(); // a discoverable-credential assertion
     expect(newPhone.calls).toHaveLength(0);
 
     const started = await initiateRecovery(
       t,
-      found.ids!.cardHash,
+      found.ids!.walletId,
       found.ids!.backupId,
       { passkeyProvider: newPhone, storageProvider: newStorage },
       { kind: 'webauthn', passkeyProvider: securityKey }
@@ -945,7 +945,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
       registerSubCard: makeRegisterSubCard().fn,
       cardVerifier: makeTrustingCardVerifier(),
       capabilities: ['auth_response'],
-      cardHash: found.ids!.cardHash,
+      walletId: found.ids!.walletId,
       method: 'yubikey',
       yubiKeyProvider,
       yubiKeyPin: '123456',
@@ -955,12 +955,12 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
     });
     expect(recovered.completion).toBe('rotated');
     expect(recovered.backupsNeedReRegistration).toBe(true);
-    // Review 5 part 1: the primary card key did not change, so the app prompts a card migration.
+    // Review 5 part 1: the account key did not change, so the app prompts a card migration.
     expect(recovered.cardMigrationRecommended).toBe(true);
     expect(shouldPromptCardMigration(recovered)).toBe(true);
 
-    const mine = await secretsOf({ transport: t, passkeyProvider: newPhone, cardHash: r.cardHash, storageProvider: newStorage });
-    expect(mine.primarySecretKey).toEqual(before.primarySecretKey); // the primary card key is unchanged by a recovery
+    const mine = await secretsOf({ transport: t, passkeyProvider: newPhone, walletId: r.walletId, storageProvider: newStorage });
+    expect(mine.accountSecretKey).toEqual(before.accountSecretKey); // the account key is unchanged by a recovery
     expect(mine.decryptionKey).not.toEqual(before.decryptionKey);
     expect(mine.serviceSecret).not.toEqual(before.serviceSecret);
     // The lost phone is removed and can no longer unlock.
@@ -969,7 +969,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
     expectNoSecretsSent([t], {
       oldDecryptionKey: before.decryptionKey,
       newDecryptionKey: mine.decryptionKey,
-      primarySecretKey: before.primarySecretKey,
+      accountSecretKey: before.accountSecretKey,
       yubiKeyWrappingKey: yubiKeySecret,
       devicePasskeyOutput: mine.devicePasskeyOutput,
     });
@@ -1011,7 +1011,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
 
     // The security key itself (a roaming-only provider): confirmed.
     const right = await findRecoveryIdsWithYubiKey(securityKey, { backupTypeOf });
-    expect(right).toMatchObject({ ok: true, ids: { cardHash: r.cardHash, backupId: r.yubiKeyBackupId }, backupType: 'yubikey' });
+    expect(right).toMatchObject({ ok: true, ids: { walletId: r.walletId, backupId: r.yubiKeyBackupId }, backupType: 'yubikey' });
     expect(right.credentialId).toEqual(securityKey.credentials[0]!.id);
   });
 
@@ -1026,14 +1026,14 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
     });
     expect(added.yubiKeyBackupId).toBeTruthy();
     expect(added.pendingBackups).toMatchObject([{ type: 'yubikey', backupId: added.yubiKeyBackupId }]);
-    expect((await findRecoveryIdsWithYubiKey(securityKey)).ids).toEqual({ cardHash: w.cardHash, backupId: added.yubiKeyBackupId });
+    expect((await findRecoveryIdsWithYubiKey(securityKey)).ids).toEqual({ walletId: w.walletId, backupId: added.yubiKeyBackupId });
   });
 
   it('review 5 part 1: an early-approved recovery does not prompt a card migration', async () => {
     const w = await newWallet();
     const newStorage = makeStorage();
     const t = recording(svc.transport);
-    const started = await initiateRecovery(t, w.cardHash, w.syncedBackupId, { passkeyProvider: w.auth, storageProvider: newStorage }, { kind: 'webauthn', passkeyProvider: w.auth });
+    const started = await initiateRecovery(t, w.walletId, w.syncedBackupId, { passkeyProvider: w.auth, storageProvider: newStorage }, { kind: 'webauthn', passkeyProvider: w.auth });
     const win = await openTransferWindow(w.unlock);
     expect(await approveRecovery({ ...w.unlock, recoveryId: started.recoveryId, transferWindowId: win.transferWindowId })).toMatchObject({ ok: true });
     const released = await releaseRecoveryKey(t, started.recoveryId);
@@ -1048,7 +1048,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
       registerSubCard: makeRegisterSubCard().fn,
       cardVerifier: makeTrustingCardVerifier(),
       capabilities: ['auth_response'],
-      cardHash: w.cardHash,
+      walletId: w.walletId,
       method: 'synced_passkey',
       wrappedBlob: released.wrappedBlob,
       keyringId: released.keyringId,
@@ -1061,25 +1061,25 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
 
   it('review 5 part 1: cancelling from a device sends its session; listRecoveries shows the open recoveries to a device', async () => {
     const w = await newWallet();
-    // Cancelling a pending add from the device: the primary card key's cancel carries the device's session.
+    // Cancelling a pending add from the device: the account key's cancel carries the device's session.
     const t = newTarget();
     const pairing = await begin(t);
     const auth = await authorizeDeviceAdd({ ...w.unlock, pairing: pairing.qrPayload, confirmationCode: pairing.confirmationCode });
     expect(auth).toMatchObject({ ok: true, path: 'delayed' });
     if (!auth.ok) return;
     const actionId = auth.securityActionId!;
-    const cancelled = await cancelSecurityAction({ transport: w.transport, cardHash: w.cardHash, securityActionId: actionId, auth: { kind: 'device', passkeyProvider: w.auth, storageProvider: w.storage } });
+    const cancelled = await cancelSecurityAction({ transport: w.transport, walletId: w.walletId, securityActionId: actionId, auth: { kind: 'device', passkeyProvider: w.auth, storageProvider: w.storage } });
     expect(cancelled).toEqual({ ok: true, securityActionId: actionId });
     const req = w.transport.requests.filter((q) => q.path === `/security-actions/${actionId}/cancel`).at(-1)!;
     expect(req.headers['authorization']).toMatch(/^Bearer /);
 
     const session = await passkeyLogin(w.unlock);
-    expect(await listRecoveries({ transport: w.transport, cardHash: w.cardHash, sessionToken: session.sessionToken })).toEqual([]);
+    expect(await listRecoveries({ transport: w.transport, walletId: w.walletId, sessionToken: session.sessionToken })).toEqual([]);
     // A thief holding a device the synced passkey reached starts a recovery: the holder's app sees it.
     const thief = new FakeAuthenticator();
     w.auth.syncTo(thief, w.syncedCredentialId);
-    const started = await initiateRecovery(recording(svc.transport), w.cardHash, w.syncedBackupId, { passkeyProvider: thief, storageProvider: makeStorage() }, { kind: 'webauthn', passkeyProvider: thief });
-    const list = await listRecoveries({ transport: w.transport, cardHash: w.cardHash, sessionToken: session.sessionToken });
+    const started = await initiateRecovery(recording(svc.transport), w.walletId, w.syncedBackupId, { passkeyProvider: thief, storageProvider: makeStorage() }, { kind: 'webauthn', passkeyProvider: thief });
+    const list = await listRecoveries({ transport: w.transport, walletId: w.walletId, sessionToken: session.sessionToken });
     expect(list).toEqual([
       {
         recoveryId: started.recoveryId,
@@ -1091,9 +1091,9 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
         approved: false,
       },
     ]);
-    await expect(listRecoveries({ transport: w.transport, cardHash: w.cardHash, sessionToken: 'not-a-token' })).rejects.toThrow();
+    await expect(listRecoveries({ transport: w.transport, walletId: w.walletId, sessionToken: 'not-a-token' })).rejects.toThrow();
   });
-  it('a synced passkey added from an unlocked device carries card_hash and its backup_id in its user handle, as at setup', async () => {
+  it('a synced passkey added from an unlocked device carries wallet_id and its backup_id in its user handle, as at setup', async () => {
     const w = await newWallet();
     const other = new FakeAuthenticator();
     const added = await addBackupsFromDevice({ ...w.unlock, notificationChannels: NOTIFY, syncedPasskeyProvider: other });
@@ -1101,19 +1101,19 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
     expect(added.pendingBackups).toMatchObject([{ type: 'synced_passkey', backupId }]);
     const credentialId = other.credentials[0]!.id;
     expect(other.calls.filter((c) => c.op === 'register')).toHaveLength(1);
-    expect(recoveryIdsFromUserHandle(other.userHandleFor(credentialId))).toEqual({ cardHash: w.cardHash, backupId });
+    expect(recoveryIdsFromUserHandle(other.userHandleFor(credentialId))).toEqual({ walletId: w.walletId, backupId });
 
     // A new phone the passkey synced to finds the account from it alone.
     const newPhone = new FakeAuthenticator();
     other.syncTo(newPhone, credentialId);
     const found = await findRecoveryIdsWithPasskey(newPhone);
-    expect(found).toEqual({ ids: { cardHash: w.cardHash, backupId }, credentialId });
+    expect(found).toEqual({ ids: { walletId: w.walletId, backupId }, credentialId });
 
     // Once the 72 hours pass, the service holds the registration under that very id, and the ids start a recovery.
     await svc.elapseAndExecute(added.pendingBackups[0]!.securityActionId);
     const [row] = await svc.query<{ type: string }>('SELECT type FROM backup_registrations WHERE id = $1 AND removed_at IS NULL', [backupId]);
     expect(row!.type).toBe('synced_passkey');
-    const started = await initiateRecovery(recording(svc.transport), w.cardHash, backupId, { passkeyProvider: newPhone, storageProvider: makeStorage() }, { kind: 'webauthn', passkeyProvider: newPhone });
+    const started = await initiateRecovery(recording(svc.transport), w.walletId, backupId, { passkeyProvider: newPhone, storageProvider: makeStorage() }, { kind: 'webauthn', passkeyProvider: newPhone });
     const [rw] = await svc.query<{ backup_reg_id: string }>('SELECT backup_reg_id FROM recovery_windows WHERE id = $1', [started.recoveryId]);
     expect(rw!.backup_reg_id).toBe(backupId);
   });
@@ -1123,7 +1123,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
     // The thief holds a device the synced passkey reached and starts a recovery with it.
     const thief = new FakeAuthenticator();
     w.auth.syncTo(thief, w.syncedCredentialId);
-    const started = await initiateRecovery(recording(svc.transport), w.cardHash, w.syncedBackupId, { passkeyProvider: thief, storageProvider: makeStorage() }, { kind: 'webauthn', passkeyProvider: thief });
+    const started = await initiateRecovery(recording(svc.transport), w.walletId, w.syncedBackupId, { passkeyProvider: thief, storageProvider: makeStorage() }, { kind: 'webauthn', passkeyProvider: thief });
 
     const before = Date.now();
     const removed = await removeBackup({ ...w.unlock, backupId: w.syncedBackupId });
@@ -1132,8 +1132,8 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
     const delay = Date.parse(removed.executeAt) - before;
     expect(delay).toBeGreaterThan(71 * 3600_000);
     expect(delay).toBeLessThanOrEqual(73 * 3600_000);
-    // The session and the primary card key's signed action, as wallet.md §7.12 requires.
-    const req = w.transport.requests.filter((q) => q.method === 'DELETE' && q.path === `/accounts/${w.cardHash}/backups/${w.syncedBackupId}`).at(-1)!;
+    // The session and the account key's signed action, as wallet.md §7.12 requires.
+    const req = w.transport.requests.filter((q) => q.method === 'DELETE' && q.path === `/accounts/${w.walletId}/backups/${w.syncedBackupId}`).at(-1)!;
     expect(req.headers['authorization']).toMatch(/^Bearer /);
     expect(Object.keys(JSON.parse(req.bodyText) as object).sort()).toEqual(['challenge', 'signature']);
     const [action] = await svc.query<{ kind: string; ref: string; status: string }>('SELECT kind, ref, status FROM pending_security_actions WHERE id = $1', [removed.securityActionId]);
@@ -1147,11 +1147,11 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
     expect(
       await cancelSecurityAction({
         transport: recording(svc.transport),
-        cardHash: w.cardHash,
+        walletId: w.walletId,
         securityActionId: removed.securityActionId,
         auth: { kind: 'backup_factor', passkeyProvider: thief, credentialId: w.syncedCredentialId },
       })
-    ).toMatchObject({ ok: false, status: 403, reason: 'backup_removal_needs_primary_key' });
+    ).toMatchObject({ ok: false, status: 403, reason: 'backup_removal_needs_account_key' });
 
     // After 72 hours the registration is gone and the thief's recovery with it.
     await svc.elapseAndExecute(removed.securityActionId);
@@ -1165,7 +1165,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
     expect(await removeBackup({ ...w.unlock, backupId: '00000000-0000-4000-8000-000000000000' })).toMatchObject({ ok: false, status: 404, reason: 'not_found' });
   });
 
-  it("review 7: no backup factor cancels another backup's removal (backup_removal_needs_primary_key); the holder's device does", async () => {
+  it("review 7: no backup factor cancels another backup's removal (backup_removal_needs_account_key); the holder's device does", async () => {
     const w = await newWallet();
     const yubiCredential = new FakeAuthenticator();
     const added = await addBackupsFromDevice({
@@ -1185,19 +1185,19 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
     );
     const byYubiKey = await cancelSecurityAction({
       transport: recording(svc.transport),
-      cardHash: w.cardHash,
+      walletId: w.walletId,
       securityActionId: removed.securityActionId,
       auth: { kind: 'backup_factor', passkeyProvider: yubiCredential, credentialId: base64UrlToBytes(yk!.id) },
     });
-    expect(byYubiKey).toMatchObject({ ok: false, status: 403, reason: 'backup_removal_needs_primary_key' });
+    expect(byYubiKey).toMatchObject({ ok: false, status: 403, reason: 'backup_removal_needs_account_key' });
     const [pending] = await svc.query<{ status: string }>('SELECT status FROM pending_security_actions WHERE id = $1', [removed.securityActionId]);
     expect(pending!.status).toBe('pending');
 
     // The holder, from an active device, cancels it.
-    const byDevice = await cancelSecurityAction({ transport: w.transport, cardHash: w.cardHash, securityActionId: removed.securityActionId, auth: { kind: 'device', passkeyProvider: w.auth, storageProvider: w.storage } });
+    const byDevice = await cancelSecurityAction({ transport: w.transport, walletId: w.walletId, securityActionId: removed.securityActionId, auth: { kind: 'device', passkeyProvider: w.auth, storageProvider: w.storage } });
     expect(byDevice).toEqual({ ok: true, securityActionId: removed.securityActionId });
     const [after] = await svc.query<{ status: string; cancelled_by: string }>('SELECT status, cancelled_by FROM pending_security_actions WHERE id = $1', [removed.securityActionId]);
-    expect(after).toEqual({ status: 'cancelled', cancelled_by: 'primary_card_key' });
+    expect(after).toEqual({ status: 'cancelled', cancelled_by: 'account_key' });
   });
 
   it('removeBackup: a YubiKey backup that started a pending recovery is held back (409 → recovery_pending)', async () => {

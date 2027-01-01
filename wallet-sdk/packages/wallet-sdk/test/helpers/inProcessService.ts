@@ -8,7 +8,7 @@
  * `dispatch`) serves goes through `dispatch` with the same base64url envelope.
  * Three endpoints the SDK needs are not in that router today (a gap reported
  * with Step 1.10): `POST /auth/passkey/challenge`, `POST /auth/passkey/login` and
- * `GET /accounts/{card_hash}/service-secret`. Those call their handlers directly
+ * `GET /accounts/{wallet_id}/service-secret`. Those call their handlers directly
  * and are shaped exactly as the router shapes everything else (`{ error }` on
  * failure, the handler's fields minus `ok` on success).
  *
@@ -76,7 +76,7 @@ export async function startInProcessService(): Promise<InProcessService> {
       }
       const secretMatch = /^\/accounts\/([^/]+)\/service-secret$/.exec(path);
       if (method === 'GET' && secretMatch) {
-        return fromOutcome(await devices.handleServiceSecretGet({ pool, cardHash: secretMatch[1], authorizationHeader: authorization }));
+        return fromOutcome(await devices.handleServiceSecretGet({ pool, walletId: secretMatch[1], authorizationHeader: authorization }));
       }
 
       const envelope = {

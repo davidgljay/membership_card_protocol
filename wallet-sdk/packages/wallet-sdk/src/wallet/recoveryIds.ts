@@ -4,7 +4,7 @@ import { entropyToWords, wordsToEntropy, type WordsDecodeResult } from './bip39.
 import type { BackupType } from './backupRegistration.js';
 
 /**
- * The two ids a recovery names, `card_hash` and `backup_id`, carried by the
+ * The two ids a recovery names, `wallet_id` and `backup_id`, carried by the
  * backup factor itself (`wallet_backup_and_recovery.md §Byte Formats`,
  * "Recovery ids"; spec-change-1.10-review4.md part 4, approved by David as
  * drafted, 2026-12-14). A holder on a new device has neither: they were kept
@@ -14,17 +14,17 @@ import type { BackupType } from './backupRegistration.js';
  * David as drafted, 2026-12-14) the YubiKey's cancel credential is
  * discoverable and carries the same user handle, with its own `backup_id`.
  *
- *   user handle (49 bytes) = 0x02 || card_hash (32 bytes) || backup_id (16 bytes)
+ *   user handle (49 bytes) = 0x02 || wallet_id (32 bytes) || backup_id (16 bytes)
  *
- * `card_hash` is written as its 32 raw bytes and read back in its text form,
- * 64 lowercase hex digits with no `0x` (what `setupWallet` derives,
- * `keccak256(primary public key)`); `backup_id` as the 16 bytes of its UUID,
+ * `wallet_id` is written as its 32 raw bytes and read back in its text form,
+ * 64 lowercase hex digits with no `0x` (the random id `setupWallet`
+ * made; never derived from a key or a card); `backup_id` as the 16 bytes of its UUID,
  * read back as a lowercase UUID. Neither is secret.
  */
 
 export interface RecoveryIds {
   /** 64 lowercase hex digits, no `0x`. */
-  cardHash: string;
+  walletId: string;
   /** A lowercase UUID. */
   backupId: string;
 }
@@ -35,7 +35,7 @@ export const RECOVERY_USER_HANDLE_BYTES = 49;
 /** WebAuthn's limit on `user.id`. */
 export const WEBAUTHN_USER_HANDLE_MAX_BYTES = 64;
 
-const CARD_HASH_RE = /^[0-9a-f]{64}$/;
+const WALLET_ID_RE = /^[0-9a-f]{64}$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 function hexToBytes(hex: string): Uint8Array {
@@ -52,17 +52,17 @@ function uuidFromBytes(b: Uint8Array): string {
 
 /** Throws unless `ids` is in the canonical text forms above. */
 export function assertRecoveryIds(ids: RecoveryIds, where: string): void {
-  if (!CARD_HASH_RE.test(ids.cardHash)) {
-    throw new Error(`${where}: card_hash must be 64 lowercase hex digits with no 0x prefix (as setupWallet derives it).`);
+  if (!WALLET_ID_RE.test(ids.walletId)) {
+    throw new Error(`${where}: wallet_id must be 64 lowercase hex digits with no 0x prefix (the random id setupWallet made).`);
   }
   if (!UUID_RE.test(ids.backupId)) throw new Error(`${where}: backup_id must be a lowercase UUID.`);
 }
 
-/** card_hash (32 bytes) || backup_id (16 bytes). */
+/** wallet_id (32 bytes) || backup_id (16 bytes). */
 export function recoveryIdsToBytes(ids: RecoveryIds): Uint8Array {
   assertRecoveryIds(ids, 'recoveryIdsToBytes');
   const out = new Uint8Array(48);
-  out.set(hexToBytes(ids.cardHash), 0);
+  out.set(hexToBytes(ids.walletId), 0);
   out.set(hexToBytes(ids.backupId.replace(/-/g, '')), 32);
   return out;
 }
@@ -70,7 +70,7 @@ export function recoveryIdsToBytes(ids: RecoveryIds): Uint8Array {
 /** Inverse of {@link recoveryIdsToBytes}. */
 export function recoveryIdsFromBytes(bytes: Uint8Array): RecoveryIds {
   if (bytes.length !== 48) throw new Error('recoveryIdsFromBytes: expected 48 bytes.');
-  return { cardHash: bytesToHex(bytes.subarray(0, 32)), backupId: uuidFromBytes(bytes.subarray(32, 48)) };
+  return { walletId: bytesToHex(bytes.subarray(0, 32)), backupId: uuidFromBytes(bytes.subarray(32, 48)) };
 }
 
 /** A fresh random backup_id (UUID v4, lowercase), chosen by the client so it can go into the passkey and onto the sheet before registration. */
@@ -127,7 +127,7 @@ export interface PasskeyRecoveryIdsResult {
  * `allowCredentials` and the platform's own passkey picker) over a local
  * random challenge, whose `userHandle` is read with
  * {@link recoveryIdsFromUserHandle}. Nothing is sent anywhere; the result
- * feeds `initiateRecovery(transport, ids.cardHash, ids.backupId, ...)`, which
+ * feeds `initiateRecovery(transport, ids.walletId, ids.backupId, ...)`, which
  * asks for its own, server-bound assertion.
  *
  * The assertion's PRF output (the synced backup's wrapping secret) is not
@@ -187,7 +187,7 @@ export type YubiKeyRecoveryIdsResult =
 /**
  * Finds the account on a new device from the YubiKey alone (review 5, part 2:
  * "phone lost, YubiKey only"). The YubiKey's cancel credential is a
- * discoverable credential whose user handle is `0x02 || card_hash ||
+ * discoverable credential whose user handle is `0x02 || wallet_id ||
  * backup_id`, exactly like the synced passkey's, so this is a credential-less
  * assertion through a `PasskeyProvider` that reaches the security key (the
  * same one passed to `setupWallet` as `yubiKeyCancelCredentialProvider`). The
@@ -218,7 +218,7 @@ export async function findRecoveryIdsWithYubiKey(
 }
 
 /**
- * The paper sheet's "account words": `card_hash` as 24 BIP-39 words, then
+ * The paper sheet's "account words": `wallet_id` as 24 BIP-39 words, then
  * `backup_id` as 12, each group with BIP-39's own checksum. Not secret; typed
  * only when the QR code can't be scanned.
  */

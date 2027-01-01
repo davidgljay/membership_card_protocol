@@ -26,16 +26,18 @@ import { createDevSecureKeyProvider } from '../../src/testing/index.js';
 import { canonicalize } from '../../src/crypto/canonicalize.js';
 import { mlDsa44Verify } from '../../src/crypto/index.js';
 import { base64UrlToBytes, bytesToBase64Url } from '../../src/util/base64url.js';
+import { cardIdFromScid } from '../../src/press/ids.js';
 import type { CardMessageEnvelope } from '../../src/messaging/envelope.js';
 
 const ORIGIN = 'https://forum.example.org';
 const NOW = new Date('2026-11-09T12:00:00Z');
 const PRESENTED = 'cc'.repeat(32);
 const SERVICE = 'dd'.repeat(32);
+const SERVER_DID = 'serverDidIdentifier01';
 
 async function setup(verdict: LoginVerificationResult = { valid: true, presented_card: PRESENTED, login_service_card: SERVICE, matched_policy: 'p', verification: {} as never }) {
   const keyProvider = createDevSecureKeyProvider();
-  const { server } = await createServerCardRequest({ loginServiceCard: SERVICE, loginServiceCardPubkey: 'svc-pk', keyProvider, keyId: 'server' });
+  const { server } = await createServerCardRequest({ loginServiceCard: SERVICE, loginServiceCardPubkey: 'svc-pk', serverDid: SERVER_DID, keyProvider, keyId: 'server' });
   const store = createInMemoryLoginStore();
   const verifier = {
     verifyLoginResponse: vi.fn().mockResolvedValue(verdict),
@@ -51,10 +53,15 @@ const authResponseB64 = (state: string) =>
 
 describe('§9a.1 createServerCardRequest', () => {
   it('builds an S1 server card document with the login service card as app and holder', async () => {
-    const { unsignedDocument, server } = await createServerCardRequest({ loginServiceCard: SERVICE, loginServiceCardPubkey: 'svc-pk', keyProvider: createDevSecureKeyProvider(), keyId: 'k' });
+    const { unsignedDocument, server } = await createServerCardRequest({ loginServiceCard: SERVICE, loginServiceCardPubkey: 'svc-pk', serverDid: SERVER_DID, keyProvider: createDevSecureKeyProvider(), keyId: 'k' });
     expect(unsignedDocument).toMatchObject({ holder_primary_card: SERVICE, app_card: SERVICE, attestation_level: 'S1', capabilities: ['auth_request', 'auth_confirmation', 'error'] });
     expect(unsignedDocument.recipient_pubkey).toBe(server.pubkey);
     expect(server.pointer).toMatch(/^[0-9a-f]{64}$/);
+    expect(server.pointer).toBe(cardIdFromScid(SERVER_DID));
+    expect(server.did).toBe(SERVER_DID);
+  });
+  it('rejects a server DID that is not a DID identifier', async () => {
+    await expect(createServerCardRequest({ loginServiceCard: SERVICE, loginServiceCardPubkey: 'svc-pk', serverDid: 'did:web:x', keyProvider: createDevSecureKeyProvider(), keyId: 'k' })).rejects.toThrow();
   });
 });
 
@@ -62,7 +69,7 @@ describe('§9a.2 createLoginRequest / serveLoginRequest', () => {
   it('issues a v2 request signed by the server card, with the default statement', async () => {
     const { issue, server } = await setup();
     const { request, state } = await issue();
-    expect(request).toMatchObject({ version: '2', response_mode: 'form_post', requester_card: server.pointer, state, statement: `Log in to ${ORIGIN}`, expires_at: '2026-11-09T12:05:00.000Z' });
+    expect(request).toMatchObject({ version: '2', response_mode: 'form_post', requester_card: cardIdFromScid(SERVER_DID), requester_did: SERVER_DID, requester_pubkey: server.pubkey, state, statement: `Log in to ${ORIGIN}`, expires_at: '2026-11-09T12:05:00.000Z' });
     const { request_signature, ...unsigned } = request;
     expect(mlDsa44Verify(base64UrlToBytes(server.pubkey), canonicalize(unsigned), base64UrlToBytes(request_signature))).toBe(true);
   });

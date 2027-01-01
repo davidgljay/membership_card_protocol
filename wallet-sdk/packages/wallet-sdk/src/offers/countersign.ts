@@ -10,8 +10,7 @@ import {
 import { computeKeyringId, decryptKeyring, encryptKeyring, type KeyringEntry } from '../wallet/keyring.js';
 import {
   uploadKeyring,
-  primaryKeyringEntry,
-  keyringEntryIsConsistent,
+  accountKeyringEntry,
   wipeEntries,
   KeyringSyncError,
   type KeyringSyncTarget,
@@ -22,6 +21,19 @@ import type {
   CountersignedTargetedOffer,
 } from '@membership-card-protocol/app-sdk';
 import type { ApprovedTargetedOffer, ApprovedOpenOffer } from './offerVerification.js';
+
+
+/**
+ * Legacy open-offer flow only: its card id is still `keccak256(card public key)`, so a staged or issued entry is checked against its key.
+ * The flows on the private card format (`cardCreation.ts`) name a card by the hash of its DID identifier, which no key determines.
+ */
+function legacyCardEntryMatchesKey(entry: KeyringEntry): boolean {
+  try {
+    return keccak256(mlDsa44GetPublicKey(entry.privateKey)) === entry.cardAddress;
+  } catch {
+    return false;
+  }
+}
 
 /**
  * Countersigning with the "persist before sign" invariant — shared by all
@@ -57,7 +69,7 @@ import type { ApprovedTargetedOffer, ApprovedOpenOffer } from './offerVerificati
  * Custody (2026-12-16, fixing a review finding): "persisted" means stored by
  * the wallet service, not only in local storage. Before, the new key went
  * only into this device's cached keyring; the service kept the keyring
- * `setupWallet` uploaded (primary key only), so recovery, which sees only the
+ * `setupWallet` uploaded (account key only), so recovery, which sees only the
  * service's copy, lost every accepted card. Now the whole keyring, re-encrypted
  * under the same `decryption_key` the device wrappers and backups wrap, is
  * PUT to the wallet service as a keyring-only update naming the keyring it
@@ -214,7 +226,7 @@ function usableStaged(
     const k = byAddress.get(e.cardAddress);
     return k !== undefined && bytesEqual(k, e.privateKey);
   });
-  if (!entry || !keyringEntryIsConsistent(entry) || !superset) {
+  if (!entry || !legacyCardEntryMatchesKey(entry) || !superset) {
     wipeEntries(staged);
     return null;
   }
@@ -298,7 +310,7 @@ async function persistCardKey(options: KeyringWriteOptions, storageKey: string, 
   let newEntry: KeyringEntry | null = null;
   let stagedEntries: KeyringEntry[] = [];
   try {
-    primaryKeyringEntry(existingEntries, options.cardHash);
+    accountKeyringEntry(existingEntries, options.walletId);
     const localId = computeKeyringId(currentBlob);
 
     // This offer already got a key the service confirmed (an earlier call, or
@@ -307,7 +319,7 @@ async function persistCardKey(options: KeyringWriteOptions, storageKey: string, 
     const issued = await loadIssued(storage, issuedKey);
     const already = issued.find((r) => r.offer_digest === digest);
     const issuedEntry = already && existingEntries.find((e) => e.cardAddress === already.card_address);
-    if (issuedEntry && keyringEntryIsConsistent(issuedEntry)) {
+    if (issuedEntry && legacyCardEntryMatchesKey(issuedEntry)) {
       const secretKey = issuedEntry.privateKey.slice();
       return { publicKey: mlDsa44GetPublicKey(secretKey), secretKey };
     }
@@ -350,7 +362,7 @@ async function persistCardKey(options: KeyringWriteOptions, storageKey: string, 
     const cardAddress = newEntry.cardAddress;
     // The upload this whole module exists to enforce happens-before signing.
     const uploaded = await uploadKeyring({
-      target: { transport: options.transport, cardHash: options.cardHash, sessionToken: options.sessionToken },
+      target: { transport: options.transport, walletId: options.walletId, sessionToken: options.sessionToken },
       decryptionKey,
       blob,
       expectedKeyringId,

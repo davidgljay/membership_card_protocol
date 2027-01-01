@@ -50,9 +50,9 @@ import type { ObliviousProtocolTransport } from '../providers/ObliviousProtocolT
 
 export interface RegisterCardUuidsOptions {
   transport: ObliviousProtocolTransport;
-  /** On-chain registry address of the card. */
+  /** The card's id (`cardIdFromScid`: the hash of the DID identifier; private card format). Never a wallet id, and never derived from a key. */
   cardHash: string;
-  /** `keccak256(subcard_pubkey)` — must match the subcard this signature proves control of. */
+  /** The sub-card's route id (`routeIdFromPubkey`, design A2) — must match the subcard this signature proves control of. It replaces `keccak256(subcard_pubkey)`. */
   subCardHash: string;
   /** UUIDs allocated to this card, from the relay's `POST /register` pool (device-local bookkeeping, `§Process 1` step 5 — out of this module's scope). */
   uuids: string[];

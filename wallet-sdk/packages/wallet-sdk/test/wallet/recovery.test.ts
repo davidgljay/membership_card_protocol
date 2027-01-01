@@ -284,7 +284,7 @@ function makeStubWalletService() {
     backups: new Map<
       string,
       {
-        cardHash: string;
+        walletId: string;
         type: string;
         wrappedBlob: string;
         keyringId: string;
@@ -296,7 +296,7 @@ function makeStubWalletService() {
       }
     >(),
     /** Review 3: issued `kind: 'recovery'` challenges and what each is bound to; deleted when spent. */
-    recoveryChallenges: new Map<string, { cardHash: string; backupId: string; credentialId: string }>(),
+    recoveryChallenges: new Map<string, { walletId: string; backupId: string; credentialId: string }>(),
     recoveryWindows: new Map<string, { backupId: string; status: 'pending' | 'cancelled' | 'released'; releasable: boolean; credentialId: string; publicKey: string }>(),
     keyringUpdateCalls: 0,
     detailsByCard: new Map<string, { id: string; blob: string }>(),
@@ -345,11 +345,11 @@ function makeStubWalletService() {
 
       if (method === 'POST' && path === '/accounts') {
         const body = readJsonBody(requestOptions);
-        const cardHash = body.card_hash as string;
+        const walletId = body.wallet_id as string;
         const serviceSecret = crypto.getRandomValues(new Uint8Array(32));
         const keyringId = keccak256(base64UrlToBytes(body.encrypted_keyring_blob as string));
         state.keyringBlobsById.set(keyringId, body.encrypted_keyring_blob as string);
-        state.accounts.set(cardHash, {
+        state.accounts.set(walletId, {
           keyringId,
           serviceSecret,
           devices: [{ credentialId: body.webauthn_credential_id as string, publicKey: body.webauthn_public_key as string }],
@@ -370,7 +370,7 @@ function makeStubWalletService() {
 
       const keyringUpdateMatch = path.match(/^\/accounts\/([^/]+)\/keyring$/);
       if (method === 'PUT' && keyringUpdateMatch) {
-        const cardHash = keyringUpdateMatch[1]!;
+        const walletId = keyringUpdateMatch[1]!;
         const body = readJsonBody(requestOptions);
         state.keyringUpdateCalls += 1;
         const newBlob = body.new_encrypted_keyring_blob as string;
@@ -395,7 +395,7 @@ function makeStubWalletService() {
           }
           state.recoveriesUsedForRotation.add(body.recovery_id as string);
         }
-        const existingAccount = state.accounts.get(cardHash);
+        const existingAccount = state.accounts.get(walletId);
         // wallet.md §7.3 (spec change 2026-12-13): the body names the keyring it replaces.
         if (body.expected_keyring_id !== existingAccount?.keyringId) {
           if (rotateServiceSecret) state.recoveriesUsedForRotation.delete(body.recovery_id as string);
@@ -414,7 +414,7 @@ function makeStubWalletService() {
           if (rotateServiceSecret) devices = [{ credentialId: device.webauthn_credential_id, publicKey: device.webauthn_public_key! }];
         }
         state.keyringBlobsById.set(newKeyringId, newBlob);
-        state.accounts.set(cardHash, {
+        state.accounts.set(walletId, {
           keyringId: newKeyringId,
           serviceSecret,
           devices,
@@ -435,13 +435,13 @@ function makeStubWalletService() {
 
       const backupsMatch = path.match(/^\/accounts\/([^/]+)\/backups$/);
       if (method === 'POST' && backupsMatch) {
-        const cardHash = backupsMatch[1]!;
+        const walletId = backupsMatch[1]!;
         const body = readJsonBody(requestOptions);
         state.backupIdCounter += 1;
         // Review 4 part 4: the service keeps a client-chosen backup_id.
         const backupId = typeof body.backup_id === 'string' ? body.backup_id : `backup-${state.backupIdCounter}`;
         state.backups.set(backupId, {
-          cardHash,
+          walletId,
           type: body.type as string,
           wrappedBlob: body.wrapped_blob as string,
           keyringId: body.keyring_id as string,
@@ -460,7 +460,7 @@ function makeStubWalletService() {
         const backup = state.backups.get(body.target_id as string);
         if (body.kind !== 'recovery' || typeof body.webauthn_credential_id !== 'string') return jsonResponse(400, { error: 'bad challenge request' });
         const challenge = nextChallenge();
-        state.recoveryChallenges.set(challenge, { cardHash: securityChallengeMatch[1]!, backupId: body.target_id as string, credentialId: body.webauthn_credential_id });
+        state.recoveryChallenges.set(challenge, { walletId: securityChallengeMatch[1]!, backupId: body.target_id as string, credentialId: body.webauthn_credential_id });
         return jsonResponse(200, { challenge, allowed_credentials: backup?.cancelCredentialId ? [backup.cancelCredentialId] : [], expires_at: new Date(Date.now() + 300_000).toISOString() });
       }
 
@@ -481,12 +481,12 @@ function makeStubWalletService() {
         state.recoveryChallenges.delete(body.challenge as string);
         const backup = state.backups.get(backupId);
         const proofOk = (() => {
-          if (!bound || !backup || bound.cardHash !== cardHashOfRequest || bound.backupId !== backupId || bound.credentialId !== body.webauthn_credential_id) return false;
+          if (!bound || !backup || bound.walletId !== cardHashOfRequest || bound.backupId !== backupId || bound.credentialId !== body.webauthn_credential_id) return false;
           if (backup.paperVerifier) {
             // Review 4 part 5: the verifier is an Ed25519 public key; checked here with node:crypto, not the SDK's @noble/curves.
             if (typeof body.paper_proof !== 'string') return false;
             const spki = Buffer.concat([Buffer.from('302a300506032b6570032100', 'hex'), Buffer.from(backup.paperVerifier, 'base64url')]);
-            const message = Buffer.from(canonicalize({ purpose: 'paper-recovery', card_hash: cardHashOfRequest, backup_id: backupId, webauthn_credential_id: body.webauthn_credential_id, challenge: body.challenge }));
+            const message = Buffer.from(canonicalize({ purpose: 'paper-recovery', wallet_id: cardHashOfRequest, backup_id: backupId, webauthn_credential_id: body.webauthn_credential_id, challenge: body.challenge }));
             return nodeVerify(null, message, createPublicKey({ key: spki, format: 'der', type: 'spki' }), Buffer.from(body.paper_proof, 'base64url'));
           }
           return !!backup.cancelCredentialId && (body.assertion as { id?: string } | undefined)?.id === backup.cancelCredentialId;
@@ -543,7 +543,7 @@ function makeStubWalletService() {
         if (!window.releasable) return jsonResponse(425, { error: 'too early', retry_after: 259200 });
         window.status = 'released';
         const backup = state.backups.get(window.backupId)!;
-        return jsonResponse(200, { wrapped_blob: backup.wrappedBlob, keyring_id: backup.keyringId, current_keyring_id: state.accounts.get(backup.cardHash)?.keyringId });
+        return jsonResponse(200, { wrapped_blob: backup.wrappedBlob, keyring_id: backup.keyringId, current_keyring_id: state.accounts.get(backup.walletId)?.keyringId });
       }
 
       // wallet.md §7.11 holder details backup (ciphertext only)
@@ -617,9 +617,9 @@ async function performSetup(overrides?: { yubiKeyProvider?: YubiKeyProvider; yub
 }
 
 /** v0.5: this device's `decryption_key` is its wrapper opened with its passkey output and the current service_secret. */
-function decryptionKeyFor(account: { serviceSecret: Uint8Array; deviceWrapper?: string; deviceCredentialId?: string }, devicePrfSeed: Uint8Array, cardHash: string): Uint8Array {
+function decryptionKeyFor(account: { serviceSecret: Uint8Array; deviceWrapper?: string; deviceCredentialId?: string }, devicePrfSeed: Uint8Array, walletId: string): Uint8Array {
   return unwrapDeviceWrapper(passkeyOutputFromPrf(devicePrfSeed), account.serviceSecret, base64UrlToBytes(account.deviceWrapper!), {
-    cardHash,
+    walletId,
     credentialId: base64UrlToBytes(account.deviceCredentialId!),
   });
 }
@@ -628,22 +628,22 @@ describe('recovery', () => {
   it('cancellation aborts recovery: release then fails with 410 after a valid cancellation signature', async () => {
     const { result, transport, state } = await performSetup();
 
-    const initiation = await initiateRecovery(transport, result.cardHash, result.syncedPasskeyBackupId, ...startArgs(makeNewDevice()));
+    const initiation = await initiateRecovery(transport, result.walletId, result.syncedPasskeyBackupId, ...startArgs(makeNewDevice()));
     expect(initiation.recoveryId).toBeTruthy();
     expect(initiation.notifiedChannels).toEqual(['email']);
 
     // The legitimate holder still has their original, working device: it
     // can decrypt its own local keyring (using the same reproducible
     // derivation `setupWallet.test.ts`'s first test already relies on) to
-    // recover the primary key and sign the cancellation.
+    // recover the account key and sign the cancellation.
     const attestationObject = new TextEncoder().encode('device-bound-attestation');
-    const account = state.accounts.get(result.cardHash)!;
-    const decryptionKey = decryptionKeyFor(account, attestationObject, result.cardHash);
+    const account = state.accounts.get(result.walletId)!;
+    const decryptionKey = decryptionKeyFor(account, attestationObject, result.walletId);
     const storedBlob = state.keyringBlobsById.get(account.keyringId)!;
     const entries = decryptKeyring(base64UrlToBytes(storedBlob), decryptionKey);
-    const primarySecretKey = entries.find((e) => e.cardAddress === result.cardHash)!.privateKey;
+    const accountSecretKey = entries.find((e) => e.cardAddress === result.walletId)!.privateKey;
 
-    const cancelResult = await cancelRecovery(transport, initiation.recoveryId, primarySecretKey);
+    const cancelResult = await cancelRecovery(transport, initiation.recoveryId, accountSecretKey);
     expect(cancelResult.cancelled).toBe(true);
 
     const releaseOutcome = await releaseRecoveryKey(transport, initiation.recoveryId);
@@ -652,26 +652,26 @@ describe('recovery', () => {
 
   it('release reports "too_early" before the window has been force-expired, and "released" after', async () => {
     const { result, transport } = await performSetup();
-    const initiation = await initiateRecovery(transport, result.cardHash, result.syncedPasskeyBackupId, ...startArgs(makeNewDevice()));
+    const initiation = await initiateRecovery(transport, result.walletId, result.syncedPasskeyBackupId, ...startArgs(makeNewDevice()));
 
     const tooEarly = await releaseRecoveryKey(transport, initiation.recoveryId);
     expect(tooEarly).toEqual({ status: 'too_early', retryAfterSeconds: 259200 });
   });
 
-  it('end-to-end: setup → simulated device loss → recovery initiation → window expiry → key release → keyring fetch from a stub non-primary instance → decrypt → re-registration, with the recovered keyring matching the original bit-for-bit before re-encryption', async () => {
+  it('end-to-end: setup → simulated device loss → recovery initiation → window expiry → key release → keyring fetch from a stub replica instance → decrypt → re-registration, with the recovered keyring matching the original bit-for-bit before re-encryption', async () => {
     const { result: originalSetup, transport, state, forceExpire, secureKeyProvider: originalSecureKeyProvider, cardVerifier } =
       await performSetup();
 
     // Simulate device loss: the original device (and its
-    // secureKeyProvider/storageProvider) is gone. Only cardHash and the
+    // secureKeyProvider/storageProvider) is gone. Only walletId and the
     // backup id survive, e.g. persisted by the host app outside the lost
     // device's local storage.
-    const { cardHash, syncedPasskeyBackupId } = originalSetup;
+    const { walletId, syncedPasskeyBackupId } = originalSetup;
 
     // The new device starts the recovery: its device-bound passkey is created
     // now and bound to the recovery (review 2, H1).
     const newDevice = makeNewDevice();
-    const initiation = await initiateRecovery(transport, cardHash, syncedPasskeyBackupId, newDevice, viaSynced(newDevice));
+    const initiation = await initiateRecovery(transport, walletId, syncedPasskeyBackupId, newDevice, viaSynced(newDevice));
     expect(initiation.credentialId).toEqual(newDevice.credentialId);
     forceExpire(initiation.recoveryId);
 
@@ -679,13 +679,13 @@ describe('recovery', () => {
     expect(released.status).toBe('released');
     if (released.status !== 'released') throw new Error('unreachable');
 
-    // A stub "non-primary" wallet-service instance: a distinct transport
+    // A stub "replica" wallet-service instance: a distinct transport
     // pointed at the same in-memory replica store, proving the fetch isn't
     // implicitly relying on the original instance.
-    const nonPrimaryTransport: ObliviousProtocolTransport = {
+    const replicaTransport: ObliviousProtocolTransport = {
       request: vi.fn(async (destination, options) => (transport.request as (...args: unknown[]) => unknown)(destination, options) as Promise<ObliviousResponse>),
     };
-    const fetchedBlob = await fetchKeyringBlob(nonPrimaryTransport, released.keyringId);
+    const fetchedBlob = await fetchKeyringBlob(replicaTransport, released.keyringId);
 
     // New device: a fresh PasskeyProvider whose assert() reproduces the
     // synced passkey's PRF output (cloud-synced credential), and whose
@@ -706,8 +706,8 @@ describe('recovery', () => {
     const recoveredDecryptionKey = unwrapDecryptionKey(released.wrappedBlob, wrappingKeyForAssertion);
     const recoveredEntriesBeforeReEncryption = decryptKeyring(fetchedBlob, recoveredDecryptionKey);
 
-    const originalAccount = state.accounts.get(cardHash)!;
-    const originalDecryptionKey = decryptionKeyFor(originalAccount, new TextEncoder().encode('device-bound-attestation'), cardHash);
+    const originalAccount = state.accounts.get(walletId)!;
+    const originalDecryptionKey = decryptionKeyFor(originalAccount, new TextEncoder().encode('device-bound-attestation'), walletId);
     // Note: by this point in the real flow the original account's
     // serviceSecret has NOT changed yet (recovery/release never mutate
     // `accounts`), so this is still the correct comparison baseline.
@@ -727,36 +727,32 @@ describe('recovery', () => {
       registerSubCard: newDeviceRegisterSubCard.fn,
       cardVerifier,
       capabilities: CAPABILITIES,
-      cardHash,
+      walletId,
       method: 'synced_passkey',
       wrappedBlob: released.wrappedBlob,
       keyringId: released.keyringId,
       recoveryId: initiation.recoveryId,
     });
 
-    expect(recovered.cardHash).toBe(cardHash);
-    expect(recovered.primaryPublicKey).toEqual(originalSetup.primaryPublicKey);
+    expect(recovered.walletId).toBe(walletId);
+    expect(recovered.accountPublicKey).toEqual(originalSetup.accountPublicKey);
     expect(recovered.keyringId).toBeTruthy();
     expect(recovered.keyringId).not.toBe(released.keyringId);
     // The backup names the account's current keyring: nothing to merge.
     expect(recovered.currentKeyring).toBe('same');
     expect(state.keyringUpdateCalls).toBeGreaterThanOrEqual(2); // provisional + final
 
-    // New device sub-card was generated and registered, under the new
-    // device's own (independent) SecureKeyProvider instance — a distinct
-    // keypair from the original device's sub-card, even though both use
-    // the same default `subCardKeyId` string (which is only a per-provider
-    // lookup key, not a globally unique identifier).
-    expect(recovered.subCardRegistered).toBe(true);
-    expect(newDeviceSecureKeyProvider.keys.has(recovered.subCardKeyId)).toBe(true);
-    expect(newDeviceSecureKeyProvider.keys.get(recovered.subCardKeyId)!.publicKey).not.toEqual(
-      await originalSecureKeyProvider.getPublicKey(recovered.subCardKeyId)
-    );
+    // Changed by the wallet slot design (wallet.md 0.3 section 4.1): recovery makes no device sub-card. It is
+    // made per (device, card) on a card's first use (`ensureDeviceSubCard`), and the recovered device holds
+    // no key for it yet.
+    expect(Object.keys(recovered).filter((k) => /^subCard(PublicKey|KeyId|Document|Registered)$/.test(k))).toEqual([]);
+    expect(newDeviceSecureKeyProvider.keys.size).toBe(0);
+    expect(newDeviceRegisterSubCard.documents).toHaveLength(0);
 
     // The new authoritative account state decrypts to the same entries the
     // pre-re-encryption snapshot above already confirmed matched bit-for-bit.
-    const newAccount = state.accounts.get(cardHash)!;
-    const newDecryptionKey = decryptionKeyFor(newAccount, newDeviceAttestation, cardHash);
+    const newAccount = state.accounts.get(walletId)!;
+    const newDecryptionKey = decryptionKeyFor(newAccount, newDeviceAttestation, walletId);
     const finalEntries = decryptKeyring(base64UrlToBytes(state.keyringBlobsById.get(newAccount.keyringId)!), newDecryptionKey);
     expect(finalEntries).toEqual(originalEntries);
 
@@ -788,11 +784,11 @@ describe('recovery', () => {
 
   it('custody: a card accepted after setup is in the keyring recovered on device B (and reported in cardKeys)', async () => {
     const { result: setup, transport, state, forceExpire, cardVerifier } = await performSetup();
-    const { cardHash, syncedPasskeyBackupId } = setup;
+    const { walletId, syncedPasskeyBackupId } = setup;
 
     // Device A accepts a card: the keyring with its key goes to the service.
-    const deviceA = state.accounts.get(cardHash)!;
-    const decryptionKeyA = decryptionKeyFor(deviceA, new TextEncoder().encode('device-bound-attestation'), cardHash);
+    const deviceA = state.accounts.get(walletId)!;
+    const decryptionKeyA = decryptionKeyFor(deviceA, new TextEncoder().encode('device-bound-attestation'), walletId);
     const issuer = mlDsa44GenerateKeypair();
     const approved = {
       approved: true as const,
@@ -811,7 +807,7 @@ describe('recovery', () => {
     };
     const accepted = await acceptOpenOfferAndCountersign(approved, {
       transport,
-      cardHash,
+      walletId,
       sessionToken: setup.sessionToken,
       storageProvider: makeFakeStorageProviderWith(await (async () => {
         // Device A's cached keyring is the one setup left (the stub stores it under the account's keyring id).
@@ -820,14 +816,14 @@ describe('recovery', () => {
       decryptionKey: decryptionKeyA,
     });
     const cardAddress = keccak256(accepted.newCardPublicKey);
-    const keyringOnAService = decryptKeyring(base64UrlToBytes(state.keyringBlobsById.get(state.accounts.get(cardHash)!.keyringId)!), decryptionKeyA);
+    const keyringOnAService = decryptKeyring(base64UrlToBytes(state.keyringBlobsById.get(state.accounts.get(walletId)!.keyringId)!), decryptionKeyA);
     const cardPrivateKey = keyringOnAService.find((e) => e.cardAddress === cardAddress)!.privateKey;
     expect(cardPrivateKey).toBeDefined();
 
     // Device A is lost. Device B, with empty storage, recovers with the synced passkey.
     const deviceB = makeNewDevice('device-b-attestation', 'device-b-credential');
     expect(deviceB.storageProvider.store.size).toBe(0);
-    const initiation = await initiateRecovery(transport, cardHash, syncedPasskeyBackupId, deviceB, viaSynced(deviceB));
+    const initiation = await initiateRecovery(transport, walletId, syncedPasskeyBackupId, deviceB, viaSynced(deviceB));
     forceExpire(initiation.recoveryId);
     const released = await releaseRecoveryKey(transport, initiation.recoveryId);
     if (released.status !== 'released') throw new Error('not released');
@@ -843,7 +839,7 @@ describe('recovery', () => {
       registerSubCard: makeFakeRegisterSubCard().fn,
       cardVerifier,
       capabilities: CAPABILITIES,
-      cardHash,
+      walletId,
       method: 'synced_passkey',
       wrappedBlob: released.wrappedBlob,
       keyringId: released.keyringId,
@@ -851,11 +847,11 @@ describe('recovery', () => {
     });
 
     // The recovered keyring (device B's cache, and the service's new keyring) holds the card's private key.
-    const accountB = state.accounts.get(cardHash)!;
-    const decryptionKeyB = decryptionKeyFor(accountB, deviceB.attestationObject, cardHash);
+    const accountB = state.accounts.get(walletId)!;
+    const decryptionKeyB = decryptionKeyFor(accountB, deviceB.attestationObject, walletId);
     for (const blob of [deviceB.storageProvider.store.get('keyring')!, base64UrlToBytes(state.keyringBlobsById.get(accountB.keyringId)!)]) {
       const entries = decryptKeyring(blob, decryptionKeyB);
-      expect(entries.map((e) => e.cardAddress)).toEqual([cardHash, cardAddress]);
+      expect(entries.map((e) => e.cardAddress)).toEqual([walletId, cardAddress]);
       expect(entries[1]!.privateKey).toEqual(cardPrivateKey);
     }
     // ...and the host learns which cards it holds, to rebuild its index.
@@ -867,12 +863,12 @@ describe('recovery', () => {
   async function releaseOnDeviceB(
     transport: ObliviousProtocolTransport,
     forceExpire: (id: string) => void,
-    cardHash: string,
+    walletId: string,
     backupId: string,
     attestation: string
   ) {
     const deviceB = makeNewDevice(attestation, `${attestation}-credential`);
-    const initiation = await initiateRecovery(transport, cardHash, backupId, deviceB, viaSynced(deviceB));
+    const initiation = await initiateRecovery(transport, walletId, backupId, deviceB, viaSynced(deviceB));
     forceExpire(initiation.recoveryId);
     const released = await releaseRecoveryKey(transport, initiation.recoveryId);
     if (released.status !== 'released') throw new Error('not released');
@@ -883,7 +879,7 @@ describe('recovery', () => {
     deviceB: ReturnType<typeof makeNewDevice>,
     transport: ObliviousProtocolTransport,
     cardVerifier: CardVerifier,
-    cardHash: string,
+    walletId: string,
     released: { wrappedBlob: Uint8Array; keyringId: string },
     recoveryId: string,
     extra: { acceptLossOfCardsSinceBackup?: boolean } = {}
@@ -897,7 +893,7 @@ describe('recovery', () => {
       registerSubCard: makeFakeRegisterSubCard().fn,
       cardVerifier,
       capabilities: CAPABILITIES,
-      cardHash,
+      walletId,
       method: 'synced_passkey',
       wrappedBlob: released.wrappedBlob,
       keyringId: released.keyringId,
@@ -908,48 +904,48 @@ describe('recovery', () => {
 
   it('custody: a current keyring that does not open under the backup key stops the recovery (current_keyring_unreadable) unless the loss is accepted', async () => {
     const { result: setup, transport, state, forceExpire, cardVerifier } = await performSetup();
-    const { cardHash, syncedPasskeyBackupId } = setup;
+    const { walletId, syncedPasskeyBackupId } = setup;
     // The account's current keyring is under some other key (and holds a stray entry).
     const stray = mlDsa44GenerateKeypair();
     const { encryptKeyring } = await import('../../src/wallet/keyring.js');
     const foreign = encryptKeyring([{ cardAddress: keccak256(stray.publicKey), privateKey: stray.secretKey }], new Uint8Array(32).fill(0x42));
     const foreignId = keccak256(foreign);
     state.keyringBlobsById.set(foreignId, bytesToBase64Url(foreign));
-    state.accounts.get(cardHash)!.keyringId = foreignId;
+    state.accounts.get(walletId)!.keyringId = foreignId;
 
-    const { deviceB, initiation, released } = await releaseOnDeviceB(transport, forceExpire, cardHash, syncedPasskeyBackupId, 'device-b2-attestation');
+    const { deviceB, initiation, released } = await releaseOnDeviceB(transport, forceExpire, walletId, syncedPasskeyBackupId, 'device-b2-attestation');
     const putsBefore = state.keyringUpdateCalls;
 
     // By default: a typed, non-retryable error, before anything is staged or rotated.
-    const err = await recoverOn(deviceB, transport, cardVerifier, cardHash, released, initiation.recoveryId).catch((e: unknown) => e);
+    const err = await recoverOn(deviceB, transport, cardVerifier, walletId, released, initiation.recoveryId).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(RecoveryKeyringError);
     expect((err as RecoveryKeyringError).code).toBe('current_keyring_unreadable');
     expect((err as RecoveryKeyringError).retryable).toBe(false);
     expect(state.keyringUpdateCalls).toBe(putsBefore);
-    expect(state.accounts.get(cardHash)!.keyringId).toBe(foreignId);
+    expect(state.accounts.get(walletId)!.keyringId).toBe(foreignId);
     expect(deviceB.storageProvider.store.has('keyring')).toBe(false);
     expect([...deviceB.storageProvider.store.keys()].some((k) => k.includes('pending'))).toBe(false);
 
     // With the holder's explicit consent: the backup keyring alone is recovered.
-    const recovered = await recoverOn(deviceB, transport, cardVerifier, cardHash, released, initiation.recoveryId, { acceptLossOfCardsSinceBackup: true });
+    const recovered = await recoverOn(deviceB, transport, cardVerifier, walletId, released, initiation.recoveryId, { acceptLossOfCardsSinceBackup: true });
     expect(recovered.currentKeyring).toBe('unreadable_accepted');
     expect(recovered.cardKeys).toEqual([]);
-    const accountB = state.accounts.get(cardHash)!;
-    const entries = decryptKeyring(deviceB.storageProvider.store.get('keyring')!, decryptionKeyFor(accountB, deviceB.attestationObject, cardHash));
-    expect(entries.map((e) => e.cardAddress)).toEqual([cardHash]);
+    const accountB = state.accounts.get(walletId)!;
+    const entries = decryptKeyring(deviceB.storageProvider.store.get('keyring')!, decryptionKeyFor(accountB, deviceB.attestationObject, walletId));
+    expect(entries.map((e) => e.cardAddress)).toEqual([walletId]);
   });
 
   it('custody: a current keyring that cannot be fetched intact (transient failure, wrong bytes) throws a retryable error and rotates nothing; the retry merges it', async () => {
     const { result: setup, transport, state, forceExpire, cardVerifier } = await performSetup();
-    const { cardHash, syncedPasskeyBackupId } = setup;
+    const { walletId, syncedPasskeyBackupId } = setup;
     // A card accepted after setup: only the current keyring holds it.
-    const deviceA = state.accounts.get(cardHash)!;
-    const dk = decryptionKeyFor(deviceA, new TextEncoder().encode('device-bound-attestation'), cardHash);
+    const deviceA = state.accounts.get(walletId)!;
+    const dk = decryptionKeyFor(deviceA, new TextEncoder().encode('device-bound-attestation'), walletId);
     const { encryptKeyring } = await import('../../src/wallet/keyring.js');
-    const [primaryEntry] = decryptKeyring(base64UrlToBytes(state.keyringBlobsById.get(deviceA.keyringId)!), dk);
+    const [accountEntry] = decryptKeyring(base64UrlToBytes(state.keyringBlobsById.get(deviceA.keyringId)!), dk);
     const card = mlDsa44GenerateKeypair();
     const cardAddress = keccak256(card.publicKey);
-    const current = encryptKeyring([primaryEntry!, { cardAddress, privateKey: card.secretKey }], dk);
+    const current = encryptKeyring([accountEntry!, { cardAddress, privateKey: card.secretKey }], dk);
     const currentId = keccak256(current);
     state.keyringBlobsById.set(currentId, bytesToBase64Url(current));
     deviceA.keyringId = currentId;
@@ -962,13 +958,13 @@ describe('recovery', () => {
           mode = null;
           if (m === 'throw') throw new Error('network down');
           if (m === 'status') return jsonResponse(503, { error: 'unavailable' });
-          return jsonResponse(200, { encrypted_blob: bytesToBase64Url(encryptKeyring([primaryEntry!], dk)) });
+          return jsonResponse(200, { encrypted_blob: bytesToBase64Url(encryptKeyring([accountEntry!], dk)) });
         }
         return transport.request(dest, opts);
       },
     };
 
-    const { deviceB, initiation, released } = await releaseOnDeviceB(transport, forceExpire, cardHash, syncedPasskeyBackupId, 'device-b3-attestation');
+    const { deviceB, initiation, released } = await releaseOnDeviceB(transport, forceExpire, walletId, syncedPasskeyBackupId, 'device-b3-attestation');
     const putsBefore = state.keyringUpdateCalls;
     for (const [m, code] of [
       ['throw', 'current_keyring_unavailable'],
@@ -976,41 +972,41 @@ describe('recovery', () => {
       ['tamper', 'current_keyring_mismatch'],
     ] as const) {
       mode = m;
-      const err = await recoverOn(deviceB, flaky, cardVerifier, cardHash, released, initiation.recoveryId).catch((e: unknown) => e);
+      const err = await recoverOn(deviceB, flaky, cardVerifier, walletId, released, initiation.recoveryId).catch((e: unknown) => e);
       expect(err).toBeInstanceOf(RecoveryKeyringError);
       expect((err as RecoveryKeyringError).code).toBe(code);
       expect((err as RecoveryKeyringError).retryable).toBe(true);
       // Nothing rotated, nothing staged, the current keyring untouched.
       expect(state.keyringUpdateCalls).toBe(putsBefore);
-      expect(state.accounts.get(cardHash)!.keyringId).toBe(currentId);
+      expect(state.accounts.get(walletId)!.keyringId).toBe(currentId);
       expect(deviceB.storageProvider.store.has('keyring')).toBe(false);
     }
 
     // The service answers again: the same call merges the current keyring.
-    const recovered = await recoverOn(deviceB, flaky, cardVerifier, cardHash, released, initiation.recoveryId);
+    const recovered = await recoverOn(deviceB, flaky, cardVerifier, walletId, released, initiation.recoveryId);
     expect(recovered.currentKeyring).toBe('merged');
     expect(recovered.cardKeys.map((k) => k.cardAddress)).toEqual([cardAddress]);
   });
 
   it('custody: the backup keyring wins every conflict with the current keyring; only valid entries at new addresses are added', async () => {
     const { result: setup, transport, state, forceExpire, cardVerifier } = await performSetup();
-    const { cardHash, syncedPasskeyBackupId } = setup;
-    const account = state.accounts.get(cardHash)!;
-    const dk = decryptionKeyFor(account, new TextEncoder().encode('device-bound-attestation'), cardHash);
+    const { walletId, syncedPasskeyBackupId } = setup;
+    const account = state.accounts.get(walletId)!;
+    const dk = decryptionKeyFor(account, new TextEncoder().encode('device-bound-attestation'), walletId);
     const { encryptKeyring } = await import('../../src/wallet/keyring.js');
-    const [primaryEntry] = decryptKeyring(base64UrlToBytes(state.keyringBlobsById.get(account.keyringId)!), dk);
+    const [accountEntry] = decryptKeyring(base64UrlToBytes(state.keyringBlobsById.get(account.keyringId)!), dk);
 
-    // The backup's keyring: the primary key and card X.
+    // The backup's keyring: the account key and card X.
     const x = mlDsa44GenerateKeypair();
     const xAddress = keccak256(x.publicKey);
-    const backupBlob = encryptKeyring([primaryEntry!, { cardAddress: xAddress, privateKey: x.secretKey }], dk);
+    const backupBlob = encryptKeyring([accountEntry!, { cardAddress: xAddress, privateKey: x.secretKey }], dk);
     const backupId = keccak256(backupBlob);
     state.keyringBlobsById.set(backupId, bytesToBase64Url(backupBlob));
     state.backups.get(syncedPasskeyBackupId)!.keyringId = backupId;
     const backupBytes = decryptKeyring(backupBlob, dk).map((e) => ({ cardAddress: e.cardAddress, privateKey: e.privateKey.slice() }));
 
-    // The current keyring under the same key: (ii) another key at card_hash,
-    // (iii) another key at X, (i) a key that is not the key of its address Y,
+    // The current keyring under the same key: (ii) another key at wallet_id,
+    // (iii) another key at X, (i) a malformed key at address Y (an id can no longer be checked against a key),
     // and one valid new card Z.
     const other = () => mlDsa44GenerateKeypair().secretKey;
     const yAddress = keccak256(mlDsa44GenerateKeypair().publicKey);
@@ -1018,9 +1014,9 @@ describe('recovery', () => {
     const zAddress = keccak256(z.publicKey);
     const current = encryptKeyring(
       [
-        { cardAddress: cardHash, privateKey: other() },
+        { cardAddress: walletId, privateKey: other() },
         { cardAddress: xAddress, privateKey: other() },
-        { cardAddress: yAddress, privateKey: other() },
+        { cardAddress: yAddress, privateKey: new Uint8Array(64) },
         { cardAddress: zAddress, privateKey: z.secretKey },
       ],
       dk
@@ -1029,17 +1025,17 @@ describe('recovery', () => {
     state.keyringBlobsById.set(currentId, bytesToBase64Url(current));
     account.keyringId = currentId;
 
-    const { deviceB, initiation, released } = await releaseOnDeviceB(transport, forceExpire, cardHash, syncedPasskeyBackupId, 'device-b4-attestation');
+    const { deviceB, initiation, released } = await releaseOnDeviceB(transport, forceExpire, walletId, syncedPasskeyBackupId, 'device-b4-attestation');
     expect(released.keyringId).toBe(backupId);
-    const recovered = await recoverOn(deviceB, transport, cardVerifier, cardHash, released, initiation.recoveryId);
+    const recovered = await recoverOn(deviceB, transport, cardVerifier, walletId, released, initiation.recoveryId);
     expect(recovered.currentKeyring).toBe('merged');
 
-    const accountB = state.accounts.get(cardHash)!;
-    const dkB = decryptionKeyFor(accountB, deviceB.attestationObject, cardHash);
+    const accountB = state.accounts.get(walletId)!;
+    const dkB = decryptionKeyFor(accountB, deviceB.attestationObject, walletId);
     for (const blob of [deviceB.storageProvider.store.get('keyring')!, base64UrlToBytes(state.keyringBlobsById.get(accountB.keyringId)!)]) {
       const entries = decryptKeyring(blob, dkB);
-      // The backup's entries byte for byte, then Z; nothing at Y, no other key at card_hash or X.
-      expect(entries.map((e) => e.cardAddress)).toEqual([cardHash, xAddress, zAddress]);
+      // The backup's entries byte for byte, then Z; nothing at Y, no other key at wallet_id or X.
+      expect(entries.map((e) => e.cardAddress)).toEqual([walletId, xAddress, zAddress]);
       expect(entries[0]!.privateKey).toEqual(backupBytes[0]!.privateKey);
       expect(entries[1]!.privateKey).toEqual(backupBytes[1]!.privateKey);
       expect(entries[2]!.privateKey).toEqual(z.secretKey);
@@ -1073,7 +1069,7 @@ describe('recovery', () => {
 
     const initiation = await initiateRecovery(
       transport,
-      originalSetup.cardHash,
+      originalSetup.walletId,
       originalSetup.yubiKeyBackupId!,
       { passkeyProvider: newDevicePasskeyProvider, storageProvider: newDeviceStorage },
       { kind: 'webauthn', passkeyProvider: yubiKeyFido }
@@ -1096,7 +1092,7 @@ describe('recovery', () => {
       registerSubCard: makeFakeRegisterSubCard().fn,
       cardVerifier,
       capabilities: CAPABILITIES,
-      cardHash: originalSetup.cardHash,
+      walletId: originalSetup.walletId,
       method: 'yubikey',
       wrappedBlob: released.wrappedBlob,
       keyringId: released.keyringId,
@@ -1105,9 +1101,9 @@ describe('recovery', () => {
       yubiKeyPin: '1234',
     });
 
-    expect(recovered.primaryPublicKey).toEqual(originalSetup.primaryPublicKey);
+    expect(recovered.accountPublicKey).toEqual(originalSetup.accountPublicKey);
     expect(recoveryYubiKeyProvider.deriveWrappingKey).toHaveBeenCalledWith('1234');
-    expect(state.accounts.get(originalSetup.cardHash)!.keyringId).toBe(recovered.keyringId);
+    expect(state.accounts.get(originalSetup.walletId)!.keyringId).toBe(recovered.keyringId);
   });
 
   // Review 2 (H1): the recovery is bound to the device that started it.
@@ -1115,15 +1111,15 @@ describe('recovery', () => {
     it('initiating again from the same device reuses its one passkey, so the recovery it started stays completable', async () => {
       const { result, transport, state, forceExpire, cardVerifier } = await performSetup();
       const device = makeNewDevice();
-      const first = await initiateRecovery(transport, result.cardHash, result.syncedPasskeyBackupId, device, viaSynced(device));
-      const second = await initiateRecovery(transport, result.cardHash, result.syncedPasskeyBackupId, device, viaSynced(device));
+      const first = await initiateRecovery(transport, result.walletId, result.syncedPasskeyBackupId, device, viaSynced(device));
+      const second = await initiateRecovery(transport, result.walletId, result.syncedPasskeyBackupId, device, viaSynced(device));
       expect(device.passkeyProvider.register).toHaveBeenCalledTimes(1);
       expect(second.credentialId).toEqual(first.credentialId);
       expect(state.recoveryWindows.get(first.recoveryId)!.credentialId).toBe(bytesToBase64Url(device.credentialId));
       expect(state.recoveryWindows.get(second.recoveryId)!.credentialId).toBe(bytesToBase64Url(device.credentialId));
       // Only public facts are stored: no PRF output, no key.
-      const stored = new TextDecoder().decode((await device.storageProvider.get(RECOVERING_DEVICE_STORAGE_PREFIX + result.cardHash))!);
-      expect(Object.keys(JSON.parse(stored) as object).sort()).toEqual(['backup_id', 'card_hash', 'credential_id', 'recovery_id', 'v', 'webauthn_public_key']);
+      const stored = new TextDecoder().decode((await device.storageProvider.get(RECOVERING_DEVICE_STORAGE_PREFIX + result.walletId))!);
+      expect(Object.keys(JSON.parse(stored) as object).sort()).toEqual(['backup_id', 'credential_id', 'recovery_id', 'v', 'wallet_id', 'webauthn_public_key']);
 
       forceExpire(first.recoveryId);
       const released = await releaseRecoveryKey(transport, first.recoveryId);
@@ -1137,24 +1133,24 @@ describe('recovery', () => {
         registerSubCard: makeFakeRegisterSubCard().fn,
         cardVerifier,
         capabilities: CAPABILITIES,
-        cardHash: result.cardHash,
+        walletId: result.walletId,
         method: 'synced_passkey',
         wrappedBlob: released.wrappedBlob,
         keyringId: released.keyringId,
         recoveryId: first.recoveryId,
       });
-      expect(state.accounts.get(result.cardHash)!.devices).toEqual([
+      expect(state.accounts.get(result.walletId)!.devices).toEqual([
         { credentialId: bytesToBase64Url(device.credentialId), publicKey: expect.any(String) as unknown as string },
       ]);
-      expect(recovered.cardHash).toBe(result.cardHash);
+      expect(recovered.walletId).toBe(result.walletId);
       // The record is gone once the recovery is finished.
-      expect(await device.storageProvider.get(RECOVERING_DEVICE_STORAGE_PREFIX + result.cardHash)).toBeUndefined();
+      expect(await device.storageProvider.get(RECOVERING_DEVICE_STORAGE_PREFIX + result.walletId)).toBeUndefined();
     });
 
     it('recoverWallet on a device that did not start the recovery throws before any keyring change', async () => {
       const { result, transport, state, forceExpire, cardVerifier } = await performSetup();
       const starter = makeNewDevice();
-      const initiation = await initiateRecovery(transport, result.cardHash, result.syncedPasskeyBackupId, starter, viaSynced(starter));
+      const initiation = await initiateRecovery(transport, result.walletId, result.syncedPasskeyBackupId, starter, viaSynced(starter));
       forceExpire(initiation.recoveryId);
       const released = await releaseRecoveryKey(transport, initiation.recoveryId);
       if (released.status !== 'released') throw new Error('unreachable');
@@ -1170,7 +1166,7 @@ describe('recovery', () => {
           registerSubCard: makeFakeRegisterSubCard().fn,
           cardVerifier,
           capabilities: CAPABILITIES,
-          cardHash: result.cardHash,
+          walletId: result.walletId,
           method: 'synced_passkey',
           wrappedBlob: released.wrappedBlob,
           keyringId: released.keyringId,
@@ -1182,12 +1178,12 @@ describe('recovery', () => {
     });
   });
 
-  it('throws if the recovered keyring has no entry for the given card_hash', async () => {
+  it('throws if the recovered keyring has no entry for the given wallet_id', async () => {
     const { result: originalSetup, transport, cardVerifier } = await performSetup();
     const newDevice = makeNewDevice('x', 'y');
-    const initiation = await initiateRecovery(transport, originalSetup.cardHash, originalSetup.syncedPasskeyBackupId, newDevice, viaSynced(newDevice));
+    const initiation = await initiateRecovery(transport, originalSetup.walletId, originalSetup.syncedPasskeyBackupId, newDevice, viaSynced(newDevice));
 
-    // Force a mismatched card_hash to exercise the sanity check.
+    // Force a mismatched wallet_id to exercise the sanity check.
     const wrongCardHash = 'ff'.repeat(20);
     await expect(
       recoverWallet({
@@ -1199,7 +1195,7 @@ describe('recovery', () => {
         registerSubCard: makeFakeRegisterSubCard().fn,
         cardVerifier,
         capabilities: CAPABILITIES,
-        cardHash: wrongCardHash,
+        walletId: wrongCardHash,
         method: 'synced_passkey',
         wrappedBlob: new Uint8Array(0),
         keyringId: 'nonexistent-keyring-id',
@@ -1209,69 +1205,74 @@ describe('recovery', () => {
   });
 
   describe('post-recovery sub-card deregistration batch', () => {
-    it('deregisters every previously-active sub-card, signed by the recovered primary key, against each one\'s own stub press', async () => {
+    it("deregisters every previously-active sub-card, each signed by the recovered key of its own card (never the account key), against each one's own stub press", async () => {
       const { result: originalSetup, transport, state, forceExpire, cardVerifier } = await performSetup();
-      const { cardHash, syncedPasskeyBackupId } = originalSetup;
+      const { walletId, syncedPasskeyBackupId } = originalSetup;
+
+      // Two cards held in the keyring (accepted after setup, so only the current keyring holds them).
+      const account = state.accounts.get(walletId)!;
+      const dk = decryptionKeyFor(account, new TextEncoder().encode('device-bound-attestation'), walletId);
+      const { encryptKeyring } = await import('../../src/wallet/keyring.js');
+      const [accountEntry] = decryptKeyring(base64UrlToBytes(state.keyringBlobsById.get(account.keyringId)!), dk);
+      const cardA = mlDsa44GenerateKeypair();
+      const cardB = mlDsa44GenerateKeypair();
+      const cardAId = 'aa'.repeat(32);
+      const cardBId = 'bb'.repeat(32);
+      const current = encryptKeyring([accountEntry!, { cardAddress: cardAId, privateKey: cardA.secretKey }, { cardAddress: cardBId, privateKey: cardB.secretKey }], dk);
+      const currentId = keccak256(current);
+      state.keyringBlobsById.set(currentId, bytesToBase64Url(current));
+      account.keyringId = currentId;
 
       const newDevice = makeNewDevice('step25-new-device-attestation', 'step25-new-device-credential');
-      const initiation = await initiateRecovery(transport, cardHash, syncedPasskeyBackupId, newDevice, viaSynced(newDevice));
+      const initiation = await initiateRecovery(transport, walletId, syncedPasskeyBackupId, newDevice, viaSynced(newDevice));
       forceExpire(initiation.recoveryId);
       const released = await releaseRecoveryKey(transport, initiation.recoveryId);
       if (released.status !== 'released') throw new Error('unreachable');
 
-      // Two other apps' sub-cards, active before the simulated loss —
-      // sourced by the caller (e.g. its own cached card list), per
-      // recovery.ts's doc comment on `previouslyActiveSubCards`.
+      // Two other apps' sub-cards, active before the simulated loss, one under each card (sourced by the
+      // caller, per recovery.ts's doc comment on `previouslyActiveSubCards`).
       const appASubCard = mlDsa44GenerateKeypair();
       const appBSubCard = mlDsa44GenerateKeypair();
-
-      const newDevicePasskeyProvider = newDevice.passkeyProvider;
 
       const recovered = await recoverWallet({
         transport,
         storageProvider: newDevice.storageProvider,
-        secureKeyProvider: makeFakeSecureKeyProvider(),
-        passkeyProvider: newDevicePasskeyProvider,
-        walletAppCard: makeFakeWalletAppCard(),
-        registerSubCard: makeFakeRegisterSubCard().fn,
-        cardVerifier,
-        capabilities: CAPABILITIES,
-        cardHash,
+        passkeyProvider: newDevice.passkeyProvider,
+        walletId,
         method: 'synced_passkey',
         wrappedBlob: released.wrappedBlob,
         keyringId: released.keyringId,
         recoveryId: initiation.recoveryId,
         previouslyActiveSubCards: [
-          { subCardPublicKey: appASubCard.publicKey, press: { baseUrl: 'https://press-a.example' } },
-          { subCardPublicKey: appBSubCard.publicKey, press: { baseUrl: 'https://press-b.example' } },
+          { cardId: cardAId, subCardPublicKey: appASubCard.publicKey, press: { baseUrl: 'https://press-a.example' } },
+          { cardId: cardBId, subCardPublicKey: appBSubCard.publicKey, press: { baseUrl: 'https://press-b.example' } },
         ],
       });
+      void cardVerifier;
 
       expect(recovered.subCardDeregistrations).toHaveLength(2);
       expect(recovered.subCardDeregistrations!.every((o) => o.deregistered)).toBe(true);
       expect(recovered.subCardDeregistrations![0]!.subCardAddress).toBe(keccak256(appASubCard.publicKey));
       expect(recovered.subCardDeregistrations![1]!.subCardAddress).toBe(keccak256(appBSubCard.publicKey));
 
-      // Confirmed against the stub press: each request landed at the
-      // correct press, and each signature verifies against the RECOVERED
-      // primary public key — never a sub-card key.
+      // Each request landed at the correct press and verifies against its own card's key, not the account key.
       expect(state.subCardDeregistrations).toHaveLength(2);
       const [reqA, reqB] = state.subCardDeregistrations;
       expect(reqA!.baseUrl).toBe('https://press-a.example');
       expect(reqB!.baseUrl).toBe('https://press-b.example');
-
-      for (const req of state.subCardDeregistrations) {
+      for (const [req, card] of [[reqA!, cardA], [reqB!, cardB]] as const) {
         const sigPayload = req.body.sig_payload as { op: string; sub_card_address: string };
         expect(sigPayload.op).toBe('deregister_sub_card');
         const signature = base64UrlToBytes(req.body.primary_signature as string);
-        expect(mlDsa44Verify(recovered.primaryPublicKey, canonicalize(sigPayload), signature)).toBe(true);
+        expect(mlDsa44Verify(card.publicKey, canonicalize(sigPayload), signature)).toBe(true);
+        expect(mlDsa44Verify(recovered.accountPublicKey, canonicalize(sigPayload), signature)).toBe(false);
       }
     });
 
     it('omits subCardDeregistrations entirely when no previously-active sub-cards are supplied', async () => {
       const { result: originalSetup, transport, forceExpire, cardVerifier } = await performSetup();
       const newDevice = makeNewDevice('no-subcards-new-device-attestation', 'no-subcards-new-device-credential');
-      const initiation = await initiateRecovery(transport, originalSetup.cardHash, originalSetup.syncedPasskeyBackupId, newDevice, viaSynced(newDevice));
+      const initiation = await initiateRecovery(transport, originalSetup.walletId, originalSetup.syncedPasskeyBackupId, newDevice, viaSynced(newDevice));
       forceExpire(initiation.recoveryId);
       const released = await releaseRecoveryKey(transport, initiation.recoveryId);
       if (released.status !== 'released') throw new Error('unreachable');
@@ -1285,7 +1286,7 @@ describe('recovery', () => {
         registerSubCard: makeFakeRegisterSubCard().fn,
         cardVerifier,
         capabilities: CAPABILITIES,
-        cardHash: originalSetup.cardHash,
+        walletId: originalSetup.walletId,
         method: 'synced_passkey',
         wrappedBlob: released.wrappedBlob,
         keyringId: released.keyringId,
@@ -1323,13 +1324,13 @@ describe('recovery', () => {
     async function lostDeviceWithDetails(opts: { saveDetails?: boolean } = {}) {
       const setup = await performSetup();
       const { result, transport, state, forceExpire, cardVerifier } = setup;
-      const account = state.accounts.get(result.cardHash)!;
-      const oldDecryptionKey = decryptionKeyFor(account, new TextEncoder().encode('device-bound-attestation'), result.cardHash);
+      const account = state.accounts.get(result.walletId)!;
+      const oldDecryptionKey = decryptionKeyFor(account, new TextEncoder().encode('device-bound-attestation'), result.walletId);
       if (opts.saveDetails !== false) {
-        await uploadDetailsBackup({ transport, sessionToken: 'session-token-1', cardHash: result.cardHash, profiles: PROFILES(result.cardHash), decryptionKey: oldDecryptionKey });
+        await uploadDetailsBackup({ transport, sessionToken: 'session-token-1', walletId: result.walletId, profiles: PROFILES(result.walletId), decryptionKey: oldDecryptionKey });
       }
       const newDevice = makeNewDevice();
-      const initiation = await initiateRecovery(transport, result.cardHash, result.syncedPasskeyBackupId, newDevice, viaSynced(newDevice));
+      const initiation = await initiateRecovery(transport, result.walletId, result.syncedPasskeyBackupId, newDevice, viaSynced(newDevice));
       forceExpire(initiation.recoveryId);
       const released = await releaseRecoveryKey(transport, initiation.recoveryId);
       if (released.status !== 'released') throw new Error('unreachable');
@@ -1345,15 +1346,15 @@ describe('recovery', () => {
           registerSubCard: makeFakeRegisterSubCard().fn,
           cardVerifier,
           capabilities: CAPABILITIES,
-          cardHash: result.cardHash,
+          walletId: result.walletId,
           method: 'synced_passkey',
           wrappedBlob: released.wrappedBlob,
           keyringId: released.keyringId,
           recoveryId: initiation.recoveryId,
           ...extra,
         });
-      const newKeyOf = () => decryptionKeyFor(state.accounts.get(result.cardHash)!, newAttestation, result.cardHash);
-      return { ...setup, cardHash: result.cardHash, oldDecryptionKey, storageProvider, recover, newKeyOf };
+      const newKeyOf = () => decryptionKeyFor(state.accounts.get(result.walletId)!, newAttestation, result.walletId);
+      return { ...setup, walletId: result.walletId, oldDecryptionKey, storageProvider, recover, newKeyOf };
     }
 
     it('restores the profiles onto the new device, re-encrypts them under the NEW decryption_key, and uploads them once a session exists', async () => {
@@ -1366,17 +1367,17 @@ describe('recovery', () => {
 
       // The profiles, photo key and image included, are on the device again.
       const local = await new DetailsProfileStore(t.storageProvider).load();
-      expect(local).toEqual(PROFILES(t.cardHash));
+      expect(local).toEqual(PROFILES(t.walletId));
 
       // Until the pending blob is sent, the service still holds the one under the old key.
-      expect(() => decryptDetailsProfiles(base64UrlToBytes(t.state.detailsByCard.get(t.cardHash)!.blob), t.newKeyOf())).toThrow();
+      expect(() => decryptDetailsProfiles(base64UrlToBytes(t.state.detailsByCard.get(t.walletId)!.blob), t.newKeyOf())).toThrow();
       expect(t.state.detailsPutAuth).toEqual(['Bearer session-token-1']); // only the pre-loss upload so far
 
-      expect(await flushPendingDetailsBackup({ transport: t.transport, storage: t.storageProvider, sessionToken: 'session-token-2', cardHash: t.cardHash })).toBe(true);
+      expect(await flushPendingDetailsBackup({ transport: t.transport, storage: t.storageProvider, sessionToken: 'session-token-2', walletId: t.walletId })).toBe(true);
       expect(t.state.detailsPutAuth).toEqual(['Bearer session-token-1', 'Bearer session-token-2']);
-      expect(decryptDetailsProfiles(base64UrlToBytes(t.state.detailsByCard.get(t.cardHash)!.blob), t.newKeyOf())).toEqual(PROFILES(t.cardHash));
+      expect(decryptDetailsProfiles(base64UrlToBytes(t.state.detailsByCard.get(t.walletId)!.blob), t.newKeyOf())).toEqual(PROFILES(t.walletId));
       // ...and the old key no longer opens it.
-      expect(() => decryptDetailsProfiles(base64UrlToBytes(t.state.detailsByCard.get(t.cardHash)!.blob), t.oldDecryptionKey)).toThrow();
+      expect(() => decryptDetailsProfiles(base64UrlToBytes(t.state.detailsByCard.get(t.walletId)!.blob), t.oldDecryptionKey)).toThrow();
       expect(await hasPendingDetailsBackup(t.storageProvider)).toBe(false);
     });
 
@@ -1386,7 +1387,7 @@ describe('recovery', () => {
       expect(recovered.detailsBackup).toBe('uploaded');
       expect(await hasPendingDetailsBackup(t.storageProvider)).toBe(false);
       expect(t.state.detailsPutAuth.at(-1)).toBe('Bearer fresh-session');
-      expect(decryptDetailsProfiles(base64UrlToBytes(t.state.detailsByCard.get(t.cardHash)!.blob), t.newKeyOf())).toEqual(PROFILES(t.cardHash));
+      expect(decryptDetailsProfiles(base64UrlToBytes(t.state.detailsByCard.get(t.walletId)!.blob), t.newKeyOf())).toEqual(PROFILES(t.walletId));
     });
 
     it('nothing saved: recovery completes and reports none', async () => {
@@ -1398,14 +1399,14 @@ describe('recovery', () => {
 
     it('an unreadable or corrupt details blob never blocks recovery', async () => {
       const t = await lostDeviceWithDetails();
-      const stored = t.state.detailsByCard.get(t.cardHash)!;
+      const stored = t.state.detailsByCard.get(t.walletId)!;
       const corrupt = base64UrlToBytes(stored.blob).slice();
       corrupt[20]! ^= 0xff;
-      t.state.detailsByCard.set(t.cardHash, { id: keccak256(corrupt), blob: bytesToBase64Url(corrupt) });
+      t.state.detailsByCard.set(t.walletId, { id: keccak256(corrupt), blob: bytesToBase64Url(corrupt) });
       const recovered = await t.recover();
       expect(recovered.detailsRestore).toBe('undecryptable');
       expect(recovered.detailsBackup).toBe('none');
-      expect(recovered.cardHash).toBe(t.cardHash);
+      expect(recovered.walletId).toBe(t.walletId);
       expect(await new DetailsProfileStore(t.storageProvider).load()).toEqual({ version: 1, profiles: {} });
     });
 
@@ -1426,7 +1427,7 @@ describe('review 3: initiateRecovery proves the backup factor', () => {
   it('sends a recovery challenge bound to the backup and this device, answered by the backup\'s own credential', async () => {
     const { result, transport } = await performSetup();
     const dev = makeNewDevice();
-    const initiation = await initiateRecovery(transport, result.cardHash, result.syncedPasskeyBackupId, dev, viaSynced(dev));
+    const initiation = await initiateRecovery(transport, result.walletId, result.syncedPasskeyBackupId, dev, viaSynced(dev));
     const calls = vi.mocked(transport.request).mock.calls.map((c) => c[1]);
     const challengeCall = calls.find((o) => o.path.endsWith('/security-challenge'))!;
     const sent = JSON.parse(new TextDecoder().decode(challengeCall.body));
@@ -1446,16 +1447,16 @@ describe('review 3: initiateRecovery proves the backup factor', () => {
       assert: vi.fn(async () => ({ credentialId: new Uint8Array([9, 9, 9]), authenticatorData: new Uint8Array(1), clientDataJSON: new Uint8Array(1), signature: new Uint8Array(1) })),
     };
     const dev = makeNewDevice();
-    await expect(initiateRecovery(transport, result.cardHash, result.syncedPasskeyBackupId, dev, { kind: 'webauthn', passkeyProvider: liar })).rejects.toMatchObject({
+    await expect(initiateRecovery(transport, result.walletId, result.syncedPasskeyBackupId, dev, { kind: 'webauthn', passkeyProvider: liar })).rejects.toMatchObject({
       code: 'backup_proof_rejected',
     });
     // A paper proof against a passkey backup is refused before anything is sent.
     await expect(
-      initiateRecovery(transport, result.cardHash, result.syncedPasskeyBackupId, dev, { kind: 'paper', paperSecret: new Uint8Array(16) })
+      initiateRecovery(transport, result.walletId, result.syncedPasskeyBackupId, dev, { kind: 'paper', paperSecret: new Uint8Array(16) })
     ).rejects.toMatchObject({ code: 'wrong_factor' });
     expect(state.recoveryWindows.size).toBe(0);
     // Without any proof the call is refused locally.
-    await expect(initiateRecovery(transport, result.cardHash, result.syncedPasskeyBackupId, dev, undefined as never)).rejects.toThrow(/proof of the backup factor is required/);
+    await expect(initiateRecovery(transport, result.walletId, result.syncedPasskeyBackupId, dev, undefined as never)).rejects.toThrow(/proof of the backup factor is required/);
   });
 
   it('a 409 is a RecoveryInitiationError recovering_credential_conflict; the unusable passkey is forgotten and the next call uses a new one', async () => {
@@ -1476,41 +1477,41 @@ describe('review 3: initiateRecovery proves the backup factor', () => {
       state.conflictingCredentials.add(bytesToBase64Url(r.credentialId));
       return r;
     };
-    const err = await initiateRecovery(transport, result.cardHash, result.syncedPasskeyBackupId, device, { kind: 'webauthn', passkeyProvider: provider }).catch((e) => e);
+    const err = await initiateRecovery(transport, result.walletId, result.syncedPasskeyBackupId, device, { kind: 'webauthn', passkeyProvider: provider }).catch((e) => e);
     expect(err).toBeInstanceOf(RecoveryInitiationError);
     expect(err).toMatchObject({ code: 'recovering_credential_conflict', status: 409 });
-    expect(await storage.get(RECOVERING_DEVICE_STORAGE_PREFIX + result.cardHash)).toBeFalsy();
+    expect(await storage.get(RECOVERING_DEVICE_STORAGE_PREFIX + result.walletId)).toBeFalsy();
     // Next call: a fresh device passkey, which the service accepts.
     provider.register = origRegister;
-    const ok = await initiateRecovery(transport, result.cardHash, result.syncedPasskeyBackupId, device, { kind: 'webauthn', passkeyProvider: provider });
+    const ok = await initiateRecovery(transport, result.walletId, result.syncedPasskeyBackupId, device, { kind: 'webauthn', passkeyProvider: provider });
     expect(Buffer.from(ok.credentialId).equals(Buffer.from(created!))).toBe(false);
   });
 
   it('paper end to end: register from the secret, start with the Ed25519 proof, release, recover with the secret', async () => {
     const { result, transport, state, forceExpire, cardVerifier } = await performSetup();
-    const account = state.accounts.get(result.cardHash)!;
-    const decryptionKey = decryptionKeyFor(account, new TextEncoder().encode('device-bound-attestation'), result.cardHash);
+    const account = state.accounts.get(result.walletId)!;
+    const decryptionKey = decryptionKeyFor(account, new TextEncoder().encode('device-bound-attestation'), result.walletId);
     const paperSecret = Uint8Array.from({ length: 16 }, (_, i) => 200 - i);
     const reg = await registerPaperBackup({
       transport,
       sessionToken: result.sessionToken,
-      cardHash: result.cardHash,
+      walletId: result.walletId,
       decryptionKey,
       keyringId: account.keyringId,
       notificationChannels: NOTIFICATION_CHANNELS,
-      cancellationPubkey: result.primaryPublicKey,
+      cancellationPubkey: result.accountPublicKey,
       paperSecret,
     });
     // A wrong code proves nothing.
     const thief = makeNewDevice('thief-attestation', 'thief-credential');
-    await expect(initiateRecovery(transport, result.cardHash, reg.backupId, thief, { kind: 'paper', paperSecret: new Uint8Array(16).fill(1) })).rejects.toMatchObject({
+    await expect(initiateRecovery(transport, result.walletId, reg.backupId, thief, { kind: 'paper', paperSecret: new Uint8Array(16).fill(1) })).rejects.toMatchObject({
       code: 'backup_proof_rejected',
     });
     // A passkey proof against a paper backup is refused before anything is sent.
-    await expect(initiateRecovery(transport, result.cardHash, reg.backupId, thief, viaSynced(thief))).rejects.toMatchObject({ code: 'wrong_factor' });
+    await expect(initiateRecovery(transport, result.walletId, reg.backupId, thief, viaSynced(thief))).rejects.toMatchObject({ code: 'wrong_factor' });
 
     const dev = makeNewDevice('paper-device-attestation', 'paper-device-credential');
-    const initiation = await initiateRecovery(transport, result.cardHash, reg.backupId, dev, { kind: 'paper', paperSecret });
+    const initiation = await initiateRecovery(transport, result.walletId, reg.backupId, dev, { kind: 'paper', paperSecret });
     const sent = vi.mocked(transport.request).mock.calls.map((c) => c[1]).filter((o) => o.path.endsWith('/recovery')).at(-1)!;
     const sentText = new TextDecoder().decode(sent.body);
     expect(sentText).not.toContain(bytesToBase64Url(paperSecret));
@@ -1527,14 +1528,14 @@ describe('review 3: initiateRecovery proves the backup factor', () => {
       registerSubCard: makeFakeRegisterSubCard().fn,
       cardVerifier,
       capabilities: CAPABILITIES,
-      cardHash: result.cardHash,
+      walletId: result.walletId,
       method: 'paper',
       paperSecret,
       wrappedBlob: released.wrappedBlob,
       keyringId: released.keyringId,
       recoveryId: initiation.recoveryId,
     });
-    expect(recovered.primaryPublicKey).toEqual(result.primaryPublicKey);
+    expect(recovered.accountPublicKey).toEqual(result.accountPublicKey);
   });
 });
 

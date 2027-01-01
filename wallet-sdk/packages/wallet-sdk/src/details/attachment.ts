@@ -27,7 +27,7 @@ export const canCarryDetails = detailsAllowedFor;
  * null when nothing is chosen (an attachment with no fields is omitted, not
  * sent empty). Throws for an automated message type, an unknown field name, or
  * a value the protocol rejects. `signer` must be the sub-card key that signs
- * (or signed) the envelope, never the primary key.
+ * (or signed) the envelope, never the account key.
  */
 export async function buildHolderDetailsAttachment(options: {
   payload: MessagePayload;

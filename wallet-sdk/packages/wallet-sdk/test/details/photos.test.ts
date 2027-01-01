@@ -92,7 +92,7 @@ describe('encryptPhoto', () => {
 describe('uploadPhoto / deletePhoto', () => {
   it('uploads only ciphertext (no key, no metadata) and builds a reference a recipient can decrypt and verify', async () => {
     const { transport, state } = stubDetailsService();
-    const { value } = await uploadPhoto({ transport, sessionToken: 'tok', cardHash: OWN_CARD, image: jpeg() });
+    const { value } = await uploadPhoto({ transport, sessionToken: 'tok', walletId: OWN_CARD, image: jpeg() });
     expect(state.seenAuth).toEqual(['Bearer tok']);
     const sentToService = JSON.stringify(state.requests);
     expect(sentToService).not.toContain(value.reference.key);
@@ -112,8 +112,8 @@ describe('uploadPhoto / deletePhoto', () => {
 
   it('replacing the photo makes a new blob with a new key and deletes the old blob; the old key no longer opens the new blob', async () => {
     const { transport, state } = stubDetailsService();
-    const first = await uploadPhoto({ transport, sessionToken: 't', cardHash: OWN_CARD, image: jpeg() });
-    const second = await uploadPhoto({ transport, sessionToken: 't', cardHash: OWN_CARD, image: webp(), previous: first.value });
+    const first = await uploadPhoto({ transport, sessionToken: 't', walletId: OWN_CARD, image: jpeg() });
+    const second = await uploadPhoto({ transport, sessionToken: 't', walletId: OWN_CARD, image: webp(), previous: first.value });
     expect(second.previousDeleted).toBe(true);
     expect(state.photos.has('photo-1')).toBe(false);
     expect(state.photos.has('photo-2')).toBe(true);
@@ -125,22 +125,22 @@ describe('uploadPhoto / deletePhoto', () => {
 
   it('a failed delete of the old blob is reported, not thrown, and the new photo stands', async () => {
     const { transport } = stubDetailsService();
-    const first = await uploadPhoto({ transport, sessionToken: 't', cardHash: OWN_CARD, image: jpeg() });
+    const first = await uploadPhoto({ transport, sessionToken: 't', walletId: OWN_CARD, image: jpeg() });
     const flaky = { request: async (d: never, o: { method: string; path: string }) => { if (o.method === 'DELETE') throw new Error('offline'); return transport.request(d, o as never); } } as unknown as typeof transport;
-    const r = await uploadPhoto({ transport: flaky, sessionToken: 't', cardHash: OWN_CARD, image: jpeg(), previous: first.value });
+    const r = await uploadPhoto({ transport: flaky, sessionToken: 't', walletId: OWN_CARD, image: jpeg(), previous: first.value });
     expect(r.previousDeleted).toBe(false);
-    expect(await deletePhoto({ transport: flaky, sessionToken: 't', cardHash: OWN_CARD, blobId: 'x' })).toBe(false);
+    expect(await deletePhoto({ transport: flaky, sessionToken: 't', walletId: OWN_CARD, blobId: 'x' })).toBe(false);
   });
 
   it('rejects a non-image and uploads nothing', async () => {
     const { transport, state } = stubDetailsService();
-    await expect(uploadPhoto({ transport, sessionToken: 't', cardHash: OWN_CARD, image: ascii('not an image at all') })).rejects.toThrow();
+    await expect(uploadPhoto({ transport, sessionToken: 't', walletId: OWN_CARD, image: ascii('not an image at all') })).rejects.toThrow();
     expect(state.requests).toHaveLength(0);
   });
 
   it('a swapped blob is detected: the hash in the signed reference does not match', async () => {
     const { transport, state } = stubDetailsService();
-    const { value } = await uploadPhoto({ transport, sessionToken: 't', cardHash: OWN_CARD, image: jpeg() });
+    const { value } = await uploadPhoto({ transport, sessionToken: 't', walletId: OWN_CARD, image: jpeg() });
     const other = encryptPhoto(webp());
     state.photos.set('photo-1', bytesToBase64Url(other.ciphertext));
     expect(decryptHolderPhoto(base64UrlToBytes(state.photos.get('photo-1')!), value.reference)).toBeNull();

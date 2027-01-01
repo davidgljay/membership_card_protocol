@@ -18,12 +18,12 @@ import { accountWordsToRecoveryIds } from '../../src/wallet/recoveryIds.js';
 const hex = (b: Uint8Array) => Buffer.from(b).toString('hex');
 const secret = () => Uint8Array.from({ length: 16 }, (_, i) => i);
 const input = {
-  cardHash: '0x' + '11'.repeat(32),
+  walletId: '0x' + '11'.repeat(32),
   backupId: '00000000-0000-4000-8000-000000000001',
   credentialId: 'AQIDBA',
   challenge: 'Y2hhbGxlbmdl',
 };
-const ids = { cardHash: '11'.repeat(32), backupId: '00000000-0000-4000-8000-000000000001' };
+const ids = { walletId: '11'.repeat(32), backupId: '00000000-0000-4000-8000-000000000001' };
 
 /** An Ed25519 check that shares no code with the SDK (node:crypto, not @noble/curves). */
 function nodeEd25519Verify(verifierB64: string, message: Uint8Array, proofB64: string): boolean {
@@ -37,10 +37,10 @@ describe('paper recovery code (wallet_backup_and_recovery.md §Byte Formats, Rec
     expect(paperVerifier(secret())).toBe('hE2KLYlo4Tdkt6yW1e8laBvYN0O4T_Jnt5JqCO8yRd4');
     expect(hex(derivePaperWrapKey(secret()))).toBe('8af871cb920ca4c38e745c52eee6e9641e02f8f34f6c446ab4117dc7c2255b69');
     expect(new TextDecoder().decode(paperRecoveryProofMessage(input))).toBe(
-      '{"backup_id":"00000000-0000-4000-8000-000000000001","card_hash":"0x1111111111111111111111111111111111111111111111111111111111111111","challenge":"Y2hhbGxlbmdl","purpose":"paper-recovery","webauthn_credential_id":"AQIDBA"}'
+      '{"backup_id":"00000000-0000-4000-8000-000000000001","challenge":"Y2hhbGxlbmdl","purpose":"paper-recovery","wallet_id":"0x1111111111111111111111111111111111111111111111111111111111111111","webauthn_credential_id":"AQIDBA"}'
     );
     const proof = paperRecoveryProof(secret(), input);
-    expect(proof).toBe('aDjxzDdSvXQcPW_XC0YDet7NNIHb7ZwRIhjDF9xQgBCy4i9HJ3g3VV4rRgpr5TUSX4vk8Sh1WM7BWeq4nxAcDg');
+    expect(proof).toBe('84D9oOEw77RxI8v1oClXp8CQO0lX4EvIvuW9UZKrTGOPDWXzaPPMT68PY9k6bRA62dpIZbuJ4Hl7miXPFFhgAg');
     expect(nodeEd25519Verify(paperVerifier(secret()), paperRecoveryProofMessage(input), proof)).toBe(true);
   });
 
@@ -52,7 +52,7 @@ describe('paper recovery code (wallet_backup_and_recovery.md §Byte Formats, Rec
     expect(hex(derivePaperSigningKey(s))).not.toBe(hex(derivePaperWrapKey(s)));
     const verifier = paperVerifier(s);
     const base = paperRecoveryProof(s, input);
-    for (const k of ['cardHash', 'backupId', 'credentialId', 'challenge'] as const) {
+    for (const k of ['walletId', 'backupId', 'credentialId', 'challenge'] as const) {
       const changed = { ...input, [k]: input[k] + 'x' };
       expect(paperRecoveryProof(s, changed)).not.toBe(base);
       // The pinned proof does not verify over any changed field.
@@ -96,7 +96,7 @@ describe('paper recovery code (wallet_backup_and_recovery.md §Byte Formats, Rec
   });
 });
 
-describe('paper sheet carries card_hash and backup_id (review 4 part 4)', () => {
+describe('paper sheet carries wallet_id and backup_id (review 4 part 4)', () => {
   it('matches the pinned sheet vector', () => {
     const sheet = paperSheet(secret(), ids);
     expect(sheet.qr).toBe('mcard-recovery:v2:AAECAwQFBgcICQoLDA0ODxERERERERERERERERERERERERERERERERERERERERERAAAAAAAAQACAAAAAAAAAAQ');
@@ -132,8 +132,8 @@ describe('paper sheet carries card_hash and backup_id (review 4 part 4)', () => 
   });
 
   it('refuses ids that are not in canonical form', () => {
-    expect(() => paperSheet(secret(), { ...ids, cardHash: '0x' + ids.cardHash })).toThrow(/no 0x/);
-    expect(() => paperSheet(secret(), { ...ids, cardHash: 'AB'.repeat(32) })).toThrow(/lowercase hex/);
+    expect(() => paperSheet(secret(), { ...ids, walletId: '0x' + ids.walletId })).toThrow(/no 0x/);
+    expect(() => paperSheet(secret(), { ...ids, walletId: 'AB'.repeat(32) })).toThrow(/lowercase hex/);
     expect(() => paperSheet(secret(), { ...ids, backupId: 'backup-1' })).toThrow(/lowercase UUID/);
   });
 });

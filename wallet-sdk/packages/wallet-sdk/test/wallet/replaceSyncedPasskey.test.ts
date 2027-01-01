@@ -6,7 +6,7 @@ const requestOutcome = vi.fn();
 
 vi.mock('../../src/wallet/devices.js', () => ({ addBackupsFromDevice: (o: unknown) => addBackupsFromDevice(o), removeBackup: (o: unknown) => removeBackup(o) }));
 vi.mock('../../src/wallet/deviceSession.js', () => ({
-  withUnlockedWallet: async (_o: unknown, fn: (w: unknown) => unknown) => fn({ cardHash: 'W', sessionToken: 'tok' }),
+  withUnlockedWallet: async (_o: unknown, fn: (w: unknown) => unknown) => fn({ walletId: 'W', sessionToken: 'tok' }),
 }));
 vi.mock('../../src/wallet/httpJson.js', () => ({ requestOutcome: (...a: unknown[]) => requestOutcome(...a) }));
 

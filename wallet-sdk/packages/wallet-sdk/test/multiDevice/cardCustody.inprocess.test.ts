@@ -4,9 +4,9 @@
  *
  * The bug this pins (wallet app review, 2026-12-16): a card key accepted after
  * setup went only into the device's local keyring cache. The service kept the
- * keyring `setupWallet` uploaded (primary key only), so a recovery on another
+ * keyring `setupWallet` uploaded (account key only), so a recovery on another
  * device lost every accepted card. Now the keyring is stored with the service
- * (keyring-only `PUT /accounts/{card_hash}/keyring`, wallet.md §7.3) before
+ * (keyring-only `PUT /accounts/{wallet_id}/keyring`, wallet.md §7.3) before
  * any claim, and recovery merges the account's current keyring with the
  * backup's.
  */
@@ -134,16 +134,16 @@ describe.skipIf(!process.env['DATABASE_URL'])('accepted card keys are stored wit
       yubiKeyCancelCredentialProvider: securityKey,
     });
     if (!created.approved) throw new Error(`rejected: ${created.code}`);
-    const cardHash = created.walletSetup.cardHash;
+    const walletId = created.walletSetup.walletId;
     const firstCard = keccak256(created.newCardPublicKey);
     // The keyring carrying the card key was stored (200) before the claim was sent.
     expect(events.slice(-2)).toEqual(['keyring-put:200', 'claim']);
-    const [account] = await svc.query<{ keyring_id: string; id: string }>('SELECT id, keyring_id FROM holder_accounts WHERE card_hash = $1', [cardHash]);
+    const [account] = await svc.query<{ keyring_id: string; id: string }>('SELECT id, keyring_id FROM holder_accounts WHERE wallet_id = $1', [walletId]);
     expect(account!.keyring_id).toBe(computeKeyringId((await storageA.get('keyring'))!));
     expect(created.walletSetup.keyringId).toBe(account!.keyring_id);
 
     // --- Device A: a second card, from the unlocked existing wallet. ---
-    const unlockA = { transport: transportA, passkeyProvider: phone, cardHash, storageProvider: storageA };
+    const unlockA = { transport: transportA, passkeyProvider: phone, walletId, storageProvider: storageA };
     const second = await openOffer();
     const accepted = await withUnlockedWallet(unlockA, (w) =>
       acceptOpenOfferForExistingWallet({
@@ -152,7 +152,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('accepted card keys are stored wit
         transport: transportA,
         storageProvider: storageA,
         decryptionKey: w.decryptionKey,
-        cardHash: w.cardHash,
+        walletId: w.walletId,
         sessionToken: w.sessionToken,
       })
     );
@@ -163,11 +163,11 @@ describe.skipIf(!process.env['DATABASE_URL'])('accepted card keys are stored wit
     // Both card keys are in the keyring the service holds now (the device
     // wrapper opens it), and every channel was told each time (H4).
     const keysOnA = await withUnlockedWallet(unlockA, async (w) => {
-      const [row] = await svc.query<{ keyring_id: string }>('SELECT keyring_id FROM holder_accounts WHERE card_hash = $1', [cardHash]);
+      const [row] = await svc.query<{ keyring_id: string }>('SELECT keyring_id FROM holder_accounts WHERE wallet_id = $1', [walletId]);
       expect(row!.keyring_id).toBe(w.keyringId);
       return new Map(w.entries.map((e) => [e.cardAddress, e.privateKey.slice()]));
     });
-    expect([...keysOnA.keys()]).toEqual([cardHash, firstCard, secondCard]);
+    expect([...keysOnA.keys()]).toEqual([walletId, firstCard, secondCard]);
     const notices = await svc.query<{ n: string }>(
       `SELECT count(*)::text AS n FROM notification_jobs WHERE holder_id = $1 AND payload->>'kind' = 'keyring_replaced'`,
       [account!.id]
@@ -178,7 +178,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('accepted card keys are stored wit
     const phoneB = new FakeAuthenticator();
     const storageB = makeStorage();
     const found = await findRecoveryIdsWithYubiKey(securityKey);
-    const started = await initiateRecovery(svc.transport, found.ids!.cardHash, found.ids!.backupId, { passkeyProvider: phoneB, storageProvider: storageB }, { kind: 'webauthn', passkeyProvider: securityKey });
+    const started = await initiateRecovery(svc.transport, found.ids!.walletId, found.ids!.backupId, { passkeyProvider: phoneB, storageProvider: storageB }, { kind: 'webauthn', passkeyProvider: securityKey });
     await svc.query(`UPDATE recovery_windows SET expires_at = now() - interval '1 second' WHERE id = $1`, [started.recoveryId]);
     const released = await releaseRecoveryKey(svc.transport, started.recoveryId);
     if (released.status !== 'released') throw new Error(`not released: ${JSON.stringify(released)}`);
@@ -195,7 +195,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('accepted card keys are stored wit
       registerSubCard: makeRegisterSubCard().fn,
       cardVerifier: makeTrustingCardVerifier(),
       capabilities: ['auth_response'],
-      cardHash,
+      walletId,
       method: 'yubikey',
       yubiKeyProvider,
       yubiKeyPin: '123456',
@@ -210,8 +210,8 @@ describe.skipIf(!process.env['DATABASE_URL'])('accepted card keys are stored wit
 
     // Device B's unlocked keyring (rotated under a new decryption_key) holds
     // both cards' private keys, byte for byte.
-    await withUnlockedWallet({ transport: svc.transport, passkeyProvider: phoneB, cardHash, storageProvider: storageB }, async (w) => {
-      expect(w.entries.map((e) => e.cardAddress)).toEqual([cardHash, firstCard, secondCard]);
+    await withUnlockedWallet({ transport: svc.transport, passkeyProvider: phoneB, walletId, storageProvider: storageB }, async (w) => {
+      expect(w.entries.map((e) => e.cardAddress)).toEqual([walletId, firstCard, secondCard]);
       for (const e of w.entries) expect(e.privateKey).toEqual(keysOnA.get(e.cardAddress));
       expect(mlDsa44GetPublicKey(w.entries[1]!.privateKey)).toEqual(created.newCardPublicKey);
     });
@@ -236,8 +236,8 @@ describe.skipIf(!process.env['DATABASE_URL'])('accepted card keys are stored wit
       notificationChannels: NOTIFY,
     });
     if (!created.approved) throw new Error('rejected');
-    const cardHash = created.walletSetup.cardHash;
-    const unlock = { transport, passkeyProvider: phone, cardHash, storageProvider: storage };
+    const walletId = created.walletSetup.walletId;
+    const unlock = { transport, passkeyProvider: phone, walletId, storageProvider: storage };
 
     // Play the old bug: a card key appended to the local cache only.
     const { encryptKeyring } = await import('../../src/wallet/keyring.js');
@@ -248,14 +248,14 @@ describe.skipIf(!process.env['DATABASE_URL'])('accepted card keys are stored wit
     });
 
     const synced = await withUnlockedWallet(unlock, (w) =>
-      syncKeyringWithService({ transport, cardHash, sessionToken: w.sessionToken, storageProvider: storage, decryptionKey: w.decryptionKey })
+      syncKeyringWithService({ transport, walletId, sessionToken: w.sessionToken, storageProvider: storage, decryptionKey: w.decryptionKey })
     );
     expect(synced.outcome).toBe('uploaded');
-    expect(synced.cardAddresses).toEqual([cardHash, keccak256(created.newCardPublicKey), localOnlyAddress]);
-    const [row] = await svc.query<{ keyring_id: string }>('SELECT keyring_id FROM holder_accounts WHERE card_hash = $1', [cardHash]);
+    expect(synced.cardAddresses).toEqual([walletId, keccak256(created.newCardPublicKey), localOnlyAddress]);
+    const [row] = await svc.query<{ keyring_id: string }>('SELECT keyring_id FROM holder_accounts WHERE wallet_id = $1', [walletId]);
     expect(row!.keyring_id).toBe(synced.keyringId);
     const again = await withUnlockedWallet(unlock, (w) =>
-      syncKeyringWithService({ transport, cardHash, sessionToken: w.sessionToken, storageProvider: storage, decryptionKey: w.decryptionKey })
+      syncKeyringWithService({ transport, walletId, sessionToken: w.sessionToken, storageProvider: storage, decryptionKey: w.decryptionKey })
     );
     expect(again.outcome).toBe('in_sync');
 
@@ -266,7 +266,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('accepted card keys are stored wit
     });
     const putsBefore = events.filter((e) => e.startsWith('keyring-put')).length;
     const adopted = await withUnlockedWallet(unlock, (w) =>
-      syncKeyringWithService({ transport, cardHash, sessionToken: w.sessionToken, storageProvider: stale, decryptionKey: w.decryptionKey })
+      syncKeyringWithService({ transport, walletId, sessionToken: w.sessionToken, storageProvider: stale, decryptionKey: w.decryptionKey })
     );
     expect(adopted.outcome).toBe('adopted');
     expect(events.filter((e) => e.startsWith('keyring-put')).length).toBe(putsBefore);
