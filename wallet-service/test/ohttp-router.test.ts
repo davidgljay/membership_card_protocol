@@ -109,14 +109,14 @@ describe('OHTTP gateway dispatch (client-sdk implementation plan Step 1.4c)', ()
   // so existing-wallet login and the unlock read must be dispatchable here.
   it('POST /auth/passkey/challenge and /auth/passkey/login are reachable through the gateway, with the plaintext routes\' outcomes', async () => {
     const { handleLoginChallenge, handleLogin } = await import('../src/routes/passkey-login.js');
-    const unknown = { card_hash: `0x${'cd'.repeat(32)}` };
+    const unknown = { wallet_id: `0x${'cd'.repeat(32)}` };
     const direct = await handleLoginChallenge({ pool, body: unknown });
     expect(direct).toMatchObject({ ok: false, statusCode: 404 });
     const viaGateway = await dispatch({ path: '/auth/passkey/challenge', method: 'POST', body: encodeBody(unknown) }, { pool, ip: '203.0.113.9' });
     expect(viaGateway.status).toBe(404);
     expect((await dispatch({ path: '/auth/passkey/challenge', method: 'POST' }, { pool, ip: '203.0.113.9' })).status).toBe(400);
 
-    const badLogin = { card_hash: unknown.card_hash };
+    const badLogin = { wallet_id: unknown.wallet_id };
     expect(await handleLogin({ pool, body: badLogin })).toMatchObject({ ok: false, statusCode: 400 });
     expect((await dispatch({ path: '/auth/passkey/login', method: 'POST', body: encodeBody(badLogin) }, { pool, ip: '203.0.113.9' })).status).toBe(400);
   });

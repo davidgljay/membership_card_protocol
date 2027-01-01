@@ -69,7 +69,7 @@ afterAll(async () => {
 // ------------------------------------------------------------------ helpers
 
 async function openWindow(h: Holder, over: { deviceIdx?: number; expiresInMs?: number } = {}) {
-  const tw = { card_hash: h.cardHash, opened_at: iso(), expires_at: iso(over.expiresInMs ?? 10 * MIN) };
+  const tw = { wallet_id: h.cardHash, opened_at: iso(), expires_at: iso(over.expiresInMs ?? 10 * MIN) };
   const signed = await h.sign('transfer-window', tw);
   const r = await handleTransferWindowOpen({
     pool,
@@ -104,7 +104,7 @@ async function authorize(
   } = {}
 ) {
   const authorization: Record<string, unknown> = {
-    card_hash: h.cardHash,
+    wallet_id: h.cardHash,
     transfer_id: transferId,
     target_kem_pk_hash: 'kemhash',
     target_webauthn_credential_id: target.credentialId,
@@ -131,7 +131,7 @@ const msUntil = (iso: string) => new Date(iso).getTime() - Date.now();
 const isDelayed = (releasesAt: string) => Math.abs(msUntil(releasesAt) - 72 * HOUR) < MIN;
 
 async function removeVia(h: Holder, actor: number, targetId: string, reason: 'retired' | 'lost' | 'not_mine' = 'lost') {
-  const removal = { card_hash: h.cardHash, device_id: targetId, reason, signed_at: iso() };
+  const removal = { wallet_id: h.cardHash, device_id: targetId, reason, signed_at: iso() };
   const signed = await h.sign('device-removal', removal);
   return handleDeviceDelete({ pool, cardHash: h.cardHash, deviceId: targetId, authorizationHeader: h.bearer(actor), body: { ...signed, removal } });
 }
@@ -150,7 +150,7 @@ const keyCancel = (h: Holder, recoveryId: string, sk = h.sk) => {
 const assertCancel = (auth: FakeAuthenticator, recoveryId: string, opts: object = {}) => ({ assertion: auth.assert(recoveryIdB64(recoveryId), opts) });
 
 function approvalBody(h: Holder, recoveryId: string, windowId: string, over: { sk?: Uint8Array } = {}) {
-  const approval = { recovery_id: recoveryId, card_hash: h.cardHash, transfer_window_id: windowId, approved_at: iso() };
+  const approval = { recovery_id: recoveryId, wallet_id: h.cardHash, transfer_window_id: windowId, approved_at: iso() };
   return { approval, signature: mlSign(over.sk ?? h.sk, recoveryApprovalMessage(approval)) };
 }
 
@@ -280,7 +280,7 @@ describe('A. nothing a client sends shortens the 72-hour device-add delay', () =
   it('a transfer window that is back-dated, forward-dated or longer than 15 minutes in any combination is refused', async () => {
     const h = await makeHolder(pool);
     const attempt = async (openedAt: number, expiresAt: number) => {
-      const tw = { card_hash: h.cardHash, opened_at: new Date(openedAt).toISOString(), expires_at: new Date(expiresAt).toISOString() };
+      const tw = { wallet_id: h.cardHash, opened_at: new Date(openedAt).toISOString(), expires_at: new Date(expiresAt).toISOString() };
       const signed = await h.sign('transfer-window', tw);
       return handleTransferWindowOpen({ pool, cardHash: h.cardHash, authorizationHeader: h.bearer(0), body: { ...signed, transfer_window: tw } });
     };
@@ -302,7 +302,7 @@ describe('A. nothing a client sends shortens the 72-hour device-add delay', () =
 
   it('a window cannot be lengthened after the fact by re-submitting the same signed request', async () => {
     const h = await makeHolder(pool);
-    const tw = { card_hash: h.cardHash, opened_at: iso(), expires_at: iso(5 * MIN) };
+    const tw = { wallet_id: h.cardHash, opened_at: iso(), expires_at: iso(5 * MIN) };
     const signed = await h.sign('transfer-window', tw);
     const first = await handleTransferWindowOpen({ pool, cardHash: h.cardHash, authorizationHeader: h.bearer(0), body: { ...signed, transfer_window: tw } });
     expect(first.ok).toBe(true);
@@ -318,7 +318,7 @@ describe('A. nothing a client sends shortens the 72-hour device-add delay', () =
 
     // 1. bad signature
     const t1 = await newTransfer();
-    const auth1 = { card_hash: h.cardHash, transfer_id: t1.transferId, target_kem_pk_hash: 'k', target_webauthn_credential_id: t1.target.credentialId, authorized_at: iso(), transfer_window_id: windowId };
+    const auth1 = { wallet_id: h.cardHash, transfer_id: t1.transferId, target_kem_pk_hash: 'k', target_webauthn_credential_id: t1.target.credentialId, authorized_at: iso(), transfer_window_id: windowId };
     const signed1 = await h.sign('device-add', auth1);
     const forged = { ...signed1, signature: mlSign(new Uint8Array(2560).fill(1), new Uint8Array([1])) };
     const r1 = await handleTransferAuthorize({ pool, cardHash: h.cardHash, authorizationHeader: h.bearer(0), body: { ...forged, authorization: auth1, target_description: 'x' } as never });
@@ -354,7 +354,7 @@ describe('A. nothing a client sends shortens the 72-hour device-add delay', () =
     const windowId = await openWindow(h);
     const t = await newTransfer();
     // holder signed WITHOUT a window; attacker splices one in
-    const signedAuth = { card_hash: h.cardHash, transfer_id: t.transferId, target_kem_pk_hash: 'k', target_webauthn_credential_id: t.target.credentialId, authorized_at: iso() };
+    const signedAuth = { wallet_id: h.cardHash, transfer_id: t.transferId, target_kem_pk_hash: 'k', target_webauthn_credential_id: t.target.credentialId, authorized_at: iso() };
     const signed = await h.sign('device-add', signedAuth);
     const spliced = { ...signedAuth, transfer_window_id: windowId };
     const r = await handleTransferAuthorize({ pool, cardHash: h.cardHash, authorizationHeader: h.bearer(0), body: { ...signed, authorization: spliced, target_description: 'x' } as never });
@@ -577,7 +577,7 @@ describe('B. a thief with one unlocked device (primary key + fresh session)', ()
 
   it('removing another device cannot be shortened or made final by a request field', async () => {
     const h = await makeHolder(pool, { extraDevices: 1, backups: [{ channels }] });
-    const removal = { card_hash: h.cardHash, device_id: h.devices[1]!.id, reason: 'lost', signed_at: iso() };
+    const removal = { wallet_id: h.cardHash, device_id: h.devices[1]!.id, reason: 'lost', signed_at: iso() };
     const signed = await h.sign('device-removal', removal);
     const r = await handleDeviceDelete({
       pool,
@@ -710,7 +710,7 @@ describe('C. recovery windows', () => {
     // effect once that recovery has ended.
     // (review 4: a second YubiKey ends the recovery below; the synced passkey can't cancel a YubiKey recovery)
     const h = await makeHolder(pool, { extraDevices: 0, backups: [{ type: 'yubikey', channels }, { type: 'yubikey', channels }] });
-    const s = await h.sign('backup-removal', { card_hash: h.cardHash, backup_id: h.backups[1]!.id });
+    const s = await h.sign('backup-removal', { wallet_id: h.cardHash, backup_id: h.backups[1]!.id });
     const del = await handleBackupRemove({ pool, cardHash: h.cardHash, backupId: h.backups[1]!.id, authorizationHeader: h.bearer(0), body: s });
     if (!del.ok) throw new Error(del.statusMessage);
     const rec = await createRecoveryWindow(pool, h.backups[1]!.id);
@@ -738,7 +738,7 @@ describe('C. recovery windows', () => {
   it('a backup that started a pending recovery cannot be removed until that recovery ends (the removal would cancel it)', async () => {
     const h = await makeHolder(pool, { backups: [{ type: 'synced_passkey', channels }, { type: 'yubikey', channels }] });
     const rec = await createRecoveryWindow(pool, h.backups[1]!.id);
-    const s = await h.sign('backup-removal', { card_hash: h.cardHash, backup_id: h.backups[1]!.id });
+    const s = await h.sign('backup-removal', { wallet_id: h.cardHash, backup_id: h.backups[1]!.id });
     expect(await handleBackupRemove({ pool, cardHash: h.cardHash, backupId: h.backups[1]!.id, authorizationHeader: h.bearer(0), body: s })).toMatchObject({ ok: false, statusCode: 409 });
     expect(await findPendingActionForRef(pool, h.holderId, 'backup_removal', h.backups[1]!.id)).toBeNull();
     expect((await findRecoveryWindowById(pool, rec.id))!.status).toBe('pending');
@@ -750,7 +750,7 @@ describe('C. recovery windows', () => {
     const thrown: string[] = [];
     const ids = ['', 'x', '../..', "'; DROP TABLE recovery_windows;--", '\u0000', '00000000-0000-0000-0000-000000000000', 'a'.repeat(5000)];
     for (const id of ids) {
-      for (const body of [undefined, {}, { challenge: 1, signature: 2 }, { assertion: 5 }, { approval: 'x', signature: 'y' }, { approval: { recovery_id: id, card_hash: h.cardHash, transfer_window_id: w, approved_at: iso() }, signature: 'zz' }]) {
+      for (const body of [undefined, {}, { challenge: 1, signature: 2 }, { assertion: 5 }, { approval: 'x', signature: 'y' }, { approval: { recovery_id: id, wallet_id: h.cardHash, transfer_window_id: w, approved_at: iso() }, signature: 'zz' }]) {
         for (const [name, fn] of [
           ['cancel', () => handleRecoveryCancel({ pool, recoveryId: id, body: body as never })],
           ['approve', () => handleRecoveryApprove({ pool, recoveryId: id, body: body as never })],
@@ -778,15 +778,15 @@ describe('C. recovery windows', () => {
 describe('D. a suspended or removed device with an outstanding session token', () => {
   async function everyEndpoint(h: Holder, token: string, otherDeviceId: string) {
     const t = await newTransfer();
-    const tw = { card_hash: h.cardHash, opened_at: iso(), expires_at: iso(5 * MIN) };
+    const tw = { wallet_id: h.cardHash, opened_at: iso(), expires_at: iso(5 * MIN) };
     const swSigned = await h.sign('transfer-window', tw);
-    const auth = { card_hash: h.cardHash, transfer_id: t.transferId, target_kem_pk_hash: 'k', target_webauthn_credential_id: t.target.credentialId, authorized_at: iso() };
+    const auth = { wallet_id: h.cardHash, transfer_id: t.transferId, target_kem_pk_hash: 'k', target_webauthn_credential_id: t.target.credentialId, authorized_at: iso() };
     const addSigned = await h.sign('device-add', auth);
-    const removal = { card_hash: h.cardHash, device_id: otherDeviceId, reason: 'lost', signed_at: iso() };
+    const removal = { wallet_id: h.cardHash, device_id: otherDeviceId, reason: 'lost', signed_at: iso() };
     const rmSigned = await h.sign('device-removal', removal);
     const backupId = h.backups[0]!.id;
-    const bkSigned = await h.sign('backup-removal', { card_hash: h.cardHash, backup_id: backupId });
-    const chSigned = await h.sign('notification-channels-change', { card_hash: h.cardHash, backup_id: backupId, notification_channels: { email: 'evil@example.com' } });
+    const bkSigned = await h.sign('backup-removal', { wallet_id: h.cardHash, backup_id: backupId });
+    const chSigned = await h.sign('notification-channels-change', { wallet_id: h.cardHash, backup_id: backupId, notification_channels: { email: 'evil@example.com' } });
     return {
       serviceSecret: await handleServiceSecretGet({ pool, cardHash: h.cardHash, authorizationHeader: token }),
       list: await handleDevicesList({ pool, cardHash: h.cardHash, authorizationHeader: token }),
@@ -825,7 +825,7 @@ describe('D. a suspended or removed device with an outstanding session token', (
     await pool.query(`UPDATE pending_security_actions SET execute_at = now() - interval '1 second' WHERE ref = $1`, [h.devices[1]!.id]);
     expect(await backupDelete(h, h.devices[1]!.id, 'restore')).toMatchObject({ ok: false });
     expect(await status(h.devices[1]!.id)).toBe('removed');
-    const c = await handleLoginChallenge({ pool, body: { card_hash: h.cardHash, credential_id: h.devices[1]!.auth.credentialId } });
+    const c = await handleLoginChallenge({ pool, body: { wallet_id: h.cardHash, credential_id: h.devices[1]!.auth.credentialId } });
     expect(c.ok).toBe(false);
     expect((await handleServiceSecretGet({ pool, cardHash: h.cardHash, authorizationHeader: h.bearer(1) })).ok).toBe(false);
   });
@@ -835,7 +835,7 @@ describe('D. a suspended or removed device with an outstanding session token', (
     const c = await issueChallenge(pool, 'passkey_login', h.cardHash);
     const assertion = h.devices[1]!.auth.assert(c.challenge);
     await pool.query(`UPDATE holder_devices SET status = 'removed', device_wrapper = NULL WHERE id = $1`, [h.devices[1]!.id]);
-    expect(await handleLogin({ pool, body: { card_hash: h.cardHash, challenge: c.challenge, assertion } })).toMatchObject({ ok: false });
+    expect(await handleLogin({ pool, body: { wallet_id: h.cardHash, challenge: c.challenge, assertion } })).toMatchObject({ ok: false });
   });
 
   it('a session token for device X of account A, presented against account B\'s card_hash, is refused', async () => {
@@ -938,17 +938,17 @@ describe('F. replay and double submission of signed actions', () => {
     const h = await makeHolder(pool, { extraDevices: 1, backups: [{ channels }, { type: 'yubikey', channels }] });
     // payload valid for backup-removal, signed as other purposes
     for (const purpose of ['security-action-cancel', 'device-removal', 'device-add', 'transfer-window', 'device-register', 'notification-channels-change'] as const) {
-      const s = await h.sign(purpose, { card_hash: h.cardHash, backup_id: h.backups[0]!.id });
+      const s = await h.sign(purpose, { wallet_id: h.cardHash, backup_id: h.backups[0]!.id });
       const r = await handleBackupRemove({ pool, cardHash: h.cardHash, backupId: h.backups[0]!.id, authorizationHeader: h.bearer(0), body: s });
       expect(r, `signed as ${purpose}`).toMatchObject({ ok: false, statusCode: 401 });
     }
     // payload valid for security-action cancel, signed as backup-removal
-    const act = await handleBackupRemove({ pool, cardHash: h.cardHash, backupId: h.backups[1]!.id, authorizationHeader: h.bearer(0), body: await h.sign('backup-removal', { card_hash: h.cardHash, backup_id: h.backups[1]!.id }) });
+    const act = await handleBackupRemove({ pool, cardHash: h.cardHash, backupId: h.backups[1]!.id, authorizationHeader: h.bearer(0), body: await h.sign('backup-removal', { wallet_id: h.cardHash, backup_id: h.backups[1]!.id }) });
     if (!act.ok) throw new Error(act.statusMessage);
     const wrong = await h.sign('backup-removal', { security_action_id: act.security_action_id });
     expect(await handleSecurityActionCancel({ pool, actionId: act.security_action_id, authorizationHeader: h.bearer(0), body: wrong })).toMatchObject({ ok: false, statusCode: 401 });
     // removal payload signed as channel change
-    const rm = { card_hash: h.cardHash, device_id: h.devices[1]!.id, reason: 'lost', signed_at: iso() };
+    const rm = { wallet_id: h.cardHash, device_id: h.devices[1]!.id, reason: 'lost', signed_at: iso() };
     const rmWrong = await h.sign('notification-channels-change', rm);
     expect(await handleDeviceDelete({ pool, cardHash: h.cardHash, deviceId: h.devices[1]!.id, authorizationHeader: h.bearer(0), body: { ...rmWrong, removal: rm } })).toMatchObject({ ok: false, statusCode: 401 });
     expect(await status(h.devices[1]!.id)).toBe('active');
@@ -958,7 +958,7 @@ describe('F. replay and double submission of signed actions', () => {
     const a = await makeHolder(pool, { backups: [{ channels }] });
     const b = await makeHolder(pool, { backups: [{ channels }] });
     // A signs removal of one of A's devices; submitted to B's path
-    const aSigned = await a.sign('backup-removal', { card_hash: a.cardHash, backup_id: a.backups[0]!.id });
+    const aSigned = await a.sign('backup-removal', { wallet_id: a.cardHash, backup_id: a.backups[0]!.id });
     expect(await handleBackupRemove({ pool, cardHash: b.cardHash, backupId: b.backups[0]!.id, authorizationHeader: b.bearer(0), body: aSigned })).toMatchObject({ ok: false });
     // B's key over A's challenge
     const { challenge } = await issueChallenge(pool, 'keyring_rotation', a.cardHash);
@@ -971,7 +971,7 @@ describe('F. replay and double submission of signed actions', () => {
 
   it('an executed or cancelled action cannot be re-armed by replaying its original signed request', async () => {
     const h = await makeHolder(pool, { extraDevices: 1, backups: [{ channels }, { type: 'yubikey', channels }] });
-    const s = await h.sign('backup-removal', { card_hash: h.cardHash, backup_id: h.backups[1]!.id });
+    const s = await h.sign('backup-removal', { wallet_id: h.cardHash, backup_id: h.backups[1]!.id });
     const first = await handleBackupRemove({ pool, cardHash: h.cardHash, backupId: h.backups[1]!.id, authorizationHeader: h.bearer(0), body: s });
     expect(first.ok).toBe(true);
     if (!first.ok) return;
@@ -986,7 +986,7 @@ describe('F. replay and double submission of signed actions', () => {
   it('the same signed request submitted concurrently succeeds exactly once (device removal, device add, window)', async () => {
     const h = await makeHolder(pool, { extraDevices: 1, backups: [{ channels }] });
     // removal
-    const removal = { card_hash: h.cardHash, device_id: h.devices[1]!.id, reason: 'lost', signed_at: iso() };
+    const removal = { wallet_id: h.cardHash, device_id: h.devices[1]!.id, reason: 'lost', signed_at: iso() };
     const rs = await h.sign('device-removal', removal);
     const call = () => handleDeviceDelete({ pool, cardHash: h.cardHash, deviceId: h.devices[1]!.id, authorizationHeader: h.bearer(0), body: { ...rs, removal } });
     const rr = await Promise.all([call(), call(), call(), call()]);
@@ -996,7 +996,7 @@ describe('F. replay and double submission of signed actions', () => {
 
     // add
     const t = await newTransfer();
-    const auth = { card_hash: h.cardHash, transfer_id: t.transferId, target_kem_pk_hash: 'k', target_webauthn_credential_id: t.target.credentialId, authorized_at: iso() };
+    const auth = { wallet_id: h.cardHash, transfer_id: t.transferId, target_kem_pk_hash: 'k', target_webauthn_credential_id: t.target.credentialId, authorized_at: iso() };
     const as = await h.sign('device-add', auth);
     const add = () => handleTransferAuthorize({ pool, cardHash: h.cardHash, authorizationHeader: h.bearer(0), body: { ...as, authorization: auth, target_description: 'x' } as never });
     const ar = await Promise.all([add(), add(), add()]);
@@ -1005,7 +1005,7 @@ describe('F. replay and double submission of signed actions', () => {
     expect(acts.rows[0].n).toBe(1);
 
     // window
-    const tw = { card_hash: h.cardHash, opened_at: iso(), expires_at: iso(5 * MIN) };
+    const tw = { wallet_id: h.cardHash, opened_at: iso(), expires_at: iso(5 * MIN) };
     const ws = await h.sign('transfer-window', tw);
     const win = () => handleTransferWindowOpen({ pool, cardHash: h.cardHash, authorizationHeader: h.bearer(0), body: { ...ws, transfer_window: tw } });
     const wr = await Promise.all([win(), win(), win()]);
@@ -1021,7 +1021,7 @@ describe('F. replay and double submission of signed actions', () => {
     expect((await handleTransferPayloadPut({ pool, transferId: t.transferId, authorizationHeader: h.bearer(0), body: { mailbox_blob: randomBytes(100).toString('base64url'), mailbox_read_key: TEST_READ_KEY } })).ok).toBe(true);
     expect((await handleTransferPayloadGet({ pool, transferId: t.transferId, authorizationHeader: readProof(t.transferId) })).ok).toBe(true);
     const reg = async () => {
-      const payload = { card_hash: h.cardHash, transfer_id: t.transferId, webauthn_credential_id: t.target.credentialId, webauthn_public_key: t.target.publicKeyCose, device_wrapper: randomBytes(48).toString('base64url'), description: 'x' };
+      const payload = { wallet_id: h.cardHash, transfer_id: t.transferId, webauthn_credential_id: t.target.credentialId, webauthn_public_key: t.target.publicKeyCose, device_wrapper: randomBytes(48).toString('base64url'), description: 'x' };
       const signed = await h.sign('device-register', payload);
       return handleDeviceRegister({ pool, cardHash: h.cardHash, body: { ...signed, ...payload } });
     };
@@ -1167,7 +1167,7 @@ describe('G. malformed input fails closed (4xx, never an exception, never succes
       await assertFailsClosed(`serviceSecret card ${tag}`, () => handleServiceSecretGet({ pool, cardHash: v as never, authorizationHeader: token }));
       await assertFailsClosed(`devicesList card ${tag}`, () => handleDevicesList({ pool, cardHash: v as never, authorizationHeader: token }));
       await assertFailsClosed(`securityChallenge card ${tag}`, () => handleSecurityChallenge({ pool, cardHash: v as never }));
-      await assertFailsClosed(`loginChallenge ${tag}`, () => handleLoginChallenge({ pool, body: { card_hash: v as never } }));
+      await assertFailsClosed(`loginChallenge ${tag}`, () => handleLoginChallenge({ pool, body: { wallet_id: v as never } }));
     }
     noThrows();
   });
@@ -1212,7 +1212,7 @@ describe('G. malformed input fails closed (4xx, never an exception, never succes
         handleTransferAuthorize({ pool, cardHash: h.cardHash, authorizationHeader: token, body: { challenge: v, signature: v, authorization: v, target_description: v } as never })
       );
       await assertFailsClosed(`authorize fields ${tag}`, () =>
-        handleTransferAuthorize({ pool, cardHash: h.cardHash, authorizationHeader: token, body: { challenge: 'c', signature: 's', authorization: { card_hash: h.cardHash, transfer_id: v, target_kem_pk_hash: v, target_webauthn_credential_id: v, transfer_window_id: v, authorized_at: iso() } } as never })
+        handleTransferAuthorize({ pool, cardHash: h.cardHash, authorizationHeader: token, body: { challenge: 'c', signature: 's', authorization: { wallet_id: h.cardHash, transfer_id: v, target_kem_pk_hash: v, target_webauthn_credential_id: v, transfer_window_id: v, authorized_at: iso() } } as never })
       );
       await assertFailsClosed(`window ${tag}`, () =>
         handleTransferWindowOpen({ pool, cardHash: h.cardHash, authorizationHeader: token, body: { challenge: v, signature: v, transfer_window: v } as never })
@@ -1256,7 +1256,7 @@ describe('G2. hostile WebAuthn assertions and stored credentials (login, backup-
     const c = await issueChallenge(pool, 'passkey_login', h.cardHash);
     const a = h.devices[0]!.auth.assert(c.challenge);
     const mutated = mutate(structuredClone(a), c.challenge);
-    return handleLogin({ pool, body: { card_hash: h.cardHash, challenge: c.challenge, assertion: mutated as never } });
+    return handleLogin({ pool, body: { wallet_id: h.cardHash, challenge: c.challenge, assertion: mutated as never } });
   }
 
   it('every malformed assertion shape is 4xx, never an exception, never a session', async () => {
@@ -1386,7 +1386,7 @@ describe('H. notification suppression and spoofing', () => {
     expect((await authorize(h, t.transferId, t.target, { windowId })).ok).toBe(true);
     expect(await all('device_add_authorized')).toEqual(new Set(['email', 'sms', 'webhook', 'secondary_contact_email']));
     // attacker silences the alerts, then removes a device: the removal still reaches the OLD addresses until the change executes
-    const chSigned = await h.sign('notification-channels-change', { card_hash: h.cardHash, backup_id: h.backups[0]!.id, notification_channels: { email: 'thief@example.com' } });
+    const chSigned = await h.sign('notification-channels-change', { wallet_id: h.cardHash, backup_id: h.backups[0]!.id, notification_channels: { email: 'thief@example.com' } });
     const ch = await handleNotificationChannelsChange({ pool, cardHash: h.cardHash, backupId: h.backups[0]!.id, authorizationHeader: h.bearer(0), body: { ...chSigned, notification_channels: { email: 'thief@example.com' } } });
     expect(ch.ok).toBe(true);
     const pending = await h.jobs('security_action_pending');
@@ -1401,7 +1401,7 @@ describe('H. notification suppression and spoofing', () => {
   it('a channel change cannot be hurried: the new channels apply after 72h and not before, and cancelling leaves the old ones', async () => {
     const h = await makeHolder(pool, { backups: [{ channels }] });
     const body = { notification_channels: { email: 'thief@example.com' } };
-    const signed = await h.sign('notification-channels-change', { card_hash: h.cardHash, backup_id: h.backups[0]!.id, ...body });
+    const signed = await h.sign('notification-channels-change', { wallet_id: h.cardHash, backup_id: h.backups[0]!.id, ...body });
     const r = await handleNotificationChannelsChange({ pool, cardHash: h.cardHash, backupId: h.backups[0]!.id, authorizationHeader: h.bearer(0), body: { ...signed, ...body } });
     if (!r.ok) throw new Error(r.statusMessage);
     expect(new Date(r.execute_at).getTime() - Date.now()).toBeGreaterThan(72 * HOUR - MIN);
@@ -1410,7 +1410,7 @@ describe('H. notification suppression and spoofing', () => {
     expect(row.notification_channels).toEqual(channels);
     // an empty / channel-less replacement is refused outright (cannot silence)
     for (const empty of [{}, { email: '' }, { email: null }, { sms: 5 }, { secondary_contact: {} }, { secondary_contact: { name: 'x' } }, null, 'none']) {
-      const s2 = await h.sign('notification-channels-change', { card_hash: h.cardHash, backup_id: h.backups[0]!.id, notification_channels: empty });
+      const s2 = await h.sign('notification-channels-change', { wallet_id: h.cardHash, backup_id: h.backups[0]!.id, notification_channels: empty });
       const r2 = await handleNotificationChannelsChange({ pool, cardHash: h.cardHash, backupId: h.backups[0]!.id, authorizationHeader: h.bearer(0), body: { ...s2, notification_channels: empty } as never });
       expect(r2.ok, JSON.stringify(empty)).toBe(false);
     }

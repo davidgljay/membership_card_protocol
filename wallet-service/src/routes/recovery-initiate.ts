@@ -100,7 +100,7 @@ export async function handleRecoveryInitiate(params: {
   body: InitiateRecoveryBody | undefined;
 }): Promise<RecoveryInitiateOutcome> {
   const { pool, cardHash, body } = params;
-  if (!isSafeString(cardHash)) return fail(400, 'card_hash is required.');
+  if (!isSafeString(cardHash)) return fail(400, 'wallet_id is required.');
   const backupId = body?.backup_id;
   if (!isSafeString(backupId)) return fail(400, 'backup_id is required.');
   const credentialId = body?.webauthn_credential_id;
@@ -123,7 +123,7 @@ export async function handleRecoveryInitiate(params: {
   };
 
   const account = await findAccountByCardHash(pool, cardHash);
-  if (!account) return failed(404, 'No account found for this card_hash.');
+  if (!account) return failed(404, 'No account found for this wallet_id.');
   const backup = UUID_RE.test(backupId) ? await findBackupRegistrationById(pool, backupId) : null;
   if (!backup || backup.holder_id !== account.id) return failed(404, 'No backup registration found.');
 
@@ -138,7 +138,7 @@ export async function handleRecoveryInitiate(params: {
     paperProof: body?.paper_proof,
   });
   if (!proof.ok) {
-    auditLog('warn', 'recovery_proof_rejected', { card_hash: cardHash, backup_id: backup.id });
+    auditLog('warn', 'recovery_proof_rejected', { wallet_id: cardHash, backup_id: backup.id });
     return failed(401, `${RECOVERY_ERROR.proofRejected}: ${proof.statusMessage}`);
   }
 
@@ -183,7 +183,7 @@ export async function handleRecoveryInitiate(params: {
   await dispatchHolderNotifications(pool, notices);
   const notifiedChannels = await dispatchRecoveryNotifications(pool, initiatedNotices);
   auditLog('info', 'recovery_initiated', {
-    card_hash: cardHash,
+    wallet_id: cardHash,
     recovery_id: recovery.id,
     ...(replaced.length > 0 ? { replaced_recovery_ids: replaced.map((r) => r.id).join(',') } : {}),
   });

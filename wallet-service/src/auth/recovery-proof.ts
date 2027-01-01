@@ -9,7 +9,7 @@
  * (Process 2d), and rotate, evicting the holder. Now the initiation carries a
  * proof that the caller holds the backup factor itself, over a security
  * challenge (`security-challenge.ts`, kind `recovery`) bound to
- * `{ card_hash, backup_id, recovering webauthn_credential_id }`:
+ * `{ wallet_id, backup_id, recovering webauthn_credential_id }`:
  *
  *  - `yubikey` / `synced_passkey`: a WebAuthn assertion by the backup's own
  *    registered credential (`cancel_credential`), verified against its stored
@@ -53,7 +53,7 @@ export function paperRecoveryProofMessage(p: {
 }): Uint8Array {
   return canonicalize({
     purpose: PAPER_RECOVERY_PROOF_PURPOSE,
-    card_hash: p.cardHash,
+    wallet_id: p.cardHash,
     backup_id: p.backupId,
     webauthn_credential_id: p.credentialId,
     challenge: p.challenge,

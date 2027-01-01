@@ -34,7 +34,7 @@ afterAll(async () => {
 
 /** Primary-key removal (path a): device `actor` removes `target`. */
 async function removeVia(h: Holder, actor: number, targetId: string, reason: 'retired' | 'lost' | 'not_mine' = 'lost', over: { signedAt?: string } = {}) {
-  const removal = { card_hash: h.cardHash, device_id: targetId, reason, signed_at: over.signedAt ?? iso() };
+  const removal = { wallet_id: h.cardHash, device_id: targetId, reason, signed_at: over.signedAt ?? iso() };
   const signed = await h.sign('device-removal', removal);
   return handleDeviceDelete({ pool, cardHash: h.cardHash, deviceId: targetId, authorizationHeader: h.bearer(actor), body: { ...signed, removal } });
 }
@@ -100,9 +100,9 @@ describe('Process 5: remove another device', () => {
     expect([action.kind, action.ref, action.status]).toEqual(['device_removal_final', h.devices[1]!.id, 'pending']);
     expect(action.execute_at.getTime() - Date.now()).toBeGreaterThan(72 * HOUR - 10_000);
     expect(await handleServiceSecretGet({ pool, cardHash: h.cardHash, authorizationHeader: h.bearer(1) })).toMatchObject({ ok: false, statusCode: 403 });
-    const c = await handleLoginChallenge({ pool, body: { card_hash: h.cardHash } });
+    const c = await handleLoginChallenge({ pool, body: { wallet_id: h.cardHash } });
     if (!c.ok) throw new Error('challenge');
-    expect(await handleLogin({ pool, body: { card_hash: h.cardHash, challenge: c.challenge, assertion: h.devices[1]!.auth.assert(c.challenge) } })).toMatchObject({ ok: false, statusCode: 403 });
+    expect(await handleLogin({ pool, body: { wallet_id: h.cardHash, challenge: c.challenge, assertion: h.devices[1]!.auth.assert(c.challenge) } })).toMatchObject({ ok: false, statusCode: 403 });
     expect((await h.jobs('device_suspended')).map((j) => j.channel).sort()).toEqual(['email', 'sms']);
     // removing it again is a no-op that reports the same state
     expect(await removeVia(h, 0, h.devices[1]!.id)).toMatchObject({ ok: true, status: 'suspended', security_action_id: r.security_action_id });
@@ -191,7 +191,7 @@ describe('Process 5: remove another device', () => {
     const target = h.devices[1]!.id;
     const call = (body: object, actor = 0) =>
       handleDeviceDelete({ pool, cardHash: h.cardHash, deviceId: target, authorizationHeader: h.bearer(actor), body: body as never });
-    const removal = { card_hash: h.cardHash, device_id: target, reason: 'lost', signed_at: iso() };
+    const removal = { wallet_id: h.cardHash, device_id: target, reason: 'lost', signed_at: iso() };
 
     expect(await call({})).toMatchObject({ ok: false, statusCode: 400 });
     expect(await call({ removal })).toMatchObject({ ok: false, statusCode: 400 });
@@ -228,7 +228,7 @@ describe('Process 5: reversal by a backup factor (within 7 days of the add)', ()
     const target = new FakeAuthenticator();
     const created = await handleTransferCreate({ pool, ip: `10.9.${Math.floor(Math.random() * 250)}.${Math.floor(Math.random() * 250)}`, body: { target_entry: { x: 1 } } });
     if (!created.ok) throw new Error('create');
-    const authorization = { card_hash: h.cardHash, transfer_id: created.transfer_id, target_kem_pk_hash: 'k', target_webauthn_credential_id: target.credentialId, authorized_at: iso() };
+    const authorization = { wallet_id: h.cardHash, transfer_id: created.transfer_id, target_kem_pk_hash: 'k', target_webauthn_credential_id: target.credentialId, authorized_at: iso() };
     const signed = await h.sign('device-add', authorization);
     const auth = await handleTransferAuthorize({ pool, cardHash: h.cardHash, authorizationHeader: h.bearer(0), body: { ...signed, authorization } });
     if (!auth.ok) throw new Error(auth.statusMessage);
@@ -236,7 +236,7 @@ describe('Process 5: reversal by a backup factor (within 7 days of the add)', ()
     await elapseAction(pool, auth.security_action_id!);
     await pool.query(`UPDATE transfer_sessions SET releases_at = now() - interval '1 second' WHERE transfer_id = $1`, [created.transfer_id]);
     await handleTransferPayloadGet({ pool, transferId: created.transfer_id, authorizationHeader: readProof(created.transfer_id) });
-    const payload = { card_hash: h.cardHash, transfer_id: created.transfer_id, webauthn_credential_id: target.credentialId, webauthn_public_key: target.publicKeyCose, device_wrapper: randomBytes(40).toString('base64url'), description: 'New phone' };
+    const payload = { wallet_id: h.cardHash, transfer_id: created.transfer_id, webauthn_credential_id: target.credentialId, webauthn_public_key: target.publicKeyCose, device_wrapper: randomBytes(40).toString('base64url'), description: 'New phone' };
     const s2 = await h.sign('device-register', payload);
     const reg = await handleDeviceRegister({ pool, cardHash: h.cardHash, body: { ...s2, ...payload } });
     if (!reg.ok) throw new Error(reg.statusMessage);
@@ -321,7 +321,7 @@ describe('POST /security-actions/{id}/cancel', () => {
     const target = new FakeAuthenticator();
     const created = await handleTransferCreate({ pool, ip: `10.8.${Math.floor(Math.random() * 250)}.${Math.floor(Math.random() * 250)}`, body: { target_entry: { x: 1 } } });
     if (!created.ok) throw new Error('create');
-    const authorization = { card_hash: h.cardHash, transfer_id: created.transfer_id, target_kem_pk_hash: 'k', target_webauthn_credential_id: target.credentialId, authorized_at: iso() };
+    const authorization = { wallet_id: h.cardHash, transfer_id: created.transfer_id, target_kem_pk_hash: 'k', target_webauthn_credential_id: target.credentialId, authorized_at: iso() };
     const signed = await h.sign('device-add', authorization);
     const auth = await handleTransferAuthorize({ pool, cardHash: h.cardHash, authorizationHeader: h.bearer(0), body: { ...signed, authorization } });
     if (!auth.ok) throw new Error(auth.statusMessage);
@@ -391,12 +391,12 @@ describe('POST /security-actions/{id}/cancel', () => {
 describe('delayed notification-channel changes and backup removal', () => {
   async function changeChannels(h: Holder, backupIdx: number, notification_channels: unknown, extra: object = {}, actor = 0) {
     const backupId = h.backups[backupIdx]!.id;
-    const signed = await h.sign('notification-channels-change', { card_hash: h.cardHash, backup_id: backupId, notification_channels });
+    const signed = await h.sign('notification-channels-change', { wallet_id: h.cardHash, backup_id: backupId, notification_channels });
     return handleNotificationChannelsChange({ pool, cardHash: h.cardHash, backupId, authorizationHeader: h.bearer(actor), body: { ...signed, notification_channels, ...extra } });
   }
   async function removeBackup(h: Holder, backupIdx: number, actor = 0) {
     const backupId = h.backups[backupIdx]!.id;
-    const signed = await h.sign('backup-removal', { card_hash: h.cardHash, backup_id: backupId });
+    const signed = await h.sign('backup-removal', { wallet_id: h.cardHash, backup_id: backupId });
     return handleBackupRemove({ pool, cardHash: h.cardHash, backupId, authorizationHeader: h.bearer(actor), body: signed });
   }
 
@@ -444,12 +444,12 @@ describe('delayed notification-channel changes and backup removal', () => {
     expect(await call({ notification_channels: ch })).toMatchObject({ ok: false, statusCode: 400 }); // unsigned
     const forgedCh = await issueChallenge(pool, 'keyring_rotation', h.cardHash);
     expect(await call({ challenge: forgedCh.challenge, signature: 'AAAA', notification_channels: ch })).toMatchObject({ ok: false, statusCode: 401 });
-    const signed = await h.sign('notification-channels-change', { card_hash: h.cardHash, backup_id: backupId, notification_channels: ch });
+    const signed = await h.sign('notification-channels-change', { wallet_id: h.cardHash, backup_id: backupId, notification_channels: ch });
     expect(await call({ ...signed, notification_channels: { email: 'other@example.com' } })).toMatchObject({ ok: false, statusCode: 401 }); // payload not what was signed
-    const s2 = await h.sign('notification-channels-change', { card_hash: h.cardHash, backup_id: backupId, notification_channels: ch });
+    const s2 = await h.sign('notification-channels-change', { wallet_id: h.cardHash, backup_id: backupId, notification_channels: ch });
     expect(await call({ ...s2, notification_channels: ch }, h.bearer(0), crypto.randomUUID())).toMatchObject({ ok: false, statusCode: 404 });
     await pool.query(`UPDATE holder_devices SET status = 'suspended' WHERE id = $1`, [h.devices[1]!.id]);
-    const s3 = await h.sign('notification-channels-change', { card_hash: h.cardHash, backup_id: backupId, notification_channels: ch });
+    const s3 = await h.sign('notification-channels-change', { wallet_id: h.cardHash, backup_id: backupId, notification_channels: ch });
     expect(await call({ ...s3, notification_channels: ch }, h.bearer(1))).toMatchObject({ ok: false, statusCode: 403 });
     expect(await call({ ...s3, notification_channels: ch }, '')).toMatchObject({ ok: false, statusCode: 401 });
     expect((await findBackupRegistrationById(pool, backupId))!.notification_channels).toEqual(channels);
@@ -497,7 +497,7 @@ describe('delayed notification-channel changes and backup removal', () => {
     const backupId = h.backups[0]!.id;
     expect(await handleBackupRemove({ pool, cardHash: h.cardHash, backupId, authorizationHeader: h.bearer(0), body: {} })).toMatchObject({ ok: false, statusCode: 400 });
     expect(await handleBackupRemove({ pool, cardHash: h.cardHash, backupId, authorizationHeader: h.bearer(0), body: { challenge: 'x', signature: 'y' } })).toMatchObject({ ok: false, statusCode: 401 });
-    const foreign = await h.sign('backup-removal', { card_hash: h.cardHash, backup_id: o.backups[0]!.id });
+    const foreign = await h.sign('backup-removal', { wallet_id: h.cardHash, backup_id: o.backups[0]!.id });
     expect(await handleBackupRemove({ pool, cardHash: h.cardHash, backupId: o.backups[0]!.id, authorizationHeader: h.bearer(0), body: foreign })).toMatchObject({ ok: false, statusCode: 404 });
     await pool.query(`UPDATE holder_devices SET status = 'suspended' WHERE id = $1`, [h.devices[1]!.id]);
     expect(await removeBackup(h, 0, 1)).toMatchObject({ ok: false, statusCode: 403 });

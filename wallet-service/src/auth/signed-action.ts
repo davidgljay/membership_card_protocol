@@ -74,7 +74,7 @@ export async function verifySignedAction(params: {
  * The payload a `keyring-update` or `backup-add` signature covers: the request
  * body minus `challenge` and `signature`. Every other member is signed, so no
  * field can be added, dropped or changed after signing. The challenge binds
- * the signature to the card (it is issued for and consumed against card_hash).
+ * the signature to the card (it is issued for and consumed against wallet_id).
  */
 export function signedBodyPayload(body: unknown): Record<string, unknown> | null {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return null;

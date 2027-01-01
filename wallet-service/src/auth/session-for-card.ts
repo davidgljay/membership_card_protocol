@@ -1,6 +1,6 @@
 /**
  * Bearer session-token check shared by routes that require a session matching
- * the {card_hash} path parameter (same logic create-backup.ts inlines).
+ * the {wallet_id} path parameter (same logic create-backup.ts inlines).
  * Framework-agnostic so the OHTTP gateway can call it with the header it
  * extracts from the decapsulated envelope.
  *
@@ -35,8 +35,8 @@ export async function requireSessionForCard(
   if (!verified.ok) {
     return { ok: false, statusCode: 401, statusMessage: `Invalid session token: ${verified.reason}.` };
   }
-  if (verified.payload.card_hash !== cardHash) {
-    return { ok: false, statusCode: 403, statusMessage: 'Session token does not authorize this card_hash.' };
+  if (verified.payload.wallet_id !== cardHash) {
+    return { ok: false, statusCode: 403, statusMessage: 'Session token does not authorize this wallet_id.' };
   }
   if (pool) {
     const device = await checkSessionDevice(pool, verified.payload);

@@ -116,7 +116,7 @@ export async function handleRecoveryCancel(params: {
 export interface RecoveryApprovalBody {
   approval?: {
     recovery_id?: unknown;
-    card_hash?: unknown;
+    wallet_id?: unknown;
     transfer_window_id?: unknown;
     approved_at?: unknown;
   };
@@ -160,8 +160,8 @@ export async function handleRecoveryApprove(params: {
   const signature = body?.signature;
   if (!approval || typeof approval !== 'object' || !isSafeString(signature, 8192)) return fail(400, 'approval and signature are required.');
   if (approval.recovery_id !== recoveryId) return fail(400, 'approval.recovery_id does not match the path.');
-  if (typeof approval.card_hash !== 'string' || typeof approval.transfer_window_id !== 'string') {
-    return fail(400, 'approval needs card_hash and transfer_window_id.');
+  if (typeof approval.wallet_id !== 'string' || typeof approval.transfer_window_id !== 'string') {
+    return fail(400, 'approval needs wallet_id and transfer_window_id.');
   }
 
   const recovery = UUID_RE.test(recoveryId) ? await findRecoveryWindowById(pool, recoveryId) : null;
@@ -169,7 +169,7 @@ export async function handleRecoveryApprove(params: {
   const backup = await findBackupRegistrationById(pool, recovery.backup_reg_id);
   if (!backup) return fail(404, 'No backup registration found.');
   const account = await findAccountByHolderId(pool, backup.holder_id);
-  if (!account || account.card_hash !== approval.card_hash) return fail(404, 'No recovery window found.');
+  if (!account || account.card_hash !== approval.wallet_id) return fail(404, 'No recovery window found.');
 
   let message: Uint8Array;
   try {
@@ -219,7 +219,7 @@ export async function handleRecoveryApprove(params: {
 
   await executeDueActions(pool, account.id);
   await notifyHolderChannels(pool, account.id, 'recovery_approved', { recovery_id: recoveryId }, { recoveryId });
-  auditLog('info', 'recovery_approved_early', { card_hash: account.card_hash, recovery_id: recoveryId });
+  auditLog('info', 'recovery_approved_early', { wallet_id: account.card_hash, recovery_id: recoveryId });
   return { ok: true, approved: true, approved_at: approved.approved_at!.toISOString() };
 }
 
@@ -311,7 +311,7 @@ export async function handleRecoveriesList(params: {
   authorizationHeader: string | undefined;
 }): Promise<RecoveriesListOutcome> {
   const { pool, cardHash, authorizationHeader } = params;
-  if (!isSafeString(cardHash)) return fail(400, 'card_hash is required.');
+  if (!isSafeString(cardHash)) return fail(400, 'wallet_id is required.');
   const session = await requireDeviceSession({ pool, authorizationHeader, cardHash });
   if (!session.ok) return session;
   const { rows } = await pool.query<{

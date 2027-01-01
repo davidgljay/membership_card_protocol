@@ -57,7 +57,7 @@ async function newTransfer() {
 
 async function authorize(h: Holder, transferId: string, target: FakeAuthenticator, over: { windowId?: string; description?: unknown } = {}) {
   const authorization = {
-    card_hash: h.cardHash,
+    wallet_id: h.cardHash,
     transfer_id: transferId,
     target_kem_pk_hash: 'kemhash',
     target_webauthn_credential_id: target.credentialId,
@@ -134,9 +134,9 @@ describe('shared input validator', () => {
 
   it('challenge endpoints and recovery cancel answer 400 for NUL / non-string fields', async () => {
     const h = await makeHolder(pool, { backups: [{ channels }, { channels }] });
-    expect(await handleLoginChallenge({ pool, body: { card_hash: 'a\u0000b' } })).toMatchObject({ ok: false, statusCode: 400 });
-    expect(await handleLoginChallenge({ pool, body: { card_hash: h.cardHash, credential_id: 5 as never } })).toMatchObject({ ok: false, statusCode: 400 });
-    expect(await handleLogin({ pool, body: { card_hash: h.cardHash, challenge: 'x\u0000', assertion: { id: 'a' } as never } })).toMatchObject({ ok: false, statusCode: 400 });
+    expect(await handleLoginChallenge({ pool, body: { wallet_id: 'a\u0000b' } })).toMatchObject({ ok: false, statusCode: 400 });
+    expect(await handleLoginChallenge({ pool, body: { wallet_id: h.cardHash, credential_id: 5 as never } })).toMatchObject({ ok: false, statusCode: 400 });
+    expect(await handleLogin({ pool, body: { wallet_id: h.cardHash, challenge: 'x\u0000', assertion: { id: 'a' } as never } })).toMatchObject({ ok: false, statusCode: 400 });
     expect(await handleSecurityChallenge({ pool, cardHash: 'a\u0000b', body: forDevice(h.devices[0]!.id, 'restore') })).toMatchObject({ ok: false, statusCode: 400 });
     const rec = await createRecoveryWindow(pool, h.backups[0]!.id);
     for (const body of [{ challenge: 1, signature: 2 }, { challenge: 'x', signature: 2 }, { challenge: 'a\u0000', signature: 'b' }, { assertion: 5 }]) {
@@ -173,7 +173,7 @@ describe('device descriptions in notifications', () => {
   it('a description already stored with control characters (an older row) is still neutralised in every notice', async () => {
     const h = await makeHolder(pool, { extraDevices: 1, backups: [{ channels }] });
     await pool.query(`UPDATE holder_devices SET description = $2 WHERE id = $1`, [h.devices[1]!.id, 'Old\r\nrow\u0000'.replace('\u0000', '\u0007')]);
-    const removal = { card_hash: h.cardHash, device_id: h.devices[1]!.id, reason: 'lost', signed_at: iso() };
+    const removal = { wallet_id: h.cardHash, device_id: h.devices[1]!.id, reason: 'lost', signed_at: iso() };
     const signed = await h.sign('device-removal', removal);
     expect((await handleDeviceDelete({ pool, cardHash: h.cardHash, deviceId: h.devices[1]!.id, authorizationHeader: h.bearer(0), body: { ...signed, removal } as never })).ok).toBe(true);
     const { rows } = await pool.query(`SELECT payload FROM notification_jobs WHERE holder_id = $1 AND payload->>'kind' = 'device_suspended'`, [h.holderId]);
@@ -273,7 +273,7 @@ describe('M3: an elapsed recovery window does not block device adds', () => {
 
 describe('M4: security challenges are bound to one action', () => {
   async function suspendedDevice(h: Holder, idx: number) {
-    const removal = { card_hash: h.cardHash, device_id: h.devices[idx]!.id, reason: 'lost', signed_at: iso() };
+    const removal = { wallet_id: h.cardHash, device_id: h.devices[idx]!.id, reason: 'lost', signed_at: iso() };
     const signed = await h.sign('device-removal', removal);
     const r = await handleDeviceDelete({ pool, cardHash: h.cardHash, deviceId: h.devices[idx]!.id, authorizationHeader: h.bearer(0), body: { ...signed, removal } as never });
     if (!r.ok) throw new Error(r.statusMessage);
@@ -370,10 +370,10 @@ describe('L4: the recovery approval signature has a purpose label', () => {
   it('a signature over the bare canonical approval is refused; over { purpose, payload } it is accepted', async () => {
     const h = await makeHolder(pool, { backups: [{ channels }] });
     const rec = await createRecoveryWindow(pool, h.backups[0]!.id);
-    const tw = { card_hash: h.cardHash, opened_at: iso(), expires_at: iso(10 * MIN) };
+    const tw = { wallet_id: h.cardHash, opened_at: iso(), expires_at: iso(10 * MIN) };
     const w = await handleTransferWindowOpen({ pool, cardHash: h.cardHash, authorizationHeader: h.bearer(0), body: { ...(await h.sign('transfer-window', tw)), transfer_window: tw } });
     if (!w.ok) throw new Error(w.statusMessage);
-    const approval = { recovery_id: rec.id, card_hash: h.cardHash, transfer_window_id: w.transfer_window_id, approved_at: iso() };
+    const approval = { recovery_id: rec.id, wallet_id: h.cardHash, transfer_window_id: w.transfer_window_id, approved_at: iso() };
     expect(await handleRecoveryApprove({ pool, recoveryId: rec.id, body: { approval, signature: mlSign(h.sk, canonicalize(approval)) } })).toMatchObject({ ok: false, statusCode: 401 });
     expect(new TextDecoder().decode(recoveryApprovalMessage(approval))).toMatch(/^\{"payload":\{.*\},"purpose":"recovery-approval"\}$/);
     expect(await handleRecoveryApprove({ pool, recoveryId: rec.id, body: { approval, signature: mlSign(h.sk, recoveryApprovalMessage(approval)) } })).toMatchObject({ ok: true });

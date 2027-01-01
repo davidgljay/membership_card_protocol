@@ -259,7 +259,7 @@ export async function handleCreateBackup(params: {
 }): Promise<CreateBackupOutcome> {
   const { pool, cardHash, authorizationHeader, body } = params;
   if (!isSafeString(cardHash)) {
-    return { ok: false, statusCode: 400, statusMessage: 'card_hash is required.' };
+    return { ok: false, statusCode: 400, statusMessage: 'wallet_id is required.' };
   }
 
   const session = await requireDeviceSession({ pool, authorizationHeader, cardHash });
@@ -386,7 +386,7 @@ export async function handleCreateBackup(params: {
         paperVerifier,
         ...(chosenId !== undefined ? { id: chosenId } : {}),
       });
-      auditLog('info', 'backup_registration_created', { card_hash: cardHash, type, backup_id: backup.id });
+      auditLog('info', 'backup_registration_created', { wallet_id: cardHash, type, backup_id: backup.id });
       return { ok: true, backup_id: backup.id, status: 'active' };
     };
     try {
@@ -437,7 +437,7 @@ export async function handleCreateBackup(params: {
     releases_at: action.execute_at.toISOString(),
     security_action_id: action.id,
   });
-  auditLog('info', 'security_action_created', { card_hash: cardHash, kind: 'backup_add' });
+  auditLog('info', 'security_action_created', { wallet_id: cardHash, kind: 'backup_add' });
   return {
     ok: true,
     backup_id: backupId,

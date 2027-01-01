@@ -85,19 +85,19 @@ export async function handleServiceSecretGet(params: {
   authorizationHeader: string | undefined;
 }): Promise<ServiceSecretOutcome> {
   const { pool, cardHash, authorizationHeader } = params;
-  if (!isSafeString(cardHash)) return fail(400, 'card_hash is required.');
+  if (!isSafeString(cardHash)) return fail(400, 'wallet_id is required.');
   const session = await requireDeviceSession({ pool, authorizationHeader, cardHash });
   if (!session.ok) return session;
   let plaintext: Buffer;
   try {
     plaintext = await getSecretsService().decryptSecret(session.account.service_secret_enc, session.account.service_secret_dek_enc);
   } catch (err) {
-    auditLog('error', 'secrets_backend_failure', { operation: 'decryptSecret', card_hash: cardHash, error: String(err) });
+    auditLog('error', 'secrets_backend_failure', { operation: 'decryptSecret', wallet_id: cardHash, error: String(err) });
     throw err;
   }
-  // Access event only: card_hash + the non-reversible token id, never the token (audit-log-schema.md).
+  // Access event only: wallet_id + the non-reversible token id, never the token (audit-log-schema.md).
   auditLog('info', 'service_secret_accessed', {
-    card_hash: cardHash,
+    wallet_id: cardHash,
     session_token_id: sessionTokenId((authorizationHeader ?? '').slice('Bearer '.length)),
   });
   return {
@@ -121,7 +121,7 @@ export async function handleDevicesList(params: {
   authorizationHeader: string | undefined;
 }): Promise<DevicesListOutcome> {
   const { pool, cardHash, authorizationHeader } = params;
-  if (!isSafeString(cardHash)) return fail(400, 'card_hash is required.');
+  if (!isSafeString(cardHash)) return fail(400, 'wallet_id is required.');
   const session = await requireDeviceSession({ pool, authorizationHeader, cardHash });
   if (!session.ok) return session;
   await executeDueActions(pool, session.account.id);
@@ -245,7 +245,7 @@ export async function restoreSuspendedDevice(params: {
       until,
     });
   }
-  auditLog('info', 'device_restored', { card_hash: account.card_hash, issuer_suspended: issuerSuspended !== null });
+  auditLog('info', 'device_restored', { wallet_id: account.card_hash, issuer_suspended: issuerSuspended !== null });
   return { ok: true };
 }
 
@@ -258,7 +258,7 @@ export async function handleDeviceDelete(params: {
     | {
         challenge?: string;
         signature?: string;
-        removal?: { card_hash?: unknown; device_id?: unknown; reason?: unknown; signed_at?: unknown };
+        removal?: { wallet_id?: unknown; device_id?: unknown; reason?: unknown; signed_at?: unknown };
         assertion?: AuthenticationResponseJSON;
         /** Backup-factor path: what the factor is doing, the same action its challenge was issued for. */
         action?: unknown;
@@ -266,9 +266,9 @@ export async function handleDeviceDelete(params: {
     | undefined;
 }): Promise<DeviceDeleteOutcome> {
   const { pool, cardHash, deviceId, authorizationHeader, body } = params;
-  if (!isSafeString(cardHash) || !isSafeString(deviceId)) return fail(400, 'card_hash and device_id are required.');
+  if (!isSafeString(cardHash) || !isSafeString(deviceId)) return fail(400, 'wallet_id and device_id are required.');
   const account = await findAccountByCardHash(pool, cardHash);
-  if (!account) return fail(404, 'No account found for this card_hash.');
+  if (!account) return fail(404, 'No account found for this wallet_id.');
   await executeDueActions(pool, account.id);
 
   const target = UUID_RE.test(deviceId) ? await findDeviceById(pool, deviceId) : null;
@@ -316,7 +316,7 @@ export async function handleDeviceDelete(params: {
       }
       if (!(await reverseDeviceAdd(pool, account.id, target.id, factor.backup.id))) return fail(404, 'No such device.');
       await notifyHolderChannels(pool, account.id, 'device_add_reversed', { device_description: target.description });
-      auditLog('info', 'device_add_reversed', { card_hash: cardHash });
+      auditLog('info', 'device_add_reversed', { wallet_id: cardHash });
       return { ok: true, device_id: target.id, status: 'removed' };
     }
     if (target.status !== 'suspended') return fail(403, 'Only a suspended device can be restored.');
@@ -331,12 +331,12 @@ export async function handleDeviceDelete(params: {
   const removal = body?.removal;
   if (
     !removal ||
-    removal.card_hash !== cardHash ||
+    removal.wallet_id !== cardHash ||
     removal.device_id !== deviceId ||
     typeof removal.reason !== 'string' ||
     !REASONS.has(removal.reason)
   ) {
-    return fail(400, 'removal must carry card_hash, device_id and reason (retired | lost | not_mine).');
+    return fail(400, 'removal must carry wallet_id, device_id and reason (retired | lost | not_mine).');
   }
   if (!withinSkew(parseTimestamp(removal.signed_at))) return fail(400, 'removal.signed_at is not close to the current time.');
   const verified = await verifySignedAction({
@@ -355,7 +355,7 @@ export async function handleDeviceDelete(params: {
   if (target.id === session.device.id) {
     await markDeviceRemoved(pool, target.id); // retire: immediate and final
     await notifyHolderChannels(pool, account.id, 'device_removed', { device_description: target.description });
-    auditLog('info', 'device_retired', { card_hash: cardHash });
+    auditLog('info', 'device_retired', { wallet_id: cardHash });
     return { ok: true, device_id: target.id, status: 'removed' };
   }
 
@@ -394,7 +394,7 @@ export async function handleDeviceDelete(params: {
     until: suspendedUntil.toISOString(),
     security_action_id: action.id,
   });
-  auditLog('info', 'device_suspended', { card_hash: cardHash });
+  auditLog('info', 'device_suspended', { wallet_id: cardHash });
   return {
     ok: true,
     device_id: target.id,
@@ -457,7 +457,7 @@ export async function handleSecurityChallenge(params: {
   body?: { kind?: unknown; target_id?: unknown; action?: unknown; webauthn_credential_id?: unknown } | undefined;
 }): Promise<SecurityChallengeOutcome> {
   const { pool, cardHash, body } = params;
-  if (!isSafeString(cardHash)) return fail(400, 'card_hash is required.');
+  if (!isSafeString(cardHash)) return fail(400, 'wallet_id is required.');
   const kind = body?.kind;
   const targetId = body?.target_id;
   const action = body?.action;
@@ -485,7 +485,7 @@ export async function handleSecurityChallenge(params: {
     binding = { kind: 'security_action', targetId };
   }
   const account = await findAccountByCardHash(pool, cardHash);
-  if (!account) return fail(404, 'No account found for this card_hash.');
+  if (!account) return fail(404, 'No account found for this wallet_id.');
   const backups = await listBackupRegistrationsForHolder(pool, account.id);
   const { challenge, expiresAt } = issueSecurityChallenge(cardHash, securityChallengeBinding(binding));
   // A recovery is proved by the named backup's own credential only (none for a
@@ -613,7 +613,7 @@ export async function handleSecurityActionCancel(params: {
             : 'A change of notification channels',
     });
   }
-  auditLog('info', 'security_action_cancelled', { card_hash: account.card_hash, kind: action.kind });
+  auditLog('info', 'security_action_cancelled', { wallet_id: account.card_hash, kind: action.kind });
   return { ok: true, security_action_id: actionId, status: 'cancelled' };
 }
 
@@ -693,7 +693,7 @@ async function createDelayedBackupAction(params: {
   summary: string;
 }): Promise<DelayedChangeOutcome> {
   const { pool, cardHash, backupId, authorizationHeader } = params;
-  if (!isSafeString(cardHash) || !isSafeString(backupId)) return fail(400, 'card_hash and backup_id are required.');
+  if (!isSafeString(cardHash) || !isSafeString(backupId)) return fail(400, 'wallet_id and backup_id are required.');
   const session = await requireDeviceSession({ pool, authorizationHeader, cardHash });
   if (!session.ok) return session;
   await executeDueActions(pool, session.account.id);
@@ -740,7 +740,7 @@ async function createDelayedBackupAction(params: {
     releases_at: action.execute_at.toISOString(),
     security_action_id: action.id,
   });
-  auditLog('info', 'security_action_created', { card_hash: cardHash, kind: params.kind });
+  auditLog('info', 'security_action_created', { wallet_id: cardHash, kind: params.kind });
   return { ok: true, security_action_id: action.id, execute_at: action.execute_at.toISOString() };
 }
 
@@ -758,7 +758,7 @@ export async function handleNotificationChannelsChange(params: {
     challenge: params.body?.challenge,
     signature: params.body?.signature,
     kind: 'notification_channels_change',
-    signedPayload: (card_hash, backup_id) => ({ card_hash, backup_id, notification_channels: params.body?.notification_channels }),
+    signedPayload: (wallet_id, backup_id) => ({ wallet_id, backup_id, notification_channels: params.body?.notification_channels }),
     actionPayload: { notification_channels: channels },
     summary: 'Change the notification channels of a backup registration',
   });
@@ -776,7 +776,7 @@ export async function handleBackupRemove(params: {
     challenge: params.body?.challenge,
     signature: params.body?.signature,
     kind: 'backup_removal',
-    signedPayload: (card_hash, backup_id) => ({ card_hash, backup_id }),
+    signedPayload: (wallet_id, backup_id) => ({ wallet_id, backup_id }),
     actionPayload: null,
     summary: 'Remove a backup registration',
   });

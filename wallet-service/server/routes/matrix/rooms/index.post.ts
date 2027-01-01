@@ -15,11 +15,11 @@
  * server/routes/bindings/index.get.ts.
  *
  * Session-token authenticated. Unlike token.post.ts (which always mints
- * for the caller's own session.card_hash implicitly and never reads a
+ * for the caller's own session.wallet_id implicitly and never reads a
  * card_hash from the body), this endpoint's request shape
  * (specs/object_specs/matrix_room.md) names `card_hash` explicitly as a
  * body field — but it is never trusted from the body alone: it must equal
- * session.card_hash or the request is rejected with 403. A caller can
+ * session.wallet_id or the request is rejected with 403. A caller can
  * therefore never create a room "as" any shadow account but their own.
  */
 
@@ -64,7 +64,7 @@ export default defineEventHandler(async (event) => {
   // body alone, same "verify against the session, don't take it on faith"
   // rule every other card_hash-bearing endpoint in this service follows.
   try {
-    assertCardHashBelongsToSession(session.card_hash, body.card_hash);
+    assertCardHashBelongsToSession(session.wallet_id, body.card_hash);
   } catch (err) {
     if (err instanceof RoomCreatorAuthorizationError) {
       throw createError({ statusCode: 403, statusMessage: err.message });
@@ -75,7 +75,7 @@ export default defineEventHandler(async (event) => {
   const config = loadConfig();
 
   const { matrixUserId } = await provisionShadowAccount({
-    cardHash: session.card_hash,
+    cardHash: session.wallet_id,
     serverName: config.MATRIX_SERVER_NAME,
     synapseBaseUrl: config.MATRIX_SYNAPSE_URL,
   });

@@ -47,7 +47,7 @@ describe('sessionTokenAuth', () => {
     const result = await verifySessionToken(token, SECRET, kv);
     expect(result.ok).toBe(true);
     if (result.ok) {
-      expect(result.payload.card_hash).toBe('0xcardhash');
+      expect(result.payload.wallet_id).toBe('0xcardhash');
     }
   });
 

@@ -32,7 +32,7 @@ export default defineEventHandler(async (event) => {
     }
     throw err;
   }
-  if (session.payload.card_hash !== cardHash) {
+  if (session.payload.wallet_id !== cardHash) {
     throw createError({ statusCode: 403, statusMessage: 'Session token does not authorize this card_hash.' });
   }
 

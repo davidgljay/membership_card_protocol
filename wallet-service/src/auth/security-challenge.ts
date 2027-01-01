@@ -10,7 +10,7 @@
  * Now issuing a challenge stores nothing and is not limited:
  *
  *   payload   = 0x01 || expires_at (uint64 BE, ms since the epoch) || nonce (16 random bytes)
- *   mac       = HMAC-SHA256(key, payload || 0x00 || card_hash || 0x00 || binding)
+ *   mac       = HMAC-SHA256(key, payload || 0x00 || wallet_id || 0x00 || binding)
  *   challenge = base64url(payload || mac)
  *
  * `binding` is the action it is for (`device:<action>:<id>` or

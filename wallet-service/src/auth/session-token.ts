@@ -1,7 +1,7 @@
 /**
  * sessionTokenAuth (implementation-plan.md §Step 1.4, §Step 2.1).
  *
- * Tokens are HMAC-SHA256 over a JSON payload `{ card_hash, issued_at,
+ * Tokens are HMAC-SHA256 over a JSON payload `{ wallet_id, issued_at,
  * expires_at }`, 15-minute TTL. Format: base64url(payload).base64url(hmac).
  * Revocation is checked against the KvStore (session_token_id = sha256 of
  * the full token, never the token itself — see audit logging prohibitions
@@ -15,7 +15,7 @@ import { kvKeys } from '../kv.js';
 const SESSION_TTL_SECONDS = 15 * 60;
 
 export interface SessionTokenPayload {
-  card_hash: string;
+  wallet_id: string;
   issued_at: number;
   expires_at: number;
   /** The device this session was issued to (v0.5). Absent only on tokens predating multi-device. */
@@ -49,7 +49,7 @@ export function issueSessionToken(
 ): SessionTokenResult {
   const issuedAt = Date.now();
   const payload: SessionTokenPayload = {
-    card_hash: cardHash,
+    wallet_id: cardHash,
     issued_at: issuedAt,
     expires_at: issuedAt + SESSION_TTL_SECONDS * 1000,
     ...(deviceId ? { device_id: deviceId } : {}),
@@ -88,7 +88,7 @@ export async function verifySessionToken(
   }
 
   if (
-    typeof payload.card_hash !== 'string' ||
+    typeof payload.wallet_id !== 'string' ||
     typeof payload.expires_at !== 'number' ||
     typeof payload.issued_at !== 'number' ||
     (payload.device_id !== undefined && typeof payload.device_id !== 'string') ||
@@ -108,7 +108,7 @@ export async function verifySessionToken(
   // Bulk invalidation cutoff (Step 2.4: keyring rotation invalidates every
   // session token issued before the rotation, without needing to know
   // their individual hashes).
-  const cutoff = await kv.getItem<number>(kvKeys.sessionMinIssuedAt(payload.card_hash));
+  const cutoff = await kv.getItem<number>(kvKeys.sessionMinIssuedAt(payload.wallet_id));
   if (cutoff !== null && payload.issued_at < cutoff) {
     return { ok: false, reason: 'revoked' };
   }

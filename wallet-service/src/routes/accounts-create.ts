@@ -18,10 +18,8 @@ import { issueSessionToken } from '../auth/session-token.js';
 import { keccak256OfBase64Url, hashIp } from '../crypto.js';
 import { getSecretsService } from '../../server/utils/secrets.js';
 import { loadConfig, type WalletServiceConfig } from '../config.js';
-import {
-  announceOwnCardRegistration,
-  replicateKeyringBlob,
-} from '../../server/utils/federation-self.js';
+import { replicateKeyringBlob } from '../../server/utils/federation-self.js';
+import { checkWalletId } from './wallet-id.js';
 import { checkSlidingWindow } from '../../server/utils/rate-limit.js';
 import { createKvStore } from '../../server/utils/kv-store.js';
 import { kvKeys } from '../kv.js';
@@ -33,7 +31,7 @@ const SERVICE_SECRET_BYTES = 32;
 export interface RawCreateAccountBody {
   challenge?: string;
   signature?: string;
-  card_hash?: string;
+  wallet_id?: string;
   primary_pubkey?: string;
   webauthn_credential_id?: string;
   webauthn_public_key?: string;
@@ -81,7 +79,7 @@ export async function handleAccountsCreate(params: {
   const {
     challenge,
     signature,
-    card_hash: cardHash,
+    wallet_id: cardHash,
     primary_pubkey: primaryPubkey,
     webauthn_credential_id: webauthnCredentialId,
     webauthn_public_key: webauthnPublicKey,
@@ -101,8 +99,13 @@ export async function handleAccountsCreate(params: {
       ok: false,
       statusCode: 400,
       statusMessage:
-        'challenge, signature, card_hash, primary_pubkey, webauthn_credential_id, webauthn_public_key, and encrypted_keyring_blob are all required.',
+        'challenge, signature, wallet_id, primary_pubkey, webauthn_credential_id, webauthn_public_key, and encrypted_keyring_blob are all required.',
     };
+  }
+
+  if (config.REQUIRE_RANDOM_WALLET_ID) {
+    const bad = checkWalletId(cardHash, primaryPubkey);
+    if (bad) return { ok: false, statusCode: 400, statusMessage: bad };
   }
 
   const consumed = await consumeChallenge(pool, 'account_creation', null, challenge);
@@ -118,7 +121,7 @@ export async function handleAccountsCreate(params: {
 
   const existing = await findAccountByCardHash(pool, cardHash);
   if (existing) {
-    return { ok: false, statusCode: 409, statusMessage: 'An account already exists for this card_hash.' };
+    return { ok: false, statusCode: 409, statusMessage: 'An account already exists for this wallet_id.' };
   }
 
   const keyringId = keccak256OfBase64Url(encryptedKeyringBlob);
@@ -135,7 +138,7 @@ export async function handleAccountsCreate(params: {
     } catch (err) {
       auditLog('error', 'secrets_backend_failure', {
         operation: 'encryptSecret',
-        card_hash: cardHash,
+        wallet_id: cardHash,
         error: String(err),
       });
       throw err;
@@ -160,15 +163,13 @@ export async function handleAccountsCreate(params: {
     }
 
     await insertKeyringBlob(pool, keyringId, cardHash, encryptedKeyringBlob);
-    await Promise.all([
-      announceOwnCardRegistration(cardHash),
-      replicateKeyringBlob(keyringId, cardHash, encryptedKeyringBlob),
-    ]);
+    // The account is a backup slot, not a card: it is never announced as a card (wallet.md §4.1 item 3).
+    await replicateKeyringBlob(keyringId, cardHash, encryptedKeyringBlob);
 
     const { token, payload } = issueSessionToken(cardHash, config.SESSION_TOKEN_SECRET, account.device_id, { setup: true });
 
-    auditLog('info', 'account_created', { card_hash: cardHash });
-    auditLog('info', 'service_secret_created', { card_hash: cardHash });
+    auditLog('info', 'account_created', { wallet_id: cardHash });
+    auditLog('info', 'service_secret_created', { wallet_id: cardHash });
 
     return {
       ok: true,
