@@ -4,6 +4,10 @@
  * "add the button, issue a request, verify the response" integration a site
  * operator writes. Lines between the LOGIN-INTEGRATION markers are the
  * integration code counted for the strategic plan's "under ~50 lines" goal.
+ *
+ * `server` is the app-sdk ServerCardIdentity: it carries the server card's DID
+ * identifier (`did`) and card id (`pointer` = card id of that DID), which every
+ * request names as `requester_did` / `requester_card`.
  */
 import {
   createLoginRequest,

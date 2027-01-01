@@ -35,6 +35,7 @@ import {
   requestSubCard,
   createServerCardRequest,
   type ObliviousProtocolTransport,
+  type ServerCardIdentity,
   type SecureKeyProvider,
   type SignedSubCardDocument,
 } from '@membership-card-protocol/app-sdk';
@@ -45,7 +46,7 @@ import {
   postDomainBinding,
   postSubCardAddedToDirectory,
 } from '@membership-card-protocol/wallet-sdk';
-import { CardVerifier, readCardFields } from '@membership-card-protocol/verifier';
+import { CardVerifier, readCardFields, type LoginSiteEntry } from '@membership-card-protocol/verifier';
 import { EthersRpcProvider } from '@membership-card-protocol/verifier-rpc-provider';
 import { FilebaseIpfsProvider } from '@membership-card-protocol/verifier-ipfs-provider';
 import { ensureLiveGovernance, PRESS_BASE_URL, ARBITRUM_RPC_URL } from './liveCard.js';
@@ -114,7 +115,14 @@ export interface LoginWorld {
   service: Identity;
   admin: Identity;
   user: Identity;
-  server: { pointer: string; pubkey: string; keyId: string; keyProvider: SecureKeyProvider };
+  /** The server card: `did` is its DID identifier and `pointer` its card id (`cardIdFromScid(did)`), never a key hash. */
+  server: ServerCardIdentity & { keyProvider: SecureKeyProvider };
+  /**
+   * The login-site list the wallet trusts (login-requester-binding.md, option A): one entry for this
+   * world's origin, DID identifier and server key. In production the list is committee-signed and
+   * supplied by `createLoginSitesProvider` (wallet-sdk); the test supplies the verified entries directly.
+   */
+  loginSites: LoginSiteEntry[];
   device: { pointer: string; publicKey: Uint8Array; sign: (m: Uint8Array) => Promise<Uint8Array> };
 }
 
@@ -185,9 +193,11 @@ export async function buildLoginWorld(options: { run?: string } = {}): Promise<L
   };
   const registrar = createLegacyPressSubCardRegistrar({ transport: directTransport, pressBaseUrl: PRESS_BASE_URL });
 
-  // Server card (subcards.md §Server Cards).
+  // Server card (subcards.md §Server Cards). Its DID identifier is independent of the legacy chain, which
+  // still registers the sub-card by key; the login-site list is what ties origin, DID and key together.
   const keyProvider = createDevSecureKeyProvider();
-  const { unsignedDocument, server } = await createServerCardRequest({ loginServiceCard: service.address, loginServiceCardPubkey: service.pubkey, keyProvider, keyId: `server-${run}` });
+  const serverDid = `Srv${run}`;
+  const { unsignedDocument, server } = await createServerCardRequest({ loginServiceCard: service.address, loginServiceCardPubkey: service.pubkey, serverDid, keyProvider, keyId: `server-${run}` });
   const authorized = await authorizeServerCard({ unsignedDocument, loginServiceCardSecretKey: service.secretKey, registerSubCard: registrar, postActiveSubcardAddition: addToDirectory(service) });
   if (!authorized.registered) throw new Error(`buildLoginWorld: server card not registered: ${authorized.code}: ${authorized.reason}`);
 
@@ -243,6 +253,7 @@ export async function buildLoginWorld(options: { run?: string } = {}): Promise<L
     admin,
     user,
     server: { ...server, keyProvider },
+    loginSites: [{ origin: `https://login.${domain}`, requester_did: serverDid, requester_pubkey: server.pubkey }],
     device: { pointer: keccak256(devicePk), publicKey: devicePk, sign: (m) => deviceKeys.sign(`device-${run}`, m) },
   };
 }

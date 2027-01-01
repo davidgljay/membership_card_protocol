@@ -52,6 +52,7 @@ test('card_login: same-device form_post login through the router logs the user i
   const wallet = createWalletBackend({
     verifier: w.verifier,
     chain: w.chain,
+    loginSites: w.loginSites,
     heldCards: [{ pubkey: w.user.pubkey }],
     signer: { publicKey: w.device.publicKey, sign: w.device.sign },
     protocolVersion: '0.1',
