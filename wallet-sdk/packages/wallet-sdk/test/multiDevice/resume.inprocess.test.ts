@@ -76,7 +76,7 @@ async function opened(unlock: { transport: ObliviousProtocolTransport; passkeyPr
   return withUnlockedWallet(unlock, async (w) => ({
     cardAddresses: w.entries.map((e) => e.cardAddress),
     decryptionKey: w.decryptionKey.slice(),
-    primarySecretKey: w.primarySecretKey.slice(),
+    accountSecretKey: w.accountSecretKey.slice(),
     serviceSecret: w.serviceSecret.slice(),
     devicePasskeyOutput: w.devicePasskeyOutput.slice(),
     sessionToken: w.sessionToken,
@@ -298,7 +298,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('H3: interrupted keyring flows res
         // ...and is cleared once the resumed recovery has finished.
         expect(await t.storage.get(RECOVERING_DEVICE_STORAGE_PREFIX + t.w.walletId)).toBeUndefined();
         const after = await opened({ transport: svc.transport, passkeyProvider: t.newAuth, walletId: t.w.walletId, storageProvider: t.storage });
-        expect(after.primarySecretKey).toEqual(t.before.primarySecretKey);
+        expect(after.accountSecretKey).toEqual(t.before.accountSecretKey);
         expect(after.decryptionKey).not.toEqual(t.before.decryptionKey);
         // The card keys of the finished keyring, as public facts (none but the primary's here).
         expect(resumed.cardKeys.map((k) => k.cardAddress)).toEqual(after.cardAddresses.filter((a) => a !== t.w.walletId));
@@ -351,7 +351,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('H3: interrupted keyring flows res
       expect(firstRecovery.rotation_used_at).toBeNull();
       // Device B still unlocks the newer keyring, with the same primary key.
       const bOpened = await opened({ transport: svc.transport, passkeyProvider: bAuth, walletId: a.w.walletId, storageProvider: bStorage });
-      expect(bOpened.primarySecretKey).toEqual(a.before.primarySecretKey);
+      expect(bOpened.accountSecretKey).toEqual(a.before.accountSecretKey);
       expect(computeKeyringId((await bStorage.get('keyring'))!)).toBe(b.keyringId);
     });
 
@@ -418,7 +418,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('H3: interrupted keyring flows res
       expect(await snapshot()).toEqual(before);
       expect(await getPendingKeyring(a.storage)).toMatchObject({ flow: 'recovery' }); // the decision is the host's
       const bOpened = await opened({ transport: svc.transport, passkeyProvider: bAuth, walletId: a.w.walletId, storageProvider: bStorage });
-      expect(bOpened.primarySecretKey).toEqual(a.before.primarySecretKey);
+      expect(bOpened.accountSecretKey).toEqual(a.before.accountSecretKey);
     });
 
     it('concurrent keyring PUTs naming the same keyring: exactly one wins, the other gets stale_pending_keyring, and the device unlocks the winner', async () => {
@@ -427,7 +427,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('H3: interrupted keyring flows res
         const attempts = await Promise.all(
           [0, 1, 2].map(async () => {
             const blob = encryptKeyring(u.entries, u.decryptionKey);
-            const body = await signedRequestBody(svc.transport, u.walletId, u.primarySecretKey, 'keyring-update', {
+            const body = await signedRequestBody(svc.transport, u.walletId, u.accountSecretKey, 'keyring-update', {
               new_encrypted_keyring_blob: bytesToBase64Url(blob),
               rotate_service_secret: false,
               expected_keyring_id: u.keyringId,
@@ -460,7 +460,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('H3: interrupted keyring flows res
       const entries: KeyringEntry[] = await withUnlockedWallet(w.unlock, async (u) => u.entries.map((e) => ({ cardAddress: e.cardAddress, privateKey: e.privateKey.slice() })));
       const legacyKey = deriveDecryptionKey(s.devicePasskeyOutput, s.serviceSecret);
       const legacyBlob = encryptKeyring(entries, legacyKey);
-      const signedBody = await signedRequestBody(svc.transport, w.walletId, s.primarySecretKey, 'keyring-update', {
+      const signedBody = await signedRequestBody(svc.transport, w.walletId, s.accountSecretKey, 'keyring-update', {
         new_encrypted_keyring_blob: bytesToBase64Url(legacyBlob),
         rotate_service_secret: false,
         expected_keyring_id: computeKeyringId((await w.storage.get('keyring'))!),
@@ -495,7 +495,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('H3: interrupted keyring flows res
         const resumed = await resumePendingKeyring({ transport: svc.transport, passkeyProvider: w.auth, storageProvider: w.storage });
         expect(resumed).toMatchObject({ flow: 'migration', alreadyFinalized });
         const after = await opened(w.unlock);
-        expect(after.primarySecretKey).toEqual(w.s.primarySecretKey);
+        expect(after.accountSecretKey).toEqual(w.s.accountSecretKey);
         expect(after.decryptionKey).not.toEqual(w.legacyKey);
       });
     }
@@ -549,7 +549,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('H3: interrupted keyring flows res
         expect(await getPendingDeviceAdd(t.storage)).toBeNull();
         const source = await opened(t.w.unlock);
         const target = await opened({ transport: svc.transport, passkeyProvider: t.auth, walletId: t.w.walletId, storageProvider: t.storage });
-        expect(target.primarySecretKey).toEqual(source.primarySecretKey);
+        expect(target.accountSecretKey).toEqual(source.accountSecretKey);
         expect(target.decryptionKey).toEqual(source.decryptionKey);
       });
     }

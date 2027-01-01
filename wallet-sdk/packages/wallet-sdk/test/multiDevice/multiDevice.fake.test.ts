@@ -11,6 +11,7 @@
  * rules (PRF feature detection, no software key storage), and the sub-card
  * revocation codes of Process 5.
  */
+import { newWalletId } from '../../src/wallet/walletId.js';
 import { describe, it, expect } from 'vitest';
 import { randomBytes } from 'node:crypto';
 import {
@@ -62,7 +63,7 @@ async function seedWallet(svc: FakeWalletService) {
   const auth = new FakeAuthenticator();
   const reg = await auth.register(new Uint8Array(32));
   const primary = mlDsa44GenerateKeypair();
-  const walletId = keccak256(primary.publicKey);
+  const walletId = newWalletId();
   const decryptionKey = generateKeyringKey();
   const serviceSecret = new Uint8Array(randomBytes(32));
   const blob = encryptKeyring([{ cardAddress: walletId, privateKey: primary.secretKey.slice() }], decryptionKey);
@@ -71,7 +72,7 @@ async function seedWallet(svc: FakeWalletService) {
   const device = svc.addAccount(
     {
       walletId,
-      primaryPublicKey: primary.publicKey,
+      accountPublicKey: primary.publicKey,
       serviceSecret: serviceSecret.slice(),
       keyringId,
       device: { credentialId: bytesToBase64Url(reg.credentialId), publicKey: bytesToBase64Url(auth.coseFor(reg.credentialId)), wrapper: bytesToBase64Url(wrapper) },
@@ -136,15 +137,15 @@ describe('unlock (withUnlockedWallet): passkey login → service secret → devi
     const result = await withUnlockedWallet(w.unlock, async (u) => {
       seen = u;
       expect(u.decryptionKey).toEqual(w.decryptionKey);
-      expect(u.primarySecretKey).toEqual(w.primary.secretKey);
-      expect(u.primaryPublicKey).toEqual(w.primary.publicKey);
+      expect(u.accountSecretKey).toEqual(w.primary.secretKey);
+      expect(u.accountPublicKey).toEqual(w.primary.publicKey);
       expect(u.serviceSecret).toEqual(w.serviceSecret);
       return 'done';
     });
     expect(result).toBe('done');
     const zero = (a: Uint8Array) => a.every((b) => b === 0);
     expect(zero(seen!.decryptionKey)).toBe(true);
-    expect(zero(seen!.primarySecretKey)).toBe(true);
+    expect(zero(seen!.accountSecretKey)).toBe(true);
     expect(zero(seen!.devicePasskeyOutput)).toBe(true);
     expect(zero(seen!.serviceSecret)).toBe(true);
     expect(seen!.entries.every((e) => zero(e.privateKey))).toBe(true);
@@ -157,7 +158,7 @@ describe('unlock (withUnlockedWallet): passkey login → service secret → devi
       })
     ).rejects.toThrow('boom');
     expect(zero(seen2!.decryptionKey)).toBe(true);
-    expect(zero(seen2!.primarySecretKey)).toBe(true);
+    expect(zero(seen2!.accountSecretKey)).toBe(true);
 
     // Nothing secret went to the service.
     for (const req of svc.log) {

@@ -1,5 +1,6 @@
+import { newWalletId } from '../../src/wallet/walletId.js';
 import { describe, it, expect, vi } from 'vitest';
-import { mlDsa44GenerateKeypair, mlDsa44Verify, canonicalize, keccak256 } from '@membership-card-protocol/app-sdk';
+import { mlDsa44GenerateKeypair, mlDsa44Verify, canonicalize, keccak256, mlDsa44GetPublicKey } from '@membership-card-protocol/app-sdk';
 import { base64UrlToBytes, bytesToBase64Url } from '@membership-card-protocol/app-sdk';
 import { encryptKeyring, decryptKeyring } from '../../src/wallet/keyring.js';
 import type { StorageProvider, SignedTargetedOffer, SignedOpenCardOffer } from '@membership-card-protocol/app-sdk';
@@ -25,7 +26,7 @@ import {
   CARD_KEY_LOCK_PREFIX,
   offerDigest,
 } from '../../src/offers/countersign.js';
-import { KeyringSyncError, keyringEntryIsConsistent } from '../../src/wallet/keyringSync.js';
+import { KeyringSyncError } from '../../src/wallet/keyringSync.js';
 import { computeKeyringId } from '../../src/wallet/keyring.js';
 import { FakeWalletService } from '../helpers/fakeWalletService.js';
 import type { ObliviousProtocolTransport } from '@membership-card-protocol/app-sdk';
@@ -72,13 +73,13 @@ interface Wallet {
 /** A wallet as setupWallet leaves it: the service and the local cache hold the same primary-only keyring. */
 function makeWallet(): Wallet {
   const primary = mlDsa44GenerateKeypair();
-  const walletId = keccak256(primary.publicKey);
+  const walletId = newWalletId();
   const blob = encryptKeyring([{ cardAddress: walletId, privateKey: primary.secretKey }], DECRYPTION_KEY);
   const svc = new FakeWalletService();
   svc.addAccount(
     {
       walletId,
-      primaryPublicKey: primary.publicKey,
+      accountPublicKey: primary.publicKey,
       serviceSecret: new Uint8Array(32).fill(3),
       keyringId: computeKeyringId(blob),
       device: { credentialId: 'cred-a', publicKey: 'pk-a', wrapper: 'wrapper-a' },
@@ -549,15 +550,16 @@ describe('staged-record checks (H2)', () => {
     // The key handed out is a keyring entry of its own address, on the service.
     const entry = w.serviceEntries().find((e) => e.cardAddress === address);
     expect(entry).toBeDefined();
-    expect(keyringEntryIsConsistent(entry!)).toBe(true);
+    // Legacy flow: the card id is still keccak256 of the card public key.
+    expect(keccak256(mlDsa44GetPublicKey(entry!.privateKey))).toBe(entry!.cardAddress);
   });
 });
 
 describe('keyring upload checks (H2)', () => {
-  it('a cached primary entry whose key is not the key of wallet_id is refused before anything is sent', async () => {
+  it('a cached keyring whose account key is malformed (changed with the wallet slot design: wallet_id is random, so the key is no longer checked against it) is refused before anything is sent', async () => {
     callOrder.length = 0;
     const w = makeWallet();
-    w.storageProvider.store.set('keyring', encryptKeyring([{ cardAddress: w.walletId, privateKey: mlDsa44GenerateKeypair().secretKey }], DECRYPTION_KEY));
+    w.storageProvider.store.set('keyring', encryptKeyring([{ cardAddress: w.walletId, privateKey: new Uint8Array(64) }], DECRYPTION_KEY));
     const err = await acceptOpenOfferAndCountersign(makeApprovedOpenOffer(), w.write()).catch((e: unknown) => e);
     expect((err as KeyringSyncError).code).toBe('keyring_mismatch');
     expect(w.svc.log.some((r) => r.method === 'PUT')).toBe(false);
@@ -612,7 +614,7 @@ describe('keyring upload checks (H2)', () => {
     const zAddress = keccak256(z.publicKey);
     moveServiceKeyring(w, [
       primary!,
-      { cardAddress: yAddress, privateKey: mlDsa44GenerateKeypair().secretKey },
+      { cardAddress: yAddress, privateKey: new Uint8Array(64) },
       { cardAddress: zAddress, privateKey: z.secretKey },
     ]);
     const r = await acceptOpenOfferAndCountersign(makeApprovedOpenOffer(), w.write());

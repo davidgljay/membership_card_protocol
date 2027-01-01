@@ -1,9 +1,5 @@
 import { randomBytes } from '@noble/hashes/utils.js';
-import {
-  mlDsa44GenerateKeypair,
-  mlDsa44Sign,
-  keccak256,
-} from '@membership-card-protocol/app-sdk';
+import { mlDsa44GenerateKeypair, mlDsa44Sign } from '@membership-card-protocol/app-sdk';
 import { bytesToBase64Url, base64UrlToBytes } from '@membership-card-protocol/app-sdk';
 import { passkeyOutputFromPrf } from './kdf.js';
 import { encryptKeyring, computeKeyringId } from './keyring.js';
@@ -14,18 +10,13 @@ import { coseKeyFromAttestationObject } from './webauthn.js';
 import { newBackupId, recoveryUserHandle, type RecoveryIds } from './recoveryIds.js';
 import { saveDeviceCredentialId, signedRequestBody } from './deviceSession.js';
 import { requestJson } from './httpJson.js';
-import { registerDeviceSubCard } from './deviceSubCard.js';
+import { newWalletId } from './walletId.js';
 import { registerBackup, type NotificationChannels } from './backupRegistration.js';
 import type {
   PasskeyProvider,
   StorageProvider,
-  SecureKeyProvider,
   ObliviousProtocolTransport,
   YubiKeyProvider,
-  WalletAppCardIdentity,
-  RegisterSubCardFn,
-  SignedSubCardDocument,
-  CardVerifier,
 } from '@membership-card-protocol/app-sdk';
 
 /**
@@ -114,19 +105,8 @@ export interface WalletSetupOptions<T = void> {
   passkeyProvider: PasskeyProvider;
   storageProvider: StorageProvider;
   transport: ObliviousProtocolTransport;
-  secureKeyProvider: SecureKeyProvider;
-  /** The wallet software's own governance-certified app identity (see `deviceSubCard.ts`'s doc). */
-  walletAppCard: WalletAppCardIdentity;
-  /** The press-submission callback the device sub-card is registered through (App SDK's `createPressSubCardRegistrar`, `app_sdk.md §7.3`). */
-  registerSubCard: RegisterSubCardFn;
-  /** The shared `CardVerifier` instance — see `deviceSubCard.ts`'s doc for why it's needed here too. */
-  cardVerifier: CardVerifier;
-  /** Whitelist of message-type strings the device sub-card may sign. */
-  capabilities: string[];
   /** Storage key the encrypted keyring blob is cached under locally. Defaults to `'keyring'`. */
   storageKey?: string;
-  /** `SecureKeyProvider` key identifier for the device sub-card. Defaults to `'device-sub-card'`. */
-  subCardKeyId?: string;
   /**
    * Where backup-recovery notifications should be sent (`wallet_backup_and_
    * recovery.md §Process 1` Step 13 — "at least one notification channel is
@@ -152,7 +132,7 @@ export interface WalletSetupOptions<T = void> {
    * Optional hook run after the keyring, backups, and device sub-card are
    * all established — still inside this function's body, i.e. while
    * `decryptionKey` is still valid, before the `finally` block clears
-   * `primarySecretKey`. Exists for flows that need exactly one more
+   * `accountSecretKey`. Exists for flows that need exactly one more
    * keyring-touching operation as part of the *same* continuous wallet
    * creation (open-offer new-wallet acceptance's "invoke wallet setup
    * inline") — without duplicating this entire function's body, and
@@ -181,10 +161,10 @@ export interface PostSetupHookContext {
 }
 
 export interface WalletSetupResult<T = void> {
-  /** keccak256 address of the primary public key — the holder's wallet_id / on-chain identity. */
+  /** The slot's random `wallet_id` (64 lowercase hex digits, 32 bytes). Not derived from any key or card, and never a card id. */
   walletId: string;
-  /** Raw ML-DSA-44 primary public key bytes. Public; safe to expose. */
-  primaryPublicKey: Uint8Array;
+  /** Raw ML-DSA-44 public key of the account key (wire field `primary_pubkey`). Public; safe to expose. */
+  accountPublicKey: Uint8Array;
   accountId: string | number;
   /** The account's keyring now: after `postSetupHook`, the keyring it stored (if it stored one). */
   keyringId: string;
@@ -192,14 +172,6 @@ export interface WalletSetupResult<T = void> {
   expiresAt: string;
   /** WebAuthn credential ID for the device-bound passkey created in Step 2. Public identifier, not secret. */
   passkeyCredentialId: Uint8Array;
-  /** Raw ML-DSA-44 public key of the device sub-card generated in Step 7. Public; safe to expose. Routine signing uses `secureKeyProvider.sign(subCardKeyId, ...)`, never the primary key. */
-  subCardPublicKey: Uint8Array;
-  /** `SecureKeyProvider` key identifier the device sub-card was generated under. */
-  subCardKeyId: string;
-  /** The signed `SubCardDocument` submitted for on-chain registration. */
-  subCardDocument: SignedSubCardDocument;
-  /** Whether `registerSubCard` (Step 9) reported the registration as accepted. */
-  subCardRegistered: boolean;
   /** `backup_id` for the synced-passkey backup registration (Steps 11–13; always performed). */
   syncedPasskeyBackupId: string;
   /** `backup_id` for the YubiKey backup registration (Step 14), present only if `yubiKeyProvider` was supplied. */
@@ -232,11 +204,6 @@ export async function setupWallet<T = void>(options: WalletSetupOptions<T>): Pro
     passkeyProvider,
     storageProvider,
     transport,
-    secureKeyProvider,
-    walletAppCard,
-    registerSubCard,
-    cardVerifier,
-    capabilities,
     notificationChannels,
     yubiKeyProvider,
     yubiKeyPin,
@@ -253,10 +220,14 @@ export async function setupWallet<T = void>(options: WalletSetupOptions<T>): Pro
   // --- Step 1: generate the primary ML-DSA-44 keypair (spec Step 1).
   // Private key is held in this local variable only, for the remainder of
   // this function. ---
-  const primaryKeypair = mlDsa44GenerateKeypair();
-  const primaryPublicKey = primaryKeypair.publicKey;
-  const walletId = keccak256(primaryPublicKey);
-  let primarySecretKey: Uint8Array | undefined = primaryKeypair.secretKey;
+  // wallet.md 0.3 section 4.1 and 7.2: the slot is named by a random 32-byte
+  // wallet_id that is never derived from a key or a card, and is owned by a
+  // separate ML-DSA-44 account key that is not a card key. No card exists yet:
+  // the first card arrives with an offer, and its device sub-card on first use.
+  const walletId = newWalletId();
+  const accountKeypair = mlDsa44GenerateKeypair();
+  const accountPublicKey = accountKeypair.publicKey;
+  let accountSecretKey: Uint8Array | undefined = accountKeypair.secretKey;
   let decryptionKeyForWipe: Uint8Array | undefined;
   let serviceSecretForWipe: Uint8Array | undefined;
   let devicePasskeyOutputForWipe: Uint8Array | undefined;
@@ -299,7 +270,7 @@ export async function setupWallet<T = void>(options: WalletSetupOptions<T>): Pro
     // Primary key signs the wallet-service challenge, proving control of the
     // newly generated primary key (`plans/wallet-service/
     // implementation-plan.md §Step 2.2`).
-    const accountSignature = mlDsa44Sign(primarySecretKey, accountsChallengeBytes);
+    const accountSignature = mlDsa44Sign(accountSecretKey, accountsChallengeBytes);
 
     // --- Step 4 (v0.5): the keyring key is random. The first blob is
     // already encrypted under it; it is replaced in step 2 below only to
@@ -307,7 +278,7 @@ export async function setupWallet<T = void>(options: WalletSetupOptions<T>): Pro
     const decryptionKey = generateKeyringKey();
     decryptionKeyForWipe = decryptionKey;
     const provisionalKeyringBlob = encryptKeyring(
-      [{ cardAddress: walletId, privateKey: primarySecretKey }],
+      [{ cardAddress: walletId, privateKey: accountSecretKey }],
       decryptionKey
     );
 
@@ -336,7 +307,7 @@ export async function setupWallet<T = void>(options: WalletSetupOptions<T>): Pro
         challenge: accountsChallenge.challenge,
         signature: bytesToBase64Url(accountSignature),
         wallet_id: walletId,
-        primary_pubkey: bytesToBase64Url(primaryPublicKey),
+        primary_pubkey: bytesToBase64Url(accountPublicKey),
         webauthn_credential_id: bytesToBase64Url(registration.credentialId),
         // Judgment call: `PasskeyProvider.register()` (Step 1.2, already
         // committed) returns the raw WebAuthn `attestationObject`, not a
@@ -370,7 +341,7 @@ export async function setupWallet<T = void>(options: WalletSetupOptions<T>): Pro
     // (Step 2.4), which also mints the `service_secret` this setup
     // ultimately reports and returns a fresh `keyring_id`. ---
     const finalKeyringBlob = encryptKeyring(
-      [{ cardAddress: walletId, privateKey: primarySecretKey }],
+      [{ cardAddress: walletId, privateKey: accountSecretKey }],
       decryptionKey
     );
 
@@ -384,7 +355,7 @@ export async function setupWallet<T = void>(options: WalletSetupOptions<T>): Pro
       throw new Error('setupWallet: server-reported keyring_id does not match keccak256 of the submitted blob.');
     }
     await stagePendingBlob(storageProvider, finalKeyringBlob, createdKeyringId);
-    const keyringUpdateBody = await signedRequestBody(transport, walletId, primarySecretKey, 'keyring-update', {
+    const keyringUpdateBody = await signedRequestBody(transport, walletId, accountSecretKey, 'keyring-update', {
       new_encrypted_keyring_blob: bytesToBase64Url(finalKeyringBlob),
       rotate_service_secret: false,
       expected_keyring_id: createdKeyringId,
@@ -416,40 +387,11 @@ export async function setupWallet<T = void>(options: WalletSetupOptions<T>): Pro
     await saveDeviceCredentialId(storageProvider, registration.credentialId);
     await clearPendingKeyring(storageProvider);
 
-    // --- Steps 7–9: device sub-card generation and registration
-    // (`deviceSubCard.ts`). Uses `primarySecretKey` while it's still in
-    // scope, before the `finally` block below clears it — matching Step
-    // 8's "accessed from the keyring... cleared after signing" (the key
-    // never left this function's scope in the first place, so "accessed
-    // from the keyring" is satisfied by construction rather than by an
-    // actual decrypt-from-storage round trip).
-    //
-    // Reordered 2026-07-16 (spec-consistency Phase 3, Tier 1 item 18) to run
-    // before backup registration below, matching `wallet_sdk.md §5.3` and
-    // `wallet_backup_and_recovery.md §Process 1`'s actual step order
-    // (device sub-card = Steps 7–10, backup registration = Steps 11–15) —
-    // this code previously ran backup registration first, with in-code
-    // comments still carrying the old, pre-correction step numbering. Not a
-    // key-exposure issue either way (both keys stay valid for the whole
-    // function scope, cleared together in the shared `finally` below); this
-    // only affects which partial state a failed setup call leaves behind. ---
-    const deviceSubCard = await registerDeviceSubCard({
-      secureKeyProvider,
-      cardHash: walletId,
-      primaryPublicKey,
-      primarySecretKey,
-      walletAppCard,
-      registerSubCard,
-      cardVerifier,
-      capabilities,
-      ...(options.subCardKeyId ? { subCardKeyId: options.subCardKeyId } : {}),
-    });
-
     // --- Steps 11–13: synced-passkey backup registration
     // (`backupRegistration.ts`; `wallet_backup_and_recovery.md §Process 1`).
     // Always performed — the spec describes this path as automatic/default,
     // unlike the opt-in YubiKey path below. Uses `decryptionKey` while it's
-    // still in scope, same rationale as Steps 7–9's use of `primarySecretKey`.
+    // still in scope, same rationale as Steps 7–9's use of `accountSecretKey`.
     //
     // Judgment call: `PasskeyProvider` (Step 1.2) has no parameter
     // distinguishing a device-bound credential (Step 2's `register()` call
@@ -515,7 +457,7 @@ export async function setupWallet<T = void>(options: WalletSetupOptions<T>): Pro
         wrappingKey: syncedPasskeyOutput,
         keyringId: keyringUpdateResponse.keyring_id,
         notificationChannels,
-        cancellationPubkey: primaryPublicKey,
+        cancellationPubkey: accountPublicKey,
         cancelCredential: syncedCancelCredential,
         backupId: syncedPasskeyBackupId,
       });
@@ -548,7 +490,7 @@ export async function setupWallet<T = void>(options: WalletSetupOptions<T>): Pro
           wrappingKey: yubiKeyWrappingKey,
           keyringId: keyringUpdateResponse.keyring_id,
           notificationChannels,
-          cancellationPubkey: primaryPublicKey,
+          cancellationPubkey: accountPublicKey,
           cancelCredential: yubiKeyCancelCredential,
           backupId: yubiKeyChosenBackupId,
         });
@@ -559,7 +501,7 @@ export async function setupWallet<T = void>(options: WalletSetupOptions<T>): Pro
     }
 
     // --- Optional post-setup hook (see WalletSetupOptions' doc) — still
-    // runs inside this try block, before the finally clears primarySecretKey,
+    // runs inside this try block, before the finally clears accountSecretKey,
     // so decryptionKey is valid for the hook's entire execution. ---
     const postSetupHookResult = (
       postSetupHook
@@ -576,16 +518,12 @@ export async function setupWallet<T = void>(options: WalletSetupOptions<T>): Pro
 
     return {
       walletId,
-      primaryPublicKey,
+      accountPublicKey,
       accountId: accountsCreateResponse.account_id,
       keyringId: cachedAfterHook ? computeKeyringId(cachedAfterHook) : keyringUpdateResponse.keyring_id,
       sessionToken: accountsCreateResponse.session_token,
       expiresAt: accountsCreateResponse.expires_at,
       passkeyCredentialId: registration.credentialId,
-      subCardPublicKey: deviceSubCard.subCardPublicKey,
-      subCardKeyId: deviceSubCard.subCardKeyId,
-      subCardDocument: deviceSubCard.document,
-      subCardRegistered: deviceSubCard.registered,
       syncedPasskeyBackupId: syncedPasskeyBackup.backupId,
       ...(yubiKeyBackupId ? { yubiKeyBackupId } : {}),
       postSetupHookResult,
@@ -593,10 +531,10 @@ export async function setupWallet<T = void>(options: WalletSetupOptions<T>): Pro
   } finally {
     // --- Step 6: clear the primary private key from memory after the
     // keyring is posted, regardless of success or failure. ---
-    if (primarySecretKey) {
-      primarySecretKey.fill(0);
+    if (accountSecretKey) {
+      accountSecretKey.fill(0);
     }
-    primarySecretKey = undefined;
+    accountSecretKey = undefined;
     decryptionKeyForWipe?.fill(0);
     serviceSecretForWipe?.fill(0);
     devicePasskeyOutputForWipe?.fill(0);

@@ -157,7 +157,6 @@ export {
   addBackupsFromDevice,
   removeBackup,
   migrateToDeviceWrappers,
-  registerDeviceSubCardFromDevice,
   revokeRemovedDeviceSubCard,
   retryDeferredSubCardRevocations,
   getDeferredSubCardRevocations,

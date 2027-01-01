@@ -641,9 +641,9 @@ describe('recovery', () => {
     const decryptionKey = decryptionKeyFor(account, attestationObject, result.walletId);
     const storedBlob = state.keyringBlobsById.get(account.keyringId)!;
     const entries = decryptKeyring(base64UrlToBytes(storedBlob), decryptionKey);
-    const primarySecretKey = entries.find((e) => e.cardAddress === result.walletId)!.privateKey;
+    const accountSecretKey = entries.find((e) => e.cardAddress === result.walletId)!.privateKey;
 
-    const cancelResult = await cancelRecovery(transport, initiation.recoveryId, primarySecretKey);
+    const cancelResult = await cancelRecovery(transport, initiation.recoveryId, accountSecretKey);
     expect(cancelResult.cancelled).toBe(true);
 
     const releaseOutcome = await releaseRecoveryKey(transport, initiation.recoveryId);
@@ -735,23 +735,19 @@ describe('recovery', () => {
     });
 
     expect(recovered.walletId).toBe(walletId);
-    expect(recovered.primaryPublicKey).toEqual(originalSetup.primaryPublicKey);
+    expect(recovered.accountPublicKey).toEqual(originalSetup.accountPublicKey);
     expect(recovered.keyringId).toBeTruthy();
     expect(recovered.keyringId).not.toBe(released.keyringId);
     // The backup names the account's current keyring: nothing to merge.
     expect(recovered.currentKeyring).toBe('same');
     expect(state.keyringUpdateCalls).toBeGreaterThanOrEqual(2); // provisional + final
 
-    // New device sub-card was generated and registered, under the new
-    // device's own (independent) SecureKeyProvider instance — a distinct
-    // keypair from the original device's sub-card, even though both use
-    // the same default `subCardKeyId` string (which is only a per-provider
-    // lookup key, not a globally unique identifier).
-    expect(recovered.subCardRegistered).toBe(true);
-    expect(newDeviceSecureKeyProvider.keys.has(recovered.subCardKeyId)).toBe(true);
-    expect(newDeviceSecureKeyProvider.keys.get(recovered.subCardKeyId)!.publicKey).not.toEqual(
-      await originalSecureKeyProvider.getPublicKey(recovered.subCardKeyId)
-    );
+    // Changed by the wallet slot design (wallet.md 0.3 section 4.1): recovery makes no device sub-card. It is
+    // made per (device, card) on a card's first use (`ensureDeviceSubCard`), and the recovered device holds
+    // no key for it yet.
+    expect(Object.keys(recovered).filter((k) => /^subCard(PublicKey|KeyId|Document|Registered)$/.test(k))).toEqual([]);
+    expect(newDeviceSecureKeyProvider.keys.size).toBe(0);
+    expect(newDeviceRegisterSubCard.documents).toHaveLength(0);
 
     // The new authoritative account state decrypts to the same entries the
     // pre-re-encryption snapshot above already confirmed matched bit-for-bit.
@@ -1010,7 +1006,7 @@ describe('recovery', () => {
     const backupBytes = decryptKeyring(backupBlob, dk).map((e) => ({ cardAddress: e.cardAddress, privateKey: e.privateKey.slice() }));
 
     // The current keyring under the same key: (ii) another key at wallet_id,
-    // (iii) another key at X, (i) a key that is not the key of its address Y,
+    // (iii) another key at X, (i) a malformed key at address Y (an id can no longer be checked against a key),
     // and one valid new card Z.
     const other = () => mlDsa44GenerateKeypair().secretKey;
     const yAddress = keccak256(mlDsa44GenerateKeypair().publicKey);
@@ -1020,7 +1016,7 @@ describe('recovery', () => {
       [
         { cardAddress: walletId, privateKey: other() },
         { cardAddress: xAddress, privateKey: other() },
-        { cardAddress: yAddress, privateKey: other() },
+        { cardAddress: yAddress, privateKey: new Uint8Array(64) },
         { cardAddress: zAddress, privateKey: z.secretKey },
       ],
       dk
@@ -1105,7 +1101,7 @@ describe('recovery', () => {
       yubiKeyPin: '1234',
     });
 
-    expect(recovered.primaryPublicKey).toEqual(originalSetup.primaryPublicKey);
+    expect(recovered.accountPublicKey).toEqual(originalSetup.accountPublicKey);
     expect(recoveryYubiKeyProvider.deriveWrappingKey).toHaveBeenCalledWith('1234');
     expect(state.accounts.get(originalSetup.walletId)!.keyringId).toBe(recovered.keyringId);
   });
@@ -1209,9 +1205,23 @@ describe('recovery', () => {
   });
 
   describe('post-recovery sub-card deregistration batch', () => {
-    it('deregisters every previously-active sub-card, signed by the recovered primary key, against each one\'s own stub press', async () => {
+    it("deregisters every previously-active sub-card, each signed by the recovered key of its own card (never the account key), against each one's own stub press", async () => {
       const { result: originalSetup, transport, state, forceExpire, cardVerifier } = await performSetup();
       const { walletId, syncedPasskeyBackupId } = originalSetup;
+
+      // Two cards held in the keyring (accepted after setup, so only the current keyring holds them).
+      const account = state.accounts.get(walletId)!;
+      const dk = decryptionKeyFor(account, new TextEncoder().encode('device-bound-attestation'), walletId);
+      const { encryptKeyring } = await import('../../src/wallet/keyring.js');
+      const [accountEntry] = decryptKeyring(base64UrlToBytes(state.keyringBlobsById.get(account.keyringId)!), dk);
+      const cardA = mlDsa44GenerateKeypair();
+      const cardB = mlDsa44GenerateKeypair();
+      const cardAId = 'aa'.repeat(32);
+      const cardBId = 'bb'.repeat(32);
+      const current = encryptKeyring([accountEntry!, { cardAddress: cardAId, privateKey: cardA.secretKey }, { cardAddress: cardBId, privateKey: cardB.secretKey }], dk);
+      const currentId = keccak256(current);
+      state.keyringBlobsById.set(currentId, bytesToBase64Url(current));
+      account.keyringId = currentId;
 
       const newDevice = makeNewDevice('step25-new-device-attestation', 'step25-new-device-credential');
       const initiation = await initiateRecovery(transport, walletId, syncedPasskeyBackupId, newDevice, viaSynced(newDevice));
@@ -1219,52 +1229,43 @@ describe('recovery', () => {
       const released = await releaseRecoveryKey(transport, initiation.recoveryId);
       if (released.status !== 'released') throw new Error('unreachable');
 
-      // Two other apps' sub-cards, active before the simulated loss —
-      // sourced by the caller (e.g. its own cached card list), per
-      // recovery.ts's doc comment on `previouslyActiveSubCards`.
+      // Two other apps' sub-cards, active before the simulated loss, one under each card (sourced by the
+      // caller, per recovery.ts's doc comment on `previouslyActiveSubCards`).
       const appASubCard = mlDsa44GenerateKeypair();
       const appBSubCard = mlDsa44GenerateKeypair();
-
-      const newDevicePasskeyProvider = newDevice.passkeyProvider;
 
       const recovered = await recoverWallet({
         transport,
         storageProvider: newDevice.storageProvider,
-        secureKeyProvider: makeFakeSecureKeyProvider(),
-        passkeyProvider: newDevicePasskeyProvider,
-        walletAppCard: makeFakeWalletAppCard(),
-        registerSubCard: makeFakeRegisterSubCard().fn,
-        cardVerifier,
-        capabilities: CAPABILITIES,
+        passkeyProvider: newDevice.passkeyProvider,
         walletId,
         method: 'synced_passkey',
         wrappedBlob: released.wrappedBlob,
         keyringId: released.keyringId,
         recoveryId: initiation.recoveryId,
         previouslyActiveSubCards: [
-          { subCardPublicKey: appASubCard.publicKey, press: { baseUrl: 'https://press-a.example' } },
-          { subCardPublicKey: appBSubCard.publicKey, press: { baseUrl: 'https://press-b.example' } },
+          { cardId: cardAId, subCardPublicKey: appASubCard.publicKey, press: { baseUrl: 'https://press-a.example' } },
+          { cardId: cardBId, subCardPublicKey: appBSubCard.publicKey, press: { baseUrl: 'https://press-b.example' } },
         ],
       });
+      void cardVerifier;
 
       expect(recovered.subCardDeregistrations).toHaveLength(2);
       expect(recovered.subCardDeregistrations!.every((o) => o.deregistered)).toBe(true);
       expect(recovered.subCardDeregistrations![0]!.subCardAddress).toBe(keccak256(appASubCard.publicKey));
       expect(recovered.subCardDeregistrations![1]!.subCardAddress).toBe(keccak256(appBSubCard.publicKey));
 
-      // Confirmed against the stub press: each request landed at the
-      // correct press, and each signature verifies against the RECOVERED
-      // primary public key — never a sub-card key.
+      // Each request landed at the correct press and verifies against its own card's key, not the account key.
       expect(state.subCardDeregistrations).toHaveLength(2);
       const [reqA, reqB] = state.subCardDeregistrations;
       expect(reqA!.baseUrl).toBe('https://press-a.example');
       expect(reqB!.baseUrl).toBe('https://press-b.example');
-
-      for (const req of state.subCardDeregistrations) {
+      for (const [req, card] of [[reqA!, cardA], [reqB!, cardB]] as const) {
         const sigPayload = req.body.sig_payload as { op: string; sub_card_address: string };
         expect(sigPayload.op).toBe('deregister_sub_card');
         const signature = base64UrlToBytes(req.body.primary_signature as string);
-        expect(mlDsa44Verify(recovered.primaryPublicKey, canonicalize(sigPayload), signature)).toBe(true);
+        expect(mlDsa44Verify(card.publicKey, canonicalize(sigPayload), signature)).toBe(true);
+        expect(mlDsa44Verify(recovered.accountPublicKey, canonicalize(sigPayload), signature)).toBe(false);
       }
     });
 
@@ -1498,7 +1499,7 @@ describe('review 3: initiateRecovery proves the backup factor', () => {
       decryptionKey,
       keyringId: account.keyringId,
       notificationChannels: NOTIFICATION_CHANNELS,
-      cancellationPubkey: result.primaryPublicKey,
+      cancellationPubkey: result.accountPublicKey,
       paperSecret,
     });
     // A wrong code proves nothing.
@@ -1534,7 +1535,7 @@ describe('review 3: initiateRecovery proves the backup factor', () => {
       keyringId: released.keyringId,
       recoveryId: initiation.recoveryId,
     });
-    expect(recovered.primaryPublicKey).toEqual(result.primaryPublicKey);
+    expect(recovered.accountPublicKey).toEqual(result.accountPublicKey);
   });
 });
 

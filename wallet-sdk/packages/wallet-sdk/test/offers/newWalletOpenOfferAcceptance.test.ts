@@ -337,8 +337,9 @@ describe('acceptOpenOfferForNewWallet', () => {
     expect(cardPutBody.device).toBeUndefined();
     expect(cardPut.o.headers?.['authorization']).toMatch(/^Bearer /);
 
-    // Wallet setup itself completed normally (sub-card, backups, etc.).
-    expect(result.walletSetup.subCardRegistered).toBe(true);
+    // Wallet setup itself completed normally (backups, etc.); no device sub-card is made at setup any more
+    // (wallet slot design): it is made per (device, card) on the card's first use.
+    expect('subCardRegistered' in result.walletSetup).toBe(false);
     expect(result.walletSetup.syncedPasskeyBackupId).toBeTruthy();
   });
 

@@ -163,7 +163,7 @@ const targetUnlock = (t: Target, walletId: string) => ({ transport: t.transport,
 async function secretsOf(unlock: Wallet['unlock']) {
   return withUnlockedWallet(unlock, async (w) => ({
     decryptionKey: w.decryptionKey.slice(),
-    primarySecretKey: w.primarySecretKey.slice(),
+    accountSecretKey: w.accountSecretKey.slice(),
     serviceSecret: w.serviceSecret.slice(),
     devicePasskeyOutput: w.devicePasskeyOutput.slice(),
     keyringId: w.keyringId,
@@ -237,7 +237,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
     );
     expect(backup!.cancel_credential.webauthn_credential_id).toBe(bytesToBase64Url(w.syncedCredentialId));
     expect(base64UrlToBytes(backup!.cancel_credential.webauthn_public_key)).toEqual(w.auth.coseFor(w.syncedCredentialId));
-    expectNoSecretsSent([w.transport], { decryptionKey: s.decryptionKey, primarySecretKey: s.primarySecretKey, devicePasskeyOutput: s.devicePasskeyOutput });
+    expectNoSecretsSent([w.transport], { decryptionKey: s.decryptionKey, accountSecretKey: s.accountSecretKey, devicePasskeyOutput: s.devicePasskeyOutput });
   });
 
   it('Process 4, transfer window: QR pairing, matching codes, immediate add; the new device unlocks on its own and the service never sees a secret', async () => {
@@ -297,7 +297,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
     // The new device unlocks by itself: same key and keyring, its own wrapper.
     const after = await secretsOf(targetUnlock(t, w.walletId));
     expect(after.decryptionKey).toEqual(before.decryptionKey);
-    expect(after.primarySecretKey).toEqual(before.primarySecretKey);
+    expect(after.accountSecretKey).toEqual(before.accountSecretKey);
     expect(after.keyringId).toBe(before.keyringId);
     expect(after.devicePasskeyOutput).not.toEqual(before.devicePasskeyOutput);
     const wrappers = await svc.query<{ device_wrapper: string }>('SELECT device_wrapper FROM holder_devices WHERE webauthn_credential_id = ANY($1)', [
@@ -312,7 +312,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
 
     expectNoSecretsSent([w.transport, t.transport], {
       decryptionKey: before.decryptionKey,
-      primarySecretKey: before.primarySecretKey,
+      accountSecretKey: before.accountSecretKey,
       sourcePasskeyOutput: before.devicePasskeyOutput,
       sourcePrf: w.auth.prfFor(w.deviceCredentialId),
       targetPasskeyOutput: after.devicePasskeyOutput,
@@ -672,7 +672,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
     const [bk] = await svc.query<{ n: string }>("SELECT count(*)::text AS n FROM backup_registrations WHERE id = $1 AND removed_at IS NULL", [w.syncedBackupId]);
     expect(bk!.n).toBe('1');
     // Custody: no request carried a key.
-    expectNoSecretsSent([t], { decryptionKey: before.decryptionKey, primarySecretKey: before.primarySecretKey, devicePasskeyOutput: mine.devicePasskeyOutput });
+    expectNoSecretsSent([t], { decryptionKey: before.decryptionKey, accountSecretKey: before.accountSecretKey, devicePasskeyOutput: mine.devicePasskeyOutput });
   });
 
   it('review 4 part 4: the synced passkey carries wallet_id and backup_id in its user handle; a new device finds the account from it alone and starts a recovery', async () => {
@@ -819,7 +819,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
     const entries: KeyringEntry[] = await withUnlockedWallet(w.unlock, async (u) => u.entries.map((e) => ({ cardAddress: e.cardAddress, privateKey: e.privateKey.slice() })));
     const legacyKey = deriveDecryptionKey(s.devicePasskeyOutput, s.serviceSecret);
     const legacyBlob = encryptKeyring(entries, legacyKey);
-    const signedBody = await signedRequestBody(w.transport, w.walletId, s.primarySecretKey, 'keyring-update', {
+    const signedBody = await signedRequestBody(w.transport, w.walletId, s.accountSecretKey, 'keyring-update', {
       new_encrypted_keyring_blob: bytesToBase64Url(legacyBlob),
       rotate_service_secret: false,
       expected_keyring_id: computeKeyringId((await w.storage.get('keyring'))!),
@@ -862,7 +862,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
     expect(() => decryptKeyring(blob, legacyKey)).toThrow();
     const after = await secretsOf(w.unlock);
     expect(after.decryptionKey).not.toEqual(legacyKey);
-    expect(after.primarySecretKey).toEqual(s.primarySecretKey);
+    expect(after.accountSecretKey).toEqual(s.accountSecretKey);
     expect(after.serviceSecret).toEqual(s.serviceSecret); // no rotation
     expect(await restoreDetailsBackup({ transport: w.transport, walletId: w.walletId, decryptionKey: after.decryptionKey })).toMatchObject({ status: 'restored' });
 
@@ -872,7 +872,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
     const lastPut = paths.lastIndexOf(`PUT /accounts/${w.walletId}/keyring`);
     expect(lastBackup).toBeGreaterThan(-1);
     expect(lastBackup).toBeLessThan(lastPut);
-    expectNoSecretsSent([w.transport], { newDecryptionKey: after.decryptionKey, legacyKey, primarySecretKey: s.primarySecretKey });
+    expectNoSecretsSent([w.transport], { newDecryptionKey: after.decryptionKey, legacyKey, accountSecretKey: s.accountSecretKey });
 
     // Running it again is refused: the device already has a wrapper.
     await expect(migrateToDeviceWrappers({ ...w.unlock, notificationChannels: NOTIFY, syncedPasskey: false })).rejects.toThrow(/already has a v0.5 device wrapper/);
@@ -960,7 +960,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
     expect(shouldPromptCardMigration(recovered)).toBe(true);
 
     const mine = await secretsOf({ transport: t, passkeyProvider: newPhone, walletId: r.walletId, storageProvider: newStorage });
-    expect(mine.primarySecretKey).toEqual(before.primarySecretKey); // the primary card key is unchanged by a recovery
+    expect(mine.accountSecretKey).toEqual(before.accountSecretKey); // the primary card key is unchanged by a recovery
     expect(mine.decryptionKey).not.toEqual(before.decryptionKey);
     expect(mine.serviceSecret).not.toEqual(before.serviceSecret);
     // The lost phone is removed and can no longer unlock.
@@ -969,7 +969,7 @@ describe.skipIf(!process.env['DATABASE_URL'])('multi-device wallets against the 
     expectNoSecretsSent([t], {
       oldDecryptionKey: before.decryptionKey,
       newDecryptionKey: mine.decryptionKey,
-      primarySecretKey: before.primarySecretKey,
+      accountSecretKey: before.accountSecretKey,
       yubiKeyWrappingKey: yubiKeySecret,
       devicePasskeyOutput: mine.devicePasskeyOutput,
     });

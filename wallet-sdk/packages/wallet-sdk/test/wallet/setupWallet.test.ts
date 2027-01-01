@@ -12,6 +12,7 @@ import {
   mlDsa44GenerateKeypair,
   mlDsa44Sign,
   mlDsa44Verify,
+  mlDsa44GetPublicKey,
   canonicalize,
   createCardVerifier,
 } from '@membership-card-protocol/app-sdk';
@@ -225,6 +226,7 @@ function makeStubWalletService(options: { fixedServiceSecret: Uint8Array }) {
     storedKeyringBlobsByWalletId: new Map<string, string>(),
     lastAccountsCreateBody: undefined as Record<string, unknown> | undefined,
     lastKeyringPutBody: undefined as Record<string, unknown> | undefined,
+    lastChallenge: undefined as string | undefined,
     backupRegistrations: [] as Array<{ authorization: string | undefined; body: Record<string, unknown> }>,
   };
   let backupIdCounter = 0;
@@ -240,10 +242,9 @@ function makeStubWalletService(options: { fixedServiceSecret: Uint8Array }) {
       expect(destination).toEqual({ kind: 'wallet_service' });
 
       if (requestOptions.method === 'POST' && requestOptions.path === '/accounts/challenge') {
-        return jsonResponse(200, {
-          challenge: nextChallenge(),
-          expires_at: new Date(Date.now() + 5 * 60 * 1000).toISOString(),
-        });
+        const challenge = nextChallenge();
+        state.lastChallenge = challenge;
+        return jsonResponse(200, { challenge, expires_at: new Date(Date.now() + 5 * 60 * 1000).toISOString() });
       }
 
       if (requestOptions.method === 'POST' && requestOptions.path === '/accounts') {
@@ -330,6 +331,69 @@ function makeFixtures(fixedServiceSecret: Uint8Array, attestationObject: Uint8Ar
 }
 
 describe('setupWallet', () => {
+  describe('the wallet slot (wallet.md 0.3 sections 4.1 and 7.2)', () => {
+    const setup = async (seed: string) => {
+      const attestationObject = new TextEncoder().encode(`slot-attestation-${seed}`);
+      const credentialId = new TextEncoder().encode(`slot-credential-${seed}`);
+      const fixtures = makeFixtures(new Uint8Array(32).fill(5), attestationObject, credentialId);
+      const result = await setupWallet({
+        passkeyProvider: fixtures.passkeyProvider,
+        storageProvider: fixtures.storageProvider,
+        transport: fixtures.transport,
+        notificationChannels: NOTIFICATION_CHANNELS,
+      });
+      return { ...fixtures, result, attestationObject };
+    };
+
+    it('wallet_id is 32 random bytes, never derived from the account key or a card', async () => {
+      const a = await setup('a');
+      const b = await setup('b');
+      const body = a.state.lastAccountsCreateBody!;
+      expect(body.wallet_id).toMatch(/^[0-9a-f]{64}$/);
+      expect(a.result.walletId).toBe(body.wallet_id);
+      expect(b.result.walletId).not.toBe(a.result.walletId);
+      const pk = base64UrlToBytes(body.primary_pubkey as string);
+      for (const derived of [keccak256(pk), keccak256(new TextEncoder().encode(bytesToBase64Url(pk)))]) {
+        expect(body.wallet_id).not.toBe(derived);
+      }
+      // No field of the request still carries the old card name.
+      expect(JSON.stringify(body)).not.toContain('card_hash');
+    });
+
+    it('primary_pubkey is a separate account key that signs the challenge; the keyring holds it under the wallet_id and no card key', async () => {
+      const a = await setup('c');
+      const body = a.state.lastAccountsCreateBody!;
+      const accountPublicKey = base64UrlToBytes(body.primary_pubkey as string);
+      expect(a.result.accountPublicKey).toEqual(accountPublicKey);
+      expect('primaryPublicKey' in a.result).toBe(false);
+      const challenge = a.state.lastChallenge!;
+      expect(mlDsa44Verify(accountPublicKey, base64UrlToBytes(challenge), base64UrlToBytes(body.signature as string))).toBe(true);
+      const key = decryptionKeyOf(a.state, a.attestationObject, new Uint8Array(32).fill(5));
+      const entries = decryptKeyring(a.storageProvider.store.get('keyring')!, key);
+      expect(entries).toHaveLength(1);
+      expect(entries[0]!.cardAddress).toBe(a.result.walletId);
+      expect(mlDsa44GetPublicKey(entries[0]!.privateKey)).toEqual(accountPublicKey);
+    });
+
+    it('creates no primary card and no device sub-card at setup, and makes no per-card call', async () => {
+      const a = await setup('d');
+      const resultKeys = Object.keys(a.result);
+      expect(resultKeys.filter((k) => /subCard|cardHash/.test(k))).toEqual([]);
+      const calls = (a.transport.request as ReturnType<typeof vi.fn>).mock.calls as Array<[unknown, RequestOptions]>;
+      expect(calls.length).toBeGreaterThan(0);
+      for (const [, o] of calls) {
+        expect(o.path.startsWith('/accounts')).toBe(true);
+        expect(o.path).not.toMatch(/\/cards\//);
+      }
+      // Every account-scoped path names the slot's wallet_id.
+      for (const [, o] of calls) {
+        const m = o.path.match(/^\/accounts\/([^/]+)/);
+        if (m && m[1] !== 'challenge') expect(m[1]).toBe(a.result.walletId);
+      }
+      expect(a.secureKeyProvider.generateKey).not.toHaveBeenCalled();
+    });
+  });
+
   it("review 5 (L1): the synced-passkey backup's response is lost; the identical request is sent again and setup completes", async () => {
     const attestationObject = new TextEncoder().encode('lost-response-attestation');
     const credentialId = new TextEncoder().encode('lost-response-credential');
@@ -569,12 +633,12 @@ describe('setupWallet', () => {
     // Structural check: enumerate every own-property of the result and
     // confirm none of them is (or contains, for nested values) more bytes
     // than the known-public fields should carry. The only Uint8Array-valued
-    // fields on WalletSetupResult are `primaryPublicKey`, `passkeyCredentialId`,
+    // fields on WalletSetupResult are `accountPublicKey`, `passkeyCredentialId`,
     // and `subCardPublicKey` — all public by design — plus `subCardDocument`,
     // a plain object of base64url strings, not raw bytes, so it's excluded
     // from this Uint8Array-specific check entirely (it's covered separately
     // below and by the "no plaintext service_secret" test's shape).
-    const allowedBinaryFields = new Set(['primaryPublicKey', 'passkeyCredentialId', 'subCardPublicKey']);
+    const allowedBinaryFields = new Set(['accountPublicKey', 'passkeyCredentialId', 'subCardPublicKey']);
     for (const [key, value] of Object.entries(result)) {
       if (value instanceof Uint8Array) {
         expect(allowedBinaryFields.has(key)).toBe(true);
@@ -584,102 +648,8 @@ describe('setupWallet', () => {
     // Confirm the module's public exports contain no function that could
     // return or accept a primary secret key.
     const walletModule = await import('../../src/wallet/index.js');
-    expect(Object.keys(walletModule)).not.toContain('primarySecretKey');
+    expect(Object.keys(walletModule)).not.toContain('accountSecretKey');
     expect(Object.keys(walletModule)).not.toContain('getPrimaryPrivateKey');
-  });
-
-  describe('device sub-card generation and registration', () => {
-    it('generates a device sub-card via SecureKeyProvider and registers it against the test registry', async () => {
-      const attestationObject = new TextEncoder().encode('sub-card-attestation-object');
-      const credentialId = new TextEncoder().encode('sub-card-credential-id');
-      const fixedServiceSecret = new Uint8Array(32).fill(11);
-
-      const { passkeyProvider, storageProvider, secureKeyProvider, walletAppCard, registerSubCard, cardVerifier, transport } =
-        makeFixtures(fixedServiceSecret, attestationObject, credentialId);
-
-      const result = await setupWallet({
-        passkeyProvider,
-        storageProvider,
-        transport,
-        secureKeyProvider,
-        walletAppCard,
-        registerSubCard: registerSubCard.fn,
-        cardVerifier,
-        capabilities: CAPABILITIES,
-        notificationChannels: NOTIFICATION_CHANNELS,
-      });
-
-      // A sub-card key was generated under SecureKeyProvider (non-exportable
-      // by construction — only sign()/getPublicKey() expose anything about
-      // it) and reported back.
-      expect(secureKeyProvider.generateKey).toHaveBeenCalledTimes(1);
-      expect(result.subCardKeyId).toBeTruthy();
-      expect(await secureKeyProvider.getPublicKey(result.subCardKeyId)).toEqual(result.subCardPublicKey);
-
-      // It was submitted to (and accepted by) the test registry exactly once.
-      expect(registerSubCard.fn).toHaveBeenCalledTimes(1);
-      expect(result.subCardRegistered).toBe(true);
-      expect(registerSubCard.documents).toHaveLength(1);
-      const doc = registerSubCard.documents[0]!;
-
-      // The document's fields are correctly wired.
-      expect(doc.holder_primary_card).toBe(result.walletId);
-      expect(doc.holder_primary_card_pubkey).toBe(bytesToBase64Url(result.primaryPublicKey));
-      expect(doc.app_card).toBe(walletAppCard.cardPointer);
-      expect(doc.app_card_pubkey).toBe(bytesToBase64Url(walletAppCard.publicKey));
-      expect(doc.capabilities).toEqual(CAPABILITIES);
-      expect(doc.recipient_pubkey).toBe(bytesToBase64Url(result.subCardPublicKey));
-      expect(doc.attestation_level).toBe('T1');
-      expect(doc).toBe(result.subCardDocument);
-
-      // Both signatures actually verify.
-      const { app_signature: appSig, holder_signature: holderSig, ...withoutSignatures } = doc;
-      expect(
-        mlDsa44Verify(walletAppCard.publicKey, canonicalize(withoutSignatures), base64UrlToBytes(appSig))
-      ).toBe(true);
-      const withAppSignature = { ...withoutSignatures, app_signature: appSig };
-      expect(
-        mlDsa44Verify(result.primaryPublicKey, canonicalize(withAppSignature), base64UrlToBytes(holderSig))
-      ).toBe(true);
-    });
-
-    it('routine signing after setup uses the device sub-card key, not the primary key', async () => {
-      const attestationObject = new TextEncoder().encode('routine-signing-attestation-object');
-      const credentialId = new TextEncoder().encode('routine-signing-credential-id');
-      const fixedServiceSecret = new Uint8Array(32).fill(13);
-
-      const { passkeyProvider, storageProvider, secureKeyProvider, walletAppCard, registerSubCard, cardVerifier, transport } =
-        makeFixtures(fixedServiceSecret, attestationObject, credentialId);
-
-      const result = await setupWallet({
-        passkeyProvider,
-        storageProvider,
-        transport,
-        secureKeyProvider,
-        walletAppCard,
-        registerSubCard: registerSubCard.fn,
-        cardVerifier,
-        capabilities: CAPABILITIES,
-        notificationChannels: NOTIFICATION_CHANNELS,
-      });
-
-      // A "routine operation" (e.g. signing a message) after setup goes
-      // through secureKeyProvider.sign(subCardKeyId, ...) — the only key
-      // material this test's harness has any access to at all, since the
-      // primary key was cleared inside setupWallet before returning
-      // (already proven by the "does not expose the primary private key"
-      // test above; this test is about which key routine signing *uses*,
-      // not just which key is hidden).
-      const message = new TextEncoder().encode('routine operation payload');
-      const signature = await secureKeyProvider.sign(result.subCardKeyId, message);
-      expect(mlDsa44Verify(result.subCardPublicKey, message, signature)).toBe(true);
-
-      // Exactly one key was ever generated via SecureKeyProvider (the
-      // device sub-card) — no other signing key exists for "routine
-      // operations" to have used instead.
-      expect(secureKeyProvider.keys.size).toBe(1);
-      expect(secureKeyProvider.keys.has(result.subCardKeyId)).toBe(true);
-    });
   });
 
   describe('backup registration', () => {
@@ -716,7 +686,7 @@ describe('setupWallet', () => {
       expect(registration.body.type).toBe('synced_passkey');
       expect(registration.body.keyring_id).toBe(result.keyringId);
       expect(registration.body.notification_channels).toEqual(NOTIFICATION_CHANNELS);
-      expect(registration.body.cancellation_pubkey).toBe(bytesToBase64Url(result.primaryPublicKey));
+      expect(registration.body.cancellation_pubkey).toBe(bytesToBase64Url(result.accountPublicKey));
 
       // The wallet service never sees decryption_key: the wire body's
       // wrapped_blob is opaque ciphertext, distinct from decryption_key's
@@ -802,8 +772,8 @@ describe('setupWallet', () => {
       expect(unwrapped).toEqual(decryptionKey);
     });
 
-    it('G6: registers the device sub-card before any backup (wallet_backup_and_recovery.md Process 1)', async () => {
-      const { passkeyProvider, storageProvider, secureKeyProvider, walletAppCard, registerSubCard, cardVerifier, transport } =
+    it('G6 (changed by the wallet slot design): the synced passkey and the YubiKey are registered as backups with no device sub-card at setup', async () => {
+      const { passkeyProvider, storageProvider, transport } =
         makeFixtures(new Uint8Array(32).fill(44), new TextEncoder().encode('order-attestation'), new TextEncoder().encode('order-credential'));
       const yubiKeyProvider: YubiKeyProvider = { deriveWrappingKey: vi.fn(async () => new Uint8Array(32).fill(66)) };
 
@@ -811,11 +781,6 @@ describe('setupWallet', () => {
         passkeyProvider,
         storageProvider,
         transport,
-        secureKeyProvider,
-        walletAppCard,
-        registerSubCard: registerSubCard.fn,
-        cardVerifier,
-        capabilities: CAPABILITIES,
         notificationChannels: NOTIFICATION_CHANNELS,
         yubiKeyProvider,
         yubiKeyPin: '1234',
@@ -824,16 +789,9 @@ describe('setupWallet', () => {
 
       const request = vi.mocked(transport.request);
       const backupCalls = request.mock.calls
-        .map((call, i) => ({ path: call[1].path, method: call[1].method, order: request.mock.invocationCallOrder[i]! }))
+        .map((call) => ({ path: call[1].path, method: call[1].method }))
         .filter((c) => c.method === 'POST' && /^\/accounts\/[^/]+\/backups$/.test(c.path));
       expect(backupCalls).toHaveLength(2);
-
-      const subCardOrder = vi.mocked(registerSubCard.fn).mock.invocationCallOrder[0]!;
-      expect(subCardOrder).toBeDefined();
-      for (const backup of backupCalls) expect(subCardOrder).toBeLessThan(backup.order);
-      // The second passkey (the synced backup) and the YubiKey are only asked for after the sub-card exists.
-      expect(subCardOrder).toBeLessThan(vi.mocked(passkeyProvider.register).mock.invocationCallOrder[1]!);
-      expect(subCardOrder).toBeLessThan(vi.mocked(yubiKeyProvider.deriveWrappingKey).mock.invocationCallOrder[0]!);
     });
 
     it('throws if a YubiKeyProvider is supplied without a PIN', async () => {

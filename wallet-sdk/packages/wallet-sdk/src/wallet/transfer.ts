@@ -9,26 +9,19 @@ import {
   base64UrlToBytes,
   canonicalize,
   keccak256,
-  mlDsa44GetPublicKey,
 } from '@membership-card-protocol/app-sdk';
 import type {
-  CardVerifier,
   ObliviousProtocolTransport,
   PasskeyProvider,
-  RegisterSubCardFn,
-  SecureKeyProvider,
-  SignedSubCardDocument,
   StorageProvider,
-  WalletAppCardIdentity,
 } from '@membership-card-protocol/app-sdk';
 import { passkeyOutputFromPrf } from './kdf.js';
-import { decryptKeyring, computeKeyringId, type KeyringEntry } from './keyring.js';
+import { decryptKeyring, computeKeyringId, accountKeyOf, type KeyringEntry } from './keyring.js';
 import { wrapForDevice, unwrapDeviceWrapper, KEYRING_KEY_LENGTH } from './deviceWrapper.js';
 import { coseKeyFromAttestationObject, bytesEqual } from './webauthn.js';
 import { entropyToWords, wordsToEntropy } from './bip39.js';
 import { requestOutcome, isOk } from './httpJson.js';
 import { fetchKeyringBlob } from './recovery.js';
-import { registerDeviceSubCard } from './deviceSubCard.js';
 import {
   withUnlockedWallet,
   signAction,
@@ -654,7 +647,7 @@ export async function openTransferWindow(options: OpenTransferWindowOptions): Pr
       opened_at: openedAt.toISOString(),
       expires_at: new Date(openedAt.getTime() + duration).toISOString(),
     };
-    const signed = await signAction(options.transport, w.walletId, w.primarySecretKey, 'transfer-window', transferWindow);
+    const signed = await signAction(options.transport, w.walletId, w.accountSecretKey, 'transfer-window', transferWindow);
     const res = await requestOutcome<{ transfer_window_id: string; expires_at: string }>(
       options.transport,
       'POST',
@@ -760,7 +753,7 @@ export async function authorizeDeviceAdd(options: AuthorizeDeviceAddOptions): Pr
       ...(options.transferWindowId ? { transfer_window_id: options.transferWindowId } : {}),
       authorized_at: new Date().toISOString(),
     };
-    const signed = await signAction(transport, w.walletId, w.primarySecretKey, 'device-add', authorization);
+    const signed = await signAction(transport, w.walletId, w.accountSecretKey, 'device-add', authorization);
     const auth = await requestOutcome<{ releases_at: string; security_action_id?: string }>(
       transport,
       'POST',
@@ -838,14 +831,7 @@ export interface CompleteDeviceAddOptions {
   transport: ObliviousProtocolTransport;
   passkeyProvider: PasskeyProvider;
   storageProvider: StorageProvider;
-  secureKeyProvider: SecureKeyProvider;
-  walletAppCard: WalletAppCardIdentity;
-  registerSubCard: RegisterSubCardFn;
-  cardVerifier: CardVerifier;
-  capabilities: string[];
   storageKey?: string;
-  subCardKeyId?: string;
-  primaryPolicy?: { subcard_capabilities?: unknown } | null;
 }
 
 export type CompleteDeviceAddOutcome =
@@ -862,10 +848,6 @@ export type CompleteDeviceAddOutcome =
       keyringId: string;
       credentialId: Uint8Array;
       detailsRestore: RestoreDetailsOutcome['status'];
-      /** The device sub-card (Process 4 step 12). A failure here leaves the device added; retry with `registerDeviceSubCardFromDevice`. */
-      subCard:
-        | { ok: true; subCardPublicKey: Uint8Array; subCardKeyId: string; subCardDocument: SignedSubCardDocument; registered: boolean }
-        | { ok: false; error: string };
     };
 
 /**
@@ -1051,10 +1033,8 @@ export async function completeDeviceAddAsTarget(options: CompleteDeviceAddOption
     } catch {
       throw new DeviceTransferError('keyring_mismatch', 'The keyring does not decrypt under the handed-off key.');
     }
-    const primary = entries.find((e) => e.cardAddress === walletId);
-    if (!primary) throw new DeviceTransferError('keyring_mismatch', 'The keyring has no entry for wallet_id.');
-    const primaryPublicKey = mlDsa44GetPublicKey(primary.privateKey);
-    if (keccak256(primaryPublicKey) !== walletId) throw new DeviceTransferError('keyring_mismatch', 'The keyring primary key does not match wallet_id.');
+    const account = accountKeyOf(entries, walletId);
+    if (!account) throw new DeviceTransferError('keyring_mismatch', 'The keyring has no account key for wallet_id.');
 
     const deviceWrapper = bytesToBase64Url(wrapForDevice(decryptionKey, devicePasskeyOutput, serviceSecret, { walletId, credentialId }));
     const registration = {
@@ -1065,7 +1045,7 @@ export async function completeDeviceAddAsTarget(options: CompleteDeviceAddOption
       device_wrapper: deviceWrapper,
       description: state.description,
     };
-    const signed = await signAction(transport, walletId, primary.privateKey, 'device-register', registration);
+    const signed = await signAction(transport, walletId, account.secretKey, 'device-register', registration);
     const fields = {
       transfer_id: registration.transfer_id,
       webauthn_credential_id: registration.webauthn_credential_id,
@@ -1132,24 +1112,7 @@ export async function completeDeviceAddAsTarget(options: CompleteDeviceAddOption
     const detailsRestore = await restoreDetailsBackup({ transport, walletId, decryptionKey });
     if (detailsRestore.status === 'restored') await new DetailsProfileStore(storageProvider).save(detailsRestore.profiles);
 
-    let subCard: Extract<CompleteDeviceAddOutcome, { status: 'completed' }>['subCard'];
-    try {
-      const r = await registerDeviceSubCard({
-        secureKeyProvider: options.secureKeyProvider,
-        cardHash: walletId,
-        primaryPublicKey,
-        primarySecretKey: primary.privateKey,
-        walletAppCard: options.walletAppCard,
-        registerSubCard: options.registerSubCard,
-        cardVerifier: options.cardVerifier,
-        capabilities: options.capabilities,
-        ...(options.subCardKeyId ? { subCardKeyId: options.subCardKeyId } : {}),
-        ...(options.primaryPolicy !== undefined ? { primaryPolicy: options.primaryPolicy } : {}),
-      });
-      subCard = { ok: true, subCardPublicKey: r.subCardPublicKey, subCardKeyId: r.subCardKeyId, subCardDocument: r.document, registered: r.registered };
-    } catch (err) {
-      subCard = { ok: false, error: err instanceof Error ? err.message : String(err) };
-    }
+    // Process 4 step 12 (a device sub-card) is gone: it is made per (device, card) on a card's first use (`ensureDeviceSubCard`).
 
     return {
       status: 'completed',
@@ -1160,7 +1123,6 @@ export async function completeDeviceAddAsTarget(options: CompleteDeviceAddOption
       keyringId: payload.keyring_id,
       credentialId,
       detailsRestore: detailsRestore.status,
-      subCard,
     };
   } finally {
     prf.fill(0);

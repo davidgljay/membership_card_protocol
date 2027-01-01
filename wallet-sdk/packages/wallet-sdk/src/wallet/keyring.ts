@@ -14,7 +14,10 @@ import { base64UrlToBytes, bytesToBase64Url, keccak256, mlDsa44GetPublicKey } fr
  * covers the shape needed for initial setup.
  */
 export interface KeyringEntry {
-  /** keccak256 address the entry's private key corresponds to, hex (no 0x prefix, matching app-sdk's `keccak256`'s output shape). */
+  /**
+   * What the entry is: the slot's `wallet_id` for the account key, otherwise the card id (`cardIdFromScid`, lowercase hex, no 0x
+   * prefix). The keyring is opaque to the wallet service, so the two kinds sit in one list without the service learning which is which.
+   */
   cardAddress: string;
   /** Raw ML-DSA-44 private key bytes for this entry. */
   privateKey: Uint8Array;
@@ -89,15 +92,27 @@ function base64ToBytes(value: string): Uint8Array {
   return base64UrlToBytes(value);
 }
 
-/** A card key of the keyring other than the primary card's, as public facts. */
+/**
+ * The account key of a keyring: the entry named by the slot's `wallet_id` (wallet.md 0.3 section 5,
+ * `primary_pubkey`). It is a separate ML-DSA-44 key that signs account calls (keyring updates, device
+ * and backup actions) and is not a card key: no card id is ever equal to a `wallet_id`. `wallet_id` is
+ * random, so nothing here checks a hash of the public key against it.
+ */
+export function accountKeyOf(entries: KeyringEntry[], walletId: string): { secretKey: Uint8Array; publicKey: Uint8Array } | undefined {
+  const entry = entries.find((e) => e.cardAddress === walletId);
+  if (!entry) return undefined;
+  return { secretKey: entry.privateKey, publicKey: mlDsa44GetPublicKey(entry.privateKey) };
+}
+
+/** A card key of the keyring other than the account key, as public facts. */
 export interface RecoveredCardKey {
-  /** keccak256 of the card's public key (hex, no 0x), as the keyring records it. */
+  /** The card id, as the keyring records it. */
   cardAddress: string;
   /** The card's ML-DSA-44 public key (its `recipient_pubkey`). Public. */
   publicKey: Uint8Array;
 }
 
-/** The non-primary keys of a keyring (cards accepted with this wallet), as public facts. */
+/** The card keys of a keyring (every entry except the account key), as public facts. */
 export function cardKeysOf(entries: KeyringEntry[], walletId: string): RecoveredCardKey[] {
   return entries
     .filter((e) => e.cardAddress !== walletId)

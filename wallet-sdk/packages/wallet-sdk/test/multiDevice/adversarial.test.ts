@@ -15,6 +15,7 @@
  * Tests named "BUG:" encode what the spec requires and currently FAIL: each
  * is a confirmed attack, kept red on purpose (see the report).
  */
+import { newWalletId } from '../../src/wallet/walletId.js';
 import { describe, it, expect } from 'vitest';
 import { randomBytes, createHash } from 'node:crypto';
 import {
@@ -67,7 +68,7 @@ async function seedWallet(svc: FakeWalletService) {
   const auth = new FakeAuthenticator();
   const reg = await auth.register(new Uint8Array(32));
   const primary = mlDsa44GenerateKeypair();
-  const walletId = keccak256(primary.publicKey);
+  const walletId = newWalletId();
   const decryptionKey = generateKeyringKey();
   const serviceSecret = new Uint8Array(randomBytes(32));
   const blob = encryptKeyring([{ cardAddress: walletId, privateKey: primary.secretKey.slice() }], decryptionKey);
@@ -77,7 +78,7 @@ async function seedWallet(svc: FakeWalletService) {
   const device = svc.addAccount(
     {
       walletId,
-      primaryPublicKey: primary.publicKey,
+      accountPublicKey: primary.publicKey,
       serviceSecret: serviceSecret.slice(),
       keyringId,
       device: { credentialId: bytesToBase64Url(reg.credentialId), publicKey: bytesToBase64Url(auth.coseFor(reg.credentialId)), wrapper: bytesToBase64Url(wrapper) },
@@ -991,7 +992,7 @@ describe('X. nothing secret is ever sent to the service', () => {
     const targetPrf = t2.auth.prfFor(done.credentialId);
     const secrets: Record<string, Uint8Array> = {
       decryptionKey: w.decryptionKey,
-      primarySecretKey: w.primary.secretKey,
+      accountSecretKey: w.primary.secretKey,
       devicePasskeyOutput: w.devicePasskeyOutput,
       sourcePrf: w.auth.prfFor(w.credentialId),
       deviceWrapKey: deriveDeviceWrapKey(w.devicePasskeyOutput, w.serviceSecret),

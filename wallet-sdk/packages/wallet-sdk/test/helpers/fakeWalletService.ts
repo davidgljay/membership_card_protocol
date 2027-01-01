@@ -16,6 +16,7 @@
  * verifier); the login checks the challenge in clientDataJSON and the
  * credential id.
  */
+import { newWalletId } from '../../src/wallet/walletId.js';
 import { randomBytes, randomUUID, createHmac, timingSafeEqual } from 'node:crypto';
 import {
   canonicalize,
@@ -39,7 +40,7 @@ export interface FakeDevice {
 
 export interface FakeAccount {
   walletId: string;
-  primaryPublicKey: Uint8Array;
+  accountPublicKey: Uint8Array;
   serviceSecret: Uint8Array;
   keyringId: string;
   devices: FakeDevice[];
@@ -114,7 +115,7 @@ export class FakeWalletService {
       description: '',
       ...a.device,
     };
-    this.accounts.set(a.walletId, { walletId: a.walletId, primaryPublicKey: a.primaryPublicKey, serviceSecret: a.serviceSecret, keyringId: a.keyringId, devices: [device] });
+    this.accounts.set(a.walletId, { walletId: a.walletId, accountPublicKey: a.accountPublicKey, serviceSecret: a.serviceSecret, keyringId: a.keyringId, devices: [device] });
     this.keyrings.set(a.keyringId, keyringBlob);
     return device;
   }
@@ -134,7 +135,7 @@ export class FakeWalletService {
   private verifySigned(account: FakeAccount, purpose: string, body: Record<string, unknown>, payload: unknown): ObliviousResponse | null {
     if (!this.consume('keyring_rotation', account.walletId, body['challenge'])) return fail(401, 'Invalid or expired challenge.');
     const msg = canonicalize({ purpose, challenge: body['challenge'], payload });
-    if (!mlDsa44Verify(account.primaryPublicKey, msg, base64UrlToBytes(String(body['signature'])))) {
+    if (!mlDsa44Verify(account.accountPublicKey, msg, base64UrlToBytes(String(body['signature'])))) {
       return fail(401, 'Invalid primary card key signature.');
     }
     return null;
@@ -202,7 +203,7 @@ export class FakeWalletService {
       if (!r) return fail(404, 'No recovery window found.');
       const approval = body?.['approval'] as Record<string, unknown>;
       const a = this.accounts.get(r.walletId)!;
-      if (!mlDsa44Verify(a.primaryPublicKey, canonicalize({ purpose: 'recovery-approval', payload: approval }), base64UrlToBytes(String(body?.['signature'])))) return fail(401, 'Invalid signature.');
+      if (!mlDsa44Verify(a.accountPublicKey, canonicalize({ purpose: 'recovery-approval', payload: approval }), base64UrlToBytes(String(body?.['signature'])))) return fail(401, 'Invalid signature.');
       if (r.cancelled || r.approved) return fail(410, 'Recovery window is closed.');
       const w = this.windows.get(String(approval['transfer_window_id']));
       if (!w || w.walletId !== r.walletId || w.consumedBy || w.expiresAt < Date.now()) return fail(403, 'No open transfer window.');
@@ -467,13 +468,13 @@ export async function seedWalletOnFakeService(decryptionKey: Uint8Array): Promis
   const { mlDsa44GenerateKeypair } = await import('@membership-card-protocol/app-sdk');
   const { encryptKeyring, computeKeyringId } = await import('../../src/wallet/keyring.js');
   const primary = mlDsa44GenerateKeypair();
-  const walletId = keccak256(primary.publicKey);
+  const walletId = newWalletId();
   const blob = encryptKeyring([{ cardAddress: walletId, privateKey: primary.secretKey }], decryptionKey);
   const svc = new FakeWalletService();
   svc.addAccount(
     {
       walletId,
-      primaryPublicKey: primary.publicKey,
+      accountPublicKey: primary.publicKey,
       serviceSecret: new Uint8Array(32).fill(3),
       keyringId: computeKeyringId(blob),
       device: { credentialId: 'cred-seed', publicKey: 'pk-seed', wrapper: 'wrapper-seed' },

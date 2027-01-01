@@ -1,3 +1,4 @@
+import { newWalletId } from '../../src/wallet/walletId.js';
 import { describe, it, expect } from 'vitest';
 import { mlDsa44GenerateKeypair, keccak256 } from '@membership-card-protocol/app-sdk';
 import type { StorageProvider } from '@membership-card-protocol/app-sdk';
@@ -37,13 +38,13 @@ function storage(): StorageProvider & { store: Map<string, Uint8Array> } {
   };
 }
 
-function setup(local: KeyringEntry[], remote: KeyringEntry[], primaryPublicKey: Uint8Array, walletId: string) {
+function setup(local: KeyringEntry[], remote: KeyringEntry[], accountPublicKey: Uint8Array, walletId: string) {
   const svc = new FakeWalletService();
   const remoteBlob = encryptKeyring(remote, DK);
   svc.addAccount(
     {
       walletId,
-      primaryPublicKey,
+      accountPublicKey,
       serviceSecret: new Uint8Array(32).fill(3),
       keyringId: computeKeyringId(remoteBlob),
       device: { credentialId: 'cred', publicKey: 'pk', wrapper: 'w' },
@@ -62,7 +63,7 @@ function setup(local: KeyringEntry[], remote: KeyringEntry[], primaryPublicKey: 
 
 function primaryKey() {
   const k = mlDsa44GenerateKeypair();
-  const walletId = keccak256(k.publicKey);
+  const walletId = newWalletId();
   return { walletId, publicKey: k.publicKey, entry: { cardAddress: walletId, privateKey: k.secretKey } as KeyringEntry };
 }
 
@@ -71,7 +72,7 @@ describe('mergeKeyringEntries', () => {
     const p = primaryKey();
     const x = card();
     const z = card();
-    const bogus = { cardAddress: keccak256(mlDsa44GenerateKeypair().publicKey), privateKey: mlDsa44GenerateKeypair().secretKey };
+    const bogus = { cardAddress: keccak256(mlDsa44GenerateKeypair().publicKey), privateKey: new Uint8Array(64) };
     const merged = mergeKeyringEntries([p.entry, x], [{ cardAddress: p.walletId, privateKey: card().privateKey }, sameAddressOtherBytes(x), bogus, z]);
     expect(merged.map((e) => e.cardAddress)).toEqual([p.walletId, x.cardAddress, z.cardAddress]);
     expect(merged[0]).toBe(p.entry);
@@ -133,10 +134,10 @@ describe('syncKeyringWithService', () => {
     }
   });
 
-  it('is not adopted when an entry is not the key of its address: that entry is left out', async () => {
+  it('is not adopted when an entry is malformed (its key is not an ML-DSA-44 key; an id can no longer be checked against a key, private_card_format.md section 4.0): that entry is left out', async () => {
     const p = primaryKey();
     const b = card();
-    const bogus = { cardAddress: keccak256(mlDsa44GenerateKeypair().publicKey), privateKey: mlDsa44GenerateKeypair().secretKey };
+    const bogus = { cardAddress: keccak256(mlDsa44GenerateKeypair().publicKey), privateKey: new Uint8Array(64) };
     const w = setup([copy(p.entry)], [copy(p.entry), bogus, copy(b)], p.publicKey, p.walletId);
     const r = await syncKeyringWithService(w.opts);
     expect(r.outcome).toBe('uploaded');
@@ -158,10 +159,10 @@ describe('syncKeyringWithService', () => {
     expect(onService[1]!.privateKey).toEqual(x.privateKey);
   });
 
-  it('keyring_conflict when the two disagree on a card and this device\'s entry is not valid either; nothing is changed', async () => {
+  it('keyring_conflict when the two disagree on a card and this device\'s entry is malformed either; nothing is changed', async () => {
     const p = primaryKey();
     const x = card();
-    const w = setup([copy(p.entry), { cardAddress: x.cardAddress, privateKey: card().privateKey }], [copy(p.entry), copy(x)], p.publicKey, p.walletId);
+    const w = setup([copy(p.entry), { cardAddress: x.cardAddress, privateKey: new Uint8Array(64) }], [copy(p.entry), copy(x)], p.publicKey, p.walletId);
     const before = w.svc.accounts.get(p.walletId)!.keyringId;
     const cacheBefore = w.st.store.get('keyring');
     const err = await syncKeyringWithService(w.opts).catch((e: unknown) => e);

@@ -110,9 +110,9 @@ describe('deregisterSubCardsAfterRecovery', () => {
       }),
     };
 
-    const outcomes = await deregisterSubCardsAfterRecovery(transport, primary.secretKey, [
-      { subCardPublicKey: subCardA.publicKey, press: { baseUrl: 'https://press-a.example' } },
-      { subCardPublicKey: subCardB.publicKey, press: { baseUrl: 'https://press-b.example' } },
+    const outcomes = await deregisterSubCardsAfterRecovery(transport, () => primary.secretKey, [
+      { cardId: 'c1', subCardPublicKey: subCardA.publicKey, press: { baseUrl: 'https://press-a.example' } },
+      { cardId: 'c1', subCardPublicKey: subCardB.publicKey, press: { baseUrl: 'https://press-b.example' } },
     ]);
 
     expect(requestedPresses).toEqual(['https://press-a.example', 'https://press-b.example']);
@@ -138,14 +138,25 @@ describe('deregisterSubCardsAfterRecovery', () => {
       }),
     };
 
-    const outcomes = await deregisterSubCardsAfterRecovery(transport, primary.secretKey, [
-      { subCardPublicKey: subCardA.publicKey, press: { baseUrl: 'https://press-a.example' } },
-      { subCardPublicKey: subCardB.publicKey, press: { baseUrl: 'https://press-b.example' } },
+    const outcomes = await deregisterSubCardsAfterRecovery(transport, () => primary.secretKey, [
+      { cardId: 'c1', subCardPublicKey: subCardA.publicKey, press: { baseUrl: 'https://press-a.example' } },
+      { cardId: 'c1', subCardPublicKey: subCardB.publicKey, press: { baseUrl: 'https://press-b.example' } },
     ]);
 
     expect(outcomes[0]!.deregistered).toBe(false);
     expect(outcomes[0]!.error).toMatch(/returned status 500/);
     expect(outcomes[1]!.deregistered).toBe(true);
     expect(outcomes[1]!.txHash).toBe('tx-b');
+  });
+
+  it('a sub-card of a card whose key is not held is reported, with no request: the account key is not a card key and is never used', async () => {
+    const subCard = mlDsa44GenerateKeypair();
+    const transport: ObliviousProtocolTransport = { request: vi.fn(async () => jsonResponse(200, { tx_hash: 'x' })) };
+    const outcomes = await deregisterSubCardsAfterRecovery(transport, () => undefined, [
+      { cardId: 'unknown-card', subCardPublicKey: subCard.publicKey, press: { baseUrl: 'https://press-a.example' } },
+    ]);
+    expect(outcomes[0]!.deregistered).toBe(false);
+    expect(outcomes[0]!.error).toMatch(/no key for card unknown-card/);
+    expect(transport.request).not.toHaveBeenCalled();
   });
 });

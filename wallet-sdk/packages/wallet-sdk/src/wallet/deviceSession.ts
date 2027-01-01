@@ -2,13 +2,11 @@ import {
   bytesToBase64Url,
   base64UrlToBytes,
   canonicalize,
-  keccak256,
-  mlDsa44GetPublicKey,
   mlDsa44Sign,
 } from '@membership-card-protocol/app-sdk';
 import type { ObliviousProtocolTransport, PasskeyProvider, StorageProvider } from '@membership-card-protocol/app-sdk';
 import { passkeyOutputFromPrf, deriveDecryptionKey } from './kdf.js';
-import { decryptKeyring, computeKeyringId, type KeyringEntry } from './keyring.js';
+import { decryptKeyring, computeKeyringId, accountKeyOf, type KeyringEntry } from './keyring.js';
 import { unwrapDeviceWrapper } from './deviceWrapper.js';
 import { assertionToJson, bytesEqual } from './webauthn.js';
 import { requestJson, requestOutcome, isOk } from './httpJson.js';
@@ -211,8 +209,8 @@ export interface UnlockedWallet {
    */
   keyringBehindService: boolean;
   entries: KeyringEntry[];
-  primarySecretKey: Uint8Array;
-  primaryPublicKey: Uint8Array;
+  accountSecretKey: Uint8Array;
+  accountPublicKey: Uint8Array;
 }
 
 /** The v0.4 state handed to the migration only (`device_wrapper` is null). */
@@ -226,22 +224,18 @@ export interface LegacyUnlocked {
   legacyDecryptionKey: Uint8Array;
   keyringBlob: Uint8Array;
   entries: KeyringEntry[];
-  primarySecretKey: Uint8Array;
-  primaryPublicKey: Uint8Array;
+  accountSecretKey: Uint8Array;
+  accountPublicKey: Uint8Array;
 }
 
 function wipe(...arrays: Array<Uint8Array | undefined>): void {
   for (const a of arrays) a?.fill(0);
 }
 
-function primaryOf(entries: KeyringEntry[], walletId: string): { secretKey: Uint8Array; publicKey: Uint8Array } {
-  const entry = entries.find((e) => e.cardAddress === walletId);
-  if (!entry) throw new DeviceAccessError('keyring_mismatch', `The keyring has no entry for card ${walletId}.`);
-  const publicKey = mlDsa44GetPublicKey(entry.privateKey);
-  if (keccak256(publicKey) !== walletId) {
-    throw new DeviceAccessError('keyring_mismatch', 'The keyring primary key does not match wallet_id.');
-  }
-  return { secretKey: entry.privateKey, publicKey };
+function accountOf(entries: KeyringEntry[], walletId: string): { secretKey: Uint8Array; publicKey: Uint8Array } {
+  const key = accountKeyOf(entries, walletId);
+  if (!key) throw new DeviceAccessError('keyring_mismatch', `The keyring has no account key for wallet ${walletId}.`);
+  return key;
 }
 
 interface Opened {
@@ -324,7 +318,7 @@ export async function withUnlockedWallet<T>(options: UnlockOptions, fn: (wallet:
     } catch {
       throw new DeviceAccessError('keyring_mismatch', 'The cached keyring does not decrypt under this wallet key.');
     }
-    const primary = primaryOf(entries, options.walletId);
+    const account = accountOf(entries, options.walletId);
     const keyringId = computeKeyringId(opened.keyringBlob);
     const wallet: UnlockedWallet = {
       walletId: options.walletId,
@@ -339,8 +333,8 @@ export async function withUnlockedWallet<T>(options: UnlockOptions, fn: (wallet:
       ...(opened.serviceKeyringId !== undefined ? { serviceKeyringId: opened.serviceKeyringId } : {}),
       keyringBehindService: opened.serviceKeyringId !== undefined && opened.serviceKeyringId !== keyringId,
       entries,
-      primarySecretKey: primary.secretKey,
-      primaryPublicKey: primary.publicKey,
+      accountSecretKey: account.secretKey,
+      accountPublicKey: account.publicKey,
     };
     const result = await fn(wallet);
     if (deferredBefore) {
@@ -374,7 +368,7 @@ export async function withLegacyUnlockedWallet<T>(options: UnlockOptions, fn: (w
     } catch {
       throw new DeviceAccessError('keyring_mismatch', 'The cached keyring does not decrypt under the v0.4 key.');
     }
-    const primary = primaryOf(entries, options.walletId);
+    const account = accountOf(entries, options.walletId);
     return await fn({
       walletId: options.walletId,
       sessionToken: opened.login.sessionToken,
@@ -384,8 +378,8 @@ export async function withLegacyUnlockedWallet<T>(options: UnlockOptions, fn: (w
       legacyDecryptionKey: legacyKey,
       keyringBlob: opened.keyringBlob,
       entries,
-      primarySecretKey: primary.secretKey,
-      primaryPublicKey: primary.publicKey,
+      accountSecretKey: account.secretKey,
+      accountPublicKey: account.publicKey,
     });
   } finally {
     for (const e of entries) e.privateKey.fill(0);
@@ -417,13 +411,13 @@ export type SignedActionPurpose =
 export async function signAction(
   transport: ObliviousProtocolTransport,
   walletId: string,
-  primarySecretKey: Uint8Array,
+  accountSecretKey: Uint8Array,
   purpose: SignedActionPurpose,
   payload: unknown
 ): Promise<{ challenge: string; signature: string }> {
   const { challenge } = await requestJson<{ challenge: string }>(transport, 'POST', `/accounts/${walletId}/keyring/challenge`);
   const message = canonicalize({ purpose, challenge, payload: JSON.parse(JSON.stringify(payload)) as unknown });
-  return { challenge, signature: bytesToBase64Url(mlDsa44Sign(primarySecretKey, message)) };
+  return { challenge, signature: bytesToBase64Url(mlDsa44Sign(accountSecretKey, message)) };
 }
 
 /**
@@ -437,13 +431,13 @@ export async function signAction(
 export async function signedRequestBody(
   transport: ObliviousProtocolTransport,
   walletId: string,
-  primarySecretKey: Uint8Array,
+  accountSecretKey: Uint8Array,
   purpose: 'keyring-update' | 'backup-add',
   body: Record<string, unknown>
 ): Promise<Record<string, unknown>> {
   const payload = JSON.parse(JSON.stringify(body)) as Record<string, unknown>;
   if ('challenge' in payload || 'signature' in payload) throw new Error('signedRequestBody: the body must not carry challenge or signature.');
-  return { ...payload, ...(await signAction(transport, walletId, primarySecretKey, purpose, payload)) };
+  return { ...payload, ...(await signAction(transport, walletId, accountSecretKey, purpose, payload)) };
 }
 
 /**
@@ -458,9 +452,9 @@ export async function signedRequestBody(
 export async function keyringChallengeSignature(
   transport: ObliviousProtocolTransport,
   walletId: string,
-  primarySecretKey: Uint8Array
+  accountSecretKey: Uint8Array
 ): Promise<{ challenge: string; signature: string }> {
   const { challenge } = await requestJson<{ challenge: string }>(transport, 'POST', `/accounts/${walletId}/keyring/challenge`);
   const bytes = serviceChallengeBytes(challenge, 'keyringChallengeSignature');
-  return { challenge, signature: bytesToBase64Url(mlDsa44Sign(primarySecretKey, bytes)) };
+  return { challenge, signature: bytesToBase64Url(mlDsa44Sign(accountSecretKey, bytes)) };
 }

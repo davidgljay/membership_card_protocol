@@ -5,13 +5,11 @@ import { randomBytes } from '@noble/hashes/utils.js';
 import {
   bytesToBase64Url,
   base64UrlToBytes,
-  keccak256,
-  mlDsa44GetPublicKey,
   mlDsa44Sign,
 } from '@membership-card-protocol/app-sdk';
 import type { ObliviousProtocolTransport, PasskeyProvider, StorageProvider } from '@membership-card-protocol/app-sdk';
 import { passkeyOutputFromPrf } from './kdf.js';
-import { encryptKeyring, decryptKeyring, computeKeyringId, cardKeysOf, type KeyringEntry, type RecoveredCardKey } from './keyring.js';
+import { encryptKeyring, decryptKeyring, computeKeyringId, cardKeysOf, accountKeyOf, type KeyringEntry, type RecoveredCardKey } from './keyring.js';
 import { wrapForDevice, unwrapDeviceWrapper, KEYRING_KEY_LENGTH } from './deviceWrapper.js';
 import { requestJson, requestOutcome, isOk } from './httpJson.js';
 import { serviceChallengeBytes } from './signingGuards.js';
@@ -370,10 +368,9 @@ export async function resumePendingKeyring(options: ResumePendingKeyringOptions)
     } catch {
       throw new PendingKeyringError('keyring_mismatch', 'The staged keyring does not decrypt under the pending key.');
     }
-    const primary = entries.find((e) => e.cardAddress === walletId);
-    if (!primary) throw new PendingKeyringError('keyring_mismatch', 'The staged keyring has no entry for wallet_id.');
-    const primaryPublicKey = mlDsa44GetPublicKey(primary.privateKey);
-    if (keccak256(primaryPublicKey) !== walletId) throw new PendingKeyringError('keyring_mismatch', 'The staged primary key does not match wallet_id.');
+    const account = accountKeyOf(entries, walletId);
+    if (!account) throw new PendingKeyringError('keyring_mismatch', 'The staged keyring has no account key for wallet_id.');
+    const accountPublicKey = account.publicKey;
 
     if (!session) {
       // The service never registered this device: redo the flow's first call.
@@ -385,9 +382,9 @@ export async function resumePendingKeyring(options: ResumePendingKeyringOptions)
         const bytes = serviceChallengeBytes(c.challenge, 'resumePendingKeyring');
         await requestJson(transport, 'POST', '/accounts', {
           challenge: c.challenge,
-          signature: bytesToBase64Url(mlDsa44Sign(primary.privateKey, bytes)),
+          signature: bytesToBase64Url(mlDsa44Sign(account.secretKey, bytes)),
           wallet_id: walletId,
-          primary_pubkey: bytesToBase64Url(primaryPublicKey),
+          primary_pubkey: bytesToBase64Url(accountPublicKey),
           webauthn_credential_id: rec.credential_id,
           webauthn_public_key: rec.webauthn_public_key,
           encrypted_keyring_blob: rec.staged_blob,
@@ -406,7 +403,7 @@ export async function resumePendingKeyring(options: ResumePendingKeyringOptions)
         if (rec.replaces_keyring_id === undefined) {
           throw new PendingKeyringError('stale_pending_keyring', 'The pending recovery does not record which keyring it replaces; it cannot be resumed safely.');
         }
-        const body = await signedRequestBody(transport, walletId, primary.privateKey, 'keyring-update', {
+        const body = await signedRequestBody(transport, walletId, account.secretKey, 'keyring-update', {
           new_encrypted_keyring_blob: rec.staged_blob,
           rotate_service_secret: true,
           recovery_id: rec.recovery_id,
@@ -461,7 +458,7 @@ export async function resumePendingKeyring(options: ResumePendingKeyringOptions)
       const blob = encryptKeyring(entries, decryptionKey);
       await stagePendingBlob(storageProvider, blob, expected);
       const wrapper = wrapForDevice(decryptionKey, devicePasskeyOutput, serviceSecret, binding);
-      const body = await signedRequestBody(transport, walletId, primary.privateKey, 'keyring-update', {
+      const body = await signedRequestBody(transport, walletId, account.secretKey, 'keyring-update', {
         new_encrypted_keyring_blob: bytesToBase64Url(blob),
         rotate_service_secret: false,
         expected_keyring_id: expected,

@@ -1,4 +1,4 @@
-import { base64UrlToBytes, bytesToBase64Url, keccak256, mlDsa44GetPublicKey } from '@membership-card-protocol/app-sdk';
+import { base64UrlToBytes, bytesToBase64Url, mlDsa44GetPublicKey } from '@membership-card-protocol/app-sdk';
 import type { ObliviousProtocolTransport, StorageProvider } from '@membership-card-protocol/app-sdk';
 import { computeKeyringId, decryptKeyring, encryptKeyring, type KeyringEntry } from './keyring.js';
 import { isOk, requestOutcome } from './httpJson.js';
@@ -39,7 +39,7 @@ import { signedRequestBody } from './deviceSession.js';
 export interface KeyringSyncTarget {
   /** Transport to the holder's wallet service (the configured oblivious transport). */
   transport: ObliviousProtocolTransport;
-  /** The wallet's `wallet_id` (keccak256 of the primary public key). */
+  /** The wallet's `wallet_id`. */
   walletId: string;
   /**
    * A session of an active device of this card (`setupWallet`, `passkeyLogin`,
@@ -83,10 +83,19 @@ export class KeyringSyncError extends Error {
 /** Stale-keyring merges one upload tries before giving up. */
 const MAX_STALE_MERGES = 3;
 
-/** Whether `entry`'s private key is the key of its `cardAddress` (keccak256 of the public key). */
+const ENTRY_ID = /^[0-9a-f]{64}$/;
+
+/**
+ * Whether `entry` is well formed: its id is 64 lowercase hex digits (a card id, or the slot's `wallet_id`) and its key is an ML-DSA-44 secret key.
+ * Since the private card format a card id is the hash of the DID identifier and a `wallet_id` is random, so no id can be checked against its
+ * key from the keyring alone (the old check, `keccak256(public key) === id`, is gone); an entry is trusted because the keyring opened under
+ * `decryption_key`, which authenticates it. This only keeps malformed entries out of a merge.
+ */
 export function keyringEntryIsConsistent(entry: KeyringEntry): boolean {
+  if (!ENTRY_ID.test(entry.cardAddress)) return false;
   try {
-    return keccak256(mlDsa44GetPublicKey(entry.privateKey)) === entry.cardAddress;
+    mlDsa44GetPublicKey(entry.privateKey);
+    return true;
   } catch {
     return false;
   }
@@ -145,13 +154,13 @@ async function fetchServiceKeyring(target: KeyringSyncTarget, keyringId: string)
   return blob;
 }
 
-/** The primary entry of `entries`, checked against `walletId`. */
-export function primaryKeyringEntry(entries: KeyringEntry[], walletId: string): KeyringEntry {
-  const primary = entries.find((e) => e.cardAddress === walletId);
-  if (!primary || !keyringEntryIsConsistent(primary)) {
-    throw new KeyringSyncError('keyring_mismatch', `The keyring has no valid primary entry for card ${walletId}.`);
+/** The account key entry of `entries` (the entry named by `walletId`), which must be well formed. */
+export function accountKeyringEntry(entries: KeyringEntry[], walletId: string): KeyringEntry {
+  const account = entries.find((e) => e.cardAddress === walletId);
+  if (!account || !keyringEntryIsConsistent(account)) {
+    throw new KeyringSyncError('keyring_mismatch', `The keyring has no valid account key for wallet ${walletId}.`);
   }
-  return primary;
+  return account;
 }
 
 export interface UploadKeyringParams {
@@ -189,8 +198,8 @@ export async function uploadKeyring(p: UploadKeyringParams): Promise<UploadKeyri
     const entries = openOrThrow(blob, decryptionKey, 'keyring_mismatch', 'The keyring to upload does not open under decryption_key.');
     let body: Record<string, unknown>;
     try {
-      const primary = primaryKeyringEntry(entries, target.walletId);
-      body = await signedRequestBody(target.transport, target.walletId, primary.privateKey, 'keyring-update', {
+      const account = accountKeyringEntry(entries, target.walletId);
+      body = await signedRequestBody(target.transport, target.walletId, account.privateKey, 'keyring-update', {
         new_encrypted_keyring_blob: bytesToBase64Url(blob),
         rotate_service_secret: false,
         expected_keyring_id: expected,
@@ -250,7 +259,7 @@ export async function uploadKeyring(p: UploadKeyringParams): Promise<UploadKeyri
  */
 function remoteAgreesWithLocal(remote: KeyringEntry[], local: KeyringEntry[], walletId: string): boolean {
   try {
-    primaryKeyringEntry(remote, walletId);
+    accountKeyringEntry(remote, walletId);
   } catch {
     return false;
   }
@@ -333,7 +342,7 @@ export async function syncKeyringWithService(options: SyncKeyringOptions): Promi
   if (!local) throw new KeyringSyncError('no_keyring', 'No keyring is cached on this device.');
   const localEntries = openOrThrow(local, options.decryptionKey, 'keyring_mismatch', 'The cached keyring does not open under decryption_key.');
   try {
-    primaryKeyringEntry(localEntries, options.walletId);
+    accountKeyringEntry(localEntries, options.walletId);
     const localId = computeKeyringId(local);
     const current = await currentServiceKeyringId(target);
     if (current === localId) {
