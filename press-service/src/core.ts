@@ -97,13 +97,14 @@ export const pendingOf = (st: CardState) => st.freeze;
  * A notice goes to one of a card's queues (security, issuance, keys). A security notice is never dropped: when the queue is full it is
  * kept as a compact stub from the reserve and the operator is alarmed (PCF 7.2, design 1.11, test 193).
  */
-export async function notice(c: Ctx, card: string, st: CardState, kind: string, extra: Record<string, unknown> = {}, queue: 'security' | 'issuance' | 'keys' = 'security') {
+export async function notice(c: Ctx, card: string, st: CardState, kind: string, extra: Record<string, unknown> = {}, queue: 'security' | 'issuance' | 'keys' = 'security', roundToDay = false) {
   st.notice_seq += 1;
   st.queues = st.queues ?? {};
   const n = (st.queues[queue] = (st.queues[queue] ?? 0) + 1);
+  const at = roundToDay ? Math.floor(c.now / DAY) * DAY : c.now;   // K6 (W121): a notice that would match a public certificate time carries the day only
   const full = n > c.limits().mailbox_items_per_queue;
   if (full && n === c.limits().mailbox_items_per_queue + 1) await c.alarm('mailbox_queue_full', { card, queue });
-  await c.tx.put(`n/${card}/${pad10(st.notice_seq)}`, full ? { kind, queue, time: iso(c.now), stub: true } : { kind, queue, time: iso(c.now), ...extra });
+  await c.tx.put(`n/${card}/${pad10(st.notice_seq)}`, full ? { kind, queue, time: iso(at), stub: true } : { kind, queue, time: iso(at), ...extra });
 }
 
 // ---- certificates -------------------------------------------------------------------------------------------------------

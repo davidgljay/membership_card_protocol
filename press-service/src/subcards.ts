@@ -89,7 +89,7 @@ export async function registerSubcard(svc: PressService, req: SubCardRegisterReq
     await c.tx.put(`sc/${obj}/head`, { version: 0, entry_digest: hex(entryDigest(entry)), blob: entry.doc, time: cert.time, updater: 'register' } satisfies Head);   // W107: no holder card, no private row
     await c.tx.put(`scc/${holderCard}`, active + 1);
     await c.tx.put(`sc/req/${rd}`, { obj });
-    await notice(c, holderCard, st, 'subcard_registered', {}, 'security');   // J5 (W113, provisional): no object name, no purpose; the holder's wallet counts its own orders
+    await notice(c, holderCard, st, 'subcard_registered', {}, 'security', true);   // J5 (W113, provisional): no object name, no purpose; the holder's wallet counts its own orders
     await c.tx.put(`c/${holderCard}/st`, st);
     return { certificate: cert, attestation: await attestation(c, entry, c.now) };
   });
@@ -137,7 +137,7 @@ export async function deregisterSubcard(svc: PressService, order: Deregistration
     const st = (await c.tx.get<ReturnType<typeof freshState>>(`c/${holderCard}/st`)) ?? freshState();
     // E1 (W114): only a document of the primary's current epoch counts as active; an older one was dropped from the count when the epoch rose
     if (d.holder.epoch === (st.epoch ?? 0)) await c.tx.put(`scc/${holderCard}`, Math.max(0, ((await c.tx.get<number>(`scc/${holderCard}`)) ?? 1) - 1));
-    await notice(c, holderCard, st, order.role === 'app' ? 'subcard_deregistered_by_app' : 'subcard_deregistered', { role: order.role, reason: order.reason });   // J5: no object name
+    await notice(c, holderCard, st, order.role === 'app' ? 'subcard_deregistered_by_app' : 'subcard_deregistered', { role: order.role, reason: order.reason }, 'security', true);   // J5: no object name
     await c.tx.put(`c/${holderCard}/st`, st);
     return { certificate: cert, attestation: await attestation(c, next, c.now) };
   });

@@ -1,8 +1,12 @@
 # Private Card Format — Exploratory Proposal
 
-**Version:** 0.20 (draft)
+**Version:** 0.21 (draft)
 **Date:** 2026-12-31
 **Status:** Exploratory. For review. Nothing here is built.
+
+**Changes in 0.21 (eighth code review, finding K6; rule change W121; owner approved rounding and would like to avoid the holder link if possible; details in the fix log, "Round 8 findings (K6)".)**
+
+- **Holder notices of a sub-card event carry the day, not the moment (W121, K6).** `subcard_registered`, `subcard_deregistered` and `subcard_deregistered_by_app` carry the UTC day start as `time`. The certificate time of the sub-card entry is public and stays as it is; a notice can no longer be matched to it by the second. **Still stated openly:** the journal row of the registration or deregistration holds the sub-card keys and the holder's count, notice and state together, because the count of active sub-cards must change in the same transaction (atomic limit). Anyone who reads the press store or an unencrypted journal can link a holder to a sub-card id; the off-site copy is encrypted.
 
 **Changes in 0.20 (eighth code review, `plans/private-card-format/security-review-code-8.md`, findings K4 and K7; rule changes W118 to W120; details in `plans/private-card-format/security-fix-log.md`, "Round 8 findings". K4 has the owner's yes; K7 is provisional.)**
 
@@ -19,7 +23,7 @@
 - **A revocation is in force at once, whatever its date (W110, J2).** The verifier answers `revoked` as soon as the newest version is revoked; a revocation dated in the future (a press clock that was ahead when it was made) adds the note `REVOCATION_DATE_FUTURE`, and the date still places earlier statements. The card's date-setting party may move such a future date back to now with her **daily** key (within 30 seconds of the press clock, the original date kept); any other correction still needs the recovery key. The sentence "a wrong clock delays a revocation by one retry" no longer describes the whole effect.
 - **Expiry dates cannot be used to disown earlier statements (W111, J6, J7).** A `valid_until` earlier than the press time is refused (`VALID_UNTIL_IN_PAST`, with the press time) unless it repeats the date the press already holds. A revocation never moves the stored date later, with the same key or a new one (`VALID_UNTIL_REQUIRED`, with the date). A revocation that changes the content key must carry the earlier date, or **`9999-12-31T23:59:59Z` (`NO_EXPIRY`) when the card never had one**, so the verifier can tell "none" from "unknown". The stored date of a revoked card is the earlier of the two. *(Provisional: the owner may prefer an explicit field in the proof part; the sentinel needs no schema change.)*
 - **A gap record with no named freeze says so (W112, J4; provisional).** `lost_private.freezes: []` is refused (`GAP_NONE_LOST_REQUIRED`) unless the committee-signed record also carries `none_lost: true`; `none_lost` beside a named freeze is refused. The press then alarms (`freeze_lost_unknown`) and every issuer's `journal_rows_lost` notice says `none_lost`. The press is not marked unconfirmed card by card; that, and telling parties who may freeze but do not issue, are open (Q-gap-lost-freeze).
-- **Sub-card notices name no object and no purpose (W113, J5; provisional).** `subcard_registered` and `subcard_deregistered` carry no object id and no purpose. **Stated openly for the alpha:** the journal row of each event still holds `sc/<obj>/...` and `n/<holder card>/...` side by side, and the backup holds the journal; anyone who reads the store or an unencrypted journal can link a holder to a sub-card id (not to its purpose or key). Removing that link needs a separate write for the holder's notice, or a keyed hash of the count.
+- **Sub-card notices name no object and no purpose (W113, J5; provisional).** `subcard_registered` and `subcard_deregistered` carry no object id and no purpose. **Stated openly for the alpha:** the journal row of each event still holds `sc/<obj>/...` and `n/<holder card>/...` side by side, and the backup holds the journal; anyone who reads the store or an unencrypted journal can link a holder to a sub-card id (not to its purpose or key). Rounding the notice time to the day (W121, K6) stops matching by time; the link in the journal row stays, because the count of active sub-cards changes in the same transaction. Removing it would need a separate transaction for the holder's count, which leaves adjacent journal rows and a count that can drift after a crash.
 - **A replayed registration of a deregistered sub-card is refused (W114, J3).** The repeat of a registration request returns the stored certificate only while the sub-card is active; afterwards `SUBCARD_TERMINAL`. A registration refused for its time (`SUBCARD_STALE_REQUEST`) carries the press time (J8).
 - **A raised `subcard_epoch` resets the active sub-card count (W115, E1).** A recovery (or routine bump) cuts off every older sub-card at the verifier (V7) and at registration (R5); the holder needs none of the old documents. The count of active sub-cards starts again at the bump, and a deregistration of an older-epoch document no longer lowers the new epoch's count (the press keeps the current epoch in the card's state). Without this the old device's sub-cards used up `max_active_subcards` for good.
 - **A backup segment is limited by bytes (W116, J1).** A segment holds at most about 4 MB of rows (not only 200, and a merge at most 10,000 rows **and** that many bytes), rows are read a page at a time, and a merge that fails does not stop the shipment of new rows. Old segments are removed together within one limit.
@@ -593,7 +597,7 @@ Blob size, version count, DID log length and update rates are capped (`press_reg
 
 ### 4.7 Wire format changes in 0.5, 0.6, 0.7, 0.8, 0.9 and 0.10
 
-Every change to bytes or schemas made in 0.5 (W1 to W19), 0.6 (W20 to W34), 0.7 (W35 to W48) 0.8 (W49 to W58), 0.9 (W59), 0.10 (W60 to W66), 0.11 (W67 to W78), 0.12 (W79 to W84), 0.13 (W85 to W88), 0.14 (W89 to W94), 0.15 (W95 to W100), 0.16 (W101 to W106), 0.17 (W107 to W109), 0.18 (W110 to W116), 0.19 (W117) and 0.20 (W118 to W120), in one list. **This is the one place where byte and schema changes are settled.** **They must be settled before any test vector is generated** (review-2 §8). Implementations built from 0.4 text must be revised.
+Every change to bytes or schemas made in 0.5 (W1 to W19), 0.6 (W20 to W34), 0.7 (W35 to W48) 0.8 (W49 to W58), 0.9 (W59), 0.10 (W60 to W66), 0.11 (W67 to W78), 0.12 (W79 to W84), 0.13 (W85 to W88), 0.14 (W89 to W94), 0.15 (W95 to W100), 0.16 (W101 to W106), 0.17 (W107 to W109), 0.18 (W110 to W116), 0.19 (W117) and 0.20 (W118 to W120) and 0.21 (W121), in one list. **This is the one place where byte and schema changes are settled.** **They must be settled before any test vector is generated** (review-2 §8). Implementations built from 0.4 text must be revised.
 
 | # | Change | Where | Finding |
 |---|---|---|---|
@@ -717,6 +721,7 @@ Every change to bytes or schemas made in 0.5 (W1 to W19), 0.6 (W20 to W34), 0.7 
 | W118 | The verifier takes `valid_until` from earlier revoked versions when the newest has none | §4.8, §7.1 | K4 |
 | W119 | A gap record carries `restore_command`; a record for another restore is refused (`GAP_RESTORE_MISMATCH`) | §10.1, `press_registry.md §10.1` | K7 |
 | W120 | A gap record's named freezes must be known cards (`GAP_UNKNOWN_CARD`); `freeze_lost_unknown` for every lost range | §10.1, `press_registry.md §10.1` | K7 |
+| W121 | Holder notices of sub-card events carry the UTC day, not the moment | §10.1 notices, `press_registry.md §5` | K6 |
 
 ### 4.8 Schemas of the signed and encrypted objects (R4-M9)
 

@@ -639,3 +639,14 @@ Source: `security-review-code-8.md`, K4 and K7 only. Branch `claude/fixes-6-5`, 
 **Tests changed because the rule changed:** gap records built in `backup-suite.ts`, `offer-suite.ts`, `round6-suite.ts` and `press-core/test/governance.test.ts` now carry `restore_command`. Nothing was weakened or skipped.
 
 **Note.** `cards` (the public lost range) cannot be checked against the press, which never saw those cards; only the private freezes are.
+
+## Round 8 findings (K6)
+
+Source: `security-review-code-8.md` K6 and `security-review-code-7.md` J5. Owner (via coordinator): rounding approved; he would like to avoid the press keeping a holder-to-sub-card link. Specs 0.20 to 0.21, rule change W121.
+
+| Finding | Status | Change | Spec | Tests |
+|---|---|---|---|---|
+| K6 notice time matches the public certificate time | Fixed | `notice()` takes `roundToDay`; the three sub-card notices carry the UTC day start. The certificate time is unchanged | W121 | `subcard-suite.ts` K6 (failed first: time was the registration second) |
+| J5 / K6 journal row links holder and sub-card id | **Kept, not removable** | see below | stated in 0.21 | none changed |
+
+**Why the link stays.** Each use was checked: `scc/<holder>` is the active count that R12 (`max_active_subcards`) reads at registration and lowers at deregistration (E1, epoch rule); the holder notice and `c/<holder>/st` (notice counters) are written in the same transaction; the journal stores one row per transaction, so the row holds `sc/<obj>/...` and the holder keys together. No notice, head row or other key names the object. Removing the holder writes from that transaction breaks the atomic limit: the count, limit and epoch-count tests in `subcard-suite.ts` rely on it (not run against a change, since the link was kept). **Smallest alternative:** write the holder's count, notice and state in a second transaction. That leaves two adjacent journal rows (still linkable in a quiet press) and a count that can drift after a crash between them. Not done; owner's decision.
