@@ -67,7 +67,7 @@ export interface RegisterBackupOptions {
   wrappingKey: Uint8Array;
   keyringId: string;
   notificationChannels: NotificationChannels;
-  /** ML-DSA-44 primary public key — `wallet-service/src/routes/recovery/[recovery_id]/cancel.post.ts`'s doc confirms the cancellation credential is the primary card key (OQ-WS-6), not a separately generated keypair. */
+  /** ML-DSA-44 public key of the account key (wallet.md 0.3 section 6.1): the recovery cancellation credential is the account key, never a card key. */
   cancellationPubkey: Uint8Array;
   /**
    * v0.5 (`wallet_backup_and_recovery.md` Process 1 steps 13–14, §The

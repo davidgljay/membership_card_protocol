@@ -17,8 +17,8 @@ import type { BackupType } from './backupRegistration.js';
  *   user handle (49 bytes) = 0x02 || wallet_id (32 bytes) || backup_id (16 bytes)
  *
  * `wallet_id` is written as its 32 raw bytes and read back in its text form,
- * 64 lowercase hex digits with no `0x` (what `setupWallet` derives,
- * `keccak256(primary public key)`); `backup_id` as the 16 bytes of its UUID,
+ * 64 lowercase hex digits with no `0x` (the random id `setupWallet`
+ * made; never derived from a key or a card); `backup_id` as the 16 bytes of its UUID,
  * read back as a lowercase UUID. Neither is secret.
  */
 
@@ -35,7 +35,7 @@ export const RECOVERY_USER_HANDLE_BYTES = 49;
 /** WebAuthn's limit on `user.id`. */
 export const WEBAUTHN_USER_HANDLE_MAX_BYTES = 64;
 
-const CARD_HASH_RE = /^[0-9a-f]{64}$/;
+const WALLET_ID_RE = /^[0-9a-f]{64}$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 function hexToBytes(hex: string): Uint8Array {
@@ -52,8 +52,8 @@ function uuidFromBytes(b: Uint8Array): string {
 
 /** Throws unless `ids` is in the canonical text forms above. */
 export function assertRecoveryIds(ids: RecoveryIds, where: string): void {
-  if (!CARD_HASH_RE.test(ids.walletId)) {
-    throw new Error(`${where}: wallet_id must be 64 lowercase hex digits with no 0x prefix (as setupWallet derives it).`);
+  if (!WALLET_ID_RE.test(ids.walletId)) {
+    throw new Error(`${where}: wallet_id must be 64 lowercase hex digits with no 0x prefix (the random id setupWallet made).`);
   }
   if (!UUID_RE.test(ids.backupId)) throw new Error(`${where}: backup_id must be a lowercase UUID.`);
 }

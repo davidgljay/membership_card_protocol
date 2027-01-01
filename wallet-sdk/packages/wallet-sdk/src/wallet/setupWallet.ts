@@ -20,25 +20,25 @@ import type {
 } from '@membership-card-protocol/app-sdk';
 
 /**
- * Initial wallet setup (`wallet_backup_and_recovery.md §Process 1`, Steps
- * 1–14): generate the primary ML-DSA-44 keypair, create the device-bound
- * passkey, exchange with the wallet service to obtain `service_secret`,
- * derive `decryption_key`, initialize + persist the encrypted keyring,
- * register synced-passkey and (opt-in) YubiKey backups (Steps 11–14,
- * `backupRegistration.ts`), and generate + register the device sub-card
- * (Steps 7–9, `deviceSubCard.ts`) that all routine signing operations use
- * from this point on (Step 10).
+ * Initial wallet setup (`wallet_backup_and_recovery.md §Process 1`; wallet.md 0.3
+ * sections 4.1 and 7.2): makes the backup slot, not a card. It generates a random
+ * 32-byte `wallet_id` (never derived from a key or a card, and never remembered by
+ * the holder: it rides in the synced passkey's user handle, the YubiKey credential
+ * and the paper sheet, `recoveryIds.ts`) and a separate ML-DSA-44 account key (the
+ * wire field `primary_pubkey`), creates the device-bound passkey, exchanges with the
+ * wallet service to obtain `service_secret`, initializes and persists the encrypted
+ * keyring (which holds the account key under the `wallet_id`), and registers the
+ * synced-passkey and (opt-in) YubiKey backups.
  *
- * Steps 7–9 and 11–14 are performed inline here, in the same function,
- * rather than as separately callable steps: `decryption_key` and the primary
- * private key are local variables scoped to this function's body
- * specifically so neither is ever exposed via any SDK-facing return value
- * (see the "Security-critical structural note" below) — splitting device
- * sub-card registration or backup registration into their own public entry
- * points would force one of them to cross a function boundary the caller
- * can observe. `wallet_backup_and_recovery.md §Process 1` presents Steps
- * 1–15 as one continuous flow with no natural break point, which this
- * mirrors.
+ * No primary card is created, and no device sub-card: a device sub-card is made per
+ * (device, card) on the card's first use (`ensureDeviceSubCard`), so setup makes no
+ * per-card call and the service learns no card from it.
+ *
+ * Backup registration is performed inline here, in the same function, rather than as
+ * a separately callable step: `decryption_key` and the account private key are local
+ * variables scoped to this function's body specifically so neither is ever exposed
+ * via any SDK-facing return value (see the "Security-critical structural note"
+ * below).
  *
  * ## Ordering judgment call: the `POST /accounts` bootstrap problem
  *
@@ -94,7 +94,7 @@ import type {
  * so the two-factor property now holds per device. `decryption_key` itself is
  * never sent anywhere except wrapped (this wrapper and the backup wraps).
  *
- * Security-critical structural note: the primary private key is generated
+ * Security-critical structural note: the account private key is generated
  * inside this function, used only to sign wallet-service challenges and to
  * populate the one keyring entry it initializes, and is never returned,
  * logged, or stored anywhere outside the encrypted keyring blob.
