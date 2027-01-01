@@ -76,7 +76,7 @@
  *     same-device retry of a running recovery uses no slot). Since the third security review only calls
  *     with a valid proof of the backup factor count (wallet.md §7.4); a
  *     refused proof (401) is counted separately, 20 per `card_hash` per
- *     hour, and never uses up the 3. `sharedSetup.cardHash` gets exactly 3
+ *     hour, and never uses up the 3. `sharedSetup.walletId` gets exactly 3
  *     valid calls: §Process 2a's first test (initiation, same-device retry,
  *     a third device's replacement; the forged attempt in between is a 401)
  *     and §Process 3 spends the replacement window rather than starting
@@ -356,12 +356,14 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
 
   describe('§Process 1: Initial Wallet Setup', () => {
     it('Steps 1-6: two-call service_secret/keyring bootstrap produces a real account, service_secret, and keyring_id', async () => {
-      expect(sharedSetup.cardHash).toBeTruthy();
+      expect(sharedSetup.walletId).toBeTruthy();
       expect(sharedSetup.accountId).toBeTruthy();
       expect(sharedSetup.keyringId).toBeTruthy();
       expect(sharedSetup.sessionToken).toBeTruthy();
       expect(sharedSetup.expiresAt).toBeTruthy();
-      expect(keccak256(sharedSetup.primaryPublicKey)).toBe(sharedSetup.cardHash);
+      // The wallet id is random and unrelated to the account key (wallet.md §4.1).
+      expect(sharedSetup.walletId).toMatch(/^[0-9a-f]{64}$/);
+      expect(keccak256(sharedSetup.accountPublicKey)).not.toBe(sharedSetup.walletId);
 
       // Postcondition: the wallet service actually stored the final blob
       // under the keyring_id setupWallet reports — fetchable by the same
@@ -370,15 +372,6 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
       // reachable wallet service holding a replica").
       const blob = await fetchKeyringBlob(bypassTransport(), sharedSetup.keyringId);
       expect(blob.length).toBeGreaterThan(0);
-    });
-
-    it('Steps 7-10: registers a device sub-card and reports it as registered', async () => {
-      expect(sharedSetup.subCardPublicKey.length).toBeGreaterThan(0);
-      expect(sharedSetup.subCardKeyId).toBeTruthy();
-      expect(sharedSetup.subCardDocument.holder_primary_card).toBe(sharedSetup.cardHash);
-      expect(sharedSetup.subCardDocument.app_signature).toBeTruthy();
-      expect(sharedSetup.subCardDocument.holder_signature).toBeTruthy();
-      expect(sharedSetup.subCardRegistered).toBe(true);
     });
 
     it('Steps 11-13: registers a synced-passkey backup (default, automatic) with the holder\'s primary key as cancellation_pubkey', async () => {
@@ -391,19 +384,19 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
       // deliberately excluded from this read path (server never
       // re-discloses it outside registration/release).
       const res = await fetch(
-        `${WALLET_SERVICE_BASE_URL}/accounts/${sharedSetup.cardHash}/backups/${sharedSetup.syncedPasskeyBackupId}`,
+        `${WALLET_SERVICE_BASE_URL}/accounts/${sharedSetup.walletId}/backups/${sharedSetup.syncedPasskeyBackupId}`,
         { headers: { authorization: `Bearer ${sharedSetup.sessionToken}` } }
       );
       expect(res.status).toBe(200);
       const body = (await res.json()) as { type?: string; keyring_id?: string; cancellation_pubkey?: string };
       expect(body.type).toBe('synced_passkey');
       expect(body.keyring_id).toBe(sharedSetup.keyringId);
-      expect(body.cancellation_pubkey).toBe(bytesToBase64Url(sharedSetup.primaryPublicKey));
+      expect(body.cancellation_pubkey).toBe(bytesToBase64Url(sharedSetup.accountPublicKey));
     });
 
     it('Error path: POST /accounts/{card_hash}/backups rejects a registration with no notification channel', async () => {
       const wrappedBlob = wrapDecryptionKey(new Uint8Array(32).fill(0x42), new Uint8Array(32).fill(0x24));
-      const res = await fetch(`${WALLET_SERVICE_BASE_URL}/accounts/${sharedSetup.cardHash}/backups`, {
+      const res = await fetch(`${WALLET_SERVICE_BASE_URL}/accounts/${sharedSetup.walletId}/backups`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', authorization: `Bearer ${sharedSetup.sessionToken}` },
         body: JSON.stringify({
@@ -411,7 +404,7 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
           wrapped_blob: bytesToBase64Url(wrappedBlob),
           keyring_id: sharedSetup.keyringId,
           notification_channels: {},
-          cancellation_pubkey: bytesToBase64Url(sharedSetup.primaryPublicKey),
+          cancellation_pubkey: bytesToBase64Url(sharedSetup.accountPublicKey),
         }),
       });
       expect(res.status).toBe(400);
@@ -556,7 +549,7 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
 
   describe('§Process 2a: Synced Passkey Recovery — Initiation and Cancellation Window', () => {
     // The first test makes exactly 3 valid calls to POST
-    // /accounts/{card_hash}/recovery against sharedSetup.cardHash, this
+    // /accounts/{card_hash}/recovery against sharedSetup.walletId, this
     // account's entire 24-hour recovery-initiation budget (see the file-level
     // doc comment): the initiation, the same device's retry and a third
     // device's replacement. The forged attempt between them is refused (401)
@@ -569,7 +562,7 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
       const device = syncedPasskeyRecoveringDevice();
       const initiation = await initiateRecovery(
         bypassTransport(),
-        sharedSetup.cardHash,
+        sharedSetup.walletId,
         sharedSetup.syncedPasskeyBackupId,
         device,
         viaPasskey(device.passkeyProvider)
@@ -594,7 +587,7 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
       // the same window back, bound to the same credential.
       const retry = await initiateRecovery(
         bypassTransport(),
-        sharedSetup.cardHash,
+        sharedSetup.walletId,
         sharedSetup.syncedPasskeyBackupId,
         device,
         viaPasskey(device.passkeyProvider)
@@ -609,7 +602,7 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
       forger.passkeyProvider.impersonate(syncedBackupCredentialId());
       const forged = initiateRecovery(
         bypassTransport(),
-        sharedSetup.cardHash,
+        sharedSetup.walletId,
         sharedSetup.syncedPasskeyBackupId,
         forger,
         viaPasskey(forger.passkeyProvider)
@@ -626,7 +619,7 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
       sharedPasskeyProvider.syncTo(third.passkeyProvider, syncedBackupCredentialId());
       const replacement = await initiateRecovery(
         bypassTransport(),
-        sharedSetup.cardHash,
+        sharedSetup.walletId,
         sharedSetup.syncedPasskeyBackupId,
         third,
         viaPasskey(third.passkeyProvider)
@@ -645,7 +638,7 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
 
     describe('Steps 4-5 cancellation (own account: two more recovery windows than sharedSetup\'s budget allows)', () => {
       // A second account, so these two initiations don't compete with
-      // sharedSetup.cardHash's 3-per-24h budget (file-level doc comment).
+      // sharedSetup.walletId's 3-per-24h budget (file-level doc comment).
       // Its setup session registers backups at once (initial setup), each
       // with a cancellation_pubkey this test controls the secret key for:
       // the "legitimate holder's primary key is still intact" threat model
@@ -663,7 +656,7 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
         const backup = await registerBackup({
           transport: bypassTransport(),
           sessionToken: cancelSetup.sessionToken,
-          cardHash: cancelSetup.cardHash,
+          walletId: cancelSetup.walletId,
           type,
           decryptionKey: crypto.getRandomValues(new Uint8Array(32)),
           wrappingKey: crypto.getRandomValues(new Uint8Array(32)),
@@ -678,7 +671,7 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
       /** cancelSetup's device (its passkey and storage): review 5's tests unlock it. */
       const cancelDeviceAuth = newPasskeyProvider();
       const cancelDeviceStorage = new InMemoryStorageProvider();
-      const cancelDevice = () => ({ transport: bypassTransport(), passkeyProvider: cancelDeviceAuth, cardHash: cancelSetup.cardHash, storageProvider: cancelDeviceStorage });
+      const cancelDevice = () => ({ transport: bypassTransport(), passkeyProvider: cancelDeviceAuth, walletId: cancelSetup.walletId, storageProvider: cancelDeviceStorage });
 
       beforeAll(async () => {
         cancelSetup = await setupTestWallet(cancelDeviceAuth, cancelDeviceStorage, 'holder-cancel');
@@ -689,7 +682,7 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
         expect(backup.status).toBe('active');
         const initiation = await initiateRecovery(
           bypassTransport(),
-          cancelSetup.cardHash,
+          cancelSetup.walletId,
           backup.backupId,
           newRecoveringDevice(),
           viaPasskey(backup.backupFactor)
@@ -723,7 +716,7 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
         // The YubiKey itself proves the backup: a recovery needs it (review 3).
         const initiation = await initiateRecovery(
           bypassTransport(),
-          cancelSetup.cardHash,
+          cancelSetup.walletId,
           backup.backupId,
           newRecoveringDevice(),
           viaPasskey(backup.backupFactor)
@@ -755,7 +748,7 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
           const backup = await registerPaperBackup({
             transport: bypassTransport(),
             sessionToken: cancelSetup.sessionToken,
-            cardHash: cancelSetup.cardHash,
+            walletId: cancelSetup.walletId,
             decryptionKey: crypto.getRandomValues(new Uint8Array(32)),
             keyringId: cancelSetup.keyringId,
             notificationChannels: { email: `holder-cancel-paper-${Date.now()}@example.com` },
@@ -766,7 +759,7 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
 
           // Wrong words: 401, no window (and not counted toward the 3 a day).
           await expect(
-            initiateRecovery(bypassTransport(), cancelSetup.cardHash, backup.backupId, newRecoveringDevice(), {
+            initiateRecovery(bypassTransport(), cancelSetup.walletId, backup.backupId, newRecoveringDevice(), {
               kind: 'paper',
               paperSecret: wrongSecret,
             })
@@ -774,10 +767,10 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
 
           // A passkey is not a proof for a paper backup.
           await expect(
-            initiateRecovery(bypassTransport(), cancelSetup.cardHash, backup.backupId, newRecoveringDevice(), viaPasskey(newPasskeyProvider()))
+            initiateRecovery(bypassTransport(), cancelSetup.walletId, backup.backupId, newRecoveringDevice(), viaPasskey(newPasskeyProvider()))
           ).rejects.toMatchObject({ code: 'wrong_factor' });
 
-          const initiation = await initiateRecovery(bypassTransport(), cancelSetup.cardHash, backup.backupId, newRecoveringDevice(), {
+          const initiation = await initiateRecovery(bypassTransport(), cancelSetup.walletId, backup.backupId, newRecoveringDevice(), {
             kind: 'paper',
             paperSecret,
           });
@@ -801,7 +794,7 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
         expect(added.pendingBackups).toHaveLength(1);
         const actionId = added.pendingBackups[0]!.securityActionId;
         // Review 5 part 2: even this YubiKey, added later, carries its backup's ids.
-        expect((await findRecoveryIdsWithYubiKey(securityKey)).ids).toEqual({ cardHash: cancelSetup.cardHash, backupId: added.yubiKeyBackupId });
+        expect((await findRecoveryIdsWithYubiKey(securityKey)).ids).toEqual({ walletId: cancelSetup.walletId, backupId: added.yubiKeyBackupId });
 
         // No session: 401 before the signature is even looked at (it used to be 400, a missing signature).
         const url = `${WALLET_SERVICE_BASE_URL}/security-actions/${actionId}/cancel`;
@@ -815,7 +808,7 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
         });
         expect(withSession.status).toBe(400);
         // The SDK's device path signs with the primary card key and sends the unlock's session.
-        expect(await cancelSecurityAction({ transport: bypassTransport(), cardHash: cancelSetup.cardHash, securityActionId: actionId, auth: { kind: 'device', passkeyProvider: cancelDeviceAuth, storageProvider: cancelDeviceStorage } })).toEqual({
+        expect(await cancelSecurityAction({ transport: bypassTransport(), walletId: cancelSetup.walletId, securityActionId: actionId, auth: { kind: 'device', passkeyProvider: cancelDeviceAuth, storageProvider: cancelDeviceStorage } })).toEqual({
           ok: true,
           securityActionId: actionId,
         });
@@ -826,11 +819,11 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
         // cancel credential discoverable with the handle 0x02 || card_hash || backup_id.
         const securityKey = newPasskeyProvider();
         const backupId = newBackupId();
-        const cancelCredential = await registerCancelCredential(securityKey, { recoveryIds: { cardHash: cancelSetup.cardHash, backupId } });
+        const cancelCredential = await registerCancelCredential(securityKey, { recoveryIds: { walletId: cancelSetup.walletId, backupId } });
         const backup = await registerBackup({
           transport: bypassTransport(),
           sessionToken: cancelSetup.sessionToken,
-          cardHash: cancelSetup.cardHash,
+          walletId: cancelSetup.walletId,
           type: 'yubikey',
           decryptionKey: crypto.getRandomValues(new Uint8Array(32)),
           wrappingKey: crypto.getRandomValues(new Uint8Array(32)),
@@ -844,12 +837,12 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
 
         // The new phone has only the YubiKey: a credential-less assertion on it gives both ids.
         const found = await findRecoveryIdsWithYubiKey(securityKey);
-        expect(found.ids).toEqual({ cardHash: cancelSetup.cardHash, backupId });
-        const initiation = await initiateRecovery(bypassTransport(), found.ids!.cardHash, found.ids!.backupId, newRecoveringDevice(), viaPasskey(securityKey));
+        expect(found.ids).toEqual({ walletId: cancelSetup.walletId, backupId });
+        const initiation = await initiateRecovery(bypassTransport(), found.ids!.walletId, found.ids!.backupId, newRecoveringDevice(), viaPasskey(securityKey));
         expect((await releaseRecoveryKey(bypassTransport(), initiation.recoveryId)).status).toBe('too_early');
 
         // GET /accounts/{card_hash}/recoveries: the holder's device sees it.
-        const list = await listRecoveries({ transport: bypassTransport(), cardHash: cancelSetup.cardHash, sessionToken: cancelSetup.sessionToken });
+        const list = await listRecoveries({ transport: bypassTransport(), walletId: cancelSetup.walletId, sessionToken: cancelSetup.sessionToken });
         expect(list.find((r) => r.recoveryId === initiation.recoveryId)).toEqual({
           recoveryId: initiation.recoveryId,
           backupId,
@@ -859,14 +852,14 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
           status: 'pending',
           approved: false,
         });
-        const noSession = await fetch(`${WALLET_SERVICE_BASE_URL}/accounts/${cancelSetup.cardHash}/recoveries`);
+        const noSession = await fetch(`${WALLET_SERVICE_BASE_URL}/accounts/${cancelSetup.walletId}/recoveries`);
         expect(noSession.status).toBe(401);
       }, 30_000);
     });
 
     it('Error path: initiating recovery against an unregistered card_hash returns 404 (no account)', async () => {
       // A random, never-set-up card_hash — a distinct rate-limit bucket
-      // from sharedSetup.cardHash, so this doesn't compete for that
+      // from sharedSetup.walletId, so this doesn't compete for that
       // account's 3-per-24h recovery-initiation budget.
       const randomCardHash = '0x' + keccak256(mlDsa44GenerateKeypair().publicKey);
       // A well-formed backup id: the security-challenge route refuses a
@@ -903,7 +896,7 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
       const originalDevice = {
         transport: bypassTransport(),
         passkeyProvider: sharedPasskeyProvider,
-        cardHash: sharedSetup.cardHash,
+        walletId: sharedSetup.walletId,
         storageProvider: sharedStorage,
       };
       const transferWindow = await openTransferWindow(originalDevice);
@@ -927,7 +920,7 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
         registerSubCard: stubRegisterSubCard,
         cardVerifier: makeAlwaysTrustingCardVerifier(),
         capabilities: ['text', 'edit'],
-        cardHash: sharedSetup.cardHash,
+        walletId: sharedSetup.walletId,
         method: 'synced_passkey',
         wrappedBlob: released.wrappedBlob,
         keyringId: released.keyringId,
@@ -937,19 +930,16 @@ describe('wallet_backup_and_recovery.md (live stack)', () => {
       });
 
       expect(recovered.completion).toBe('device_added');
-      expect(recovered.cardHash).toBe(sharedSetup.cardHash);
-      expect(bytesToBase64Url(recovered.primaryPublicKey)).toBe(bytesToBase64Url(sharedSetup.primaryPublicKey));
+      expect(recovered.walletId).toBe(sharedSetup.walletId);
+      expect(bytesToBase64Url(recovered.accountPublicKey)).toBe(bytesToBase64Url(sharedSetup.accountPublicKey));
       // The keyring is the account's current one, unchanged.
       expect(released.currentKeyringId).toBeTruthy();
       expect(recovered.keyringId).toBe(released.currentKeyringId);
       expect(recovered.backupsNeedReRegistration).toBe(false);
-      expect(recovered.subCardRegistered).toBe(true);
-      expect(recovered.subCardDocument.holder_primary_card).toBe(sharedSetup.cardHash);
-      expect(recovered.subCardDeregistrations).toBeUndefined();
 
       // No rotation: the original device's session is still valid and its
       // service_secret unchanged; the new device's own login works too.
-      const oldSessionRes = await fetch(`${WALLET_SERVICE_BASE_URL}/accounts/${sharedSetup.cardHash}/service-secret`, {
+      const oldSessionRes = await fetch(`${WALLET_SERVICE_BASE_URL}/accounts/${sharedSetup.walletId}/service-secret`, {
         headers: { authorization: `Bearer ${sharedSetup.sessionToken}` },
       });
       expect(oldSessionRes.status).toBe(200);

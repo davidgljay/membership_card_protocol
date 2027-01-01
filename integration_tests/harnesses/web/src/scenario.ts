@@ -39,7 +39,7 @@ export interface ScenarioResult {
   success: boolean;
   step?: string;
   error?: string;
-  cardHash?: string;
+  walletId?: string;
   subCardRegistered?: boolean;
   mintedCardCid?: string;
   /** the card-verifier's result name for the issued card (`valid` is the only passing one) */
@@ -133,8 +133,8 @@ export async function runScenario(config: HarnessConfig): Promise<ScenarioResult
       return { success: false, step, error: 'postSetupHook did not run' };
     }
 
-    // setupWallet's own device sub-card registration (legacy pipeline, legacy press) uses `cardHash`, the wallet account identity, which is never a card
-    // on any press, so it is expected to fail every time; that is not what this step tests. The device sub-card of the card just issued is registered on
+    // setupWallet no longer registers a device sub-card (it is made per card on first use); the wallet account id is never a card
+    // on any press. The device sub-card of the card just issued is registered on
     // the new press through POST /v1/subcard/register, by the root issuer acting as the wallet's own app (branch `wallet` of the app list).
     step = 'register-device-subcard-for-holder-membership-card';
     const issued = box.issued;
@@ -155,7 +155,7 @@ export async function runScenario(config: HarnessConfig): Promise<ScenarioResult
 
     return {
       success: valid,
-      cardHash: setupResult.cardHash,
+      walletId: setupResult.walletId,
       subCardRegistered: deviceSubCardResult.registered,
       mintedCardCid: finalizeResult.cardCid,
       verifierResult: verifyResult.result,
