@@ -8,7 +8,7 @@
  *    sends can choose or shorten it.
  *  - A suspended or removed device cannot fetch its wrapper or `service_secret`.
  *  - Only a backup factor can restore a suspended device or reverse an add; the
- *    primary card key alone never can.
+ *    account key alone never can.
  *  - A backup-factor restore also suspends the device that issued the removal
  *    (OQ-DEVICE-4, resolved), under the same rules.
  */
@@ -85,19 +85,19 @@ export async function handleServiceSecretGet(params: {
   authorizationHeader: string | undefined;
 }): Promise<ServiceSecretOutcome> {
   const { pool, cardHash, authorizationHeader } = params;
-  if (!isSafeString(cardHash)) return fail(400, 'card_hash is required.');
+  if (!isSafeString(cardHash)) return fail(400, 'wallet_id is required.');
   const session = await requireDeviceSession({ pool, authorizationHeader, cardHash });
   if (!session.ok) return session;
   let plaintext: Buffer;
   try {
     plaintext = await getSecretsService().decryptSecret(session.account.service_secret_enc, session.account.service_secret_dek_enc);
   } catch (err) {
-    auditLog('error', 'secrets_backend_failure', { operation: 'decryptSecret', card_hash: cardHash, error: String(err) });
+    auditLog('error', 'secrets_backend_failure', { operation: 'decryptSecret', wallet_id: cardHash, error: String(err) });
     throw err;
   }
-  // Access event only: card_hash + the non-reversible token id, never the token (audit-log-schema.md).
+  // Access event only: wallet_id + the non-reversible token id, never the token (audit-log-schema.md).
   auditLog('info', 'service_secret_accessed', {
-    card_hash: cardHash,
+    wallet_id: cardHash,
     session_token_id: sessionTokenId((authorizationHeader ?? '').slice('Bearer '.length)),
   });
   return {
@@ -121,7 +121,7 @@ export async function handleDevicesList(params: {
   authorizationHeader: string | undefined;
 }): Promise<DevicesListOutcome> {
   const { pool, cardHash, authorizationHeader } = params;
-  if (!isSafeString(cardHash)) return fail(400, 'card_hash is required.');
+  if (!isSafeString(cardHash)) return fail(400, 'wallet_id is required.');
   const session = await requireDeviceSession({ pool, authorizationHeader, cardHash });
   if (!session.ok) return session;
   await executeDueActions(pool, session.account.id);
@@ -245,7 +245,7 @@ export async function restoreSuspendedDevice(params: {
       until,
     });
   }
-  auditLog('info', 'device_restored', { card_hash: account.card_hash, issuer_suspended: issuerSuspended !== null });
+  auditLog('info', 'device_restored', { wallet_id: account.card_hash, issuer_suspended: issuerSuspended !== null });
   return { ok: true };
 }
 
@@ -258,7 +258,7 @@ export async function handleDeviceDelete(params: {
     | {
         challenge?: string;
         signature?: string;
-        removal?: { card_hash?: unknown; device_id?: unknown; reason?: unknown; signed_at?: unknown };
+        removal?: { wallet_id?: unknown; device_id?: unknown; reason?: unknown; signed_at?: unknown };
         assertion?: AuthenticationResponseJSON;
         /** Backup-factor path: what the factor is doing, the same action its challenge was issued for. */
         action?: unknown;
@@ -266,9 +266,9 @@ export async function handleDeviceDelete(params: {
     | undefined;
 }): Promise<DeviceDeleteOutcome> {
   const { pool, cardHash, deviceId, authorizationHeader, body } = params;
-  if (!isSafeString(cardHash) || !isSafeString(deviceId)) return fail(400, 'card_hash and device_id are required.');
+  if (!isSafeString(cardHash) || !isSafeString(deviceId)) return fail(400, 'wallet_id and device_id are required.');
   const account = await findAccountByCardHash(pool, cardHash);
-  if (!account) return fail(404, 'No account found for this card_hash.');
+  if (!account) return fail(404, 'No account found for this wallet_id.');
   await executeDueActions(pool, account.id);
 
   const target = UUID_RE.test(deviceId) ? await findDeviceById(pool, deviceId) : null;
@@ -316,7 +316,7 @@ export async function handleDeviceDelete(params: {
       }
       if (!(await reverseDeviceAdd(pool, account.id, target.id, factor.backup.id))) return fail(404, 'No such device.');
       await notifyHolderChannels(pool, account.id, 'device_add_reversed', { device_description: target.description });
-      auditLog('info', 'device_add_reversed', { card_hash: cardHash });
+      auditLog('info', 'device_add_reversed', { wallet_id: cardHash });
       return { ok: true, device_id: target.id, status: 'removed' };
     }
     if (target.status !== 'suspended') return fail(403, 'Only a suspended device can be restored.');
@@ -325,24 +325,24 @@ export async function handleDeviceDelete(params: {
     return { ok: true, device_id: target.id, status: 'active' };
   }
 
-  // ---- (a) primary card key + session
+  // ---- (a) account key + session
   const session = await requireDeviceSession({ pool, authorizationHeader, cardHash });
   if (!session.ok) return session;
   const removal = body?.removal;
   if (
     !removal ||
-    removal.card_hash !== cardHash ||
+    removal.wallet_id !== cardHash ||
     removal.device_id !== deviceId ||
     typeof removal.reason !== 'string' ||
     !REASONS.has(removal.reason)
   ) {
-    return fail(400, 'removal must carry card_hash, device_id and reason (retired | lost | not_mine).');
+    return fail(400, 'removal must carry wallet_id, device_id and reason (retired | lost | not_mine).');
   }
   if (!withinSkew(parseTimestamp(removal.signed_at))) return fail(400, 'removal.signed_at is not close to the current time.');
   const verified = await verifySignedAction({
     pool,
     cardHash,
-    primaryPubkey: account.primary_pubkey,
+    accountPubkey: account.account_pubkey,
     purpose: 'device-removal',
     challenge: body?.challenge,
     signature: body?.signature,
@@ -355,7 +355,7 @@ export async function handleDeviceDelete(params: {
   if (target.id === session.device.id) {
     await markDeviceRemoved(pool, target.id); // retire: immediate and final
     await notifyHolderChannels(pool, account.id, 'device_removed', { device_description: target.description });
-    auditLog('info', 'device_retired', { card_hash: cardHash });
+    auditLog('info', 'device_retired', { wallet_id: cardHash });
     return { ok: true, device_id: target.id, status: 'removed' };
   }
 
@@ -394,7 +394,7 @@ export async function handleDeviceDelete(params: {
     until: suspendedUntil.toISOString(),
     security_action_id: action.id,
   });
-  auditLog('info', 'device_suspended', { card_hash: cardHash });
+  auditLog('info', 'device_suspended', { wallet_id: cardHash });
   return {
     ok: true,
     device_id: target.id,
@@ -457,7 +457,7 @@ export async function handleSecurityChallenge(params: {
   body?: { kind?: unknown; target_id?: unknown; action?: unknown; webauthn_credential_id?: unknown } | undefined;
 }): Promise<SecurityChallengeOutcome> {
   const { pool, cardHash, body } = params;
-  if (!isSafeString(cardHash)) return fail(400, 'card_hash is required.');
+  if (!isSafeString(cardHash)) return fail(400, 'wallet_id is required.');
   const kind = body?.kind;
   const targetId = body?.target_id;
   const action = body?.action;
@@ -485,7 +485,7 @@ export async function handleSecurityChallenge(params: {
     binding = { kind: 'security_action', targetId };
   }
   const account = await findAccountByCardHash(pool, cardHash);
-  if (!account) return fail(404, 'No account found for this card_hash.');
+  if (!account) return fail(404, 'No account found for this wallet_id.');
   const backups = await listBackupRegistrationsForHolder(pool, account.id);
   const { challenge, expiresAt } = issueSecurityChallenge(cardHash, securityChallengeBinding(binding));
   // A recovery is proved by the named backup's own credential only (none for a
@@ -501,9 +501,9 @@ export async function handleSecurityChallenge(params: {
 
 // ----------------------------------------- POST /security-actions/{id}/cancel
 
-/** The `403` a backup factor gets for a `backup_removal` (review 7). Message prefix `backup_removal_needs_primary_key`. */
+/** The `403` a backup factor gets for a `backup_removal` (review 7). Message prefix `backup_removal_needs_account_key`. */
 export const BACKUP_REMOVAL_CANCEL_REFUSED =
-  'backup_removal_needs_primary_key: only the primary card key, with the session of an active device, can cancel a backup removal; no backup factor can.';
+  'backup_removal_needs_account_key: only the account key, with the session of an active device, can cancel a backup removal; no backup factor can.';
 
 export type SecurityCancelOutcome =
   | { ok: true; security_action_id: string; status: 'cancelled' }
@@ -511,12 +511,12 @@ export type SecurityCancelOutcome =
 
 /**
  * Cancels a pending security action, with a backup factor's assertion or with
- * the primary card key.
+ * the account key.
  *
  * Review 5 (spec-change-1.10-review5.md part 1, approved by David as drafted,
  * 2026-12-14):
- *  - the primary card key also needs a session of an active device of the
- *    account (`Authorization: Bearer`). A thief keeps the primary card key
+ *  - the account key also needs a session of an active device of the
+ *    account (`Authorization: Bearer`). A thief keeps the account key
  *    after the holder's recovery, but the rotation removed his devices, so he
  *    can no longer cancel the holder's backup removals, backup adds or channel
  *    changes;
@@ -524,7 +524,7 @@ export type SecurityCancelOutcome =
  *    still holds cannot keep the holder from removing it.
  *
  * Review 7 (approved by David, 2026-12-14): no backup factor cancels any
- * `backup_removal`, its own or another backup's. Only the primary card key
+ * `backup_removal`, its own or another backup's. Only the account key
  * together with an active device's session does. Otherwise two synced
  * passkeys a thief holds each cancel the other's removal. The refusal comes
  * right after authentication, before the action's status is answered.
@@ -558,14 +558,14 @@ export async function handleSecurityActionCancel(params: {
     if (!factor.ok) return factor;
     viaBackup = factor.backup;
   } else {
-    // Review 5 (part 1): the primary card key alone is not enough; checked
+    // Review 5 (part 1): the account key alone is not enough; checked
     // before the signature, so a refused call spends no challenge.
     const session = await requireDeviceSession({ pool, authorizationHeader, cardHash: account.card_hash });
     if (!session.ok) return session;
     const verified = await verifySignedAction({
       pool,
       cardHash: account.card_hash,
-      primaryPubkey: account.primary_pubkey,
+      accountPubkey: account.account_pubkey,
       purpose: 'security-action-cancel',
       challenge: body?.challenge,
       signature: body?.signature,
@@ -574,7 +574,7 @@ export async function handleSecurityActionCancel(params: {
     if (!verified.ok) return verified;
   }
 
-  // Review 7: a backup removal is cancelled only by the primary card key with
+  // Review 7: a backup removal is cancelled only by the account key with
   // an active device's session, never by any backup factor.
   if (viaBackup && action.kind === 'backup_removal') {
     return fail(403, BACKUP_REMOVAL_CANCEL_REFUSED);
@@ -593,7 +593,7 @@ export async function handleSecurityActionCancel(params: {
     return { ok: true, security_action_id: actionId, status: 'cancelled' };
   }
 
-  const cancelledBy = viaBackup ? `backup:${viaBackup.id}` : 'primary_card_key';
+  const cancelledBy = viaBackup ? `backup:${viaBackup.id}` : 'account_key';
   const cancelled =
     action.kind === 'device_add' ? await cancelDeviceAdd(pool, action, cancelledBy) : await cancelSecurityAction(pool, actionId, cancelledBy);
   if (!cancelled) {
@@ -613,7 +613,7 @@ export async function handleSecurityActionCancel(params: {
             : 'A change of notification channels',
     });
   }
-  auditLog('info', 'security_action_cancelled', { card_hash: account.card_hash, kind: action.kind });
+  auditLog('info', 'security_action_cancelled', { wallet_id: account.card_hash, kind: action.kind });
   return { ok: true, security_action_id: actionId, status: 'cancelled' };
 }
 
@@ -693,7 +693,7 @@ async function createDelayedBackupAction(params: {
   summary: string;
 }): Promise<DelayedChangeOutcome> {
   const { pool, cardHash, backupId, authorizationHeader } = params;
-  if (!isSafeString(cardHash) || !isSafeString(backupId)) return fail(400, 'card_hash and backup_id are required.');
+  if (!isSafeString(cardHash) || !isSafeString(backupId)) return fail(400, 'wallet_id and backup_id are required.');
   const session = await requireDeviceSession({ pool, authorizationHeader, cardHash });
   if (!session.ok) return session;
   await executeDueActions(pool, session.account.id);
@@ -704,7 +704,7 @@ async function createDelayedBackupAction(params: {
   const verified = await verifySignedAction({
     pool,
     cardHash,
-    primaryPubkey: session.account.primary_pubkey,
+    accountPubkey: session.account.account_pubkey,
     purpose: params.kind === 'backup_removal' ? 'backup-removal' : 'notification-channels-change',
     challenge: params.challenge,
     signature: params.signature,
@@ -714,9 +714,9 @@ async function createDelayedBackupAction(params: {
 
   // A YubiKey backup that started a pending recovery cannot be removed until
   // that recovery ends (Process 1): removing it would cancel the recovery, and
-  // a thief holding the primary card key must not stop the holder's YubiKey
+  // a thief holding the account key must not stop the holder's YubiKey
   // recovery that way. Review 5 (part 1): a synced passkey or paper backup is
-  // not protected so. The primary card key can cancel its recovery anyway, so
+  // not protected so. The account key can cancel its recovery anyway, so
   // the block protected nothing, and it let a thief holding the old synced
   // passkey keep the holder from removing it by restarting a recovery.
   if (params.kind === 'backup_removal' && blocksRemovalWhileRecovering(backup.type) && (await findPendingRecoveryForBackup(pool, backupId))) {
@@ -740,7 +740,7 @@ async function createDelayedBackupAction(params: {
     releases_at: action.execute_at.toISOString(),
     security_action_id: action.id,
   });
-  auditLog('info', 'security_action_created', { card_hash: cardHash, kind: params.kind });
+  auditLog('info', 'security_action_created', { wallet_id: cardHash, kind: params.kind });
   return { ok: true, security_action_id: action.id, execute_at: action.execute_at.toISOString() };
 }
 
@@ -758,7 +758,7 @@ export async function handleNotificationChannelsChange(params: {
     challenge: params.body?.challenge,
     signature: params.body?.signature,
     kind: 'notification_channels_change',
-    signedPayload: (card_hash, backup_id) => ({ card_hash, backup_id, notification_channels: params.body?.notification_channels }),
+    signedPayload: (wallet_id, backup_id) => ({ wallet_id, backup_id, notification_channels: params.body?.notification_channels }),
     actionPayload: { notification_channels: channels },
     summary: 'Change the notification channels of a backup registration',
   });
@@ -776,7 +776,7 @@ export async function handleBackupRemove(params: {
     challenge: params.body?.challenge,
     signature: params.body?.signature,
     kind: 'backup_removal',
-    signedPayload: (card_hash, backup_id) => ({ card_hash, backup_id }),
+    signedPayload: (wallet_id, backup_id) => ({ wallet_id, backup_id }),
     actionPayload: null,
     summary: 'Remove a backup registration',
   });

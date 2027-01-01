@@ -1,5 +1,5 @@
 /**
- * Fixtures for the multi-device tests: a real ML-DSA-44 primary card key, real
+ * Fixtures for the multi-device tests: a real ML-DSA-44 account key, real
  * P-256 WebAuthn authenticators (so assertions go through the same
  * @simplewebauthn verification the service uses in production, not a mock), and
  * helpers to mint device-bound session tokens, sign actions and read the
@@ -108,7 +108,7 @@ export interface Holder {
   bearer(i?: number, ageMs?: number): string;
   /** `Bearer <token>` of the kind POST /accounts issues: the initial-setup session of device `i`. */
   setupBearer(i?: number): string;
-  /** A keyring challenge, then the primary key's signature over `{purpose, challenge, payload}`. */
+  /** A keyring challenge, then the account key's signature over `{purpose, challenge, payload}`. */
   sign(purpose: SignedActionPurpose, payload: unknown): Promise<{ challenge: string; signature: string }>;
   /** A security challenge bound to `bind` (the one action it may authorize), answered by backup `i`'s cancel credential. */
   backupAssertion(i: number, bind: ChallengeBinding): Promise<{ challenge: string; assertion: AuthenticationResponseJSON }>;
@@ -124,7 +124,7 @@ export interface Holder {
   jobs(kind?: string): Promise<Array<{ channel: string; kind: string; to: string | null }>>;
 }
 
-/** Signs `msg` with the primary key the way `verifyPrimaryCardSignature` expects. */
+/** Signs `msg` with the account key the way `verifyAccountKeySignature` expects. */
 export function mlSign(sk: Uint8Array, msg: Uint8Array): string {
   return b64(ml_dsa44.sign(msg, sk));
 }
@@ -144,7 +144,7 @@ export async function makeHolder(
   const first = new FakeAuthenticator();
   const account = await createAccount(pool, {
     cardHash: `card-${suffix}`,
-    primaryPubkey: pk,
+    accountPubkey: pk,
     keyringId: `kr-${suffix}`,
     serviceSecretEnc: ciphertext,
     serviceSecretDekEnc: dekEnc,
@@ -200,7 +200,7 @@ export async function makeHolder(
       if (ageMs === 0) return `Bearer ${issueSessionToken(cardHash, secretKey, devices[i]!.id).token}`;
       const issuedAt = Date.now() - ageMs;
       const payload = Buffer.from(
-        JSON.stringify({ card_hash: cardHash, issued_at: issuedAt, expires_at: Date.now() + 600_000, device_id: devices[i]!.id })
+        JSON.stringify({ wallet_id: cardHash, issued_at: issuedAt, expires_at: Date.now() + 600_000, device_id: devices[i]!.id })
       ).toString('base64url');
       return `Bearer ${payload}.${createHmac('sha256', secretKey).update(payload).digest('base64url')}`;
     },
@@ -270,7 +270,7 @@ export function paperVerifierOf(seed: Buffer): string {
  * with node:crypto, independently of the service's own code.
  */
 export function paperProof(seed: Buffer, cardHash: string, backupId: string, credentialId: string, challenge: string): string {
-  const msg = canonicalizeForTest({ purpose: 'paper-recovery', card_hash: cardHash, backup_id: backupId, webauthn_credential_id: credentialId, challenge });
+  const msg = canonicalizeForTest({ purpose: 'paper-recovery', wallet_id: cardHash, backup_id: backupId, webauthn_credential_id: credentialId, challenge });
   return nodeSign(null, msg, ed25519FromSeed(seed)).toString('base64url');
 }
 

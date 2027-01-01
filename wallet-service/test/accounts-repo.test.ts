@@ -15,7 +15,7 @@ function randomAccountInput() {
   const suffix = crypto.randomUUID();
   return {
     cardHash: `0xtest-card-${suffix}`,
-    primaryPubkey: `pubkey-${suffix}`,
+    accountPubkey: `pubkey-${suffix}`,
     keyringId: `0xtest-keyring-${suffix}`,
     serviceSecretEnc: `enc-${suffix}`,
     serviceSecretDekEnc: `dek-${suffix}`,

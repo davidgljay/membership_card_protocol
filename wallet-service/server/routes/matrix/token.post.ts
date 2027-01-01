@@ -10,7 +10,7 @@
  * server/routes/accounts/challenge.post.ts.
  *
  * Session-token authenticated: the shadow account minted for is always
- * `deriveMatrixUserId(session.card_hash, ...)` — derived entirely from the
+ * `deriveMatrixUserId(session.wallet_id, ...)` — derived entirely from the
  * caller's own verified session, never a request body param — so a caller
  * can never mint a token for any shadow account but their own. Never
  * returns the AS token itself, only a token scoped to that one shadow
@@ -37,7 +37,7 @@ export default defineEventHandler(async (event) => {
   const config = loadConfig();
 
   const { matrixUserId } = await provisionShadowAccount({
-    cardHash: session.card_hash,
+    cardHash: session.wallet_id,
     serverName: config.MATRIX_SERVER_NAME,
     synapseBaseUrl: config.MATRIX_SYNAPSE_URL,
   });

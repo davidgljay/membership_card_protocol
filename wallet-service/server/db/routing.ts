@@ -56,7 +56,7 @@ export async function upsertRoutingEntry(pool: Pool, entry: RoutingTableRow): Pr
 
 /**
  * Atomically records a nonce as seen. Returns false if it was already
- * present (replay) — the INSERT's primary-key conflict is the concurrency
+ * present (replay) — the INSERT's account-key conflict is the concurrency
  * boundary, same pattern as auth_challenges' single-use consumption.
  */
 export async function recordNonceIfNew(pool: Pool, nonce: string): Promise<boolean> {
