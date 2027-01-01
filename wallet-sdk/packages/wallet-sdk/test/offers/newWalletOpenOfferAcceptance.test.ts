@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { base64UrlToBytes, keccak256, cardIdFromScid } from '@membership-card-protocol/app-sdk';
 import type { ObliviousProtocolTransport } from '@membership-card-protocol/app-sdk';
-import { cardSecretsFromJson, verifyClaim } from '../../../../../press-core/src/index.js';
+import { verifyClaim } from '../../../../../press-core/src/index.js';
 import { acceptOpenOfferForNewWallet, WalletCreatedClaimFailedError } from '../../src/offers/newWalletOpenOfferAcceptance.js';
 import { acceptOpenOfferForExistingWallet } from '../../src/offers/existingWalletOpenOfferAcceptance.js';
 import { decryptKeyring } from '../../src/wallet/keyring.js';
@@ -48,10 +48,10 @@ describe('acceptOpenOfferForNewWallet', () => {
     const entries = decryptKeyring(storageProvider.store.get('keyring')!, decryptionKey);
     expect(entries.map((e) => e.cardAddress)).toEqual([result.walletSetup.walletId, result.card]);
     const entry = entries[1]!;
-    expect(entry.secrets).toMatchObject({ kind: 'open-offer-card', offer: offer.obj, scid: result.scid, card: result.card });
-    const secrets = cardSecretsFromJson((entry.secrets as { secrets: never }).secrets);
-    expect(verifyClaim(claim, secrets.keys.card.publicKey)).toBe(true);     // the claim's key is the one stored
-    expect(Array.from(entry.privateKey)).toEqual(Array.from(secrets.keys.card.secretKey));
+    expect(entry.card).toMatchObject({ v: 1, kind: 'did-card-keys', scid: result.scid, card: result.card, origin: { offer: offer.obj } });
+    expect(verifyClaim(claim, entry.card!.signing.publicKey)).toBe(true);     // the claim's key is the one stored
+    expect(Array.from(entry.privateKey)).toEqual(Array.from(entry.card!.signing.secretKey));
+    expect(Object.keys(entry.card!.recovery).sort()).toEqual(['receivingPublicKey', 'signingPublicKey']);   // recovery secret keys are not in the keyring
 
     // the wallet service holds the same keyring, stored BEFORE the claim was sent (no claim until the keyring is stored)
     const account = w.state.accounts.get(result.walletSetup.walletId)!;

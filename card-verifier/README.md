@@ -37,3 +37,15 @@ Deferred: 139 (a compromised issuer rotation suspends links: needs a scan of the
 - Certificate verification lives in press-service; it is reimplemented here and could move to press-core.
 - A refused fetch proof cannot be told from a missing answer.
 - For `policy_party` link signers the card cannot be found from `key_ref` alone.
+
+## Browser safety
+`src/` (and the `press-core/src` modules it imports) uses no Node `Buffer`, no `node:` or other Node built-in module, no `fs`, and no `process`: bytes are `Uint8Array`, hashes and ciphers come from `@noble/*`, and encodings from `@scure/base` and `press-core/src/bytes.ts`. `test/browserSafe.test.ts` scans both source trees and fails on any of these. `fetch`, the clock and randomness are supplied by the caller or by the platform's Web Crypto.
+
+## Note: what publishing would need (nothing is published, no npm name is chosen)
+- **Name and scope.** `package.json` is `private: true`, version `0.0.0`, and named `@membership-card-protocol/card-verifier`. Whether that scope exists and is ours to publish under is undecided; a name must be chosen and registered first.
+- **Bundled `press-core`.** The source imports `../../press-core/src/index.js` by relative path. A published package needs `press-core` either published too (and imported by package name) or bundled into this package's build output. Until that is decided, the verifier cannot be installed on its own.
+- **Build output.** There is no build step: `typecheck` is `tsc -p .` with no emit, and tests run against the sources. Needed: a `tsconfig.build.json` that emits ESM `.js` and `.d.ts` into `dist/` (or a bundler for the browser build), with source maps.
+- **Exports.** Add `"exports"` (`"."` with `types` and `import` conditions, and `"./http"` only if `HttpPress` is to be public), `"main"`/`"module"`/`"types"`, `"files": ["dist"]`, and `"sideEffects": false`. Today `src/index.ts` is the only entry.
+- **Dependencies.** `@noble/*` and `@scure/base` (used by `press-core`) become real `dependencies`; `better-sqlite3` and `@types/node` stay dev-only (the tests use the press-service adapter). `engines.node` is `>=24` for development; the runtime target is any ES2022 environment with Web Crypto.
+- **Tag and release.** Decide the dist-tag (`alpha`, not `latest`, while the private card format is in alpha), the version scheme (tie the major to the format version, 0.10), and whether a release needs a changelog and provenance (`npm publish --provenance` from CI).
+- **Checks before a release.** `npm test` (including `browserSafe.test.ts`), `tsc`, and a smoke test that imports the built package in a browser bundle and under Hermes with `Buffer` and `process` removed.

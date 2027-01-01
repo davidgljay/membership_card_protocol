@@ -20,6 +20,19 @@ export {
   type KeyringEntry,
 } from './keyring.js';
 export {
+  CardKeysError,
+  decodeDidCardKeys,
+  encodeDidCardKeys,
+  validateDidCardKeys,
+  didCardKeysFromSecretsJson,
+  secretsJsonFromDidCardKeys,
+  didCardKeysOf,
+  keyringContentKeySource,
+  type DidCardKeys,
+  type SigKeyPair,
+  type CardKeysErrorCode,
+} from './cardKeys.js';
+export {
   registerDeviceSubCard,
   ensureDeviceSubCard,
   listDeviceSubCards,

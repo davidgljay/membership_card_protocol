@@ -1,4 +1,5 @@
-import { cardIdFromScid, type CardOpener, type PressDeps } from '@membership-card-protocol/app-sdk';
+import { cardIdFromScid, type CardOpener, type ContentKeySource, type PressDeps } from '@membership-card-protocol/app-sdk';
+import { keyringContentKeySource, type CardKeyEntry } from '../wallet/cardKeys.js';
 
 /**
  * What a screen needs to draw a card's face before (or instead of) a full
@@ -34,11 +35,26 @@ export type ReadCardResult =
   | { ok: true; face: CardFace }
   | { ok: false; code: 'KEY_MISSING' | 'CARD_UNREADABLE'; detail?: string };
 
-export type ReadCardDeps = Pick<PressDeps, 'registry' | 'blobs' | 'keys'> & { opener: CardOpener };
+/**
+ * Where the content keys come from. `keyring`: the wallet's unlocked keyring entries (or a function returning them); a card the keyring holds keys for
+ * is opened with its newest content key (`keyringContentKeySource`). `keys`: any other `ContentKeySource`, asked for the cards the keyring does not hold
+ * (keys collected from presentations), or alone when there is no keyring. With neither, every card is `KEY_MISSING`.
+ */
+export type ReadCardDeps = Pick<PressDeps, 'registry' | 'blobs'> & {
+  opener: CardOpener;
+  keys?: ContentKeySource;
+  keyring?: readonly CardKeyEntry[] | (() => readonly CardKeyEntry[]);
+};
+
+function keySourceOf(deps: ReadCardDeps): ContentKeySource {
+  if (deps.keyring) return keyringContentKeySource(deps.keyring, deps.keys);
+  return deps.keys ?? { keyFor: async () => null };
+}
 
 /** Reads a card's face from its card id. */
 export async function readCard(card: string, deps: ReadCardDeps): Promise<ReadCardResult> {
-  const key = await deps.keys.keyFor(card);
+  const keys = keySourceOf(deps);
+  const key = await keys.keyFor(card);
   if (!key) return { ok: false, code: 'KEY_MISSING' };
   const rd = { registry: deps.registry, blobs: deps.blobs };
   const opened = await deps.opener.open({ card, key, deps: rd });
@@ -48,7 +64,7 @@ export async function readCard(card: string, deps: ReadCardDeps): Promise<ReadCa
   if (opened.policy) {
     try {
       const pcard = cardIdFromScid(opened.policy.scid);
-      const pkey = await deps.keys.keyFor(pcard);
+      const pkey = await keys.keyFor(pcard);
       const p = pkey ? await deps.opener.open({ card: pcard, key: pkey, deps: rd }) : null;
       policy = p && !('code' in p) ? p.fields : null;
     } catch {

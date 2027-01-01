@@ -11,6 +11,7 @@ import { parseOfferLink, type FetchedOpenOffer } from '../../src/offers/fetchOpe
 import type { OpenOfferVerifierPort } from '../../src/offers/offerVerification.js';
 import { OpenOfferClaimFailedError, type OpenOfferKit } from '../../src/offers/claimOpenOffer.js';
 import { decryptKeyring } from '../../src/wallet/keyring.js';
+import { keyringContentKeySource } from '../../src/wallet/cardKeys.js';
 import { passkeyOutputFromPrf } from '../../src/wallet/kdf.js';
 import { unwrapDeviceWrapper } from '../../src/wallet/deviceWrapper.js';
 import { base64UrlToBytes } from '@membership-card-protocol/app-sdk';
@@ -58,8 +59,7 @@ describe('open offer, new format, against a real press and the real card-verifie
     expect(entries.map((e) => e.cardAddress)).toEqual([created.walletSetup.walletId, created.card]);
 
     // the press certified the card: the verifier, reading the registry, says valid, with the keys the wallet stored
-    const secrets = openOfferHolderKit.cardSecretsFromJson((entries[1]!.secrets as { secrets: unknown }).secrets);
-    s.keys.set({ p: { card: created.card } } as never, secrets.K as never);
+    s.keys.set({ p: { card: created.card } } as never, (await keyringContentKeySource(entries).keyFor(created.card))! as never);
     const checked = await s.verifier.verifyCard(created.card);
     expect([checked.result, checked.reason]).toEqual(['valid', undefined]);
 

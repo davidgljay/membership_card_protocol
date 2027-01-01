@@ -29,7 +29,7 @@ export {
   type ClaimOpenOfferOptions,
   type OpenOfferClaimResult,
 } from './claimOpenOffer.js';
-export { keyringOfferCardStore, type OfferCardStore, type StagedOfferCard } from './offerCardStore.js';
+export { keyringOfferCardStore, type OfferCardStore, type StagedOfferCard, type KeyringOfferCardStoreOptions, type RecoverySecrets } from './offerCardStore.js';
 export type { OpenOfferAcceptanceInputs, DeviceSubCardOutcome } from './openOfferAcceptanceShared.js';
 export {
   acceptOpenOfferForNewWallet,
